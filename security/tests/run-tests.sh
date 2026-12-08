@@ -1876,23 +1876,32 @@ NEXT, ERASE = (830, 647), (375, 367)
 
 class Installer:
     """a made-up installer: the pages in order, and what a click or typing does"""
-    def __init__(self, read_button=True, fail=False, deaf=False, hidden=()):
+    def __init__(self, read_button=True, fail=False, deaf=False, hidden=(), needs=None):
         self.page, self.erase, self.typed, self.clicks, self.looks = "welcome", False, "", [], 0
         self.read_button, self.fail, self.deaf, self.hidden, self.out = read_button, fail, deaf, hidden, None
+        self.needs = needs                  # the only way buttons react to, if any
     def screen(self, label):
         return (1280, 800, b"")
     def command(self, text):
         self.clicks.append(text)
     def type(self, text):
         self.typed += text
-    def click(self, x, y, width, height):
+    def key(self, name):
+        self.clicks.append("key")
+        want = {"summary": "alt-i", "done": "alt-d"}.get(self.page, "alt-n")
+        if name == want and self.needs in (None, "keyboard") and not self.deaf:
+            self.go_on()
+    def click(self, x, y, width, height, approach=False, twice=False):
         near = lambda spot: abs(x - spot[0]) < 40 and abs(y - spot[1]) < 12
         self.clicks.append("next" if near(NEXT) else "erase" if near(ERASE) else "other")
         if self.deaf:
             return
         if near(ERASE) and self.page == "partition":
             self.erase = True
-        elif near(NEXT):
+        elif near(NEXT) and (self.needs is None or self.needs == "approach" and approach):
+            self.go_on()
+    def go_on(self):
+        if True:
             order = ["welcome", "locale", "keyboard", "partition", "users", "summary", "copying"]
             if self.page == "partition" and not self.erase or self.page == "users" and not self.typed:
                 return
@@ -1923,13 +1932,18 @@ clock = [0.0]
 bt.time.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
 bt.time.time = lambda: clock[0]
 bt.show_text = lambda *a, **k: None
+import contextlib, io
+bt.print_picture = lambda *a, **k: None
 for name, options in (("plain", {}), ("button word not read", {"read_button": False}),
                       ("Next not read on two pages", {"hidden": ("locale", "users")}),
+                      ("buttons want the pointer to come close", {"needs": "approach"}),
+                      ("buttons want the keyboard", {"needs": "keyboard"}),
                       ("fails", {"fail": True}), ("clicks do nothing", {"deaf": True})):
     installer = Installer(**options)
     bt.read_screen = lambda *a, **k: installer.words()
     clock[0] = 0.0
-    problems, took = bt.operate_installer(installer, 1)
+    with contextlib.redirect_stdout(io.StringIO()):
+        problems, took = bt.operate_installer(installer, 1)
     print("%s: %s | copying took %s | typed %r | %s" % (
         name, problems or "ok", took and int(took), installer.typed == "tester\t\t\t%s\t%s" % ((bt.TEST_PASSWORD,) * 2),
         " ".join("%s x%d" % (c, installer.clicks.count(c)) for c in dict.fromkeys(installer.clicks))))
@@ -1991,8 +2005,10 @@ EOF
 plain: ok | copying took 66 | typed True | next x7 erase x1
 button word not read: ok | copying took 51 | typed True | next x7 erase x1
 Next not read on two pages: ok | copying took 42 | typed True | next x7 erase x1
+buttons want the pointer to come close: ok | copying took 30 | typed True | next x14 erase x1
+buttons want the keyboard: ok | copying took 3 | typed True | next x14 key x7 erase x1
 fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | next x6 erase x1
-clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | next x81
+clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | next x61 key x20
 installed, good: []
 still live: not seen: live words on the command line: 0
 no secure boot: not seen: secure boot: on

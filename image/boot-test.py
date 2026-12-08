@@ -40,6 +40,7 @@ xorriso for the extra start after a failure. Written for the cloud build,
 where it runs after the image is made; it works on any Linux PC that has those.
 """
 
+import base64
 import itertools
 import json
 import os
@@ -416,10 +417,11 @@ class Machine:
         self.qmp_sock.sendall(json.dumps(message).encode() + b"\n")
         return self._qmp_read()
 
-    def click(self, x, y, width, height):
+    def click(self, x, y, width, height, approach=False, twice=False):
         """Move the pointer to a spot of the screen (in its own pixels), click, and
         move it out of the way again: left on a button it hides the button's
-        word from the next look at the screen."""
+        word from the next look at the screen. With approach the pointer first
+        comes close and then makes the last step, as a hand does."""
         def move(to_x, to_y):
             def spot(value, size):
                 return max(0, min(32767, int(value * 32767 / max(1, size - 1))))
@@ -427,10 +429,14 @@ class Machine:
                 {"type": "abs", "data": {"axis": "x", "value": spot(to_x, width)}},
                 {"type": "abs", "data": {"axis": "y", "value": spot(to_y, height)}}])
             time.sleep(0.4)
+        if approach:
+            move(x - 40, y - 12)
+            move(x - 4, y - 1)
         move(x, y)
-        for down in (True, False):
-            self.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
-            time.sleep(0.15)
+        for _ in range(2 if twice else 1):
+            for down in (True, False):
+                self.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+                time.sleep(0.15)
         move(3, height // 2)
 
     def screen(self, label):
@@ -495,6 +501,27 @@ def save_png(path, width, height, pixels):
     with open(path, "wb") as fh:
         fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
                  + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def print_picture(label, width, height, pixels):
+    """Print a screen picture into the log, as text: a grey PNG in base64 between
+    two marker lines. The log is all that can be read from a cloud build
+    without signing in, so this is how a failed test shows what was on screen
+    (the same pictures are in the "boot-test" files, in colour)."""
+    if not width:
+        return
+    grey = pixels[1::3]
+    rows = b"".join(b"\0" + grey[y * width:(y + 1) * width] for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+    text = base64.b64encode(png).decode()
+    print("PICTURE-BEGIN %s %dx%d" % (label, width, height))
+    for i in range(0, len(text), 120):
+        print(text[i:i + 120])
+    print("PICTURE-END %s" % label, flush=True)
 
 
 def near(pixel, colour, slack=14):
@@ -785,6 +812,20 @@ PAGE_MARKS = ("Welcome to", "Region", "Type here to test", "storage device", "Er
               "Installation Failed")
 
 
+WAYS = ("a click", "a click after coming close", "the keyboard (Alt and its first letter)", "two clicks")
+
+
+def press(machine, label, spot, shot, tries):
+    """Press one of the installer's buttons. Each time the same button has to be
+    pressed again another way is used, and the log says which."""
+    way = WAYS[tries % len(WAYS)]
+    print("installer: pressing \"%s\" at %s with %s" % (label, spot, way), flush=True)
+    if way == WAYS[2]:
+        machine.key("alt-" + label[0].lower())
+    else:
+        machine.click(*spot, *shot[:2], approach=way == WAYS[1], twice=way == WAYS[3])
+
+
 def operate_installer(machine, slow):
     """Work through the installer's pages the way a person would: read the screen,
     click the buttons, type the account. Nothing is changed in the installer's
@@ -795,7 +836,7 @@ def operate_installer(machine, slow):
     next_button = None                      # where "Next" was: "Install" and "Done" take its place
     summary = PAGE_MARKS.index("overview of what will happen")
     last_marks, last_change, looks = None, time.time(), 0
-    last_try = 0
+    last_try = tries = 0
     words = []
     while True:
         time.sleep(3)
@@ -805,10 +846,11 @@ def operate_installer(machine, slow):
         marks = tuple(bool(find_text(words, mark)) for mark in PAGE_MARKS)
         if marks != last_marks:
             looks += 1
-            last_marks, last_change = marks, now
+            last_marks, last_change, tries = marks, now, 0
             if looks <= 16:
                 machine.screen("installer-%02d" % looks)
                 show_text("installer, look %d" % looks, words)
+                print_picture("installer-%02d" % looks, *shot)
         if find_text(words, "Installation Failed"):
             return ["the installer says: Installation Failed (its messages are in the report below)"], None
         if find_text(words, "All done"):
@@ -821,7 +863,8 @@ def operate_installer(machine, slow):
             buttons = sorted(find_text(words, "Done") + ([next_button] if next_button else []),
                              key=lambda spot: spot[1])
             if buttons:
-                machine.click(*buttons[-1], *shot[:2])
+                press(machine, "Done", buttons[-1], shot, tries)
+                tries += 1
             continue
         if finished:                                        # the window is gone: restarting
             return [], (finished - installing if installing else None)
@@ -838,6 +881,10 @@ def operate_installer(machine, slow):
             continue
         if now - last_change > 240 * slow:
             show_text("the installer's page that did not go on", words)
+            print("where its words are (x, y, width, height):")
+            for word in words[:90]:
+                print("    %-24s %4d %4d %4d %3d" % (word[0][:24], word[1], word[2], word[3], word[4]))
+            print_picture("installer-stuck", *shot)
             return ["the installer stayed on one page (its text is above)"], None
         if find_text(words, "What is your name") and not account:
             # The name box has the cursor when this page opens. Tab goes on to
@@ -860,7 +907,8 @@ def operate_installer(machine, slow):
         for label in ("Install", "Next"):
             buttons = [spot for spot in find_text(words, label) if abs(spot[1] - row) <= 15]
             if buttons:
-                machine.click(*buttons[-1], *shot[:2])
+                press(machine, label, buttons[-1], shot, tries)
+                tries += 1
                 if label == "Install":
                     installing = now
                 else:
@@ -871,7 +919,8 @@ def operate_installer(machine, slow):
             # the summary page it is "Install".
             if next_button and now - last_change > 12 and now - last_try > 12:
                 last_try = now
-                machine.click(*next_button, *shot[:2])
+                press(machine, "Install" if marks[summary] else "Next", next_button, shot, tries)
+                tries += 1
                 if marks[summary]:
                     installing = now
 
@@ -951,7 +1000,9 @@ def install(iso, out):
         print("--- what the live session reported while installing")
         print(text.split("PERSONAL-OS-INSTALL-BEGIN", 1)[1].strip()[-6000:], flush=True)
         if problems:
-            show("the screen at the end", machine.screen("install-failed"))
+            shot = machine.screen("install-failed")
+            show("the screen at the end", shot)
+            print_picture("install-failed", *shot)
             return problems
         print("the installer finished%s" % (" (copying and setting up took %d seconds)" % took if took else ""),
               flush=True)
@@ -971,6 +1022,7 @@ def install(iso, out):
         if not prompt:
             show_text("the screen after the restart", words)
             show("the screen after the restart", shot)
+            print_picture("after-restart", *shot)
             return ["the installed system did not reach its login prompt"]
         show_text("the installed system's first screen (%d seconds after the restart)" % (time.time() - start), words)
         machine.type(TEST_USER + "\n")
@@ -980,6 +1032,7 @@ def install(iso, out):
         if seconds is None:
             show_text("the screen after logging in", read_screen(*shot, folder=machine.out))
             show("the screen after logging in", shot)
+            print_picture("after-login", *shot)
             return ["no desktop after logging in to the installed system"]
         print("desktop of the installed system seen %d seconds after logging in" % seconds, flush=True)
         desktop, problem = start_checks(machine, slow, password=TEST_PASSWORD)
@@ -989,7 +1042,9 @@ def install(iso, out):
             return [problem]
         text = wait_for_serial(machine, "PERSONAL-OS-TEST-END", 600 * slow)
         time.sleep(3)
-        show("the screen at the end", machine.screen("installed-end"))
+        shot = machine.screen("installed-end")
+        show("the screen at the end", shot)
+        print_picture("installed-end", *shot)
         if "PERSONAL-OS-TEST-BEGIN" not in text:
             show_text("the screen at the end", read_screen(*machine.screen(""), folder=machine.out))
             return ["the checks inside the installed system did not start (did sudo accept the password?)"]
