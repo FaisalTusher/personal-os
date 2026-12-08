@@ -12,8 +12,8 @@
 #
 # Usage: personal-os-firstboot-harden [--root DIR]     (--root is for tests)
 #
-# Status: tested against a made-up file tree only. It has not run on a real
-# installed system yet, because the installer has not been run yet.
+# Status: tested against a made-up file tree, and run by the install test of
+# the cloud build on a freshly installed system in a virtual PC.
 
 set -u
 
@@ -67,6 +67,18 @@ for f in "$(p /usr/share/applications/personal-os-install.desktop)" \
     log "removed ${f#"${ROOT%/}"}"
   fi
 done
+# The installer removes its own package at the end of an installation. Its
+# settings, pictures and helper, which this image added, are of no use then.
+# (If the installer is somehow still there, they are left alone with it.)
+if [ ! -e "$(p /usr/bin/calamares)" ]; then
+  for f in "$(p /etc/calamares)" "$(p /usr/share/calamares)" \
+           "$(p /usr/local/share/applications/calamares-install-debian.desktop)"; do
+    if [ -e "$f" ] && [ ! -L "$f" ]; then
+      rm -rf "$f"
+      log "removed ${f#"${ROOT%/}"}"
+    fi
+  done
+fi
 for f in "$(p /etc/skel)"/.config/labwc/menu.xml "$(p /home)"/*/.config/labwc/menu.xml; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   if grep -q '<item label="Install Personal OS">' "$f"; then

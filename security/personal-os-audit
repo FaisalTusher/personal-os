@@ -729,6 +729,37 @@ check_installer() {
   else
     skip INSTALLER "the installer's tools are not checked in the overlay profile (they come with packages)"
   fi
+  # The installer's names and pictures ("branding"). It stops at once,
+  # before any window, when a picture named there is not in the folder.
+  settings=$(p /etc/calamares/settings.conf)
+  if [ -r "$settings" ]; then
+    brand=$(sed -n 's/^branding:[[:space:]]*\([A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' "$settings" | head -n 1)
+    dir=$(p "/etc/calamares/branding/$brand")
+    lacking=
+    if [ -z "$brand" ] || [ ! -s "$dir/branding.desc" ]; then
+      lacking=" branding.desc"
+    else
+      sed -n -E 's/^[[:space:]]*(productLogo|productIcon|productWelcome|productBanner|productWallpaper|slideshow):[[:space:]]*"?([A-Za-z0-9._-]+)"?[[:space:]]*$/\2/p' "$dir/branding.desc" | sort -u > "$T/brand-files"
+      while read -r f; do
+        [ -s "$dir/$f" ] || lacking="$lacking $f"
+      done < "$T/brand-files"
+    fi
+    if [ -z "$lacking" ]; then
+      pass INSTALLER "the installer's names and pictures are complete (${brand})"
+    else
+      fail INSTALLER "the installer cannot start, its look (${brand:-not named}) lacks:$lacking"
+    fi
+    # Link buttons on the first page would open a web browser from the
+    # installer, and the installer runs as administrator.
+    welcome=$(p /etc/calamares/modules/welcome.conf)
+    if grep -Eqs '^show[A-Za-z]*Url:[[:space:]]*true' "$welcome"; then
+      fail INSTALLER "the installer's first page has link buttons; a browser opened from it would run as administrator (/etc/calamares/modules/welcome.conf)"
+    else
+      pass INSTALLER "the installer's first page has no link buttons"
+    fi
+  else
+    skip INSTALLER "the installer's look and first page are not checked here (their settings come with a package)"
+  fi
   if grep -Eq '^[[:space:]]*-[[:space:]]*dictcheck=0' "$conf"; then
     warn INSTALLER "the installer does not compare new passwords with a word list (dictcheck=0)"
   elif ! is_image; then

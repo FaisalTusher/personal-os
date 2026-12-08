@@ -134,6 +134,12 @@ sleep 15
 echo "running calamares: $(pgrep -c -x calamares)"
 head -n 5 /tmp/install.log | sed 's/^/installer says: /'
 grep -E 'ERROR|FATAL|WARNING' /root/.cache/calamares/session.log 2>/dev/null | head -n 12 | cut -c 1-220 | sed 's/^/installer log: /'
+echo "--- the rail: its own words about the open windows and about its parts"
+# A second rail for a few seconds, telling everything it does. The one on
+# screen was counted above and writes nothing down.
+asuser timeout 8 waybar -l debug >/tmp/rail.log 2>&1
+grep -E 'setting app_id to|app_id was replaced|Loaded icon|Unable to load icon|find icon' /tmp/rail.log | sed 's/^\[[^]]*\] \[[^]]*\] //' | sort -u | head -n 14 | cut -c 1-160 | sed 's/^/rail: /'
+grep -E '^\[[^]]*\] \[(error|critical)\]|^\[[^]]*\] \[warning\] module ' /tmp/rail.log | sed 's/^\[[^]]*\] //' | sort -u | head -n 8 | cut -c 1-200 | sed 's/^/rail problem: /'
 if [ "$WITH_CHROME" = yes ]; then
   echo "--- Google Chrome add-on"
   timeout 900 personal-os-add-chrome --yes >/tmp/chrome.log 2>&1
@@ -560,16 +566,35 @@ def warm(colour):
     return red > 200 and 80 < green < 225 and blue < 140 and red - blue > 90
 
 
+RAIL = (23, 26, 36)          # the rail's own colour (#171a24)
+
+
 def desktop_is_up(width, height, pixels):
-    """Is the rail there? Its round sun button stands at the left edge, in the
-    upper half; nothing else on a starting PC is coloured like it there."""
+    """Is the rail there? Its round sun button stands at the left edge: one warm
+    spot about 40 dots across, with the rail's own dark colour beside and
+    below it. (Warm colours alone are not enough: a boot menu has them too.)"""
     if width < 200 or height < 200:
         return False
-    hits = 0
-    for y in range(int(height * 0.08), int(height * 0.6), 2):
-        for x in range(8, 74, 2):
-            hits += warm(pixel(width, pixels, x, y))
-    return hits > 80
+    columns, rows = [], []
+    for y in range(int(height * 0.05), int(height * 0.65), 2):
+        for x in range(8, 78, 2):
+            if warm(pixel(width, pixels, x, y)):
+                columns.append(x)
+                rows.append(y)
+    if len(columns) < 120:
+        return False
+    # The button is the topmost warm thing of the rail; further down the mark
+    # of the window in use has the same colours.
+    top = min(rows)
+    spot = [(x, y) for x, y in zip(columns, rows) if y <= top + 52]
+    left, right, bottom = min(x for x, _ in spot), max(x for x, _ in spot), max(y for _, y in spot)
+    if len(spot) < 120 or not (24 <= right - left <= 52 and 24 <= bottom - top <= 52):
+        return False
+    across, down = (left + right) // 2, (top + bottom) // 2
+
+    def rail(x, y):
+        return all(abs(a - b) <= 4 for a, b in zip(pixel(width, pixels, x, y), RAIL))
+    return rail(across - 26, down) and rail(across + 26, down) and rail(across, bottom + 6)
 
 
 def wallpaper_shown(width, height, pixels):
@@ -730,6 +755,12 @@ def judge(report, uefi, with_chrome, finished):
             problems.append(" ".join(line.split()[:3]))
     if "running calamares: 1" not in report:
         problems.append("the installer did not open")
+    for line in lines:
+        # A part of the rail that cannot show itself says so: "[error] clock: ..."
+        # or, when it could not even be made, "[warning] module clock: ...".
+        failed = re.match(r"rail problem: \[\w+\] (?:module )?((?:clock|custom|wlr|network|pulseaudio|battery)[\w/#-]*): ", line)
+        if failed:
+            problems.append("the rail cannot show its part \"%s\"" % failed.group(1))
     if "screen locked: 0" not in report:
         problems.append("the live session locked its screen, and its password is public")
     if with_chrome:
@@ -899,7 +930,7 @@ def operate_installer(machine, slow):
             if looks <= 16:
                 machine.screen("installer-%02d" % looks)
                 show_text("installer, look %d" % looks, words)
-                print_picture("installer-%02d" % looks, *shot)
+                print_picture("installer-%02d" % looks, *shot, colour=True)
         if find_text(words, "Installation Failed"):
             return ["the installer says: Installation Failed (its messages are in the report below)"], None
         if find_text(words, "All done"):

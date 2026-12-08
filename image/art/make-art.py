@@ -12,6 +12,7 @@ changing a drawing. Needs rsvg-convert (librsvg2-bin) and convert (ImageMagick).
   window buttons   -> usr/share/themes/PersonalOS/labwc/BUTTON-STATE.png
   program icons    -> usr/share/icons/hicolor/SIZExSIZE/apps/NAME.png
   wallpaper        -> usr/share/personal-os/wallpaper.jpg   (from wallpaper.svg)
+  installer        -> etc/calamares/branding/personal-os/{logo,welcome,slide1}.png
 """
 import os
 import shutil
@@ -101,9 +102,31 @@ ALIASES = {"system-file-manager": "personal-os-files", "utilities-terminal": "pe
            "system-software-install": "personal-os"}
 
 
-def render(text, size, path):
+def scene(width, height, words=""):
+    """The night sky with the sun coming up at the right, and optionally a line
+    of words at the left: the pictures of the installer."""
+    cx, cy, r = width * 0.80, height * 1.08, height * 0.66
+    rings = "".join('<circle cx="%.0f" cy="%.0f" r="%.0f" fill="none" stroke="%s" stroke-opacity="%.2f" stroke-width="1.5"/>'
+                    % (cx, cy, r * k, SUN_B, o) for k, o in ((1.9, 0.08), (1.6, 0.11), (1.3, 0.15)))
+    text = ('<text x="%.0f" y="%.0f" font-family="Inter Variable, Inter, sans-serif" font-weight="700" '
+            'font-size="%.0f" fill="%s">%s</text>' % (width * 0.07, height * 0.38, height * 0.16, TEXT, words)) if words else ""
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d"><defs>'
+            '<linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#10131c"/>'
+            '<stop offset="0.55" stop-color="#141726"/><stop offset="1" stop-color="#1c1626"/></linearGradient>'
+            '<radialGradient id="cool" cx="0.1" cy="0.05" r="0.8"><stop offset="0" stop-color="#2a3566" stop-opacity="0.55"/>'
+            '<stop offset="1" stop-color="#2a3566" stop-opacity="0"/></radialGradient>'
+            '<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff8a4c" stop-opacity="0.5"/>'
+            '<stop offset="1" stop-color="%s" stop-opacity="0"/></radialGradient>'
+            '<linearGradient id="sun" x1="0.15" y1="0.1" x2="0.85" y2="0.9"><stop offset="0" stop-color="#ffd15c"/>'
+            '<stop offset="0.5" stop-color="#ffab4a"/><stop offset="1" stop-color="%s"/></linearGradient></defs>'
+            '<rect width="%d" height="%d" fill="url(#sky)"/><rect width="%d" height="%d" fill="url(#cool)"/>'
+            '<circle cx="%.0f" cy="%.0f" r="%.0f" fill="url(#glow)"/>%s<circle cx="%.0f" cy="%.0f" r="%.0f" fill="url(#sun)"/>%s</svg>'
+            % (width, height, width, height, SUN_A, SUN_A, width, height, width, height, cx, cy, r * 2.3, rings, cx, cy, r, text))
+
+
+def render(text, size, path, height=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    done = subprocess.run(["rsvg-convert", "-w", str(size), "-h", str(size), "-o", path],
+    done = subprocess.run(["rsvg-convert", "-w", str(size), "-h", str(height or size), "-o", path],
                           input=text.encode(), check=False)
     if done.returncode != 0:
         sys.exit("rsvg-convert failed for " + path)
@@ -127,13 +150,17 @@ def main():
             render(text, size, os.path.join(folder, name + ".png"))
         for alias, name in ALIASES.items():
             shutil.copyfile(os.path.join(folder, name + ".png"), os.path.join(folder, alias + ".png"))
+    brand = os.path.join(ROOT, "etc/calamares/branding/personal-os")
+    render(APPS["personal-os"], 256, os.path.join(brand, "logo.png"))
+    render(scene(457, 300, "Personal OS"), 457, os.path.join(brand, "welcome.png"), 300)
+    render(scene(800, 480), 800, os.path.join(brand, "slide1.png"), 480)
     wallpaper = os.path.join(ROOT, "usr/share/personal-os/wallpaper.jpg")
     png = wallpaper + ".png"
     subprocess.run(["rsvg-convert", "-w", "2560", "-h", "1600", os.path.join(HERE, "wallpaper.svg"), "-o", png], check=True)
     subprocess.run(["convert", png, "-strip", "-quality", "90", wallpaper], check=True)
     os.remove(png)
-    print("drawn: %d panel icons, %d window buttons, %d program icons (+%d other names), the wallpaper"
-          % (len(SHELL), len(BUTTONS), len(APPS), len(ALIASES)))
+    print("drawn: %d panel icons, %d window buttons, %d program icons (+%d other names), the wallpaper, "
+          "3 installer pictures" % (len(SHELL), len(BUTTONS), len(APPS), len(ALIASES)))
 
 
 if __name__ == "__main__":

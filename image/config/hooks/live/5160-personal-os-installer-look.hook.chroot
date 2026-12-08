@@ -1,0 +1,33 @@
+#!/bin/sh
+# Personal OS: the installer shows the Personal OS names and pictures, and its
+# first page has no link buttons.
+#
+# Two of Debian's installer settings files are changed here in place, one line
+# each, instead of being replaced by copies of ours: when Debian changes the
+# installer's steps, the image then gets Debian's new steps and not our old
+# copy of them. The build stops if a change did not take.
+
+set -eu
+
+# 1. Names and pictures: /etc/calamares/branding/personal-os (from this image's
+#    own files) instead of Debian's.
+conf=/etc/calamares/settings.conf
+if [ ! -s /etc/calamares/branding/personal-os/branding.desc ]; then
+  echo "personal-os: the installer's Personal OS branding is not in the image." >&2
+  exit 1
+fi
+sed -i 's/^branding:.*/branding: personal-os/' "$conf"
+if [ "$(grep -c '^branding:' "$conf")" != 1 ] || ! grep -qx 'branding: personal-os' "$conf"; then
+  echo "personal-os: could not set the installer's branding in $conf." >&2
+  exit 1
+fi
+
+# 2. No link buttons (support, known issues, release notes, donate) on the
+#    first page. The installer runs as administrator, and a web browser opened
+#    from it would run as administrator too.
+conf=/etc/calamares/modules/welcome.conf
+sed -i -E 's/^(show[A-Za-z]*Url:)[[:space:]]*true[[:space:]]*$/\1 false/' "$conf"
+if grep -Eq '^show[A-Za-z]*Url:[[:space:]]*true' "$conf"; then
+  echo "personal-os: the installer's first page still has a link button ($conf)." >&2
+  exit 1
+fi

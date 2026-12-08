@@ -17,8 +17,10 @@
 #
 # Status: the steps are tested with stand-ins (security/tests/run-tests.sh).
 # That the administrator is refused without step 2, and let in with it, was
-# checked with the real labwc and Xwayland. The installer itself has not been
-# run yet.
+# checked with the real labwc and Xwayland. The cloud build's test
+# (image/boot-test.py) starts the installer exactly this way on the finished
+# image, in a virtual PC, and then works through its pages; whether a whole
+# installation went through is in that test's result, not promised here.
 
 PROG=personal-os-install
 # For the tests only: stand-ins for /proc/cmdline and /etc/fstab.

@@ -44,6 +44,9 @@ window#waybar { background: transparent; }
 #battery { background-size: 24px; min-height: 36px; background-image: url("/usr/share/personal-os/shell/battery.png"); }
 #battery.charging, #battery.plugged { background-image: url("/usr/share/personal-os/shell/battery-charging.png"); }
 #battery.warning:not(.charging), #battery.critical:not(.charging) { background-image: url("/usr/share/personal-os/shell/battery-low.png"); }
-#clock { font-size: 16px; font-weight: 700; margin: 8px 0 6px 0; padding: 8px 0 0 0; border-top: 1px solid #2e3348; }
+/* The clock: the hour over the minutes. */
+#clock { font-size: 16px; font-weight: 700; margin: 0; padding: 0; }
+#clock.hour { color: #edeff5; margin-top: 8px; padding-top: 8px; border-top: 1px solid #2e3348; }
+#clock.minute { color: #ffc23d; margin-bottom: 6px; }
 tooltip { background: #171a24; border: 1px solid #2e3348; border-radius: 10px; }
 tooltip label { color: #edeff5; font-size: 12px; padding: 2px 4px; }

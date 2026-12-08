@@ -557,6 +557,10 @@ echo words > "$IMG/var/cache/cracklib/cracklib_dict.pwd"
 mkdir -p "$IMG/usr/sbin" "$IMG/usr/bin"
 for tool in mkfs.ext4 e2fsck mkfs.fat sfdisk grub-install update-initramfs; do : > "$IMG/usr/sbin/$tool"; done
 for tool in rsync unsquashfs; do : > "$IMG/usr/bin/$tool"; done
+# the installer's settings as they are after the image's own build step:
+# Debian's two files with our branding named and no link buttons
+printf -- '---\nmodules-search: [ local, /usr/lib/calamares/modules ]\nbranding: personal-os\nprompt-install: false\n' > "$IMG/etc/calamares/settings.conf"
+printf -- '---\nshowSupportUrl:         false\nshowKnownIssuesUrl:     false\nshowReleaseNotesUrl:    false\nrequirements:\n    requiredStorage:    15\n' > "$IMG/etc/calamares/modules/welcome.conf"
 # a rule as Debian ships them: "yes" only for named actions
 printf 'polkit.addRule(function(action, subject) {\n  if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.isInGroup("netdev")) {\n    return polkit.Result.YES;\n  }\n});\n' > "$IMG/usr/share/polkit-1/rules.d/org.freedesktop.NetworkManager.rules"
 
@@ -581,6 +585,18 @@ m_weak_allowed()   { sed -i 's/^allowWeakPasswords:.*/allowWeakPasswords: true/'
 m_weak_default()   { sed -i 's/^allowWeakPasswordsDefault:.*/allowWeakPasswordsDefault: true/' "$M/etc/calamares/modules/users.conf"; }
 m_no_dictcheck()   { sed -i 's/^\( *\)- minclass=0/\1- minclass=0\n\1- dictcheck=0/' "$M/etc/calamares/modules/users.conf"; }
 m_no_installer()   { rm -rf "$M/etc/calamares"; }
+check_has image-installer-look "$OUT" '^PASS +INSTALLER +the installer.s names and pictures are complete \(personal-os\)$'
+check_has image-installer-no-links "$OUT" '^PASS +INSTALLER +the installer.s first page has no link buttons$'
+m_no_logo()        { rm -f "$M/etc/calamares/branding/personal-os/logo.png"; }
+m_empty_slide()    { : > "$M/etc/calamares/branding/personal-os/show.qml"; }
+m_other_brand()    { sed -i 's/^branding:.*/branding: debian/' "$M/etc/calamares/settings.conf"; }
+m_no_brand()       { sed -i '/^branding:/d' "$M/etc/calamares/settings.conf"; }
+m_link_button()    { sed -i 's/^showSupportUrl:.*/showSupportUrl: true/' "$M/etc/calamares/modules/welcome.conf"; }
+mutated installer-picture-missing   INSTALLER 'cannot start, its look \(personal-os\) lacks: logo.png$' m_no_logo image
+mutated installer-slideshow-empty   INSTALLER 'cannot start, its look \(personal-os\) lacks: show.qml$' m_empty_slide image
+mutated installer-look-not-there    INSTALLER 'cannot start, its look \(debian\) lacks: branding.desc$' m_other_brand image
+mutated installer-look-not-named    INSTALLER 'cannot start, its look \(not named\) lacks: branding.desc$' m_no_brand image
+mutated installer-link-button       INSTALLER 'first page has link buttons' m_link_button image
 mutated installer-no-word-list    INSTALLER 'would refuse every password' m_no_wordlist image
 mutated installer-empty-word-list INSTALLER 'would refuse every password' m_empty_wordlist image
 mutated installer-weak-allowed    INSTALLER 'accepts weak passwords' m_weak_allowed image
@@ -593,6 +609,7 @@ check installer-absent-exit 0 "$RC"
 run_audit --profile overlay --root "$OV"
 check_has installer-overlay-skips-word-list "$OUT" '^SKIP +INSTALLER +the installer.s word list is not checked in the overlay profile'
 check_has installer-overlay-skips-tools "$OUT" '^SKIP +INSTALLER +the installer.s tools are not checked in the overlay profile'
+check_has installer-overlay-skips-look "$OUT" '^SKIP +INSTALLER +the installer.s look and first page are not checked here'
 for p in e2fsprogs fdisk initramfs-tools dosfstools rsync squashfs-tools cracklib-runtime; do
   check "installer-package-listed-$p" 1 "$(grep -cx "$p" "$REPO"/image/config/package-lists/personal-os.list.chroot)"
 done
@@ -890,6 +907,11 @@ mkfirst() { # DIR
   chmod 0600 "$1/home/alice/.config/labwc/menu.xml"
   printf '<openbox_menu><menu id="root-menu"><item label="Mine"><action name="Exit" /></item></menu></openbox_menu>\n' > "$1/home/bob/.config/labwc/menu.xml"
   printf '[Service]\nEnvironment=KEEP=me\n' > "$1/etc/systemd/system/getty@tty1.service.d/other.conf"
+  # what this image added for the installer (the installer's own package is gone by now)
+  mkdir -p "$1/etc/calamares/branding/personal-os" "$1/etc/calamares/modules" "$1/usr/share/calamares/helpers" "$1/usr/local/share/applications" "$1/usr/bin"
+  : > "$1/etc/calamares/modules/users.conf"; : > "$1/etc/calamares/branding/personal-os/logo.png"
+  : > "$1/usr/share/calamares/helpers/calamares-sources-final"
+  : > "$1/usr/local/share/applications/calamares-install-debian.desktop"; : > "$1/usr/local/share/applications/foot.desktop"
   echo "LIVE_USERNAME=user" > "$1/etc/live/config.conf"
   printf 'root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\nsvc:x:999:999::/:/usr/sbin/nologin\n' > "$1/etc/passwd"
   printf 'root:$6$abc$def:19000:0:99999:7:::\nalice:$6$x$y:19000:0:99999:7:::\nsvc:!:19000::::::\n' > "$1/etc/shadow"
@@ -908,6 +930,13 @@ check first-other-polkit-rule-kept yes "$([ -e "$F/usr/share/polkit-1/rules.d/50
 check first-own-autologin-kept yes "$([ -e "$F/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && echo yes || echo no)"
 check first-installer-entries-removed "no no" "$([ -e "$F/usr/share/applications/personal-os-install.desktop" ] && echo yes || echo no) $([ -e "$F/usr/local/bin/personal-os-install" ] && echo yes || echo no)"
 check first-other-programs-kept "yes yes" "$([ -e "$F/usr/share/applications/other.desktop" ] && echo yes || echo no) $([ -e "$F/usr/local/bin/open-app" ] && echo yes || echo no)"
+check first-installer-settings-removed "no no no" "$([ -e "$F/etc/calamares" ] && echo yes || echo no) $([ -e "$F/usr/share/calamares" ] && echo yes || echo no) $([ -e "$F/usr/local/share/applications/calamares-install-debian.desktop" ] && echo yes || echo no)"
+check first-other-launcher-entries-kept yes "$([ -e "$F/usr/local/share/applications/foot.desktop" ] && echo yes || echo no)"
+check_has first-says-installer-settings "$out" 'removed /etc/calamares$'
+# ... but while the installer itself is still there, its settings stay with it
+mkfirst "$T/first-kept"; : > "$T/first-kept/usr/bin/calamares"
+PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$T/first-kept" >/dev/null 2>&1
+check first-installer-settings-kept-with-installer "yes yes" "$([ -e "$T/first-kept/etc/calamares/modules/users.conf" ] && echo yes || echo no) $([ -e "$T/first-kept/usr/share/calamares/helpers/calamares-sources-final" ] && echo yes || echo no)"
 for m in "$F/etc/skel/.config/labwc/menu.xml" "$F/home/alice/.config/labwc/menu.xml"; do
   check "first-menu-installer-gone-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" 0 "$(grep -c 'Install Personal OS\|personal-os-install' "$m")"
   check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "8 1" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
@@ -1679,6 +1708,56 @@ done < "$T/rail-programs"
 check look-rail-programs-exist "" "$missing"
 check_has look-rail-is-at-the-left "$(cat "$OV/etc/skel/.config/waybar/config")" '"position": "left"'
 
+# The clock: the hour over the minutes, as two parts. Each text has to begin
+# with a time code right after "{:"; the panel on the image (0.12) shows
+# nothing at all for a text such as "{:<span>%H</span>}".
+check look-rail-clock-parts "clock#hour clock#minute {:%H} {:%M}" "$(python3 - "$OV/etc/skel/.config/waybar/config" <<'EOF'
+import json, sys
+rail = json.load(open(sys.argv[1]))
+clocks = [m for m in rail["modules-center"] if m.split("#")[0] == "clock"]
+print(" ".join(clocks), " ".join(rail[m]["format"] for m in clocks))
+EOF
+)"
+check look-rail-time-texts-start-with-a-code "" "$(python3 - "$OV/etc/skel/.config/waybar/config" <<'EOF'
+import json, re, sys
+rail = json.load(open(sys.argv[1]))
+for name, part in rail.items():
+    if name.split("#")[0] != "clock":
+        continue
+    for key, text in part.items():
+        if "format" in key:
+            for spec in re.findall(r"\{:([^}]*)\}", text):
+                if not spec.startswith("%"):
+                    print(name, key, text)
+EOF
+)"
+
+# Window names the rail maps to one of our menu entries (the installer calls
+# its window "io.calamares.calamares"): the entry has to be in the image, and
+# so has the program it starts, or the entry counts as not there at all.
+check look-rail-mapped-windows "" "$(python3 - "$OV" <<'EOF'
+import json, os, re, sys
+root = sys.argv[1]
+rail = json.load(open(root + "/etc/skel/.config/waybar/config"))
+mapping = rail["wlr/taskbar"].get("app_ids-mapping", {})
+if "io.calamares.calamares" not in mapping:
+    print("the installer's window is not mapped")
+for window, entry in sorted(mapping.items()):
+    paths = [root + "/usr/share/applications/%s.desktop" % entry, root + "/usr/local/share/applications/%s.desktop" % entry]
+    found = [p for p in paths if os.path.isfile(p)]
+    if not found:
+        print(window, "-> no menu entry", entry)
+        continue
+    text = open(found[0]).read()
+    program = re.search(r"^Exec=(\S+)", text, re.M)
+    icon = re.search(r"^Icon=(\S+)", text, re.M)
+    if not program or not os.access(root + "/usr/local/bin/" + program.group(1), os.X_OK):
+        print(window, "-> the entry's program is not in the image")
+    if not icon or not os.path.isfile(root + "/usr/share/icons/hicolor/48x48/apps/%s.png" % icon.group(1)):
+        print(window, "-> the entry's icon is not in the image")
+EOF
+)"
+
 # the window theme: named in the desktop's settings, with all its button pictures
 THEME=$OV/usr/share/themes/PersonalOS/labwc
 check_has look-theme-chosen "$(tr -d ' \n' < "$OV/etc/skel/.config/labwc/rc.xml")" '<theme>.*<name>PersonalOS</name>.*<layout>:iconify,max,close</layout>.*</theme>'
@@ -1799,6 +1878,47 @@ check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log"
 check_has desktop-lock-asks-the-kernel-line "$(cat "$AUTOSTART")" "^if ! grep -qw 'boot=live' /proc/cmdline"
 check_has firewall-answers-group-queries "$(cat "$OV/etc/nftables.conf")" 'icmpv6 type \{[^}]*mld-listener-query'
 
+# The installer's look: the hook that changes two of Debian's settings files in
+# place, run for real against made-up copies (inside bubblewrap).
+LOOKHOOK=$T/work/config/hooks/live/5160-personal-os-installer-look.hook.chroot
+check installer-look-hook-staged yes "$([ -x "$LOOKHOOK" ] && echo yes || echo no)"
+BRAND=$OV/etc/calamares/branding/personal-os
+check_has installer-brand-name "$(cat "$BRAND/branding.desc")" '^    productName: +Personal OS$'
+check_has installer-brand-keeps-efi-name "$(cat "$BRAND/branding.desc")" '^    bootloaderEntryName: +Debian$'
+check installer-brand-no-link "" "$(grep -E '^ +[a-zA-Z]+Url:' "$BRAND/branding.desc" | grep -v '""$')"
+missing=
+for f in logo.png welcome.png slide1.png show.qml; do [ -s "$BRAND/$f" ] || missing="$missing $f"; done
+check installer-brand-files-present "" "$missing"
+check installer-no-copied-settings "" "$(find "$OV/etc/calamares" -maxdepth 1 -name settings.conf; find "$OV/etc/calamares/modules" -name welcome.conf)"
+if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / true 2>/dev/null; then
+  mkcal() {     # a made-up /etc/calamares as Debian ships it, plus our branding folder
+    rm -rf "$T/caletc"; mkdir -p "$T/caletc/calamares/modules" "$T/caletc/calamares/branding"
+    ln -sfn caletc/calamares "$T/cal"
+    cp -R "$BRAND" "$T/cal/branding/personal-os"
+    printf '# Debian settings\n---\nsequence:\n- show:\n  - welcome\n- exec:\n  - partition\n  - a-new-debian-step\nbranding: debian\nprompt-install: false\n' > "$T/cal/settings.conf"
+    printf '%s\n' '---' 'showSupportUrl:         true' 'showKnownIssuesUrl:     true' 'showReleaseNotesUrl:    true' 'requirements:' '    requiredStorage:    15' > "$T/cal/modules/welcome.conf"
+  }
+  lookhook() { bwrap --ro-bind / / --bind "$T/caletc" /etc --dev /dev sh "$LOOKHOOK" >"$T/look.out" 2>&1; }
+  mkcal; lookhook
+  check installer-look-exit 0 "$?"
+  check installer-look-branding "branding: personal-os" "$(grep '^branding' "$T/cal/settings.conf")"
+  check installer-look-keeps-debians-steps 1 "$(grep -c 'a-new-debian-step' "$T/cal/settings.conf")"
+  check installer-look-no-links "false false false" "$(sed -n 's/^show[A-Za-z]*Url: *//p' "$T/cal/modules/welcome.conf" | tr '\n' ' ' | sed 's/ $//')"
+  check installer-look-keeps-requirements 1 "$(grep -c 'requiredStorage:    15' "$T/cal/modules/welcome.conf")"
+  mkcal; lookhook; lookhook
+  check installer-look-twice-is-fine "0 1" "$? $(grep -c '^branding: personal-os$' "$T/cal/settings.conf")"
+  mkcal; sed -i '/^branding:/d' "$T/cal/settings.conf"; lookhook
+  check installer-look-no-branding-line-stops 1 "$?"
+  check_has installer-look-no-branding-line-says "$(cat "$T/look.out")" 'could not set the installer.s branding'
+  mkcal; rm -rf "$T/cal/branding/personal-os"; lookhook
+  check installer-look-no-branding-folder-stops 1 "$?"
+  mkcal; echo 'showDonateUrl: true   # new' >> "$T/cal/modules/welcome.conf"; lookhook
+  check installer-look-unknown-link-line-stops 1 "$?"
+  check_has installer-look-unknown-link-says "$(cat "$T/look.out")" 'still has a link button'
+else
+  echo "SKIP installer look hook run: bubblewrap cannot be used here"
+fi
+
 # The trim hook, run for real against a made-up /usr/share (inside bubblewrap,
 # so the real folder is never touched).
 TRIM=$T/work/config/hooks/live/5400-personal-os-trim.hook.chroot
@@ -1866,13 +1986,25 @@ spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib
 print(" ".join(bt.keyname(c) for c in "sudo sh /dev/vda\n"))
 w, h = 400, 300
 night = bytes((20, 24, 44)) * (w * h)
-img = bytearray(night)
-for y in range(40, 81):                      # the sun button of the rail
-    for x in range(20, 61):
-        if (x - 40) ** 2 + (y - 60) ** 2 <= 400:
-            img[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((255, 150, 80))
+
+def paint(picture, x0, y0, x1, y1, colour, round_=False):
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            if not round_ or (x - (x0 + x1) // 2) ** 2 + (y - (y0 + y1) // 2) ** 2 <= ((x1 - x0) // 2) ** 2:
+                picture[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(colour)
+
+bare = bytearray(night)                      # the sun button alone, as on a boot menu
+paint(bare, 20, 40, 61, 81, (255, 150, 80), True)
+img = bytearray(night)                       # the rail with its sun button
+paint(img, 10, 20, 70, 190, bt.RAIL)
+paint(img, 20, 40, 61, 81, (255, 150, 80), True)
+marked = bytearray(img)                      # ... and the mark of the window in use, further down
+paint(marked, 18, 150, 21, 190, (255, 194, 61))
+wide = bytearray(img)                        # a warm band is not the button
+paint(wide, 10, 40, 78, 81, (255, 150, 80))
 img = bytes(img)
-print(bt.desktop_is_up(w, h, img), bt.desktop_is_up(w, h, night), bt.desktop_is_up(w, h, bytes(w * h * 3)),
+print(bt.desktop_is_up(w, h, img), bt.desktop_is_up(w, h, bytes(marked)), bt.desktop_is_up(w, h, bytes(bare)),
+      bt.desktop_is_up(w, h, bytes(wide)), bt.desktop_is_up(w, h, night), bt.desktop_is_up(w, h, bytes(w * h * 3)),
       bt.desktop_is_up(w, h, bytes((255, 255, 255)) * (w * h)))
 # a picture whose first bytes look like white space must come through whole
 tricky = bytes([10, 32, 9]) * (4 * 2)
@@ -1929,6 +2061,9 @@ for what, report, uefi, with_chrome, finished in (
         ("audit", good + "\nFAIL  FW-1  the firewall is not loaded", True, False, True),
         ("unit", good + "\nfailed unit: nftables.service loaded failed failed nftables", True, False, True),
         ("no installer", good.replace("calamares: 1", "calamares: 0"), True, False, True),
+        ("rail part fails", good + "\nrail problem: [error] clock#hour: invalid format", True, False, True),
+        ("rail part not made", good + "\nrail problem: [warning] module wlr/taskbar: no protocol", True, False, True),
+        ("rail other words", good + "\nrail problem: [error] Can't open RFKILL control device\nrail: Task (1) setting app_id to foot", True, False, True),
         ("locked", good.replace("screen locked: 0", "screen locked: 1"), True, False, True),
         ("chrome missing", good, False, True, True),
         ("chrome failed", chrome.replace("add-chrome: exit status 0", "add-chrome: exit status 5"), False, True, True)):
@@ -1941,7 +2076,7 @@ print("@" in bt.guest_script(True).replace("@CHROME@", "").split("WITH_CHROME=")
 EOF
 )
   check boot-test-parts "s u d o spc s h spc slash d e v slash v d a ret
-True False False False
+True True False False False False False
 True (0, 0, b'') (0, 0, b'')
 True 26
 32 34 -----AAAAAAAAAA-
@@ -1963,6 +2098,9 @@ leaky sandbox: the app sandbox showed files it should hide
 audit: audit: FAIL FW-1 the firewall is not loaded
 unit: failed unit: nftables.service
 no installer: the installer did not open
+rail part fails: the rail cannot show its part \"clock#hour\"
+rail part not made: the rail cannot show its part \"wlr/taskbar\"
+rail other words: 
 locked: the live session locked its screen, and its password is public
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
 chrome failed: not seen: add-chrome: exit status 0

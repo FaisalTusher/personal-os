@@ -1,0 +1,46 @@
+# Personal OS: how the installer (Calamares) names and shows itself.
+# The pictures in this folder are drawn by image/art/make-art.py.
+---
+componentName:   personal-os
+
+# "Welcome to the Personal OS installer."
+welcomeStyleCalamares: false
+welcomeExpandingLogo: true
+
+windowExpanding: normal
+windowSize: 800px,580px
+windowPlacement: center
+
+strings:
+    productName:         Personal OS
+    shortProductName:    Personal OS
+    version:             1
+    shortVersion:        1
+    versionedName:       Personal OS
+    shortVersionedName:  Personal OS
+    # The name of the start-up entry, and of its folder on the EFI partition.
+    # It has to stay "Debian": the signed boot loader that Secure Boot
+    # accepts looks for its settings in the folder EFI/debian.
+    bootloaderEntryName: Debian
+    productUrl:          ""
+    supportUrl:          ""
+    knownIssuesUrl:      ""
+    releaseNotesUrl:     ""
+    donateUrl:           ""
+
+sidebar: widget
+navigation: widget
+
+images:
+    productLogo:         "logo.png"
+    productIcon:         "logo.png"
+    productWelcome:      "welcome.png"
+
+slideshow:               "show.qml"
+slideshowAPI: 2
+
+style:
+   SidebarBackground:        "#171a24"
+   SidebarText:              "#c9cede"
+   SidebarTextCurrent:       "#14161f"
+   SidebarBackgroundCurrent: "#ffc23d"
