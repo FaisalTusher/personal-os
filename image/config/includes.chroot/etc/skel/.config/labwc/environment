@@ -1,3 +1,6 @@
 XDG_SESSION_TYPE=wayland
 XDG_CURRENT_DESKTOP=labwc:wlroots
 MOZ_ENABLE_WAYLAND=1
+# Always show scroll bars. By default they only appear while the pointer is on
+# them, which looks as if a window could not be scrolled at all.
+GTK_OVERLAY_SCROLLING=0

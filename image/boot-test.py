@@ -31,9 +31,7 @@ password-free sudo and the installer are gone, the first-start hardening ran,
 the audit, updates, browser and sandbox.
 
 The environment variable BOOT_TESTS can name the parts to run, for example
-BOOT_TESTS="install" (default: "uefi bios install"). With BOOT_TEST_NOTES=1
-the results and the pictures of a failure are also left as annotations of
-the cloud build, which can be read without signing in to GitHub.
+BOOT_TESTS="install" (default: "uefi bios install").
 
 Exit status: 0 everything expected was seen, 1 something was not, 2 usage.
 
@@ -57,7 +55,6 @@ import time
 import zlib
 
 OVMF = "/usr/share/OVMF"
-PICTURES = []                # (label, the picture as base64 text), for send_notes()
 BUTTON = (59, 110, 165)      # the "Apps" button of the panel (#3b6ea5)
 BACKGROUND = (30, 36, 48)    # desktop background and panel (#1e2430)
 
@@ -100,6 +97,7 @@ swapon --show --noheadings 2>&1 | head -n 2 | sed 's/^/swap: /'
 echo "network: $(nmcli -t -f STATE general 2>&1)  $(ip -br addr 2>/dev/null | grep -v '^lo' | head -n 1 | tr -s ' ')"
 echo "keyboard: $(grep XKBLAYOUT /etc/default/keyboard 2>&1)  locale: $(head -n 1 /etc/default/locale 2>&1)"
 echo "packages: $(dpkg-query -W 2>/dev/null | wc -l)  root file system: $(df -h / | tail -n 1 | tr -s ' ')"
+echo "desktop pieces: $(dpkg-query -W -f='${Package}=${Version} ' labwc waybar fuzzel foot pcmanfm swaybg swaylock libgtk-3-0t64 librsvg2-common adwaita-icon-theme hicolor-icon-theme gnome-themes-extra fonts-dejavu-core fonts-noto-core 2>/dev/null)"
 echo "--- errors in the system journal (at most 12)"
 journalctl -b -p 3 --no-pager -o cat 2>&1 | head -n 12
 echo "--- messages from the desktop (at most 8)"
@@ -506,78 +504,29 @@ def save_png(path, width, height, pixels):
                  + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
 
 
-def print_picture(label, width, height, pixels):
-    """Print a screen picture into the log, as text: a grey PNG in base64 between
-    two marker lines. The log is all that can be read from a cloud build
-    without signing in, so this is how a failed test shows what was on screen
-    (the same pictures are in the "boot-test" files, in colour)."""
+def print_picture(label, width, height, pixels, colour=False):
+    """Print a screen picture into the log, as text: a PNG in base64 between two
+    marker lines (grey unless colour is asked for: a third of the size). The
+    log can be fetched by a program, the "boot-test" files only by a person
+    who signs in, so this is how a test in the cloud shows what was on
+    screen."""
     if not width:
         return
-    grey = pixels[1::3]
-    rows = b"".join(b"\0" + grey[y * width:(y + 1) * width] for y in range(height))
+    if colour:
+        kind, step, data = 2, width * 3, pixels
+    else:
+        kind, step, data = 0, width, pixels[1::3]
+    rows = b"".join(b"\0" + data[y * step:(y + 1) * step] for y in range(height))
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, kind, 0, 0, 0))
            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
     text = base64.b64encode(png).decode()
-    PICTURES.append((label, text))
     print("PICTURE-BEGIN %s %dx%d" % (label, width, height))
     for i in range(0, len(text), 120):
         print(text[i:i + 120])
     print("PICTURE-END %s" % label, flush=True)
-
-
-class Tee:
-    """Passes everything printed on, and keeps a copy for send_notes()."""
-
-    def __init__(self, stream):
-        self.stream, self.kept = stream, []
-
-    def write(self, text):
-        self.kept.append(text)
-        return self.stream.write(text)
-
-    def flush(self):
-        self.stream.flush()
-
-
-def notes_from(printed, pictures):
-    """-> [(name, text), ...]: what was printed without its pictures and screen
-    sketches, then the pictures, the ones of a failure first"""
-    lines, inside = [], False
-    for line in printed.splitlines():
-        if line.startswith("PICTURE-BEGIN "):
-            inside = True
-            lines.append("[picture %s]" % line.split()[1])
-        elif line.startswith("PICTURE-END"):
-            inside = False
-        elif not inside and not (len(line) > 40 and re.fullmatch(r"[-.A=+# ]*", line)):
-            lines.append(line)
-    urgent = ("stuck", "failed", "after-")
-    first = [p for p in pictures if any(word in p[0] for word in urgent)]
-    return [("log", "\n".join(lines))] + first + [p for p in pictures if p not in first]
-
-
-def send_notes(notes, size=30000, most=30, out=None):
-    """Print notes as annotations of the cloud build (GitHub's "workflow
-    commands"). Annotations are the one part of a build that can be read
-    without signing in, which is how a test that failed in the cloud can be
-    looked into from elsewhere. A step may leave ten notes of each of three
-    kinds, so there is room for thirty pieces; a note that does not fit whole
-    is left out."""
-    out = out or sys.stdout
-    pieces = []
-    for name, text in notes:
-        parts = [text[i:i + size] for i in range(0, len(text), size)] or [""]
-        if len(pieces) + len(parts) > most:
-            continue
-        pieces += [("%s %d/%d" % (name, k + 1, len(parts)), part) for k, part in enumerate(parts)]
-    for n, (title, part) in enumerate(pieces):
-        escaped = part.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        out.write("::%s title=%03d %s::%s\n" % (("notice", "warning", "error")[n // 10], n, title, escaped))
-    out.flush()
-    return len(pieces)
 
 
 def near(pixel, colour, slack=14):
@@ -823,6 +772,21 @@ def wait_for_serial(machine, word, limit):
     return text
 
 
+def tour(machine, slow):
+    """Pictures of the desktop as a person meets it, in colour, into the log: the
+    empty desktop, the launcher, the file manager. The file manager stays open."""
+    time.sleep(4 * slow)
+    print_picture("tour-1-desktop", *machine.screen("tour-1-desktop"), colour=True)
+    machine.key("meta_l-d")                 # the launcher
+    time.sleep(4 * slow)
+    print_picture("tour-2-launcher", *machine.screen("tour-2-launcher"), colour=True)
+    machine.key("esc")
+    time.sleep(2 * slow)
+    machine.key("meta_l-e")                 # the file manager
+    time.sleep(6 * slow)
+    print_picture("tour-3-files", *machine.screen("tour-3-files"), colour=True)
+
+
 def run(name, iso, out, with_chrome):
     """-> (problems, reached_desktop)"""
     uefi = name == "uefi"
@@ -840,8 +804,11 @@ def run(name, iso, out, with_chrome):
         if seconds is None:
             show("the screen at the end", shot)
             return ["the desktop did not appear"], False
-        desktop, problem = start_checks(machine, slow)
-        plain = plain_background(*desktop)      # the mouse pointer may cover one spot
+        time.sleep(4 * slow)                    # the background may come a moment after the panel
+        plain = plain_background(*machine.screen("first"))      # the mouse pointer may cover one spot
+        if uefi:
+            tour(machine, slow)
+        _, problem = start_checks(machine, slow)
         print("desktop background: %d of 9 spots have the plain colour" % plain, flush=True)
         if problem:
             return [problem], True
@@ -849,6 +816,8 @@ def run(name, iso, out, with_chrome):
         time.sleep(3)
         shot = machine.screen("end")
         show("the screen at the end", shot)
+        if uefi:
+            print_picture("tour-4-end", *shot, colour=True)
         if "PERSONAL-OS-TEST-BEGIN" not in text:
             return ["the checks inside the system did not start (terminal or keyboard?)"], True
         report = text.split("PERSONAL-OS-TEST-BEGIN", 1)[1].split("PERSONAL-OS-TEST-END", 1)[0].strip()
@@ -863,7 +832,7 @@ def run(name, iso, out, with_chrome):
 
 
 # What tells the installer's pages apart, in the order the pages come.
-PAGE_MARKS = ("Welcome to", "Region", "Type here to test", "storage device", "Erase disk", "After",
+PAGE_MARKS = ("Welcome to", "Region", "Type here to test", "storage device", "Erase disk", "Encrypt system",
               "What is your name", "overview of what will happen", "Install now", "All done",
               "Installation Failed")
 
@@ -953,8 +922,10 @@ def operate_installer(machine, slow):
             show_text("the account page after typing", read_screen(*machine.screen("installer-account"),
                                                                     folder=machine.out))
             continue
-        if marks[storage] and find_text(words, "Erase disk") and not find_text(words, "After"):
-            # Not chosen yet: once it is, the page shows the disk "After:" the change.
+        if marks[storage] and find_text(words, "Erase disk") and not any(
+                find_text(words, sign) for sign in ("Encrypt system", "After", "ext4", "FAT32")):
+            # Not chosen yet: once it is, the page offers "Encrypt system" and
+            # shows the disk "After:" the change, with its new parts.
             if now - last_try > 6:
                 last_try = now
                 press(machine, "Erase disk", find_text(words, "Erase disk")[0], shot, tries)
@@ -1183,7 +1154,6 @@ def main():
         return 2
     iso, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     os.makedirs(out, exist_ok=True)
-    tee = sys.stdout = Tee(sys.stdout)
     # BOOT_TESTS names the parts to run (default: all three).
     wanted = os.environ.get("BOOT_TESTS", "").split() or ["uefi", "bios", "install"]
     failed = 0
@@ -1220,9 +1190,12 @@ def main():
     for leftover in os.listdir(out):
         if leftover.endswith((".monitor", ".fd", ".img", ".pgm", ".ppm")):
             os.remove(os.path.join(out, leftover))
-    sys.stdout = tee.stream
-    if os.environ.get("BOOT_TEST_NOTES") == "1":
-        send_notes(notes_from("".join(tee.kept), PICTURES))
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # One short note on the build's page (GitHub cuts a note at 4096 characters).
+        note = "; ".join("%s: %s" % (name, "ok" if not problems else " / ".join(problems))
+                         for name, problems in results)
+        print("::%s title=Starting and installing the image::%s"
+              % ("error" if failed else "notice", note.replace("%", "%25").replace("\n", " ")[:3500]), flush=True)
     return 1 if failed else 0
 
 

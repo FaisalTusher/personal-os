@@ -1628,6 +1628,14 @@ check_has guard-hook-checks-helper "$(cat "$GUARD")" '^owned /usr/share/calamare
 check_has desktop-background-colour-has-hash "$(cat "$OV/etc/skel/.config/labwc/autostart")" "^swaybg -c '#[0-9a-f]{6}' "
 check_has desktop-keeps-x11-helper "$(tr -d ' \n' < "$OV/etc/skel/.config/labwc/rc.xml")" '<core>.*<xwaylandPersistence>yes</xwaylandPersistence>.*</core>'
 
+# Scroll bars are always shown: set for programs started from the desktop
+# (environment) and for all others, such as ones started as administrator.
+check_has desktop-scroll-bars-shown-env "$(cat "$OV/etc/skel/.config/labwc/environment")" '^GTK_OVERLAY_SCROLLING=0$'
+for v in 3.0 4.0; do
+  check_has "desktop-scroll-bars-shown-gtk-$v" "$(cat "$OV/etc/gtk-$v/settings.ini" 2>&1)" '^gtk-overlay-scrolling *= *false$'
+  check "desktop-gtk-$v-settings-section" "[Settings]" "$(grep -v '^#' "$OV/etc/gtk-$v/settings.ini" 2>&1 | head -n 1)"
+done
+
 # The background is a one-colour picture (the plain "-c" colour came out as a
 # fading spot with the software renderer), and it is the colour "-c" names.
 AUTOSTART=$OV/etc/skel/.config/labwc/autostart
@@ -1917,7 +1925,7 @@ class Installer:
             return line("user@personal-os:~$", 100, 100, "t")
         body = {"welcome": "Welcome to the Debian GNU/Linux installer", "locale": "Region: America Zone: New York",
                 "keyboard": "Type here to test your keyboard",
-                "partition": "Select storage device: Erase disk" + (" After: sda1" if self.erase else ""),
+                "partition": "Select storage device: Erase disk" + (" Encrypt system" if self.erase else ""),
                 "users": "What is your name?", "summary": "This is an overview of what will happen once you start",
                 "copying": "Installing Debian", "done": "All done.", "failed": "Installation Failed"}[self.page]
         button = {"summary": "Install", "done": "Done", "copying": "", "failed": ""}.get(self.page, "Next")
