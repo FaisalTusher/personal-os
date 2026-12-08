@@ -60,18 +60,35 @@ if [ -z "$probe" ] || [ "$probe" = "(none)" ]; then
   exit 3
 fi
 
+# The firmware packages live in Debian's "non-free-firmware" area. A machine
+# whose own package sources leave that area out cannot look them up, and that
+# says nothing about whether they exist (the build turns the area on for the
+# image by itself). They are then reported as not checked instead of missing.
+fwnames=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$LISTS/firmware.list.chroot" 2>/dev/null)
+have_fw_area=1
+apt-cache policy 2>/dev/null | grep -q 'non-free-firmware' || have_fw_area=0
+
 # A name is looked up exactly as written; "*" must never turn into file names.
 set -f
 total=0
 missing=0
+unchecked=0
 for p in $pkgs; do
   total=$((total + 1))
   cand=$(apt-cache policy "$p" 2>/dev/null | awk '/Candidate:/ { print $2; exit }')
   if [ -z "$cand" ] || [ "$cand" = "(none)" ]; then
-    echo "MISSING $p"
-    missing=$((missing + 1))
+    if [ "$have_fw_area" -eq 0 ] && printf '%s\n' "$fwnames" | grep -qxF -- "$p"; then
+      echo "NOT CHECKED $p"
+      unchecked=$((unchecked + 1))
+    else
+      echo "MISSING $p"
+      missing=$((missing + 1))
+    fi
   fi
 done
 
+if [ "$unchecked" -gt 0 ]; then
+  echo "note: $unchecked firmware package(s) could not be looked up, because this machine's own package sources do not include the non-free-firmware area"
+fi
 echo "$total packages checked, $missing missing"
 [ "$missing" -eq 0 ]

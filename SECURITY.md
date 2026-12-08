@@ -8,7 +8,7 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 
 | Part | State |
 |---|---|
-| Settings, scripts, the audit tool and the build steps around live-build | Written and tested on made-up file trees and with stand-ins for live-build: 617 checks (615 as a normal user). |
+| Settings, scripts, the audit tool and the build steps around live-build | Written and tested on made-up file trees and with stand-ins for live-build: 624 checks (622 as a normal user). |
 | Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. Also run once for real on Ubuntu 24.04 (apt 2.7): install from Google's server, its own check, the real update tool matching the rule to Chrome and to nothing else, a start of Chrome, and removal. **Not yet run on Debian 13, whose apt checks signatures with a different program.** |
 | Windows-program sandbox | Tested with the real sandbox program (bubblewrap) on an ordinary Linux computer, once as administrator and once as a normal user: 102 checks. **Not yet tried with Wine itself.** |
 | Launcher (`open-app`, `cmd`) | 109 checks, including hostile file names. The commands that start Wine, Darling and Waydroid were run only against stand-ins. |
@@ -95,7 +95,7 @@ What it does **not** stop: see "Not covered" below.
 
 ```sh
 # On the build computer (no ISO needed). Each ends with "N passed, 0 failed".
-sh security/tests/run-tests.sh        # 617 checks (615 for a normal user: the firewall-syntax check needs administrator rights)
+sh security/tests/run-tests.sh        # 624 checks (622 for a normal user: the firewall-syntax check needs administrator rights)
 sh launcher/tests/run-tests.sh        # 109 checks
 sh launcher/tests/sandbox-tests.sh    # 102 checks, needs bubblewrap
 sh launcher/tests/chrome-tests.sh     # 203 checks, needs gpg

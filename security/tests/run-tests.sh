@@ -453,6 +453,33 @@ check checkpkg-all-found-exit 0 "$rc"
 check_has checkpkg-all-found-text "$out" ' 0 missing$'
 sh "$CHECKPKG" --bogus >/dev/null 2>&1
 check checkpkg-usage 2 "$?"
+# Firmware names on a machine whose own package sources lack the firmware area
+# (found by the first real cloud build): not looked up is not the same as missing.
+cat > "$T/fakeapt/apt-cache" <<'EOF'
+#!/bin/sh
+# fake: knows no firmware package; lists its sources when asked without a name
+if [ $# -eq 1 ]; then
+  echo " 500 http://deb.debian.org/debian trixie/main amd64 Packages"
+  [ "${FAKE_FW_AREA:-0}" = 1 ] && echo " 500 http://deb.debian.org/debian trixie/non-free-firmware amd64 Packages"
+  exit 0
+fi
+printf '%s:\n' "$2"
+case $2 in
+  firmware-*|*-microcode) printf '  Installed: (none)\n  Candidate: (none)\n' ;;
+  *) printf '  Installed: (none)\n  Candidate: 1.0\n' ;;
+esac
+EOF
+out=$(PATH="$T/fakeapt:$PATH" sh "$CHECKPKG" 2>&1); rc=$?
+check checkpkg-firmware-area-absent-exit 0 "$rc"
+check_has checkpkg-firmware-area-absent-says "$out" '^NOT CHECKED firmware-iwlwifi$'
+check_has checkpkg-firmware-area-absent-note "$out" 'do not include the non-free-firmware area'
+check_lacks checkpkg-firmware-area-absent-no-missing "$out" '^MISSING'
+out=$(PATH="$T/fakeapt:$PATH" FAKE_FW_AREA=1 sh "$CHECKPKG" 2>&1); rc=$?
+check checkpkg-firmware-area-present-exit 1 "$rc"
+check_has checkpkg-firmware-area-present-missing "$out" '^MISSING firmware-iwlwifi$'
+check_has checkpkg-firmware-area-present-count "$out" ' 10 missing$'
+cp "$T/fakeapt/apt-cache.real" "$T/fakeapt/apt-cache"
+sed -i 's/= labwc/= nothing-has-this-name/' "$T/fakeapt/apt-cache"
 
 # EXTRA_PACKAGES: listed, checked, and refused when it is not a plain name
 out=$(EXTRA_PACKAGES="bluez libspa-0.2-bluetooth" sh "$CHECKPKG" --list 2>&1)

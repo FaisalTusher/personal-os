@@ -66,6 +66,10 @@ jobs:
             --env EXTRA_PACKAGES --env WITH_BROWSER \
             debian:trixie \
             sh -ec '
+              # So that the names of the firmware packages can be checked too.
+              if [ -f /etc/apt/sources.list.d/debian.sources ]; then
+                sed -i "s/^Components: main$/Components: main non-free-firmware/" /etc/apt/sources.list.d/debian.sources
+              fi
               apt-get -o Acquire::Retries=5 update
               apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
                 live-build debootstrap squashfs-tools xorriso mtools dosfstools \
@@ -74,8 +78,12 @@ jobs:
               sh image/build.sh
             '
 
+      # The next two steps also run when the build step failed: if an image was
+      # made but did not pass its checks, it is kept so that it can be examined.
       - name: Show the checksum
+        if: always()
         run: |
+          [ -f dist/SHA256SUMS ] || { echo "No image was made."; exit 0; }
           ls -l dist
           cat dist/SHA256SUMS
           {
@@ -89,13 +97,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the image
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: personal-os-iso
           path: |
             dist/*.iso
             dist/SHA256SUMS
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
           compression-level: 0
 

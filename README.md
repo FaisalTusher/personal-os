@@ -19,7 +19,7 @@ hardened, how to check it, and what is not covered.
 |---|---|
 | Launcher (`open-app`, `cmd`, `mac`, `android`) | Written. 109 checks pass, using stand-ins for Wine, Darling and Waydroid. The real programs have not been tried. |
 | Windows-program sandbox | Written. 102 checks pass with the real sandbox program (bubblewrap). Not tried with Wine itself. |
-| Security settings, audit tool and image scripts | Written. 617 checks pass, on made-up file trees and with stand-ins for live-build. |
+| Security settings, audit tool and image scripts | Written. 624 checks pass, on made-up file trees and with stand-ins for live-build. |
 | Desktop settings (labwc, panel, launcher, lock screen) | Run once with the real programs on Ubuntu 24.04, without a screen: they start, the panel draws, no settings errors. Not yet seen on Debian 13 or on real hardware. |
 | Google Chrome add-on (`personal-os-add-chrome`) | Written. 203 checks pass with stand-ins. Also run for real once on Ubuntu 24.04: it installed Chrome from Google's server, its own check passed, the update rule matched, Chrome started, and it removed everything again. Not yet run on a Personal OS image. |
 | Build script | The steps around live-build are tested with stand-ins. The real `live-build` run has **never been run**. |
@@ -226,7 +226,7 @@ sh launcher/tests/sandbox-tests.sh    # the sandbox, with real bubblewrap
 sh launcher/tests/chrome-tests.sh     # the Google Chrome add-on, with real gpg
 ```
 
-Each ends with a line like `617 passed, 0 failed`. A check whose tool is not
+Each ends with a line like `624 passed, 0 failed`. A check whose tool is not
 installed is skipped, so counts differ a little between computers (the
 firewall-syntax check needs administrator rights, and the build-refusal test is
 skipped on a Debian computer running as root, so the real build never starts by
