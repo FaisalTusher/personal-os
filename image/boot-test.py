@@ -417,16 +417,21 @@ class Machine:
         return self._qmp_read()
 
     def click(self, x, y, width, height):
-        """Move the pointer to a spot of the screen (in its own pixels) and click."""
-        def spot(value, size):
-            return max(0, min(32767, int(value * 32767 / max(1, size - 1))))
-        self.qmp("input-send-event", events=[
-            {"type": "abs", "data": {"axis": "x", "value": spot(x, width)}},
-            {"type": "abs", "data": {"axis": "y", "value": spot(y, height)}}])
-        time.sleep(0.4)
+        """Move the pointer to a spot of the screen (in its own pixels), click, and
+        move it out of the way again: left on a button it hides the button's
+        word from the next look at the screen."""
+        def move(to_x, to_y):
+            def spot(value, size):
+                return max(0, min(32767, int(value * 32767 / max(1, size - 1))))
+            self.qmp("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": spot(to_x, width)}},
+                {"type": "abs", "data": {"axis": "y", "value": spot(to_y, height)}}])
+            time.sleep(0.4)
+        move(x, y)
         for down in (True, False):
             self.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
             time.sleep(0.15)
+        move(3, height // 2)
 
     def screen(self, label):
         """-> (width, height, pixels) of the screen now; with a label also saved as a picture"""
@@ -790,6 +795,7 @@ def operate_installer(machine, slow):
     next_button = None                      # where "Next" was: "Install" and "Done" take its place
     summary = PAGE_MARKS.index("overview of what will happen")
     last_marks, last_change, looks = None, time.time(), 0
+    last_try = 0
     words = []
     while True:
         time.sleep(3)
@@ -861,11 +867,13 @@ def operate_installer(machine, slow):
                     next_button = buttons[-1]
                 break
         else:
-            # The button's word was not read: on the summary page it is "Install",
-            # standing where "Next" stood.
-            if marks[summary] and next_button and now - last_change > 15:
+            # The button's word was not read. It stands where "Next" stood; on
+            # the summary page it is "Install".
+            if next_button and now - last_change > 12 and now - last_try > 12:
+                last_try = now
                 machine.click(*next_button, *shot[:2])
-                installing = now
+                if marks[summary]:
+                    installing = now
 
 
 def judge_installed(report, finished):

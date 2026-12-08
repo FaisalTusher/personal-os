@@ -1876,9 +1876,9 @@ NEXT, ERASE = (830, 647), (375, 367)
 
 class Installer:
     """a made-up installer: the pages in order, and what a click or typing does"""
-    def __init__(self, read_button=True, fail=False, deaf=False):
+    def __init__(self, read_button=True, fail=False, deaf=False, hidden=()):
         self.page, self.erase, self.typed, self.clicks, self.looks = "welcome", False, "", [], 0
-        self.read_button, self.fail, self.deaf, self.out = read_button, fail, deaf, None
+        self.read_button, self.fail, self.deaf, self.hidden, self.out = read_button, fail, deaf, hidden, None
     def screen(self, label):
         return (1280, 800, b"")
     def command(self, text):
@@ -1912,7 +1912,7 @@ class Installer:
                 "copying": "Installing Debian", "done": "All done.", "failed": "Installation Failed"}[self.page]
         button = {"summary": "Install", "done": "Done", "copying": "", "failed": ""}.get(self.page, "Next")
         row = line("Back", 760, 640, "b")
-        if button and (self.read_button or button == "Next"):
+        if button and (self.read_button or button == "Next") and self.page not in self.hidden:
             row += line(button, 800, 640, "b")
         if self.page != "done":
             row += line("Cancel", 900, 640, "b")
@@ -1924,6 +1924,7 @@ bt.time.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
 bt.time.time = lambda: clock[0]
 bt.show_text = lambda *a, **k: None
 for name, options in (("plain", {}), ("button word not read", {"read_button": False}),
+                      ("Next not read on two pages", {"hidden": ("locale", "users")}),
                       ("fails", {"fail": True}), ("clicks do nothing", {"deaf": True})):
     installer = Installer(**options)
     bt.read_screen = lambda *a, **k: installer.words()
@@ -1988,7 +1989,8 @@ EOF
   check boot-test-install-parts "5 ('Erase', 10, 20, 50, 15) [(57, 27)] [(85, 27), (220, 52)] []
 ['Erase disk.', 'Erase', 'disk', 'login:']
 plain: ok | copying took 66 | typed True | next x7 erase x1
-button word not read: ok | copying took 48 | typed True | next x7 erase x1
+button word not read: ok | copying took 51 | typed True | next x7 erase x1
+Next not read on two pages: ok | copying took 42 | typed True | next x7 erase x1
 fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | next x6 erase x1
 clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | next x81
 installed, good: []
