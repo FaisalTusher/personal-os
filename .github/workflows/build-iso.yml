@@ -108,6 +108,25 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      # Start the finished image in a virtual PC, once with UEFI Secure Boot and
+      # once the old BIOS way, and run checks inside the running system.
+      - name: Start the image in a virtual PC
+        if: always()
+        run: |
+          ls dist/*.iso >/dev/null 2>&1 || { echo "No image to test."; exit 0; }
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends qemu-system-x86 ovmf xorriso
+          sudo python3 image/boot-test.py dist/*.iso boot-test
+
+      - name: Keep the pictures of the test
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: boot-test
+          path: boot-test/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Keep the build log if something went wrong
         if: failure()
         uses: actions/upload-artifact@v7

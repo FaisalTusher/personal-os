@@ -1,4 +1,5 @@
 build/
 dist/
+boot-test/
 __pycache__/
 *.pyc

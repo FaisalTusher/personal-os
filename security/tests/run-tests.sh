@@ -1106,11 +1106,17 @@ check_has vm-odd-name-one-argument "$(cat "$T/qemu.log")" "^file=$T/it's a test.
 leftover=$(sed -n 's/^.*file=\(.*personal-os-vars[^,]*\),readonly.*$/\1/p' "$T/qemu.log" | head -n 1)
 check vm-vars-copy-removed "" "$(for f in /tmp/personal-os-vars.*; do [ -e "$f" ] && echo "$f"; done | head -n 1)"
 : "$leftover"
-out=$(PATH=/usr/bin:/bin PERSONAL_OS_OVMF_DIR="$OVMF" sh "$RUNVM" "$T/some.iso" 2>&1); rc=$?
-if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-  check vm-no-qemu-exit 3 "$rc"
-  check_has vm-no-qemu-says "$out" 'qemu is not installed'
-fi
+# A PC without QEMU: every program of this machine except QEMU itself.
+mkdir -p "$T/noqemu"
+for f in /usr/bin/* /bin/*; do
+  case ${f##*/} in
+    qemu-system-*) ;;
+    *) [ -e "$T/noqemu/${f##*/}" ] || ln -s "$f" "$T/noqemu/${f##*/}" ;;
+  esac
+done
+out=$(PATH="$T/noqemu" PERSONAL_OS_OVMF_DIR="$OVMF" sh "$RUNVM" "$T/some.iso" 2>&1); rc=$?
+check vm-no-qemu-exit 3 "$rc"
+check_has vm-no-qemu-says "$out" 'qemu is not installed'
 rm -f /tmp/personal-os-vars.* 2>/dev/null
 
 # ---- 10. the build script, stage only ----------------------------------------
@@ -1652,6 +1658,112 @@ if command -v apt-config >/dev/null 2>&1; then
   done
 else
   echo "SKIP apt cross-check: apt-config is not installed"
+fi
+
+# ---- 18. the boot test's own parts -------------------------------------------------
+# The boot test needs a built image and QEMU, so it runs in the cloud build.
+# Its building blocks are checked here.
+BT=$REPO/image/boot-test.py
+if command -v python3 >/dev/null 2>&1; then
+  got=$(python3 -I - "$BT" "$T/bt" <<'EOF' 2>&1
+import importlib.util, sys, zlib
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
+print(" ".join(bt.keyname(c) for c in "sudo sh /dev/vda\n"))
+w, h = 400, 300
+bg = bytes(bt.BACKGROUND) * (w * h)
+img = bytearray(bg)
+for y in range(h - 30, h):
+    for x in range(0, 52):
+        img[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(bt.BUTTON)
+img = bytes(img)
+print(bt.desktop_is_up(w, h, img), bt.desktop_is_up(w, h, bg), bt.desktop_is_up(w, h, bytes(w * h * 3)))
+# a picture whose first bytes look like white space must come through whole
+tricky = bytes([10, 32, 9]) * (4 * 2)
+print(bt.read_ppm(b"P6\n4 2\n255\n" + tricky) == (4, 2, tricky), bt.read_ppm(b"junk"), bt.read_ppm(b"P6\n4 2\n255\nshort"))
+bt.save_png(sys.argv[2] + ".test.png", 4, 2, tricky)
+data = open(sys.argv[2] + ".test.png", "rb").read()
+print(data[:8] == b"\x89PNG\r\n\x1a\n", len(zlib.decompress(data[data.index(b"IDAT") + 4:-16])))
+lines = bt.sketch(w, h, img).splitlines()
+print(len(lines), lines[0][:8], lines[-1][:16])
+# a window appearing changes the screen; nothing happening does not
+window = bytearray(img)
+for y in range(40, 200):
+    for x in range(40, 360):
+        window[(y * w + x) * 3:(y * w + x) * 3 + 3] = b"\x24\x24\x24"
+print(bt.changed((w, h, img), (w, h, img)), round(bt.changed((w, h, img), (w, h, bytes(window))), 2),
+      bt.changed((w, h, img), (w + 1, h, img)), bt.changed((0, 0, b""), (w, h, img)))
+print(bt.esc("/a,b/c.iso"))
+good = """kernel: 6.12.1-amd64  firmware: uefi
+user: uid=1000(user) gid=1000(user) groups=1000(user),27(sudo)
+secure boot: on  lockdown: none [integrity] confidentiality
+running labwc: 1
+running waybar: 1
+desktop belongs to: user tty1  display: :0
+system state: running
+WARN  SUDO-5  the live session lets its user become administrator without a password
+apt-get update: exit status 0 after 1 tries
+chromium page: <html><head></head><body><p>page-ok</p></body></html>
+sandbox: inside-ok 
+running calamares: 1"""
+chrome = good + """
+add-chrome: exit status 0
+chrome page: <html><head></head><body><p>page-ok</p></body></html>"""
+print("good:", bt.judge(good, True, False, True), bt.judge(chrome, False, True, True))
+print("bios needs no secure boot:", bt.judge(good.replace("secure boot: on", "secure boot: not known"), False, False, True))
+for what, report, uefi, with_chrome, finished in (
+        ("unfinished", good, True, False, False),
+        ("secure boot off", good.replace("secure boot: on", "secure boot: off"), True, False, True),
+        ("no desktop", good.replace("running labwc: 1", "running labwc: 0"), True, False, True),
+        ("two panels", good.replace("running waybar: 1", "running waybar: 2"), True, False, True),
+        ("no user", good.replace("uid=1000(user)", "id: 'user': no such user"), True, False, True),
+        ("root desktop", good.replace("belongs to: user tty1", "belongs to: root tty1"), True, False, True),
+        ("no updates", good.replace("exit status 0 after 1", "exit status 100 after 3"), True, False, True),
+        ("no page", good.replace("<p>page-ok</p>", ""), True, False, True),
+        ("no sandbox", good.replace("sandbox: inside-ok", "sandbox: bwrap: no permission"), True, False, True),
+        ("leaky sandbox", good.replace("inside-ok ", "inside-ok sees-home "), True, False, True),
+        ("audit", good + "\nFAIL  FW-1  the firewall is not loaded", True, False, True),
+        ("unit", good + "\nfailed unit: nftables.service loaded failed failed nftables", True, False, True),
+        ("no installer", good.replace("calamares: 1", "calamares: 0"), True, False, True),
+        ("chrome missing", good, False, True, True),
+        ("chrome failed", chrome.replace("add-chrome: exit status 0", "add-chrome: exit status 5"), False, True, True)):
+    print(what + ":", "; ".join(bt.judge(report, uefi, with_chrome, finished)))
+for name, with_chrome in (("guest-no", False), ("guest-yes", True)):
+    open("%s.%s.sh" % (sys.argv[2], name), "w").write(bt.guest_script(with_chrome))
+print("@" in bt.guest_script(True).replace("@CHROME@", "").split("WITH_CHROME=")[1].split("\n")[0],
+      "WITH_CHROME=yes\n" in bt.guest_script(True), "WITH_CHROME=no\n" in bt.guest_script(False))
+EOF
+)
+  check boot-test-parts "s u d o spc s h spc slash d e v slash v d a ret
+True False False
+True (0, 0, b'') (0, 0, b'')
+True 26
+32 ........ AAAAAAAAAAAAA...
+0.0 0.42 1.0 1.0
+/a,,b/c.iso
+good: [] []
+bios needs no secure boot: []
+unfinished: the checks inside the system did not finish
+secure boot off: Secure Boot is not on inside the system
+no desktop: not seen: running labwc: 1
+two panels: not seen: running waybar: 1
+no user: not seen: uid=1000(user)
+root desktop: not seen: desktop belongs to: user tty1
+no updates: not seen: apt-get update: exit status 0
+no page: Chromium did not show a test page
+no sandbox: not seen: sandbox: inside-ok
+leaky sandbox: the app sandbox showed files it should hide
+audit: audit: FAIL FW-1 the firewall is not loaded
+unit: failed unit: nftables.service
+no installer: the installer did not open
+chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
+chrome failed: not seen: add-chrome: exit status 0
+False True True" "$got"
+  for g in guest-no guest-yes; do
+    check "boot-test-$g-syntax" "" "$(sh -n "$T/bt.$g.sh" 2>&1)"
+    if command -v shellcheck >/dev/null 2>&1; then
+      check "boot-test-$g-shellcheck" "" "$(shellcheck -s sh "$T/bt.$g.sh" 2>&1 | head -n 8)"
+    fi
+  done
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
