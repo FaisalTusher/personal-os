@@ -31,7 +31,9 @@ password-free sudo and the installer are gone, the first-start hardening ran,
 the audit, updates, browser and sandbox.
 
 The environment variable BOOT_TESTS can name the parts to run, for example
-BOOT_TESTS="install" (default: "uefi bios install").
+BOOT_TESTS="install" (default: "uefi bios install"). With BOOT_TEST_NOTES=1
+the results and the pictures of a failure are also left as annotations of
+the cloud build, which can be read without signing in to GitHub.
 
 Exit status: 0 everything expected was seen, 1 something was not, 2 usage.
 
@@ -55,6 +57,7 @@ import time
 import zlib
 
 OVMF = "/usr/share/OVMF"
+PICTURES = []                # (label, the picture as base64 text), for send_notes()
 BUTTON = (59, 110, 165)      # the "Apps" button of the panel (#3b6ea5)
 BACKGROUND = (30, 36, 48)    # desktop background and panel (#1e2430)
 
@@ -518,10 +521,63 @@ def print_picture(label, width, height, pixels):
     png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
     text = base64.b64encode(png).decode()
+    PICTURES.append((label, text))
     print("PICTURE-BEGIN %s %dx%d" % (label, width, height))
     for i in range(0, len(text), 120):
         print(text[i:i + 120])
     print("PICTURE-END %s" % label, flush=True)
+
+
+class Tee:
+    """Passes everything printed on, and keeps a copy for send_notes()."""
+
+    def __init__(self, stream):
+        self.stream, self.kept = stream, []
+
+    def write(self, text):
+        self.kept.append(text)
+        return self.stream.write(text)
+
+    def flush(self):
+        self.stream.flush()
+
+
+def notes_from(printed, pictures):
+    """-> [(name, text), ...]: what was printed without its pictures and screen
+    sketches, then the pictures, the ones of a failure first"""
+    lines, inside = [], False
+    for line in printed.splitlines():
+        if line.startswith("PICTURE-BEGIN "):
+            inside = True
+            lines.append("[picture %s]" % line.split()[1])
+        elif line.startswith("PICTURE-END"):
+            inside = False
+        elif not inside and not (len(line) > 40 and re.fullmatch(r"[-.A=+# ]*", line)):
+            lines.append(line)
+    urgent = ("stuck", "failed", "after-")
+    first = [p for p in pictures if any(word in p[0] for word in urgent)]
+    return [("log", "\n".join(lines))] + first + [p for p in pictures if p not in first]
+
+
+def send_notes(notes, size=30000, most=30, out=None):
+    """Print notes as annotations of the cloud build (GitHub's "workflow
+    commands"). Annotations are the one part of a build that can be read
+    without signing in, which is how a test that failed in the cloud can be
+    looked into from elsewhere. A step may leave ten notes of each of three
+    kinds, so there is room for thirty pieces; a note that does not fit whole
+    is left out."""
+    out = out or sys.stdout
+    pieces = []
+    for name, text in notes:
+        parts = [text[i:i + size] for i in range(0, len(text), size)] or [""]
+        if len(pieces) + len(parts) > most:
+            continue
+        pieces += [("%s %d/%d" % (name, k + 1, len(parts)), part) for k, part in enumerate(parts)]
+    for n, (title, part) in enumerate(pieces):
+        escaped = part.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        out.write("::%s title=%03d %s::%s\n" % (("notice", "warning", "error")[n // 10], n, title, escaped))
+    out.flush()
+    return len(pieces)
 
 
 def near(pixel, colour, slack=14):
@@ -1127,6 +1183,7 @@ def main():
         return 2
     iso, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     os.makedirs(out, exist_ok=True)
+    tee = sys.stdout = Tee(sys.stdout)
     # BOOT_TESTS names the parts to run (default: all three).
     wanted = os.environ.get("BOOT_TESTS", "").split() or ["uefi", "bios", "install"]
     failed = 0
@@ -1163,6 +1220,9 @@ def main():
     for leftover in os.listdir(out):
         if leftover.endswith((".monitor", ".fd", ".img", ".pgm", ".ppm")):
             os.remove(os.path.join(out, leftover))
+    sys.stdout = tee.stream
+    if os.environ.get("BOOT_TEST_NOTES") == "1":
+        send_notes(notes_from("".join(tee.kept), PICTURES))
     return 1 if failed else 0
 
 

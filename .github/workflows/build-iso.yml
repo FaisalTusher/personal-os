@@ -48,6 +48,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # For a while: how long may one annotation be?
+      - name: Note size check
+        run: |
+          python3 -c 'for n in (20000, 60000, 100000, 200000): print("::notice title=size %d::%s" % (n, "x" * (n - 3) + "END"))'
+
       - name: Free up disk space
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
@@ -118,7 +123,7 @@ jobs:
           ls dist/*.iso >/dev/null 2>&1 || { echo "No image to test."; exit 0; }
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends qemu-system-x86 ovmf xorriso tesseract-ocr
-          sudo python3 image/boot-test.py dist/*.iso boot-test
+          sudo BOOT_TEST_NOTES=1 python3 image/boot-test.py dist/*.iso boot-test
 
       - name: Keep the pictures of the test
         if: always()
