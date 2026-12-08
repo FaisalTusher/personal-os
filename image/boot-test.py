@@ -186,6 +186,7 @@ if grep -qw 'boot=live' /proc/cmdline; then
   seen=0
   t=0
   started=0
+  told=0
   while [ "$t" -lt 3000 ]; do
     sleep 5
     t=$((t + 5))
@@ -197,7 +198,24 @@ if grep -qw 'boot=live' /proc/cmdline; then
     if [ -r "$LOG" ]; then
       n=$(wc -l <"$LOG")
       if [ "$n" -gt "$seen" ]; then
-        sed -n "$((seen + 1)),${n}p" "$LOG" | grep -E 'Starting job|ERROR|FATAL|[Ff]ailed' | head -n 30 | cut -c 1-300 | sed 's/^/installer log: /'
+        sed -n "$((seen + 1)),${n}p" "$LOG" | grep -E 'Starting job|ERROR|FATAL|[Ff]ailed' | grep -v smartctl | head -n 30 | cut -c 1-300 | sed 's/^/installer log: /'
+        if [ "$told" = 0 ] && sed -n "$((seen + 1)),${n}p" "$LOG" | grep -q 'Installation failed'; then
+          # Once: everything the installer wrote around its failure, and the
+          # state of the disk and of the tools it uses.
+          told=1
+          echo "--- the installer's own messages around the failure"
+          tail -n 70 "$LOG" | cut -c 1-2500
+          echo "--- the disk now"
+          lsblk -f /dev/sda 2>&1 | cut -c 1-160
+          sfdisk -l /dev/sda 2>&1 | tail -n 8
+          echo "mounted from it: $(grep -c '^/dev/sda' /proc/mounts)  holders: $(find /sys/block/sda/sda*/holders -mindepth 1 2>/dev/null | wc -l)"
+          for c in sfdisk mkfs.ext4 mkfs.fat e2fsck e2label tune2fs partprobe partx blockdev udevadm wipefs dmsetup lvm cryptsetup mkswap btrfs xfs_repair; do
+            printf '%s=%s ' "$c" "$(command -v "$c" || echo MISSING)"
+          done
+          echo
+          dmesg | tail -n 12 | cut -c 1-200
+          echo "--- end of that"
+        fi
         seen=$n
       fi
     fi
