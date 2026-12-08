@@ -1602,6 +1602,56 @@ check_has guard-hook-checks-helper "$(cat "$GUARD")" '^owned /usr/share/calamare
 
 check_has desktop-background-colour-has-hash "$(cat "$OV/etc/skel/.config/labwc/autostart")" "^swaybg -c '#[0-9a-f]{6}' "
 check_has desktop-keeps-x11-helper "$(tr -d ' \n' < "$OV/etc/skel/.config/labwc/rc.xml")" '<core>.*<xwaylandPersistence>yes</xwaylandPersistence>.*</core>'
+
+# The background is a one-colour picture (the plain "-c" colour came out as a
+# fading spot with the software renderer), and it is the colour "-c" names.
+AUTOSTART=$OV/etc/skel/.config/labwc/autostart
+BGPIC=$OV/usr/share/personal-os/background.png
+check_has desktop-background-uses-picture "$(cat "$AUTOSTART")" "^swaybg -c '#[0-9a-f]{6}' -i /usr/share/personal-os/background\.png -m tile "
+check desktop-background-picture-staged yes "$([ -s "$BGPIC" ] && echo yes || echo no)"
+if command -v python3 >/dev/null 2>&1; then
+  check desktop-background-picture-colour "$(sed -n "s/^swaybg -c '#\([0-9a-f]\{6\}\)'.*/\1/p" "$AUTOSTART")" "$(python3 -I - "$BGPIC" <<'EOF' 2>&1
+import struct, sys, zlib
+d = open(sys.argv[1], "rb").read()
+pos, idat = 8, b""
+while pos < len(d):
+    n = struct.unpack(">I", d[pos:pos + 4])[0]
+    kind = d[pos + 4:pos + 8]
+    if kind == b"IHDR":
+        w, h, depth, ctype = struct.unpack(">IIBB", d[pos + 8:pos + 18])
+    if kind == b"IDAT":
+        idat += d[pos + 8:pos + 8 + n]
+    pos += 12 + n
+raw = zlib.decompress(idat)
+rows = [raw[y * (w * 3 + 1):(y + 1) * (w * 3 + 1)] for y in range(h)]
+ok = depth == 8 and ctype == 2 and all(r[0] == 0 for r in rows)
+colours = {r[1 + 3 * x:4 + 3 * x] for r in rows for x in range(w)}
+print(colours.pop().hex() if ok and len(colours) == 1 else "not one plain colour")
+EOF
+)"
+fi
+
+# The start-up file, run with stand-ins: the screen locks by itself on an
+# installed system but not in the live session, whose password is public.
+mkdir -p "$T/autobin"
+for c in swaybg waybar lxpolkit swayidle; do
+  printf '#!/bin/sh\necho "%s $*" >> "$AUTOLOG"\n' "$c" > "$T/autobin/$c"
+  chmod +x "$T/autobin/$c"
+done
+for mode in live installed; do
+  if [ "$mode" = live ]; then rc=0; else rc=1; fi
+  printf '#!/bin/sh\nexit %s\n' "$rc" > "$T/autobin/grep"
+  chmod +x "$T/autobin/grep"
+  : > "$T/auto.$mode.log"
+  AUTOLOG="$T/auto.$mode.log" PATH="$T/autobin:$PATH" sh "$AUTOSTART"
+  n=0
+  while [ "$n" -lt 50 ] && [ "$(wc -l < "$T/auto.$mode.log")" -lt 3 ]; do sleep 0.1; n=$((n + 1)); done
+  sleep 0.3
+done
+check desktop-live-starts-three "lxpolkit swaybg waybar" "$(cut -d' ' -f1 "$T/auto.live.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check desktop-installed-starts-four "lxpolkit swaybg swayidle waybar" "$(cut -d' ' -f1 "$T/auto.installed.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" "^swayidle -w timeout 300 swaylock -f -c [0-9a-f]{6} before-sleep swaylock -f -c [0-9a-f]{6}\$"
+check_has desktop-lock-asks-the-kernel-line "$(cat "$AUTOSTART")" "^if ! grep -qw 'boot=live' /proc/cmdline"
 check_has firewall-answers-group-queries "$(cat "$OV/etc/nftables.conf")" 'icmpv6 type \{[^}]*mld-listener-query'
 
 # The trim hook, run for real against a made-up /usr/share (inside bubblewrap,
@@ -1693,6 +1743,11 @@ for y in range(40, 200):
 print(bt.changed((w, h, img), (w, h, img)), round(bt.changed((w, h, img), (w, h, bytes(window))), 2),
       bt.changed((w, h, img), (w + 1, h, img)), bt.changed((0, 0, b""), (w, h, img)))
 print(bt.esc("/a,b/c.iso"))
+fading = bytearray(img)
+for y in range(0, 60):
+    for x in range(0, 120):
+        fading[(y * w + x) * 3:(y * w + x) * 3 + 3] = b"\x0f\x12\x18"
+print(bt.plain_background(w, h, img), bt.plain_background(w, h, bytes(fading)), bt.plain_background(0, 0, b""))
 good = """kernel: 6.12.1-amd64  firmware: uefi
 user: uid=1000(user) gid=1000(user) groups=1000(user),27(sudo)
 secure boot: on  lockdown: none [integrity] confidentiality
@@ -1704,7 +1759,8 @@ WARN  SUDO-5  the live session lets its user become administrator without a pass
 apt-get update: exit status 0 after 1 tries
 chromium page: <html><head></head><body><p>page-ok</p></body></html>
 sandbox: inside-ok 
-running calamares: 1"""
+running calamares: 1
+screen locked: 0"""
 chrome = good + """
 add-chrome: exit status 0
 chrome page: <html><head></head><body><p>page-ok</p></body></html>"""
@@ -1724,6 +1780,7 @@ for what, report, uefi, with_chrome, finished in (
         ("audit", good + "\nFAIL  FW-1  the firewall is not loaded", True, False, True),
         ("unit", good + "\nfailed unit: nftables.service loaded failed failed nftables", True, False, True),
         ("no installer", good.replace("calamares: 1", "calamares: 0"), True, False, True),
+        ("locked", good.replace("screen locked: 0", "screen locked: 1"), True, False, True),
         ("chrome missing", good, False, True, True),
         ("chrome failed", chrome.replace("add-chrome: exit status 0", "add-chrome: exit status 5"), False, True, True)):
     print(what + ":", "; ".join(bt.judge(report, uefi, with_chrome, finished)))
@@ -1740,6 +1797,7 @@ True 26
 32 ........ AAAAAAAAAAAAA...
 0.0 0.42 1.0 1.0
 /a,,b/c.iso
+9 8 0
 good: [] []
 bios needs no secure boot: []
 unfinished: the checks inside the system did not finish
@@ -1755,6 +1813,7 @@ leaky sandbox: the app sandbox showed files it should hide
 audit: audit: FAIL FW-1 the firewall is not loaded
 unit: failed unit: nftables.service
 no installer: the installer did not open
+locked: the live session locked its screen, and its password is public
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
 chrome failed: not seen: add-chrome: exit status 0
 False True True" "$got"

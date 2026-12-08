@@ -42,7 +42,9 @@ OVMF = "/usr/share/OVMF"
 BUTTON = (59, 110, 165)      # the "Apps" button of the panel (#3b6ea5)
 BACKGROUND = (30, 36, 48)    # desktop background and panel (#1e2430)
 
-GUEST_SCRIPT = r"""exec >/dev/ttyS0 2>&1
+GUEST_SCRIPT = r"""# Nothing here may touch the terminal it was started from: a program that
+# does so from under "timeout" is stopped by the kernel and never finishes.
+exec </dev/null >/dev/ttyS0 2>&1
 echo PERSONAL-OS-TEST-BEGIN
 WITH_CHROME=@CHROME@
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -127,6 +129,7 @@ if [ "$WITH_CHROME" = yes ]; then
   personal-os-add-chrome --check 2>&1 | tail -n 4 | cut -c 1-220 | sed 's/^/add-chrome check: /'
   free -m | sed -n 2p | sed 's/^/memory (MB) afterwards /'
 fi
+echo "screen locked: $(pgrep -c -x swaylock)"
 echo PERSONAL-OS-TEST-END
 exit 0
 """
@@ -309,6 +312,14 @@ def desktop_is_up(width, height, pixels):
     return hits > 60
 
 
+def plain_background(width, height, pixels):
+    """-> how many of nine spots spread over the desktop have exactly its colour"""
+    if not width:
+        return 0
+    spots = [(int(width * fx), int((height - 40) * fy)) for fx in (0.1, 0.5, 0.9) for fy in (0.1, 0.5, 0.9)]
+    return sum(near(pixel(width, pixels, x, y), BACKGROUND, 3) for x, y in spots)
+
+
 def changed(before, after):
     """-> the share (0..1) of the screen that differs between two pictures"""
     if not before[0] or before[:2] != after[:2]:
@@ -386,6 +397,8 @@ def judge(report, uefi, with_chrome, finished):
             problems.append(" ".join(line.split()[:3]))
     if "running calamares: 1" not in report:
         problems.append("the installer did not open")
+    if "screen locked: 0" not in report:
+        problems.append("the live session locked its screen, and its password is public")
     if with_chrome:
         if "add-chrome: exit status 0" not in report:
             problems.append("not seen: add-chrome: exit status 0")
@@ -424,6 +437,8 @@ def run(name, iso, out, with_chrome):
         time.sleep(6 * slow)
         desktop = machine.screen("desktop")
         show("the desktop", desktop)
+        plain = plain_background(*desktop)      # the mouse pointer may cover one spot
+        print("desktop background: %d of 9 spots have the plain colour" % plain, flush=True)
         opened = False
         for _ in range(2):
             machine.key("meta_l-ret")       # the desktop's shortcut for a terminal
@@ -455,7 +470,10 @@ def run(name, iso, out, with_chrome):
         report = text.split("PERSONAL-OS-TEST-BEGIN", 1)[1].split("PERSONAL-OS-TEST-END", 1)[0].strip()
         print("--- report from inside the running system")
         print(report, flush=True)
-        return judge(report, uefi, with_chrome, "PERSONAL-OS-TEST-END" in text), True
+        problems = judge(report, uefi, with_chrome, "PERSONAL-OS-TEST-END" in text)
+        if plain < 8:
+            problems.append("the desktop background is not one plain colour")
+        return problems, True
     finally:
         machine.stop()
 

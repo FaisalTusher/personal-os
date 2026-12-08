@@ -2,8 +2,10 @@
 # Personal OS desktop start-up: runs once when the desktop starts.
 # This is your own copy: add or remove lines freely.
 
-# Background colour
-swaybg -c '#1e2430' >/dev/null 2>&1 &
+# Background colour. A small one-colour picture is tiled over the screen:
+# with "-c" alone the colour came out as a fading spot on PCs without a
+# graphics driver (a virtual PC, for example).
+swaybg -c '#1e2430' -i /usr/share/personal-os/background.png -m tile >/dev/null 2>&1 &
 
 # Panel with launcher, window list, sound, network, memory and clock
 waybar >/dev/null 2>&1 &
@@ -11,5 +13,10 @@ waybar >/dev/null 2>&1 &
 # Asks for your password when a program needs administrator rights
 lxpolkit >/dev/null 2>&1 &
 
-# Lock the screen after 5 minutes without input, and before sleeping
-swayidle -w timeout 300 'swaylock -f -c 1e2430' before-sleep 'swaylock -f -c 1e2430' >/dev/null 2>&1 &
+# Lock the screen after 5 minutes without input, and before sleeping.
+# Not while running from the USB stick or DVD (the live session): its password
+# is the publicly known "live", nothing of yours is on it yet, and a long
+# installation must not end behind a locked screen.
+if ! grep -qw 'boot=live' /proc/cmdline 2>/dev/null; then
+  swayidle -w timeout 300 'swaylock -f -c 1e2430' before-sleep 'swaylock -f -c 1e2430' >/dev/null 2>&1 &
+fi
