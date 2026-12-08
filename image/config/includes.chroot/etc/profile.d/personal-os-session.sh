@@ -19,6 +19,10 @@ if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ] &&
     [ -z "${XKBOPTIONS:-}" ] || export XKB_DEFAULT_OPTIONS="$XKBOPTIONS"
   fi
   export XDG_SESSION_TYPE=wayland
+  # Where programs look for menu entries and icons. When this is not set, the
+  # standard order is the same, but the rail then looks in /usr/share first
+  # and shows Debian's entries and icons where this system has its own.
+  export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
   export XDG_CURRENT_DESKTOP=labwc:wlroots
   # Messages from the desktop go to the system journal (journalctl -t labwc).
   exec systemd-cat -t labwc labwc

@@ -20,9 +20,9 @@ dbus-user-session
 polkitd
 pkexec
 # The window that asks for your password when a program needs administrator
-# rights. A GTK 3 program, so it has the system's look and adds nothing big
-# (lxpolkit, used before, brought the whole GTK 2 library just for itself).
-policykit-1-gnome
+# rights. (policykit-1-gnome was tried in its place and is not in Debian 13;
+# the build's package check stopped that build in its first minute.)
+lxpolkit
 sudo
 procps
 iproute2
@@ -122,6 +122,11 @@ initramfs-tools
 # Installer, boot loader and Secure Boot
 calamares
 calamares-settings-debian
+# The page the installer shows while it copies the system is drawn by Qt 6's
+# "QML" parts. Nothing asks for them: Debian's settings package still names
+# the Qt 5 ones, which the Qt 6 installer cannot use, and the page stayed empty.
+qml6-module-qtquick
+qml6-module-qtquick-window
 # The word list the installer checks new passwords against. Without it the
 # check refuses every password, and no installation could get past the
 # account page (only recommended by the library, so it must be named here).

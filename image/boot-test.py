@@ -85,7 +85,7 @@ echo "secure boot: $sbt  lockdown: $(cat /sys/kernel/security/lockdown 2>&1)"
 for p in labwc waybar swaybg swayidle Xwayland foot pipewire wireplumber; do
   echo "running $p: $(pgrep -c -x "$p")"
 done
-echo "running the password prompt program: $(pgrep -c -f '^[^ ]*polkit-gnome-authentication-agent-1')"
+echo "running the password prompt program: $(pgrep -c -x lxpolkit)"
 echo "desktop belongs to: $(ps -o user= -o tty= -C labwc | tr -s ' ' | head -n 1)  display: ${X:-none}"
 echo "system state: $(systemctl is-system-running 2>&1)"
 systemctl --failed --no-legend --plain 2>&1 | head -n 8 | sed 's/^/failed unit: /'
@@ -96,7 +96,7 @@ swapon --show --noheadings 2>&1 | head -n 2 | sed 's/^/swap: /'
 echo "network: $(nmcli -t -f STATE general 2>&1)  $(ip -br addr 2>/dev/null | grep -v '^lo' | head -n 1 | tr -s ' ')"
 echo "keyboard: $(grep XKBLAYOUT /etc/default/keyboard 2>&1)  locale: $(head -n 1 /etc/default/locale 2>&1)"
 echo "packages: $(dpkg-query -W 2>/dev/null | wc -l)  root file system: $(df -h / | tail -n 1 | tr -s ' ')"
-echo "desktop pieces: $(dpkg-query -W -f='${Package}=${Version} ' labwc waybar fuzzel foot pcmanfm swaybg swaylock policykit-1-gnome libgtk-3-0t64 libgtk2.0-0t64 librsvg2-common adwaita-icon-theme hicolor-icon-theme gnome-themes-extra fonts-dejavu-core fonts-noto-core 2>/dev/null)"
+echo "desktop pieces: $(dpkg-query -W -f='${Package}=${Version} ' labwc waybar fuzzel foot pcmanfm swaybg swaylock lxpolkit libgtk-3-0t64 libgtk2.0-0t64 qml6-module-qtquick qml-module-qtquick2 librsvg2-common adwaita-icon-theme hicolor-icon-theme gnome-themes-extra fonts-dejavu-core fonts-noto-core 2>/dev/null)"
 echo "--- errors in the system journal (at most 12)"
 journalctl -b -p 3 --no-pager -o cat 2>&1 | head -n 12
 echo "--- messages from the desktop (at most 8)"
@@ -226,6 +226,8 @@ if grep -qw 'boot=live' /proc/cmdline; then
     fi
   done
   echo "installer ended after $t seconds; still running: $(pgrep -c -x calamares)"
+  echo "the installer's words about its slide page: $(grep -i -c 'qml' "$LOG" 2>/dev/null)"
+  grep -i 'qml' "$LOG" 2>/dev/null | grep -i -E 'error|warn|not installed|cannot|fail' | head -n 8 | cut -c 1-260 | sed 's/^/installer slide: /'
   head -n 5 /tmp/install.log | sed 's/^/installer says: /'
   tail -n 15 "$LOG" 2>/dev/null | cut -c 1-300 | sed 's/^/installer log end: /'
   echo PERSONAL-OS-INSTALL-END
@@ -271,7 +273,7 @@ echo "host name: $(hostname)  machine id set: $([ -s /etc/machine-id ] && echo y
 for p in labwc waybar swaybg swayidle Xwayland foot pipewire wireplumber; do
   echo "running $p: $(pgrep -c -x "$p")"
 done
-echo "running the password prompt program: $(pgrep -c -f '^[^ ]*polkit-gnome-authentication-agent-1')"
+echo "running the password prompt program: $(pgrep -c -x lxpolkit)"
 echo "desktop belongs to: $(ps -o user= -o tty= -C labwc | tr -s ' ' | head -n 1)  display: ${X:-none}"
 echo "system state: $(systemctl is-system-running 2>&1)"
 systemctl --failed --no-legend --plain 2>&1 | head -n 8 | sed 's/^/failed unit: /'
@@ -903,6 +905,10 @@ PAGE_MARKS = ("Welcome to", "Region", "Type here to test", "storage device", "Er
 
 WAYS = ("a click", "the keyboard (Alt and its first letter)", "two clicks")
 
+# Parts of the sentence on the installer's slide (image/config/includes.chroot/
+# etc/calamares/branding/personal-os/show.qml); any one of them is enough.
+SLIDE_WORDS = ("being put on", "this computer", "few minutes", "need to do anything")
+
 
 def press(machine, label, spot, shot, tries):
     """Press one of the installer's buttons. Each time the same button has to be
@@ -965,6 +971,10 @@ def operate_installer(machine, slow):
         if installing and marks[summary] and now - installing > 20:
             installing = None                               # the click on "Install" did not take
         if installing:
+            # The page shown while copying: has its slide (a picture and a
+            # sentence of ours) been drawn?
+            if any(find_text(words, part) for part in SLIDE_WORDS):
+                machine.slide_seen = True
             if now - installing > 2400 * slow:
                 show_text("the installer after %d minutes" % ((now - installing) / 60), words)
                 return ["the installation did not finish in %d minutes" % ((now - installing) / 60)], None
@@ -1118,6 +1128,8 @@ def install(iso, out):
             print_picture("install-failed", *shot)
             return problems
         print("the installer finished%s" % (" (copying and setting up took %d seconds)" % took if took else ""),
+              flush=True)
+        print("its slide was seen while it copied: %s" % ("yes" if getattr(machine, "slide_seen", False) else "NO"),
               flush=True)
 
         # The installer restarts the PC by itself. The disk comes first in the

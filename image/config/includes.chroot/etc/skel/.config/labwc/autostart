@@ -13,9 +13,8 @@ if command -v xdg-user-dirs-update >/dev/null 2>&1; then xdg-user-dirs-update >/
 # The rail at the left edge: launcher, open windows, network, sound, clock, power
 waybar >/dev/null 2>&1 &
 
-# Asks for your password when a program needs administrator rights (the
-# program lives in a folder of its own, outside the usual search path)
-PATH="$PATH:/usr/lib/policykit-1-gnome" polkit-gnome-authentication-agent-1 >/dev/null 2>&1 &
+# Asks for your password when a program needs administrator rights
+lxpolkit >/dev/null 2>&1 &
 
 # Lock the screen after 5 minutes without input, and before sleeping.
 # Not while running from the USB stick or DVD (the live session): its password

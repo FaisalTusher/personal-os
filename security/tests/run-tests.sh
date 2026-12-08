@@ -610,7 +610,7 @@ run_audit --profile overlay --root "$OV"
 check_has installer-overlay-skips-word-list "$OUT" '^SKIP +INSTALLER +the installer.s word list is not checked in the overlay profile'
 check_has installer-overlay-skips-tools "$OUT" '^SKIP +INSTALLER +the installer.s tools are not checked in the overlay profile'
 check_has installer-overlay-skips-look "$OUT" '^SKIP +INSTALLER +the installer.s look and first page are not checked here'
-for p in e2fsprogs fdisk initramfs-tools dosfstools rsync squashfs-tools cracklib-runtime; do
+for p in e2fsprogs fdisk initramfs-tools dosfstools rsync squashfs-tools cracklib-runtime qml6-module-qtquick qml6-module-qtquick-window; do
   check "installer-package-listed-$p" 1 "$(grep -cx "$p" "$REPO"/image/config/package-lists/personal-os.list.chroot)"
 done
 check_has installer-overlay-strong-passwords "$OUT" '^PASS +INSTALLER +the installer refuses weak passwords'
@@ -1800,7 +1800,9 @@ check look-launcher-icons-exist "" "$missing"
 
 # the system font: installed (variable form), and named the same everywhere
 check look-font-in-package-list 1 "$(grep -cx fonts-inter-variable "$REPO"/image/config/package-lists/personal-os.list.chroot)"
-check_has look-font-rule "$(tr -d ' \n' < "$OV/etc/fonts/conf.d/60-personal-os.conf")" '<family>Inter</family><prefer><family>InterVariable</family>'
+# (the rule's file name has to sort before Debian's first rule for plain fonts, 57-dejavu-sans.conf)
+check look-font-rule-comes-first "56-personal-os.conf" "$(cd "$OV/etc/fonts/conf.d" && for f in *personal-os*.conf; do printf '%s\n' "$f"; done | tr '\n' ' ' | sed 's/ $//')"
+check_has look-font-rule "$(tr -d ' \n' < "$OV/etc/fonts/conf.d/56-personal-os.conf")" '<family>Inter</family><prefer><family>InterVariable</family>'
 check look-font-gtk "gtk-font-name = Inter Variable 10.5" "$(grep '^gtk-font-name' "$OV/etc/gtk-3.0/settings.ini")"
 check_has look-font-launcher "$(cat "$OV/etc/skel/.config/fuzzel/fuzzel.ini")" '^font=Inter Variable:size=[0-9]+$'
 check_has look-gtk-dark "$(cat "$OV/etc/gtk-3.0/settings.ini")" '^gtk-application-prefer-dark-theme = true$'
@@ -1858,7 +1860,7 @@ fi
 # The start-up file, run with stand-ins: the screen locks by itself on an
 # installed system but not in the live session, whose password is public.
 mkdir -p "$T/autobin"
-for c in swaybg waybar polkit-gnome-authentication-agent-1 swayidle; do
+for c in swaybg waybar lxpolkit swayidle; do
   printf '#!/bin/sh\necho "%s $*" >> "$AUTOLOG"\n' "$c" > "$T/autobin/$c"
   chmod +x "$T/autobin/$c"
 done
@@ -1872,8 +1874,8 @@ for mode in live installed; do
   while [ "$n" -lt 50 ] && [ "$(wc -l < "$T/auto.$mode.log")" -lt 3 ]; do sleep 0.1; n=$((n + 1)); done
   sleep 0.3
 done
-check desktop-live-starts-three "polkit-gnome-authentication-agent-1 swaybg waybar" "$(cut -d' ' -f1 "$T/auto.live.log" | sort | tr '\n' ' ' | sed 's/ $//')"
-check desktop-installed-starts-four "polkit-gnome-authentication-agent-1 swaybg swayidle waybar" "$(cut -d' ' -f1 "$T/auto.installed.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check desktop-live-starts-three "lxpolkit swaybg waybar" "$(cut -d' ' -f1 "$T/auto.live.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check desktop-installed-starts-four "lxpolkit swaybg swayidle waybar" "$(cut -d' ' -f1 "$T/auto.installed.log" | sort | tr '\n' ' ' | sed 's/ $//')"
 # The locked screen shows the wallpaper and a ring that is always there: a
 # plain dark screen looks like a PC that has stopped.
 LOCK=$OV/etc/swaylock/config
@@ -1882,9 +1884,12 @@ check lock-screen-ring-always-there 1 "$(grep -cx 'indicator-idle-visible' "$LOC
 check lock-screen-fallback-colour 1 "$(grep -cx 'color=10131c' "$LOCK")"
 check lock-screen-lines-wellformed "" "$(grep -v '^#' "$LOCK" | grep -v '^$' | grep -Ev '^[a-z-]+(=[A-Za-z0-9 /._-]+)?$' | head -n 3)"
 check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" "^swayidle -w timeout 300 swaylock -f -c [0-9a-f]{6} before-sleep swaylock -f -c [0-9a-f]{6}\$"
-# the password prompt program: in the package list, and started from its own folder
-check desktop-password-prompt-listed "1 0" "$(grep -cx policykit-1-gnome "$REPO"/image/config/package-lists/personal-os.list.chroot) $(grep -cx lxpolkit "$REPO"/image/config/package-lists/personal-os.list.chroot)"
-check_has desktop-password-prompt-started "$(cat "$AUTOSTART")" '^PATH="\$PATH:/usr/lib/policykit-1-gnome" polkit-gnome-authentication-agent-1 >/dev/null 2>&1 &$'
+# menu entries and icons: this system's own (/usr/local/share) before Debian's,
+# unless something (Flatpak, say) has already set the list
+check_has desktop-own-entries-first "$(cat "$OV/etc/profile.d/personal-os-session.sh")" '^  export XDG_DATA_DIRS="\$\{XDG_DATA_DIRS:-/usr/local/share:/usr/share\}"$'
+# the password prompt program: in the package list, and started with the desktop
+check desktop-password-prompt-listed 1 "$(grep -cx lxpolkit "$REPO"/image/config/package-lists/personal-os.list.chroot)"
+check_has desktop-password-prompt-started "$(cat "$AUTOSTART")" '^lxpolkit >/dev/null 2>&1 &$'
 check_has desktop-lock-asks-the-kernel-line "$(cat "$AUTOSTART")" "^if ! grep -qw 'boot=live' /proc/cmdline"
 check_has firewall-answers-group-queries "$(cat "$OV/etc/nftables.conf")" 'icmpv6 type \{[^}]*mld-listener-query'
 
@@ -2173,8 +2178,9 @@ NEXT, ERASE = (830, 647), (375, 367)
 
 class Installer:
     """a made-up installer: the pages in order, and what a click or typing does"""
-    def __init__(self, read_button=True, fail=False, deaf=False, hidden=(), needs=None):
+    def __init__(self, read_button=True, fail=False, deaf=False, hidden=(), needs=None, slide=True):
         self.page, self.erase, self.typed, self.clicks, self.looks = "welcome", False, "", [], 0
+        self.slide = slide                  # is the page shown while copying drawn, or empty?
         self.read_button, self.fail, self.deaf, self.hidden, self.out = read_button, fail, deaf, hidden, None
         self.needs = needs                  # the only way buttons react to, if any
     def screen(self, label):
@@ -2216,7 +2222,8 @@ class Installer:
                 "keyboard": "Type here to test your keyboard",
                 "partition": "Select storage device: Erase disk" + (" Encrypt system" if self.erase else ""),
                 "users": "What is your name?", "summary": "This is an overview of what will happen once you start",
-                "copying": "Installing Debian", "done": "All done.", "failed": "Installation Failed"}[self.page]
+                "copying": "Personal OS is being put on this computer." if self.slide else "63%",
+                "done": "All done.", "failed": "Installation Failed"}[self.page]
         button = {"summary": "Install", "done": "Done", "copying": "", "failed": ""}.get(self.page, "Next")
         row = line("Back", 760, 640, "b")
         if button and (self.read_button or button == "Next") and self.page not in self.hidden:
@@ -2236,14 +2243,16 @@ for name, options in (("plain", {}), ("button word not read", {"read_button": Fa
                       ("Next not read on two pages", {"hidden": ("locale", "users")}),
                       ("buttons want two clicks", {"needs": "two clicks"}),
                       ("buttons want the keyboard", {"needs": "keyboard"}),
+                      ("empty slide", {"slide": False}),
                       ("fails", {"fail": True}), ("clicks do nothing", {"deaf": True})):
     installer = Installer(**options)
     bt.read_screen = lambda *a, **k: installer.words()
     clock[0] = 0.0
     with contextlib.redirect_stdout(io.StringIO()):
         problems, took = bt.operate_installer(installer, 1)
-    print("%s: %s | copying took %s | typed %r | %s" % (
+    print("%s: %s | copying took %s | typed %r | slide %s | %s" % (
         name, problems or "ok", took and int(took), installer.typed == "tester\t\t\t%s\t%s" % ((bt.TEST_PASSWORD,) * 2),
+        "seen" if getattr(installer, "slide_seen", False) else "not seen",
         " ".join("%s x%d" % (c, installer.clicks.count(c)) for c in dict.fromkeys(installer.clicks))))
 
 good = """started from: /dev/vda2 ext4  live words on the command line: 0
@@ -2310,13 +2319,14 @@ EOF
 )
   check boot-test-install-parts "5 ('Erase', 10, 20, 50, 15) [(57, 27)] [(85, 27), (220, 52)] []
 ['Erase disk.', 'Erase', 'disk', 'login:']
-plain: ok | copying took 66 | typed True | next x7 erase x1
-button word not read: ok | copying took 51 | typed True | next x7 erase x1
-Next not read on two pages: ok | copying took 39 | typed True | next x7 erase x1
-buttons want two clicks: ok | copying took 3 | typed True | next x14 key x8 erase x2
-buttons want the keyboard: ok | copying took 30 | typed True | next x7 key x7 erase x1
-fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | next x6 erase x1
-clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | next x54 key x27
+plain: ok | copying took 66 | typed True | slide seen | next x7 erase x1
+button word not read: ok | copying took 51 | typed True | slide seen | next x7 erase x1
+Next not read on two pages: ok | copying took 39 | typed True | slide seen | next x7 erase x1
+buttons want two clicks: ok | copying took 3 | typed True | slide not seen | next x14 key x8 erase x2
+buttons want the keyboard: ok | copying took 30 | typed True | slide seen | next x7 key x7 erase x1
+empty slide: ok | copying took 66 | typed True | slide not seen | next x7 erase x1
+fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | slide seen | next x6 erase x1
+clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | slide not seen | next x54 key x27
 installed, good: []
 still live: not seen: live words on the command line: 0
 no secure boot: not seen: secure boot: on
