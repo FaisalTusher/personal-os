@@ -417,11 +417,12 @@ class Machine:
         self.qmp_sock.sendall(json.dumps(message).encode() + b"\n")
         return self._qmp_read()
 
-    def click(self, x, y, width, height, approach=False, twice=False):
+    def click(self, x, y, width, height, twice=False):
         """Move the pointer to a spot of the screen (in its own pixels), click, and
         move it out of the way again: left on a button it hides the button's
-        word from the next look at the screen. With approach the pointer first
-        comes close and then makes the last step, as a hand does."""
+        word from the next look at the screen. The pointer comes close first
+        and then makes the last small steps, as a hand does: a click straight
+        after one long jump is not taken by the window under it."""
         def move(to_x, to_y):
             def spot(value, size):
                 return max(0, min(32767, int(value * 32767 / max(1, size - 1))))
@@ -429,9 +430,8 @@ class Machine:
                 {"type": "abs", "data": {"axis": "x", "value": spot(to_x, width)}},
                 {"type": "abs", "data": {"axis": "y", "value": spot(to_y, height)}}])
             time.sleep(0.4)
-        if approach:
-            move(x - 40, y - 12)
-            move(x - 4, y - 1)
+        move(x - 40, y - 12)
+        move(x - 4, y - 1)
         move(x, y)
         for _ in range(2 if twice else 1):
             for down in (True, False):
@@ -807,12 +807,12 @@ def run(name, iso, out, with_chrome):
 
 
 # What tells the installer's pages apart, in the order the pages come.
-PAGE_MARKS = ("Welcome to", "Region", "Type here to test", "storage device", "Erase disk",
+PAGE_MARKS = ("Welcome to", "Region", "Type here to test", "storage device", "Erase disk", "After",
               "What is your name", "overview of what will happen", "Install now", "All done",
               "Installation Failed")
 
 
-WAYS = ("a click", "a click after coming close", "the keyboard (Alt and its first letter)", "two clicks")
+WAYS = ("a click", "the keyboard (Alt and its first letter)", "two clicks")
 
 
 def press(machine, label, spot, shot, tries):
@@ -820,10 +820,10 @@ def press(machine, label, spot, shot, tries):
     pressed again another way is used, and the log says which."""
     way = WAYS[tries % len(WAYS)]
     print("installer: pressing \"%s\" at %s with %s" % (label, spot, way), flush=True)
-    if way == WAYS[2]:
+    if way == WAYS[1]:
         machine.key("alt-" + label[0].lower())
     else:
-        machine.click(*spot, *shot[:2], approach=way == WAYS[1], twice=way == WAYS[3])
+        machine.click(*spot, *shot[:2], twice=way == WAYS[2])
 
 
 def operate_installer(machine, slow):
@@ -831,10 +831,11 @@ def operate_installer(machine, slow):
     click the buttons, type the account. Nothing is changed in the installer's
     settings, so this is the installation a user gets with the default answers
     and "Erase disk". -> (problems, the seconds the copying took or None)"""
-    erase = account = False
+    account = False
     installing = finished = None
     next_button = None                      # where "Next" was: "Install" and "Done" take its place
     summary = PAGE_MARKS.index("overview of what will happen")
+    storage = PAGE_MARKS.index("storage device")
     last_marks, last_change, looks = None, time.time(), 0
     last_try = tries = 0
     words = []
@@ -896,9 +897,12 @@ def operate_installer(machine, slow):
             show_text("the account page after typing", read_screen(*machine.screen("installer-account"),
                                                                     folder=machine.out))
             continue
-        if find_text(words, "Erase disk") and not erase:
-            machine.click(*find_text(words, "Erase disk")[0], *shot[:2])
-            erase = True
+        if marks[storage] and find_text(words, "Erase disk") and not find_text(words, "After"):
+            # Not chosen yet: once it is, the page shows the disk "After:" the change.
+            if now - last_try > 6:
+                last_try = now
+                press(machine, "Erase disk", find_text(words, "Erase disk")[0], shot, tries)
+                tries += 1
             continue
         cancel = find_text(words, "Cancel")
         if not cancel:

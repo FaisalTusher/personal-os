@@ -1891,14 +1891,14 @@ class Installer:
         want = {"summary": "alt-i", "done": "alt-d"}.get(self.page, "alt-n")
         if name == want and self.needs in (None, "keyboard") and not self.deaf:
             self.go_on()
-    def click(self, x, y, width, height, approach=False, twice=False):
+    def click(self, x, y, width, height, twice=False):
         near = lambda spot: abs(x - spot[0]) < 40 and abs(y - spot[1]) < 12
         self.clicks.append("next" if near(NEXT) else "erase" if near(ERASE) else "other")
         if self.deaf:
             return
         if near(ERASE) and self.page == "partition":
-            self.erase = True
-        elif near(NEXT) and (self.needs is None or self.needs == "approach" and approach):
+            self.erase = self.needs != "two clicks" or twice
+        elif near(NEXT) and (self.needs is None or self.needs == "two clicks" and twice):
             self.go_on()
     def go_on(self):
         if True:
@@ -1916,7 +1916,8 @@ class Installer:
         if self.page == "gone":
             return line("user@personal-os:~$", 100, 100, "t")
         body = {"welcome": "Welcome to the Debian GNU/Linux installer", "locale": "Region: America Zone: New York",
-                "keyboard": "Type here to test your keyboard", "partition": "Select storage device: Erase disk",
+                "keyboard": "Type here to test your keyboard",
+                "partition": "Select storage device: Erase disk" + (" After: sda1" if self.erase else ""),
                 "users": "What is your name?", "summary": "This is an overview of what will happen once you start",
                 "copying": "Installing Debian", "done": "All done.", "failed": "Installation Failed"}[self.page]
         button = {"summary": "Install", "done": "Done", "copying": "", "failed": ""}.get(self.page, "Next")
@@ -1936,7 +1937,7 @@ import contextlib, io
 bt.print_picture = lambda *a, **k: None
 for name, options in (("plain", {}), ("button word not read", {"read_button": False}),
                       ("Next not read on two pages", {"hidden": ("locale", "users")}),
-                      ("buttons want the pointer to come close", {"needs": "approach"}),
+                      ("buttons want two clicks", {"needs": "two clicks"}),
                       ("buttons want the keyboard", {"needs": "keyboard"}),
                       ("fails", {"fail": True}), ("clicks do nothing", {"deaf": True})):
     installer = Installer(**options)
@@ -2004,11 +2005,11 @@ EOF
 ['Erase disk.', 'Erase', 'disk', 'login:']
 plain: ok | copying took 66 | typed True | next x7 erase x1
 button word not read: ok | copying took 51 | typed True | next x7 erase x1
-Next not read on two pages: ok | copying took 42 | typed True | next x7 erase x1
-buttons want the pointer to come close: ok | copying took 30 | typed True | next x14 erase x1
-buttons want the keyboard: ok | copying took 3 | typed True | next x14 key x7 erase x1
+Next not read on two pages: ok | copying took 39 | typed True | next x7 erase x1
+buttons want two clicks: ok | copying took 3 | typed True | next x14 key x8 erase x2
+buttons want the keyboard: ok | copying took 30 | typed True | next x7 key x7 erase x1
 fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | next x6 erase x1
-clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | next x61 key x20
+clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | next x54 key x27
 installed, good: []
 still live: not seen: live words on the command line: 0
 no secure boot: not seen: secure boot: on
