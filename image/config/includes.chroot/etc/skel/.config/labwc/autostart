@@ -2,12 +2,15 @@
 # Personal OS desktop start-up: runs once when the desktop starts.
 # This is your own copy: add or remove lines freely.
 
-# Background colour. A small one-colour picture is tiled over the screen:
-# with "-c" alone the colour came out as a fading spot on PCs without a
-# graphics driver (a virtual PC, for example).
-swaybg -c '#1e2430' -i /usr/share/personal-os/background.png -m tile >/dev/null 2>&1 &
+# Wallpaper. To use your own picture, change the path after "-i". The colour
+# after "-c" shows while the picture loads, or if it cannot be read.
+swaybg -c '#10131c' -i /usr/share/personal-os/wallpaper.jpg -m fill >/dev/null 2>&1 &
 
-# Panel with launcher, window list, sound, network, memory and clock
+# The standard folders (Documents, Downloads, Pictures, ...) in your home
+# folder, made once.
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then xdg-user-dirs-update >/dev/null 2>&1; fi
+
+# The rail at the left edge: launcher, open windows, network, sound, clock, power
 waybar >/dev/null 2>&1 &
 
 # Asks for your password when a program needs administrator rights
@@ -18,5 +21,5 @@ lxpolkit >/dev/null 2>&1 &
 # is the publicly known "live", nothing of yours is on it yet, and a long
 # installation must not end behind a locked screen.
 if ! grep -qw 'boot=live' /proc/cmdline 2>/dev/null; then
-  swayidle -w timeout 300 'swaylock -f -c 1e2430' before-sleep 'swaylock -f -c 1e2430' >/dev/null 2>&1 &
+  swayidle -w timeout 300 'swaylock -f -c 10131c' before-sleep 'swaylock -f -c 10131c' >/dev/null 2>&1 &
 fi

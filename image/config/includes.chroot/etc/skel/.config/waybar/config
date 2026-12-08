@@ -1,42 +1,69 @@
 {
   "layer": "top",
-  "position": "bottom",
-  "height": 30,
-  "spacing": 8,
-  "modules-left": ["custom/menu", "wlr/taskbar"],
-  "modules-right": ["pulseaudio", "network", "memory", "battery", "clock"],
-  "custom/menu": {
-    "format": "Apps",
-    "tooltip": false,
+  "position": "left",
+  "width": 60,
+  "margin-left": 10,
+  "spacing": 0,
+  "modules-left": [],
+  "modules-center": ["custom/orb", "custom/files", "custom/web", "custom/terminal", "wlr/taskbar", "network", "pulseaudio", "battery", "clock", "custom/power"],
+  "modules-right": [],
+  "custom/orb": {
+    "format": " ",
+    "tooltip-format": "All programs",
     "on-click": "fuzzel"
   },
+  "custom/files": {
+    "format": " ",
+    "tooltip-format": "Files",
+    "on-click": "pcmanfm"
+  },
+  "custom/web": {
+    "format": " ",
+    "tooltip-format": "Web",
+    "on-click": "chromium"
+  },
+  "custom/terminal": {
+    "format": " ",
+    "tooltip-format": "Terminal",
+    "on-click": "foot"
+  },
   "wlr/taskbar": {
-    "format": "{title}",
+    "format": "{icon}",
+    "icon-size": 30,
+    "icon-theme": ["hicolor", "Adwaita"],
+    "tooltip-format": "{title}",
     "on-click": "activate",
     "on-click-middle": "close"
   },
-  "pulseaudio": {
-    "format": "vol {volume}%",
-    "format-muted": "muted"
-  },
   "network": {
-    "format-wifi": "wifi {signalStrength}%",
-    "format-ethernet": "wired",
-    "format-disconnected": "offline",
-    "tooltip-format": "{ifname} {ipaddr}",
+    "format": " ",
+    "format-wifi": " ",
+    "format-ethernet": " ",
+    "format-disconnected": " ",
+    "tooltip-format": "{ifname}  {ipaddr}",
+    "tooltip-format-wifi": "{essid}  {signalStrength}%",
+    "tooltip-format-disconnected": "No network",
     "on-click": "foot -e nmtui"
   },
-  "memory": {
-    "format": "mem {percentage}%",
-    "interval": 10
+  "pulseaudio": {
+    "format": " ",
+    "format-muted": " ",
+    "tooltip-format": "Volume {volume}%  (scroll to change, click to mute)",
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
   },
   "battery": {
-    "format": "bat {capacity}%",
-    "format-charging": "bat {capacity}% (charging)",
+    "format": " ",
+    "format-charging": " ",
+    "tooltip-format": "Battery {capacity}%",
     "states": { "warning": 20, "critical": 10 }
   },
   "clock": {
-    "format": "{:%a %d %b  %H:%M}",
-    "tooltip": false
+    "format": "{:<span color='#edeff5'>%H</span>\n<span color='#ffc23d'>%M</span>}",
+    "tooltip-format": "{:%A, %d %B %Y}"
+  },
+  "custom/power": {
+    "format": " ",
+    "tooltip-format": "Lock, log out, restart, shut down",
+    "on-click": "personal-os-power"
   }
 }

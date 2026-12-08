@@ -1,0 +1,26 @@
+#!/bin/sh
+# personal-os-power - the power button of the panel: a short list to lock the
+# screen, log out, restart or shut down.
+#
+# The list is shown with the launcher (fuzzel), so it looks like the rest of
+# the desktop. Closing it without choosing does nothing.
+#
+# Exit codes: 0 done or nothing chosen, 3 the launcher is not installed.
+
+PROG=personal-os-power
+
+if ! command -v fuzzel >/dev/null 2>&1; then
+  printf '%s: the launcher (fuzzel) is not installed\n' "$PROG" >&2
+  exit 3
+fi
+
+choice=$(printf 'Lock\nLog out\nRestart\nShut down\n' |
+  fuzzel --dmenu --lines 4 --width 18 --prompt '' 2>/dev/null) || exit 0
+
+case $choice in
+  Lock)        exec swaylock -f -c 10131c ;;
+  "Log out")   exec labwc --exit ;;
+  Restart)     exec systemctl reboot ;;
+  "Shut down") exec systemctl poweroff ;;
+esac
+exit 0

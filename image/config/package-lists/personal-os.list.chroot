@@ -47,7 +47,7 @@ util-linux-extra
 # Smaller, faster start-up image (Debian's default compression)
 zstd
 
-# Desktop: labwc compositor on Wayland, with a small panel and launcher
+# Desktop: labwc compositor on Wayland, with a panel ("the rail") and a launcher
 labwc
 xwayland
 foot
@@ -68,6 +68,13 @@ fonts-liberation
 # many more), so that web pages and file names do not show as empty boxes.
 # About 14 MB. Chinese, Japanese and Korean are larger and stay optional.
 fonts-noto-core
+# The system's own font ("Inter", in its variable form: one small file).
+fonts-inter-variable
+# Lets programs show icons that are drawn as SVG.
+librsvg2-common
+# Makes the standard folders (Documents, Downloads, Pictures, ...) at the
+# first login.
+xdg-user-dirs
 
 # Graphics (Mesa) and sound (PipeWire)
 libgl1-mesa-dri
@@ -98,6 +105,16 @@ cryptsetup-initramfs
 # Opens encrypted disks other than the system disk during start-up. A separate
 # package since Debian 13, and only recommended by systemd.
 systemd-cryptsetup
+
+# The tools for the system's own file system (ext4): making it, checking it
+# at start-up, repairing it. Nothing else in this small image asks for them,
+# and without them the installer cannot make the main partition.
+e2fsprogs
+# sfdisk, which the installer writes partition tables with.
+fdisk
+# Builds the start-up image after every kernel update. Named here so that it
+# stays when the live-session tools that brought it are removed by the installer.
+initramfs-tools
 
 # Installer, boot loader and Secure Boot
 calamares

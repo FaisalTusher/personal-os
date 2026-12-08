@@ -8,8 +8,8 @@ Two starts, each with 4 GB of memory and two processor cores:
          started from its own boot loader, exactly as a real PC would
   bios   an old-style BIOS start
 
-For each one it waits for the desktop (it recognises the panel's "Apps" button
-by its colour), opens a terminal with the desktop's own keyboard shortcut, types
+For each one it waits for the desktop (it recognises the round sun button at
+the top of the rail by its colours), opens a terminal with the desktop's own keyboard shortcut, types
 one command, and that command runs the checks in GUEST_SCRIPT inside the
 running system: who is logged in, which desktop programs run, memory use, the
 security audit, the update servers, the browser, the app sandbox, and whether
@@ -55,8 +55,6 @@ import time
 import zlib
 
 OVMF = "/usr/share/OVMF"
-BUTTON = (59, 110, 165)      # the "Apps" button of the panel (#3b6ea5)
-BACKGROUND = (30, 36, 48)    # desktop background and panel (#1e2430)
 
 GUEST_SCRIPT = r"""# Nothing here may touch the terminal it was started from: a program that
 # does so from under "timeout" is stopped by the kernel and never finishes.
@@ -240,6 +238,8 @@ echo "sudo without a password: $(asuser sudo -n true 2>&1 | head -n 1)"
 for p in live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares calamares-settings-debian; do
   echo "package $p: $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || echo not-installed)"
 done
+echo "tools kept: $(for c in mkfs.ext4 e2fsck fsck.ext4 update-initramfs grub-install sfdisk; do command -v "$c" >/dev/null || printf 'MISSING:%s ' "$c"; done)."
+echo "an automatic clean-up would remove: $(apt-get -s autoremove 2>/dev/null | sed -n 's/^Remv \([^ ]*\).*/\1/p' | tr '\n' ' ')."
 echo "first-start hardening: $(systemctl show -p Result --value personal-os-firstboot 2>&1) $(systemctl is-active personal-os-firstboot 2>&1); marker: $(cat /var/lib/personal-os/firstboot-done 2>&1 | head -c 40)"
 journalctl -b -u personal-os-firstboot --no-pager -o cat 2>&1 | tail -n 14 | cut -c 1-220 | sed 's/^/first start: /'
 # there FILE-OR-FOLDER...: the ones that exist, on one line
@@ -547,33 +547,39 @@ def print_picture(label, width, height, pixels, colour=False):
     print("PICTURE-END %s" % label, flush=True)
 
 
-def near(pixel, colour, slack=14):
-    return all(abs(a - b) <= slack for a, b in zip(pixel, colour))
-
-
 def pixel(width, pixels, x, y):
     i = (y * width + x) * 3
     return tuple(pixels[i:i + 3])
 
 
+def warm(colour):
+    """Is this one of the sun's colours (coral to amber)? The desktop's mark, the
+    round button at the top of the rail, is drawn in them, and so is the sun of
+    the wallpaper."""
+    red, green, blue = colour
+    return red > 200 and 80 < green < 225 and blue < 140 and red - blue > 90
+
+
 def desktop_is_up(width, height, pixels):
-    """Is the panel's "Apps" button in the bottom left corner?"""
+    """Is the rail there? Its round sun button stands at the left edge, in the
+    upper half; nothing else on a starting PC is coloured like it there."""
     if width < 200 or height < 200:
         return False
     hits = 0
-    for y in range(height - 40, height - 2, 2):
-        for x in range(0, 100, 2):
-            if near(pixel(width, pixels, x, y), BUTTON):
-                hits += 1
-    return hits > 60
+    for y in range(int(height * 0.08), int(height * 0.6), 2):
+        for x in range(8, 74, 2):
+            hits += warm(pixel(width, pixels, x, y))
+    return hits > 80
 
 
-def plain_background(width, height, pixels):
-    """-> how many of nine spots spread over the desktop have exactly its colour"""
+def wallpaper_shown(width, height, pixels):
+    """Is the wallpaper on the desktop: night blue towards the top left, the sun
+    in the bottom right corner? (Checked on a 16:10 screen with nothing open.)"""
     if not width:
-        return 0
-    spots = [(int(width * fx), int((height - 40) * fy)) for fx in (0.1, 0.5, 0.9) for fy in (0.1, 0.5, 0.9)]
-    return sum(near(pixel(width, pixels, x, y), BACKGROUND, 3) for x, y in spots)
+        return False
+    red, green, blue = pixel(width, pixels, int(width * 0.3), int(height * 0.06))
+    night = blue > red + 6 and max(red, green, blue) < 110
+    return night and warm(pixel(width, pixels, int(width * 0.92), int(height * 0.9)))
 
 
 def changed(before, after):
@@ -674,10 +680,8 @@ def sketch(width, height, pixels, columns=100, rows=32):
         for col in range(columns):
             p = pixel(width, pixels, min(width - 1, int((col + 0.5) * width / columns)), y)
             light = sum(p) / 3
-            if near(p, BUTTON):
+            if warm(p):
                 line += "A"
-            elif near(p, BACKGROUND, 3):
-                line += "."
             elif light < 12:
                 line += " "
             elif light > 200:
@@ -693,7 +697,7 @@ def sketch(width, height, pixels, columns=100, rows=32):
 
 
 def show(title, shot):
-    print("%s, %dx%d (. desktop colour, A panel button, blank black, - + = # darker to lighter):"
+    print("%s, %dx%d (A the sun's colours, blank black, - + = # darker to lighter):"
           % (title, shot[0], shot[1]))
     print(sketch(*shot), flush=True)
 
@@ -821,13 +825,14 @@ def run(name, iso, out, with_chrome):
         print("desktop seen: %s" % ("yes after %d seconds" % seconds if seconds is not None else "NO"), flush=True)
         if seconds is None:
             show("the screen at the end", shot)
+            print_picture("no-desktop-" + name, *shot)
             return ["the desktop did not appear"], False
         time.sleep(4 * slow)                    # the background may come a moment after the panel
-        plain = plain_background(*machine.screen("first"))      # the mouse pointer may cover one spot
+        wallpaper = wallpaper_shown(*machine.screen("first"))
         if uefi:
             tour(machine, slow)
         _, problem = start_checks(machine, slow)
-        print("desktop background: %d of 9 spots have the plain colour" % plain, flush=True)
+        print("wallpaper shown: %s" % ("yes" if wallpaper else "NO"), flush=True)
         if problem:
             return [problem], True
         text = wait_for_serial(machine, "PERSONAL-OS-TEST-END", (420 + (900 if with_chrome else 0)) * slow)
@@ -842,8 +847,8 @@ def run(name, iso, out, with_chrome):
         print("--- report from inside the running system")
         print(report, flush=True)
         problems = judge(report, uefi, with_chrome, "PERSONAL-OS-TEST-END" in text)
-        if plain < 8:
-            problems.append("the desktop background is not one plain colour")
+        if not wallpaper:
+            problems.append("the wallpaper is not shown")
         return problems, True
     finally:
         machine.stop()
@@ -1017,6 +1022,15 @@ def judge_installed(report, finished):
         problems.append("Chromium did not show a test page")
     if "sees-" in report:
         problems.append("the app sandbox showed files it should hide")
+    if "MISSING:" in line_of("tools kept:") or not line_of("tools kept:"):
+        problems.append("tools the installed system needs are gone: " + line_of("tools kept:")[11:].strip(" ."))
+    # Packages the system cannot do without must not be left for a clean-up to take.
+    doomed = set(line_of("an automatic clean-up would remove:")[35:].strip(" .").split())
+    needed = doomed & {"initramfs-tools", "initramfs-tools-core", "e2fsprogs", "busybox", "linux-image-amd64",
+                       "grub-efi-amd64", "grub-efi-amd64-signed", "shim-signed", "sudo", "network-manager",
+                       "cryptsetup", "cryptsetup-initramfs", "labwc", "systemd-sysv", "udev", "kmod"}
+    if needed:
+        problems.append("an automatic clean-up would remove needed packages: " + " ".join(sorted(needed)))
     return problems
 
 
@@ -1037,6 +1051,7 @@ def install(iso, out):
         shot, seconds = wait_for_desktop(machine, 300 * slow, 90 * slow)
         if seconds is None:
             show("the screen at the end", shot)
+            print_picture("no-desktop-install", *shot)
             return ["the desktop of the live session did not appear"]
         _, problem = start_checks(machine, slow)
         if problem:
@@ -1085,8 +1100,8 @@ def install(iso, out):
             return ["no desktop after logging in to the installed system"]
         print("desktop of the installed system seen %d seconds after logging in" % seconds, flush=True)
         desktop, problem = start_checks(machine, slow, password=TEST_PASSWORD)
-        plain = plain_background(*desktop)
-        print("desktop background: %d of 9 spots have the plain colour" % plain, flush=True)
+        wallpaper = wallpaper_shown(*desktop)
+        print("wallpaper shown: %s" % ("yes" if wallpaper else "NO"), flush=True)
         if problem:
             return [problem]
         text = wait_for_serial(machine, "PERSONAL-OS-TEST-END", 600 * slow)
@@ -1101,8 +1116,8 @@ def install(iso, out):
         print("--- report from inside the installed system")
         print(report, flush=True)
         problems = judge_installed(report, "PERSONAL-OS-TEST-END" in text)
-        if plain < 8:
-            problems.append("the desktop background is not one plain colour")
+        if not wallpaper:
+            problems.append("the wallpaper is not shown")
         return problems
     finally:
         machine.stop()

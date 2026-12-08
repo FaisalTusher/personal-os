@@ -553,6 +553,10 @@ mkdir -p "$IMG/usr/share/polkit-1/rules.d" "$IMG/etc/polkit-1/rules.d"
 # the word list of the installer's password check (comes with cracklib-runtime)
 mkdir -p "$IMG/var/cache/cracklib"
 echo words > "$IMG/var/cache/cracklib/cracklib_dict.pwd"
+# the tools an installation runs (they come with packages)
+mkdir -p "$IMG/usr/sbin" "$IMG/usr/bin"
+for tool in mkfs.ext4 e2fsck mkfs.fat sfdisk grub-install update-initramfs; do : > "$IMG/usr/sbin/$tool"; done
+for tool in rsync unsquashfs; do : > "$IMG/usr/bin/$tool"; done
 # a rule as Debian ships them: "yes" only for named actions
 printf 'polkit.addRule(function(action, subject) {\n  if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.isInGroup("netdev")) {\n    return polkit.Result.YES;\n  }\n});\n' > "$IMG/usr/share/polkit-1/rules.d/org.freedesktop.NetworkManager.rules"
 
@@ -566,6 +570,11 @@ check_has image-checks-services "$OUT" '^PASS +SERVICES +nftables.service is ena
 # the installer's account page
 check_has image-installer-strong-passwords "$OUT" '^PASS +INSTALLER +the installer refuses weak passwords'
 check_has image-installer-word-list "$OUT" '^PASS +INSTALLER +the word list the installer checks passwords against is present'
+check_has image-installer-tools "$OUT" '^PASS +INSTALLER +the tools an installation needs are present'
+m_no_mkfs()        { rm -f "$M/usr/sbin/mkfs.ext4" "$M/usr/sbin/e2fsck"; }
+m_no_rsync()       { rm -f "$M/usr/bin/rsync"; }
+mutated installer-no-file-system-tools INSTALLER 'these tools are missing: mkfs.ext4 \(package e2fsprogs\) e2fsck \(package e2fsprogs\)$' m_no_mkfs image
+mutated installer-no-copy-tool         INSTALLER 'these tools are missing: rsync \(package rsync\)$' m_no_rsync image
 m_no_wordlist()    { rm -rf "$M/var/cache/cracklib"; }
 m_empty_wordlist() { : > "$M/var/cache/cracklib/cracklib_dict.pwd"; }
 m_weak_allowed()   { sed -i 's/^allowWeakPasswords:.*/allowWeakPasswords: true/' "$M/etc/calamares/modules/users.conf"; }
@@ -583,6 +592,10 @@ check_has installer-absent-skips "$OUT" '^SKIP +INSTALLER +no installer settings
 check installer-absent-exit 0 "$RC"
 run_audit --profile overlay --root "$OV"
 check_has installer-overlay-skips-word-list "$OUT" '^SKIP +INSTALLER +the installer.s word list is not checked in the overlay profile'
+check_has installer-overlay-skips-tools "$OUT" '^SKIP +INSTALLER +the installer.s tools are not checked in the overlay profile'
+for p in e2fsprogs fdisk initramfs-tools dosfstools rsync squashfs-tools cracklib-runtime; do
+  check "installer-package-listed-$p" 1 "$(grep -cx "$p" "$REPO"/image/config/package-lists/personal-os.list.chroot)"
+done
 check_has installer-overlay-strong-passwords "$OUT" '^PASS +INSTALLER +the installer refuses weak passwords'
 
 # accounts
@@ -1636,30 +1649,129 @@ for v in 3.0 4.0; do
   check "desktop-gtk-$v-settings-section" "[Settings]" "$(grep -v '^#' "$OV/etc/gtk-$v/settings.ini" 2>&1 | head -n 1)"
 done
 
-# The background is a one-colour picture (the plain "-c" colour came out as a
-# fading spot with the software renderer), and it is the colour "-c" names.
+# ---- the look ("Dawn"): wallpaper, rail, window theme, icons, names ---------------
 AUTOSTART=$OV/etc/skel/.config/labwc/autostart
-BGPIC=$OV/usr/share/personal-os/background.png
-check_has desktop-background-uses-picture "$(cat "$AUTOSTART")" "^swaybg -c '#[0-9a-f]{6}' -i /usr/share/personal-os/background\.png -m tile "
-check desktop-background-picture-staged yes "$([ -s "$BGPIC" ] && echo yes || echo no)"
+WALL=$OV/usr/share/personal-os/wallpaper.jpg
+check_has look-wallpaper-line "$(cat "$AUTOSTART")" "^swaybg -c '#[0-9a-f]{6}' -i /usr/share/personal-os/wallpaper\.jpg -m fill "
+check look-wallpaper-is-jpeg ffd8ff "$(od -An -tx1 -N3 "$WALL" 2>/dev/null | tr -d ' \n')"
+check look-wallpaper-is-small yes "$([ "$(wc -c < "$WALL")" -lt 400000 ] && echo yes || echo no)"
+
+# every picture the rail's style asks for is in the image
+sed -n 's/.*url("\([^"]*\)").*/\1/p' "$OV/etc/skel/.config/waybar/style.css" | sort -u > "$T/rail-pictures"
+missing=
+while read -r u; do
+  [ -s "$OV$u" ] || missing="$missing $u"
+done < "$T/rail-pictures"
+check look-rail-pictures-present "" "$missing"
+check_has look-rail-has-pictures "$(grep -c 'url("/usr/share/personal-os/shell/' "$OV/etc/skel/.config/waybar/style.css")" '^1[0-9]$'
+
+# what the rail starts is either in the package lists or a program of ours
+sed -n 's/.*"on-click": "\([^" ]*\).*/\1/p' "$OV/etc/skel/.config/waybar/config" | sort -u > "$T/rail-programs"
+missing=
+while read -r c; do
+  case $c in
+    activate|close) ;;                       # things the window list does itself
+    wpctl) grep -qx wireplumber "$REPO"/image/config/package-lists/*.list.chroot || missing="$missing $c" ;;
+    personal-os-*) [ -x "$OV/usr/local/bin/$c" ] || missing="$missing $c" ;;
+    *) grep -qx "$c" "$REPO"/image/config/package-lists/*.list.chroot || missing="$missing $c" ;;
+  esac
+done < "$T/rail-programs"
+check look-rail-programs-exist "" "$missing"
+check_has look-rail-is-at-the-left "$(cat "$OV/etc/skel/.config/waybar/config")" '"position": "left"'
+
+# the window theme: named in the desktop's settings, with all its button pictures
+THEME=$OV/usr/share/themes/PersonalOS/labwc
+check_has look-theme-chosen "$(tr -d ' \n' < "$OV/etc/skel/.config/labwc/rc.xml")" '<theme>.*<name>PersonalOS</name>.*<layout>:iconify,max,close</layout>.*</theme>'
+missing=
+for b in close close_hover max max_hover max_toggled max_toggled_hover iconify iconify_hover; do
+  for st in active inactive; do
+    [ "$(od -An -tx1 -N4 "$THEME/$b-$st.png" 2>/dev/null | tr -d ' \n')" = 89504e47 ] || missing="$missing $b-$st"
+  done
+done
+check look-theme-buttons-present "" "$missing"
+check look-theme-lines-wellformed "" "$(grep -v '^#' "$THEME/themerc" | grep -v '^$' | grep -Ev '^[a-z][a-zA-Z.-]*: (#[0-9a-f]{6}([0-9a-f]{2})?|[0-9]+|center|left|right|yes|no)$' | head -n 3)"
+
+# program icons, in three sizes, and the general names that point to them
+missing=
+for size in 48 64 128; do
+  for n in personal-os personal-os-files personal-os-terminal personal-os-web personal-os-settings system-file-manager utilities-terminal; do
+    [ -s "$OV/usr/share/icons/hicolor/${size}x${size}/apps/$n.png" ] || missing="$missing $size/$n"
+  done
+done
+check look-program-icons-present "" "$missing"
+
+# friendlier names in the launcher, and nothing there that is not for people
+APPS=$OV/usr/local/share/applications
+check look-files-name "Name=Files" "$(grep '^Name=' "$APPS/pcmanfm.desktop")"
+check look-terminal-name "Name=Terminal" "$(grep '^Name=' "$APPS/foot.desktop")"
+for hidden in footclient foot-server pcmanfm-desktop-pref htop calamares-install-debian; do
+  check "look-hidden-$hidden" "NoDisplay=true" "$(grep '^NoDisplay=' "$APPS/$hidden.desktop" 2>&1)"
+done
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  for f in "$APPS"/*.desktop; do
+    check "look-desktop-file-$(basename "$f")" "" "$(desktop-file-validate "$f" 2>&1 | head -n 3)"
+  done
+fi
+missing=
+for f in "$APPS"/*.desktop "$OV"/usr/share/applications/*.desktop; do
+  icon=$(sed -n 's/^Icon=//p' "$f")
+  [ -z "$icon" ] || [ -s "$OV/usr/share/icons/hicolor/48x48/apps/$icon.png" ] || missing="$missing $icon"
+done
+check look-launcher-icons-exist "" "$missing"
+
+# the system font: installed (variable form), and named the same everywhere
+check look-font-in-package-list 1 "$(grep -cx fonts-inter-variable "$REPO"/image/config/package-lists/personal-os.list.chroot)"
+check_has look-font-rule "$(tr -d ' \n' < "$OV/etc/fonts/conf.d/60-personal-os.conf")" '<family>Inter</family><prefer><family>InterVariable</family>'
+check look-font-gtk "gtk-font-name = Inter Variable 10.5" "$(grep '^gtk-font-name' "$OV/etc/gtk-3.0/settings.ini")"
+check_has look-font-launcher "$(cat "$OV/etc/skel/.config/fuzzel/fuzzel.ini")" '^font=Inter Variable:size=[0-9]+$'
+check_has look-gtk-dark "$(cat "$OV/etc/gtk-3.0/settings.ini")" '^gtk-application-prefer-dark-theme = true$'
+check look-gtk-colours-there yes "$([ "$(grep -c '@pos_sun' "$OV/etc/skel/.config/gtk-3.0/gtk.css")" -gt 5 ] && echo yes || echo no)"
+
+# the power button's list, with stand-ins: each choice does its one thing
+mkdir -p "$T/powbin"
+for c in swaylock labwc systemctl; do
+  printf '#!/bin/sh\necho "%s $*" >> "$POWLOG"\n' "$c" > "$T/powbin/$c"
+  chmod +x "$T/powbin/$c"
+done
+POWER=$OV/usr/local/bin/personal-os-power
+for choice in "Lock" "Log out" "Restart" "Shut down" "" "Something else"; do
+  if [ -n "$choice" ]; then
+    printf '#!/bin/sh\ncat >/dev/null\necho "%s"\n' "$choice" > "$T/powbin/fuzzel"
+  else
+    printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$T/powbin/fuzzel"     # closed without choosing
+  fi
+  chmod +x "$T/powbin/fuzzel"
+  : > "$T/pow.log"
+  POWLOG="$T/pow.log" PATH="$T/powbin:/usr/bin:/bin" sh "$POWER"; rc=$?
+  case $choice in
+    Lock)        want="swaylock -f -c 10131c" ;;
+    "Log out")   want="labwc --exit" ;;
+    Restart)     want="systemctl reboot" ;;
+    "Shut down") want="systemctl poweroff" ;;
+    *)           want="" ;;
+  esac
+  check "look-power-$(printf '%s' "${choice:-none}" | tr ' ' '-')" "0 $want" "$rc $(cat "$T/pow.log")"
+done
+rm -f "$T/powbin/fuzzel"
+POWLOG="$T/pow.log" PATH="$T/powbin" /bin/sh "$POWER" 2>/dev/null; check look-power-needs-launcher 3 "$?"
+check look-power-offers-four "Lock Log out Restart Shut down" "$(sed -n "s/^choice=\$(printf '\(.*\)\\\\n' |\$/\1/p" "$POWER" | sed 's/\\n/ /g')"
+
+# the drawings can be made again: the generator names every picture that is kept
 if command -v python3 >/dev/null 2>&1; then
-  check desktop-background-picture-colour "$(sed -n "s/^swaybg -c '#\([0-9a-f]\{6\}\)'.*/\1/p" "$AUTOSTART")" "$(python3 -I - "$BGPIC" <<'EOF' 2>&1
-import struct, sys, zlib
-d = open(sys.argv[1], "rb").read()
-pos, idat = 8, b""
-while pos < len(d):
-    n = struct.unpack(">I", d[pos:pos + 4])[0]
-    kind = d[pos + 4:pos + 8]
-    if kind == b"IHDR":
-        w, h, depth, ctype = struct.unpack(">IIBB", d[pos + 8:pos + 18])
-    if kind == b"IDAT":
-        idat += d[pos + 8:pos + 8 + n]
-    pos += 12 + n
-raw = zlib.decompress(idat)
-rows = [raw[y * (w * 3 + 1):(y + 1) * (w * 3 + 1)] for y in range(h)]
-ok = depth == 8 and ctype == 2 and all(r[0] == 0 for r in rows)
-colours = {r[1 + 3 * x:4 + 3 * x] for r in rows for x in range(w)}
-print(colours.pop().hex() if ok and len(colours) == 1 else "not one plain colour")
+  check look-art-generator-compiles "" "$(python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$REPO/image/art/make-art.py" 2>&1 | tail -n 1)"
+  check look-art-names-match "" "$(python3 -I - "$REPO/image/art/make-art.py" "$OV" <<'EOF' 2>&1
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("art", sys.argv[1]); art = importlib.util.module_from_spec(spec); spec.loader.exec_module(art)
+root = sys.argv[2]
+want = {"usr/share/personal-os/shell/%s.png" % n for n in art.SHELL}
+want |= {"usr/share/themes/PersonalOS/labwc/%s-%s.png" % (n, st) for n in art.BUTTONS for st in ("active", "inactive")}
+want |= {"usr/share/icons/hicolor/%dx%d/apps/%s.png" % (sz, sz, n) for sz in (48, 64, 128) for n in list(art.APPS) + list(art.ALIASES)}
+have = set()
+for top in ("usr/share/personal-os/shell", "usr/share/themes/PersonalOS/labwc", "usr/share/icons/hicolor"):
+    for folder, _, files in os.walk(os.path.join(root, top)):
+        have |= {os.path.relpath(os.path.join(folder, f), root) for f in files if f.endswith(".png")}
+for name in sorted(want ^ have)[:6]:
+    print(("not drawn: " if name in want else "not from the generator: ") + name)
 EOF
 )"
 fi
@@ -1753,13 +1865,15 @@ import importlib.util, sys, zlib
 spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
 print(" ".join(bt.keyname(c) for c in "sudo sh /dev/vda\n"))
 w, h = 400, 300
-bg = bytes(bt.BACKGROUND) * (w * h)
-img = bytearray(bg)
-for y in range(h - 30, h):
-    for x in range(0, 52):
-        img[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(bt.BUTTON)
+night = bytes((20, 24, 44)) * (w * h)
+img = bytearray(night)
+for y in range(40, 81):                      # the sun button of the rail
+    for x in range(20, 61):
+        if (x - 40) ** 2 + (y - 60) ** 2 <= 400:
+            img[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((255, 150, 80))
 img = bytes(img)
-print(bt.desktop_is_up(w, h, img), bt.desktop_is_up(w, h, bg), bt.desktop_is_up(w, h, bytes(w * h * 3)))
+print(bt.desktop_is_up(w, h, img), bt.desktop_is_up(w, h, night), bt.desktop_is_up(w, h, bytes(w * h * 3)),
+      bt.desktop_is_up(w, h, bytes((255, 255, 255)) * (w * h)))
 # a picture whose first bytes look like white space must come through whole
 tricky = bytes([10, 32, 9]) * (4 * 2)
 print(bt.read_ppm(b"P6\n4 2\n255\n" + tricky) == (4, 2, tricky), bt.read_ppm(b"junk"), bt.read_ppm(b"P6\n4 2\n255\nshort"))
@@ -1767,20 +1881,22 @@ bt.save_png(sys.argv[2] + ".test.png", 4, 2, tricky)
 data = open(sys.argv[2] + ".test.png", "rb").read()
 print(data[:8] == b"\x89PNG\r\n\x1a\n", len(zlib.decompress(data[data.index(b"IDAT") + 4:-16])))
 lines = bt.sketch(w, h, img).splitlines()
-print(len(lines), lines[0][:8], lines[-1][:16])
+print(len(lines), sum(line.count("A") for line in lines), max(lines, key=lambda line: line.count("A"))[:16])
 # a window appearing changes the screen; nothing happening does not
 window = bytearray(img)
 for y in range(40, 200):
-    for x in range(40, 360):
+    for x in range(100, 380):
         window[(y * w + x) * 3:(y * w + x) * 3 + 3] = b"\x24\x24\x24"
 print(bt.changed((w, h, img), (w, h, img)), round(bt.changed((w, h, img), (w, h, bytes(window))), 2),
       bt.changed((w, h, img), (w + 1, h, img)), bt.changed((0, 0, b""), (w, h, img)))
 print(bt.esc("/a,b/c.iso"))
-fading = bytearray(img)
-for y in range(0, 60):
-    for x in range(0, 120):
-        fading[(y * w + x) * 3:(y * w + x) * 3 + 3] = b"\x0f\x12\x18"
-print(bt.plain_background(w, h, img), bt.plain_background(w, h, bytes(fading)), bt.plain_background(0, 0, b""))
+# the wallpaper: night towards the top left, the sun in the bottom right corner
+sunny = bytearray(img)
+for y in range(220, 300):
+    for x in range(300, 400):
+        sunny[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((255, 180, 70))
+print(bt.wallpaper_shown(w, h, bytes(sunny)), bt.wallpaper_shown(w, h, img), bt.wallpaper_shown(w, h, bytes(w * h * 3)),
+      bt.wallpaper_shown(w, h, bytes((255, 180, 70)) * (w * h)), bt.wallpaper_shown(0, 0, b""))
 good = """kernel: 6.12.1-amd64  firmware: uefi
 user: uid=1000(user) gid=1000(user) groups=1000(user),27(sudo)
 secure boot: on  lockdown: none [integrity] confidentiality
@@ -1825,13 +1941,13 @@ print("@" in bt.guest_script(True).replace("@CHROME@", "").split("WITH_CHROME=")
 EOF
 )
   check boot-test-parts "s u d o spc s h spc slash d e v slash v d a ret
-True False False
+True False False False
 True (0, 0, b'') (0, 0, b'')
 True 26
-32 ........ AAAAAAAAAAAAA...
-0.0 0.42 1.0 1.0
+32 34 -----AAAAAAAAAA-
+0.0 0.37 1.0 1.0
 /a,,b/c.iso
-9 8 0
+True False False False False
 good: [] []
 bios needs no secure boot: []
 unfinished: the checks inside the system did not finish
@@ -1966,6 +2082,8 @@ sudo without a password: sudo: a password is required
 package live-boot: not-installed
 package live-config: config-files
 package calamares: not-installed
+tools kept: .
+an automatic clean-up would remove: libkpmcore12 libqt6widgets6 .
 first-start hardening: success active; marker: 2026-12-08T19:00:00Z
 automatic login left over: 
 sudo rules: 10-personal-os README 
@@ -1993,6 +2111,8 @@ for what, old, new in (
         ("live tools kept", "package live-boot: not-installed", "package live-boot: installed"),
         ("installer kept", "package calamares: not-installed", "package calamares: installed"),
         ("hardening failed", "hardening: success", "hardening: exit-code"),
+        ("tools gone", "tools kept: .", "tools kept: MISSING:fsck.ext4 MISSING:update-initramfs ."),
+        ("clean-up takes too much", "remove: libkpmcore12 libqt6widgets6 .", "remove: libkpmcore12 initramfs-tools e2fsprogs ."),
         ("auto login", "automatic login left over: ", "automatic login left over: /etc/systemd/system/getty@tty1.service.d "),
         ("live sudo rule", "10-personal-os README", "10-personal-os live README"),
         ("live polkit rule", "49-polkit", "sudo_on_live.rules 49-polkit"),
@@ -2027,6 +2147,8 @@ free sudo: sudo did not ask for a password
 live tools kept: still installed: live-boot
 installer kept: still installed: calamares
 hardening failed: not seen: first-start hardening: success
+tools gone: tools the installed system needs are gone: MISSING:fsck.ext4 MISSING:update-initramfs
+clean-up takes too much: an automatic clean-up would remove needed packages: e2fsprogs initramfs-tools
 auto login: left over from the live session: automatic login
 live sudo rule: left over from the live session: its sudo rule
 live polkit rule: left over from the live session: its polkit rule

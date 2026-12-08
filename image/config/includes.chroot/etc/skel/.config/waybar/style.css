@@ -1,41 +1,49 @@
+/* Personal OS panel ("the rail"): one capsule at the left edge. Its icons are
+   pictures in /usr/share/personal-os/shell/ (drawn by image/art/make-art.py). */
 * {
-  font-family: "DejaVu Sans", sans-serif;
-  font-size: 13px;
+  font-family: "Inter Variable", "Inter", "Noto Sans", sans-serif;
+  font-size: 12px;
+  min-height: 0;
+  border: none;
 }
-
-window#waybar {
-  background: #1e2430;
-  color: #dfe5ee;
+window#waybar { background: transparent; }
+.modules-center {
+  background: #171a24;
+  border: 1px solid #2e3348;
+  border-radius: 30px;
+  padding: 9px 0;
 }
-
-#custom-menu,
-#pulseaudio,
-#network,
-#memory,
-#battery,
-#clock {
-  padding: 0 10px;
+#custom-orb, #custom-files, #custom-web, #custom-terminal, #custom-power,
+#network, #pulseaudio, #battery {
+  min-width: 42px;
+  min-height: 42px;
+  margin: 2px 8px;
+  border-radius: 21px;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 24px;
+  font-size: 1px;
+  color: transparent;
 }
-
-#custom-menu {
-  background: #3b6ea5;
-  color: #ffffff;
-}
-
-#taskbar button {
-  padding: 0 8px;
-  color: #dfe5ee;
-  border-radius: 0;
-}
-
-#taskbar button.active {
-  background: #33405a;
-}
-
-#battery.warning {
-  color: #e8b04a;
-}
-
-#battery.critical {
-  color: #e8584a;
-}
+#custom-orb { background-image: url("/usr/share/personal-os/shell/orb.png"); background-size: 40px; margin-bottom: 8px; }
+#custom-files { background-image: url("/usr/share/personal-os/shell/files.png"); }
+#custom-web { background-image: url("/usr/share/personal-os/shell/web.png"); }
+#custom-terminal { background-image: url("/usr/share/personal-os/shell/terminal.png"); }
+#custom-power { background-image: url("/usr/share/personal-os/shell/power.png"); }
+#custom-files:hover, #custom-web:hover, #custom-terminal:hover, #custom-power:hover,
+#network:hover, #pulseaudio:hover, #battery:hover { background-color: #262a3d; }
+#taskbar { margin: 8px 0 0 0; padding: 8px 0 0 0; border-top: 1px solid #2e3348; }
+#taskbar button { min-width: 42px; min-height: 42px; margin: 2px 8px; padding: 0; border-radius: 21px; background: transparent; box-shadow: none; }
+#taskbar button:hover { background: #262a3d; }
+#taskbar button.active { background: #262a3d; box-shadow: inset 3px 0 0 #ffc23d; }
+#network { margin-top: 10px; background-size: 22px; min-height: 36px; background-image: url("/usr/share/personal-os/shell/net-wired.png"); }
+#network.wifi { background-image: url("/usr/share/personal-os/shell/net-wifi.png"); }
+#network.disconnected, #network.disabled { background-image: url("/usr/share/personal-os/shell/net-off.png"); }
+#pulseaudio { background-size: 22px; min-height: 36px; background-image: url("/usr/share/personal-os/shell/vol.png"); }
+#pulseaudio.muted { background-image: url("/usr/share/personal-os/shell/vol-muted.png"); }
+#battery { background-size: 24px; min-height: 36px; background-image: url("/usr/share/personal-os/shell/battery.png"); }
+#battery.charging, #battery.plugged { background-image: url("/usr/share/personal-os/shell/battery-charging.png"); }
+#battery.warning:not(.charging), #battery.critical:not(.charging) { background-image: url("/usr/share/personal-os/shell/battery-low.png"); }
+#clock { font-size: 16px; font-weight: 700; margin: 8px 0 6px 0; padding: 8px 0 0 0; border-top: 1px solid #2e3348; }
+tooltip { background: #171a24; border: 1px solid #2e3348; border-radius: 10px; }
+tooltip label { color: #edeff5; font-size: 12px; padding: 2px 4px; }

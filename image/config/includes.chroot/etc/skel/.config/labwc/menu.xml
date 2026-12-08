@@ -19,7 +19,7 @@
     </item>
     <separator />
     <item label="Lock screen">
-      <action name="Execute"><command>swaylock -f -c 1e2430</command></action>
+      <action name="Execute"><command>swaylock -f -c 10131c</command></action>
     </item>
     <item label="Log out">
       <action name="Exit" />

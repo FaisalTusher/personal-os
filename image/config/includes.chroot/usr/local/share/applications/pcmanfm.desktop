@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File manager
+Comment=Look at your folders and files
+Icon=personal-os-files
+Exec=pcmanfm %U
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupNotify=true

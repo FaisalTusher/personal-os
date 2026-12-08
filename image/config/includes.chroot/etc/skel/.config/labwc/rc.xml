@@ -10,6 +10,21 @@
          as administrator rely on a permission that is lost when it restarts. -->
     <xwaylandPersistence>yes</xwaylandPersistence>
   </core>
+  <theme>
+    <!-- The Personal OS look. The colours are in
+         /usr/share/themes/PersonalOS/labwc/themerc. -->
+    <name>PersonalOS</name>
+    <cornerRadius>14</cornerRadius>
+    <dropShadows>yes</dropShadows>
+    <titlebar>
+      <!-- nothing on the left; on the right: put away, full size, close -->
+      <layout>:iconify,max,close</layout>
+    </titlebar>
+    <font place="ActiveWindow"><name>Inter Variable</name><size>10</size><weight>bold</weight></font>
+    <font place="InactiveWindow"><name>Inter Variable</name><size>10</size></font>
+    <font place="MenuItem"><name>Inter Variable</name><size>11</size></font>
+    <font place="OnScreenDisplay"><name>Inter Variable</name><size>11</size></font>
+  </theme>
   <keyboard>
     <default />
     <keybind key="W-Return">
@@ -22,7 +37,7 @@
       <action name="Execute"><command>pcmanfm</command></action>
     </keybind>
     <keybind key="W-l">
-      <action name="Execute"><command>swaylock -f -c 1e2430</command></action>
+      <action name="Execute"><command>swaylock -f -c 10131c</command></action>
     </keybind>
   </keyboard>
 </labwc_config>

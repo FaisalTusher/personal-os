@@ -1,0 +1,58 @@
+/* Personal OS ("Dawn"): colours and shapes for programs built with the GTK
+   toolkit, such as the file manager. This is your own copy: edit it freely. */
+@define-color pos_ink0 #10131c;
+@define-color pos_ink1 #171a24;
+@define-color pos_ink2 #1e2231;
+@define-color pos_ink3 #262a3d;
+@define-color pos_line #2e3348;
+@define-color pos_text #edeff5;
+@define-color pos_muted #9097ab;
+@define-color pos_sun #ffc23d;
+@define-color pos_coral #ff6f5e;
+
+@define-color theme_bg_color @pos_ink2;
+@define-color theme_fg_color @pos_text;
+@define-color theme_base_color @pos_ink1;
+@define-color theme_text_color @pos_text;
+@define-color theme_selected_bg_color @pos_sun;
+@define-color theme_selected_fg_color @pos_ink0;
+@define-color insensitive_fg_color @pos_muted;
+@define-color borders @pos_line;
+
+window, .background, dialog, messagedialog { background-color: @pos_ink2; color: @pos_text; }
+.view, iconview, treeview.view, textview text, list, .sidebar, placessidebar list { background-color: @pos_ink1; color: @pos_text; }
+menubar, toolbar, .toolbar, headerbar, statusbar, .statusbar, actionbar { background-image: none; background-color: @pos_ink2; color: @pos_text; border-color: @pos_line; box-shadow: none; }
+menubar > menuitem { padding: 5px 9px; border-radius: 8px; }
+menubar > menuitem:hover { background-color: @pos_ink3; }
+menu, .menu, .context-menu, popover, popover.background { background-color: @pos_ink1; color: @pos_text; border: 1px solid @pos_line; border-radius: 12px; padding: 5px; }
+menu menuitem, .menu menuitem { padding: 6px 10px; border-radius: 8px; }
+menu menuitem:hover, .menu menuitem:hover { background-color: @pos_sun; color: @pos_ink0; }
+*:selected, selection, .view:selected, iconview:selected, treeview.view:selected, row:selected, .view:selected:focus, treeview.view:selected:focus { background-color: @pos_sun; color: @pos_ink0; }
+iconview:selected, .view.cell:selected { border-radius: 8px; }
+entry, spinbutton { background-image: none; background-color: @pos_ink0; color: @pos_text; border: 1px solid @pos_line; border-radius: 10px; padding: 5px 10px; box-shadow: none; }
+entry:focus { border-color: @pos_sun; box-shadow: none; }
+button { background-image: none; background-color: @pos_ink3; color: @pos_text; border: 1px solid @pos_line; border-radius: 10px; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; padding: 5px 10px; }
+button:hover { background-color: #30354b; }
+button:active, button:checked { background-color: #3a405c; }
+button.suggested-action, button.default { background-color: @pos_sun; color: @pos_ink0; border-color: @pos_sun; }
+button.destructive-action { background-color: @pos_coral; color: @pos_ink0; border-color: @pos_coral; }
+toolbar button, .toolbar button, headerbar button { background-color: transparent; border-color: transparent; border-radius: 10px; }
+toolbar button:hover, .toolbar button:hover, headerbar button:hover { background-color: @pos_ink3; }
+scrollbar { background-color: @pos_ink1; border: none; }
+scrollbar.vertical { border-left: 1px solid @pos_line; }
+scrollbar.horizontal { border-top: 1px solid @pos_line; }
+scrollbar slider { min-width: 9px; min-height: 9px; margin: 3px; border: none; border-radius: 8px; background-color: #5a6285; }
+scrollbar slider:hover { background-color: #7b84ab; }
+scrollbar slider:active { background-color: @pos_sun; }
+scrollbar.vertical slider { min-height: 40px; }
+scrollbar.horizontal slider { min-width: 40px; }
+paned > separator { background-image: none; background-color: @pos_line; min-width: 1px; min-height: 1px; }
+tooltip, tooltip.background { background-color: @pos_ink1; border: 1px solid @pos_line; border-radius: 10px; }
+tooltip label { color: @pos_text; }
+check, radio { background-image: none; background-color: @pos_ink0; border: 1px solid #4a5170; }
+check:checked, radio:checked { background-color: @pos_sun; border-color: @pos_sun; color: @pos_ink0; }
+progressbar progress, scale highlight, levelbar block.filled { background-image: none; background-color: @pos_sun; border-color: @pos_sun; }
+switch:checked { background-color: @pos_sun; }
+notebook > header { background-color: @pos_ink2; border-color: @pos_line; }
+notebook > header tab:checked { box-shadow: inset 0 -3px @pos_sun; }
+link, *:link { color: @pos_sun; }

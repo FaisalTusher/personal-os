@@ -709,6 +709,26 @@ check_installer() {
   else
     fail INSTALLER "the installer accepts weak passwords (allowWeakPasswords in /etc/calamares/modules/users.conf)"
   fi
+  # The tools an installation with the default answers runs. A small image
+  # does not get them by itself: each must be asked for by name.
+  if is_image; then
+    lacking=
+    for tool in mkfs.ext4:e2fsprogs e2fsck:e2fsprogs mkfs.fat:dosfstools sfdisk:fdisk rsync:rsync \
+                unsquashfs:squashfs-tools grub-install:grub2-common update-initramfs:initramfs-tools; do
+      found=0
+      for dir in /usr/sbin /usr/bin /sbin /bin; do
+        if [ -e "$(p "$dir/${tool%%:*}")" ]; then found=1; fi
+      done
+      if [ "$found" = 0 ]; then lacking="$lacking ${tool%%:*} (package ${tool##*:})"; fi
+    done
+    if [ -z "$lacking" ]; then
+      pass INSTALLER "the tools an installation needs are present"
+    else
+      fail INSTALLER "the installer cannot finish an installation, these tools are missing:$lacking"
+    fi
+  else
+    skip INSTALLER "the installer's tools are not checked in the overlay profile (they come with packages)"
+  fi
   if grep -Eq '^[[:space:]]*-[[:space:]]*dictcheck=0' "$conf"; then
     warn INSTALLER "the installer does not compare new passwords with a word list (dictcheck=0)"
   elif ! is_image; then

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+GenericName=Command line
+Comment=Type commands
+Icon=personal-os-terminal
+Exec=foot
+Categories=System;TerminalEmulator;
+StartupNotify=true
