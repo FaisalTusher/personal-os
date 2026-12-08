@@ -19,7 +19,10 @@ libpam-systemd
 dbus-user-session
 polkitd
 pkexec
-lxpolkit
+# The window that asks for your password when a program needs administrator
+# rights. A GTK 3 program, so it has the system's look and adds nothing big
+# (lxpolkit, used before, brought the whole GTK 2 library just for itself).
+policykit-1-gnome
 sudo
 procps
 iproute2

@@ -82,9 +82,10 @@ echo "user: $(id user 2>&1)"
 sb=$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ')
 case $sb in 1) sbt=on ;; 0) sbt=off ;; *) sbt="not known" ;; esac
 echo "secure boot: $sbt  lockdown: $(cat /sys/kernel/security/lockdown 2>&1)"
-for p in labwc waybar swaybg swayidle lxpolkit Xwayland foot pipewire wireplumber; do
+for p in labwc waybar swaybg swayidle Xwayland foot pipewire wireplumber; do
   echo "running $p: $(pgrep -c -x "$p")"
 done
+echo "running the password prompt program: $(pgrep -c -f '^[^ ]*polkit-gnome-authentication-agent-1')"
 echo "desktop belongs to: $(ps -o user= -o tty= -C labwc | tr -s ' ' | head -n 1)  display: ${X:-none}"
 echo "system state: $(systemctl is-system-running 2>&1)"
 systemctl --failed --no-legend --plain 2>&1 | head -n 8 | sed 's/^/failed unit: /'
@@ -95,7 +96,7 @@ swapon --show --noheadings 2>&1 | head -n 2 | sed 's/^/swap: /'
 echo "network: $(nmcli -t -f STATE general 2>&1)  $(ip -br addr 2>/dev/null | grep -v '^lo' | head -n 1 | tr -s ' ')"
 echo "keyboard: $(grep XKBLAYOUT /etc/default/keyboard 2>&1)  locale: $(head -n 1 /etc/default/locale 2>&1)"
 echo "packages: $(dpkg-query -W 2>/dev/null | wc -l)  root file system: $(df -h / | tail -n 1 | tr -s ' ')"
-echo "desktop pieces: $(dpkg-query -W -f='${Package}=${Version} ' labwc waybar fuzzel foot pcmanfm swaybg swaylock libgtk-3-0t64 librsvg2-common adwaita-icon-theme hicolor-icon-theme gnome-themes-extra fonts-dejavu-core fonts-noto-core 2>/dev/null)"
+echo "desktop pieces: $(dpkg-query -W -f='${Package}=${Version} ' labwc waybar fuzzel foot pcmanfm swaybg swaylock policykit-1-gnome libgtk-3-0t64 libgtk2.0-0t64 librsvg2-common adwaita-icon-theme hicolor-icon-theme gnome-themes-extra fonts-dejavu-core fonts-noto-core 2>/dev/null)"
 echo "--- errors in the system journal (at most 12)"
 journalctl -b -p 3 --no-pager -o cat 2>&1 | head -n 12
 echo "--- messages from the desktop (at most 8)"
@@ -231,6 +232,7 @@ if grep -qw 'boot=live' /proc/cmdline; then
   exit 0
 fi
 echo PERSONAL-OS-TEST-BEGIN
+began=$(date +%s)
 echo "kernel: $(uname -r)  firmware: $([ -d /sys/firmware/efi ] && echo uefi || echo bios)"
 echo "command line: $(cat /proc/cmdline)"
 echo "started from: $(findmnt -no SOURCE,FSTYPE / | tr -s ' ')  live words on the command line: $(grep -c 'boot=live' /proc/cmdline)"
@@ -266,9 +268,10 @@ lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT 2>&1 | cut -c 1-100
 grep -v '^#' /etc/fstab | grep -v '^$' | tr -s ' ' | cut -c 1-160 | sed 's/^/fstab: /'
 echo "boot entries named debian: $(efibootmgr 2>/dev/null | grep -c -i debian); on the disk: $(find /boot/efi/EFI -mindepth 1 -maxdepth 2 -printf '%P ' 2>/dev/null)"
 echo "host name: $(hostname)  machine id set: $([ -s /etc/machine-id ] && echo yes || echo no)"
-for p in labwc waybar swaybg swayidle lxpolkit Xwayland foot pipewire wireplumber; do
+for p in labwc waybar swaybg swayidle Xwayland foot pipewire wireplumber; do
   echo "running $p: $(pgrep -c -x "$p")"
 done
+echo "running the password prompt program: $(pgrep -c -f '^[^ ]*polkit-gnome-authentication-agent-1')"
 echo "desktop belongs to: $(ps -o user= -o tty= -C labwc | tr -s ' ' | head -n 1)  display: ${X:-none}"
 echo "system state: $(systemctl is-system-running 2>&1)"
 systemctl --failed --no-legend --plain 2>&1 | head -n 8 | sed 's/^/failed unit: /'
@@ -299,7 +302,14 @@ echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --du
 echo "--- app sandbox"
 # shellcheck disable=SC2016  # $HOME is for the shell inside the sandbox
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e "$HOME/.config" ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
-echo "screen locked: $(pgrep -c -x swaylock)"
+echo "screen locked: $(pgrep -c -x swaylock) after $(($(date +%s) - began)) seconds of checks"
+# Ask for administrator rights as the user, the way a desktop program does.
+# The request waits for as long as the window that asks for the password is
+# open; without such a window it is refused at once. The test's next picture
+# shows the window.
+asuser sh -c 'pkexec true >/dev/null 2>&1 &'
+sleep 5
+echo "password window open (a request is waiting): $(pgrep -c -x pkexec)"
 echo PERSONAL-OS-TEST-END
 exit 0
 """
@@ -732,8 +742,8 @@ def judge(report, uefi, with_chrome, finished):
     problems = []
     if not finished:
         problems.append("the checks inside the system did not finish")
-    for wanted in ("running labwc: 1", "running waybar: 1", "uid=1000(user)",
-                   "desktop belongs to: user tty1", "apt-get update: exit status 0",
+    for wanted in ("running labwc: 1", "running waybar: 1", "running the password prompt program: 1",
+                   "uid=1000(user)", "desktop belongs to: user tty1", "apt-get update: exit status 0",
                    "sandbox: inside-ok"):
         if wanted not in report:
             problems.append("not seen: " + wanted)
@@ -1018,8 +1028,9 @@ def judge_installed(report, finished):
     for wanted in ("live words on the command line: 0", "secure boot: on", "uid=1000(%s)" % TEST_USER,
                    "administrator account: root L", "first-start hardening: success",
                    "running labwc: 1", "running waybar: 1", "running swayidle: 1",
+                   "running the password prompt program: 1", "password window open (a request is waiting): 1",
                    "desktop belongs to: %s tty1" % TEST_USER, "apt-get update: exit status 0",
-                   "sandbox: inside-ok", "screen locked: 0", "installer in the menus: 0",
+                   "sandbox: inside-ok", "installer in the menus: 0",
                    "firewall=active", "apparmor=active", "updates=enabled", "timers=active active"):
         if wanted not in report:
             problems.append("not seen: " + wanted)
@@ -1028,6 +1039,13 @@ def judge_installed(report, finished):
     def line_of(start):
         return next((line for line in lines if line.startswith(start)), "")
 
+    # The screen locks by itself after 5 minutes without input, and that is
+    # right; it is only wrong when it happens before.
+    locked = re.match(r"screen locked: (\d+) after (\d+) seconds", line_of("screen locked:"))
+    if not locked:
+        problems.append("not seen: screen locked")
+    elif locked.group(1) != "0" and int(locked.group(2)) < 270:
+        problems.append("the screen locked itself after %s seconds, long before its 5 minutes" % locked.group(2))
     if "no such user" not in line_of("live user:"):
         problems.append("the live session's user is still there")
     if "password is required" not in line_of("sudo without a password:"):
@@ -1139,7 +1157,7 @@ def install(iso, out):
         time.sleep(3)
         shot = machine.screen("installed-end")
         show("the screen at the end", shot)
-        print_picture("installed-end", *shot)
+        print_picture("installed-end", *shot, colour=True)
         if "PERSONAL-OS-TEST-BEGIN" not in text:
             show_text("the screen at the end", read_screen(*machine.screen(""), folder=machine.out))
             return ["the checks inside the installed system did not start (did sudo accept the password?)"]

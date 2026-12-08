@@ -1,0 +1,73 @@
+/* Personal OS: the installer's look beside the sidebar ("Dawn" on paper).
+ *
+ * Light on purpose: the installer's own pictures (the time-zone map, the
+ * keyboard, the disk bars, its black icons) are drawn for a light page.
+ * The sidebar's colours are in branding.desc.
+ */
+
+#mainApp { background-color: #f5f3ee; }
+
+QPushButton {
+    background-color: #ffffff;
+    color: #14161f;
+    border: 1px solid #cfcabd;
+    border-radius: 8px;
+    padding: 5px 14px;
+}
+QPushButton:hover { border-color: #f0ae1a; }
+QPushButton:pressed { background-color: #efebe1; }
+QPushButton:disabled { background-color: #efece4; border-color: #e2ded2; color: #a9a596; }
+
+/* "Next", "Install", "Done": the one button that goes on. */
+#view-button-next { background-color: #ffc23d; border-color: #f0ae1a; font-weight: 600; }
+#view-button-next:hover { background-color: #ffcd5e; }
+#view-button-next:pressed { background-color: #f3b32a; }
+#view-button-next:disabled { background-color: #efece4; border-color: #e2ded2; color: #a9a596; font-weight: 400; }
+
+/* The two small buttons at the foot of the dark sidebar. */
+#aboutButton, #debugButton { background-color: transparent; border: none; color: #9097ab; padding: 4px; }
+#aboutButton:hover, #debugButton:hover { color: #edeff5; }
+
+QLineEdit {
+    background-color: #ffffff;
+    color: #14161f;
+    border: 1px solid #cfcabd;
+    border-radius: 8px;
+    padding: 4px 8px;
+    selection-background-color: #ffc23d;
+    selection-color: #14161f;
+}
+QLineEdit:focus { border-color: #f0ae1a; }
+QLineEdit:disabled { background-color: #efece4; color: #a9a596; }
+
+/* Drop-down boxes keep their own frame and arrow; only the marked line of
+ * their list takes the system's colour. */
+QComboBox QAbstractItemView {
+    background-color: #ffffff;
+    color: #14161f;
+    selection-background-color: #ffc23d;
+    selection-color: #14161f;
+}
+
+QListView, QTreeView, QTableView {
+    background-color: #ffffff;
+    color: #14161f;
+    border: 1px solid #cfcabd;
+    border-radius: 8px;
+    selection-background-color: #ffc23d;
+    selection-color: #14161f;
+}
+
+/* The list of steps in the sidebar is a list too: it keeps the sidebar's colours. */
+#sidebarApp QListView { background-color: transparent; border: none; border-radius: 0; }
+
+QProgressBar {
+    background-color: #e6e2d8;
+    color: #14161f;
+    border: none;
+    border-radius: 7px;
+    text-align: center;
+}
+QProgressBar::chunk { background-color: #ffc23d; border-radius: 7px; }
+
+QToolTip { background-color: #171a24; color: #edeff5; border: 1px solid #2e3348; padding: 4px; }

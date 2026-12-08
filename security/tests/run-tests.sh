@@ -1858,7 +1858,7 @@ fi
 # The start-up file, run with stand-ins: the screen locks by itself on an
 # installed system but not in the live session, whose password is public.
 mkdir -p "$T/autobin"
-for c in swaybg waybar lxpolkit swayidle; do
+for c in swaybg waybar polkit-gnome-authentication-agent-1 swayidle; do
   printf '#!/bin/sh\necho "%s $*" >> "$AUTOLOG"\n' "$c" > "$T/autobin/$c"
   chmod +x "$T/autobin/$c"
 done
@@ -1872,8 +1872,8 @@ for mode in live installed; do
   while [ "$n" -lt 50 ] && [ "$(wc -l < "$T/auto.$mode.log")" -lt 3 ]; do sleep 0.1; n=$((n + 1)); done
   sleep 0.3
 done
-check desktop-live-starts-three "lxpolkit swaybg waybar" "$(cut -d' ' -f1 "$T/auto.live.log" | sort | tr '\n' ' ' | sed 's/ $//')"
-check desktop-installed-starts-four "lxpolkit swaybg swayidle waybar" "$(cut -d' ' -f1 "$T/auto.installed.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check desktop-live-starts-three "polkit-gnome-authentication-agent-1 swaybg waybar" "$(cut -d' ' -f1 "$T/auto.live.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check desktop-installed-starts-four "polkit-gnome-authentication-agent-1 swaybg swayidle waybar" "$(cut -d' ' -f1 "$T/auto.installed.log" | sort | tr '\n' ' ' | sed 's/ $//')"
 # The locked screen shows the wallpaper and a ring that is always there: a
 # plain dark screen looks like a PC that has stopped.
 LOCK=$OV/etc/swaylock/config
@@ -1882,6 +1882,9 @@ check lock-screen-ring-always-there 1 "$(grep -cx 'indicator-idle-visible' "$LOC
 check lock-screen-fallback-colour 1 "$(grep -cx 'color=10131c' "$LOCK")"
 check lock-screen-lines-wellformed "" "$(grep -v '^#' "$LOCK" | grep -v '^$' | grep -Ev '^[a-z-]+(=[A-Za-z0-9 /._-]+)?$' | head -n 3)"
 check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" "^swayidle -w timeout 300 swaylock -f -c [0-9a-f]{6} before-sleep swaylock -f -c [0-9a-f]{6}\$"
+# the password prompt program: in the package list, and started from its own folder
+check desktop-password-prompt-listed "1 0" "$(grep -cx policykit-1-gnome "$REPO"/image/config/package-lists/personal-os.list.chroot) $(grep -cx lxpolkit "$REPO"/image/config/package-lists/personal-os.list.chroot)"
+check_has desktop-password-prompt-started "$(cat "$AUTOSTART")" '^PATH="\$PATH:/usr/lib/policykit-1-gnome" polkit-gnome-authentication-agent-1 >/dev/null 2>&1 &$'
 check_has desktop-lock-asks-the-kernel-line "$(cat "$AUTOSTART")" "^if ! grep -qw 'boot=live' /proc/cmdline"
 check_has firewall-answers-group-queries "$(cat "$OV/etc/nftables.conf")" 'icmpv6 type \{[^}]*mld-listener-query'
 
@@ -1896,6 +1899,28 @@ check installer-brand-no-link "" "$(grep -E '^ +[a-zA-Z]+Url:' "$BRAND/branding.
 missing=
 for f in logo.png welcome.png slide1.png show.qml; do [ -s "$BRAND/$f" ] || missing="$missing $f"; done
 check installer-brand-files-present "" "$missing"
+# The installer's style sheet: well-formed, with the "go on" button in the
+# system's colour and the sidebar's list of steps left in the sidebar's colours
+# (it is a list like any other, and turned white without its own rule).
+QSS=$BRAND/stylesheet.qss
+check installer-style-braces "ok" "$(python3 - "$QSS" <<'EOF'
+import re, sys
+text = re.sub(r"/\*.*?\*/", "", open(sys.argv[1]).read(), flags=re.S)
+depth = 0
+for ch in text:
+    depth += ch == "{"
+    depth -= ch == "}"
+    if depth not in (0, 1):
+        print("braces do not match"); break
+else:
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", text)
+    bad = [d.strip() for _, body in rules for d in body.split(";") if d.strip() and not re.match(r"^[a-z-]+\s*:\s*[^:;{}]+$", d.strip())]
+    print("ok" if depth == 0 and rules and not bad else "not well-formed: %s" % bad[:2])
+EOF
+)"
+check_has installer-style-next-button "$(cat "$QSS")" '^#view-button-next \{ background-color: #ffc23d;'
+check_has installer-style-keeps-sidebar "$(cat "$QSS")" '^#sidebarApp QListView \{ background-color: transparent;'
+check installer-style-no-outside-files "" "$(grep -n 'url(' "$QSS")"
 check installer-no-copied-settings "" "$(find "$OV/etc/calamares" -maxdepth 1 -name settings.conf; find "$OV/etc/calamares/modules" -name welcome.conf)"
 if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / true 2>/dev/null; then
   mkcal() {     # a made-up /etc/calamares as Debian ships it, plus our branding folder
@@ -2041,6 +2066,7 @@ user: uid=1000(user) gid=1000(user) groups=1000(user),27(sudo)
 secure boot: on  lockdown: none [integrity] confidentiality
 running labwc: 1
 running waybar: 1
+running the password prompt program: 1
 desktop belongs to: user tty1  display: :0
 system state: running
 WARN  SUDO-5  the live session lets its user become administrator without a password
@@ -2059,6 +2085,7 @@ for what, report, uefi, with_chrome, finished in (
         ("secure boot off", good.replace("secure boot: on", "secure boot: off"), True, False, True),
         ("no desktop", good.replace("running labwc: 1", "running labwc: 0"), True, False, True),
         ("two panels", good.replace("running waybar: 1", "running waybar: 2"), True, False, True),
+        ("no password prompt", good.replace("prompt program: 1", "prompt program: 0"), True, False, True),
         ("no user", good.replace("uid=1000(user)", "id: 'user': no such user"), True, False, True),
         ("root desktop", good.replace("belongs to: user tty1", "belongs to: root tty1"), True, False, True),
         ("no updates", good.replace("exit status 0 after 1", "exit status 100 after 3"), True, False, True),
@@ -2096,6 +2123,7 @@ unfinished: the checks inside the system did not finish
 secure boot off: Secure Boot is not on inside the system
 no desktop: not seen: running labwc: 1
 two panels: not seen: running waybar: 1
+no password prompt: not seen: running the password prompt program: 1
 no user: not seen: uid=1000(user)
 root desktop: not seen: desktop belongs to: user tty1
 no updates: not seen: apt-get update: exit status 0
@@ -2239,13 +2267,15 @@ deb https://deb.debian.org/debian/ trixie main non-free-firmware
 running labwc: 1
 running waybar: 1
 running swayidle: 1
+running the password prompt program: 1
 desktop belongs to: tester tty1  display: :0
 services: firewall=active apparmor=active updates=enabled timers=active active 
 WARN  DISK  the system disk is not encrypted
 apt-get update: exit status 0 after 1 tries
 chromium page: <html><head></head><body><p>page-ok</p></body></html>
 sandbox: inside-ok 
-screen locked: 0"""
+screen locked: 0 after 85 seconds of checks
+password window open (a request is waiting): 1"""
 print("installed, good:", bt.judge_installed(good, True))
 for what, old, new in (
         ("still live", "command line: 0", "command line: 1"),
@@ -2265,7 +2295,11 @@ for what, old, new in (
         ("installer in menu", "menus: 0", "menus: 2"),
         ("plain http", "deb https://deb.debian.org", "deb http://deb.debian.org"),
         ("no lock watcher", "running swayidle: 1", "running swayidle: 0"),
-        ("locked", "screen locked: 0", "screen locked: 1"),
+        ("locked early", "screen locked: 0 after 85", "screen locked: 1 after 85"),
+        ("locked after its time", "screen locked: 0 after 85", "screen locked: 1 after 312"),
+        ("lock line missing", "screen locked: 0 after 85 seconds of checks", ""),
+        ("no password prompt program", "prompt program: 1", "prompt program: 0"),
+        ("no password window", "is waiting): 1", "is waiting): 0"),
         ("firewall off", "firewall=active", "firewall=inactive"),
         ("no updates", "updates=enabled", "updates=disabled"),
         ("audit", "WARN  DISK", "FAIL  DISK")):
@@ -2301,7 +2335,11 @@ installer files: left over from the live session: files of the installer
 installer in menu: not seen: installer in the menus: 0
 plain http: a package source that is not https: deb http://deb.debian.org/debian/ trixie main non-free-firmware
 no lock watcher: not seen: running swayidle: 1
-locked: not seen: screen locked: 0
+locked early: the screen locked itself after 85 seconds, long before its 5 minutes
+locked after its time: 
+lock line missing: not seen: screen locked
+no password prompt program: not seen: running the password prompt program: 1
+no password window: not seen: password window open (a request is waiting): 1
 firewall off: not seen: firewall=active
 no updates: not seen: updates=enabled
 audit: audit: FAIL DISK the system disk is not encrypted
