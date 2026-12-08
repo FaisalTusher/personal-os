@@ -1874,6 +1874,13 @@ for mode in live installed; do
 done
 check desktop-live-starts-three "lxpolkit swaybg waybar" "$(cut -d' ' -f1 "$T/auto.live.log" | sort | tr '\n' ' ' | sed 's/ $//')"
 check desktop-installed-starts-four "lxpolkit swaybg swayidle waybar" "$(cut -d' ' -f1 "$T/auto.installed.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+# The locked screen shows the wallpaper and a ring that is always there: a
+# plain dark screen looks like a PC that has stopped.
+LOCK=$OV/etc/swaylock/config
+check lock-screen-picture-exists yes "$(f=$(sed -n 's/^image=//p' "$LOCK"); [ -n "$f" ] && [ -s "$OV$f" ] && echo yes || echo no)"
+check lock-screen-ring-always-there 1 "$(grep -cx 'indicator-idle-visible' "$LOCK")"
+check lock-screen-fallback-colour 1 "$(grep -cx 'color=10131c' "$LOCK")"
+check lock-screen-lines-wellformed "" "$(grep -v '^#' "$LOCK" | grep -v '^$' | grep -Ev '^[a-z-]+(=[A-Za-z0-9 /._-]+)?$' | head -n 3)"
 check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" "^swayidle -w timeout 300 swaylock -f -c [0-9a-f]{6} before-sleep swaylock -f -c [0-9a-f]{6}\$"
 check_has desktop-lock-asks-the-kernel-line "$(cat "$AUTOSTART")" "^if ! grep -qw 'boot=live' /proc/cmdline"
 check_has firewall-answers-group-queries "$(cat "$OV/etc/nftables.conf")" 'icmpv6 type \{[^}]*mld-listener-query'

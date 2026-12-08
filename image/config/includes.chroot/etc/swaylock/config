@@ -1,5 +1,10 @@
-# Personal OS: the look of the locked screen.
+# Personal OS: the look of the locked screen: the wallpaper, and a ring in the
+# middle that is always there, so a locked screen is not mistaken for a PC
+# that has stopped. Typing the password turns the ring; Enter unlocks.
 color=10131c
+image=/usr/share/personal-os/wallpaper.jpg
+scaling=fill
+indicator-idle-visible
 font=Inter Variable
 indicator-radius=64
 indicator-thickness=8
