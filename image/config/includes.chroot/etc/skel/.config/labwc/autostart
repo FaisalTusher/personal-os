@@ -1,0 +1,15 @@
+#!/bin/sh
+# Personal OS desktop start-up: runs once when the desktop starts.
+# This is your own copy: add or remove lines freely.
+
+# Background colour
+swaybg -c '#1e2430' >/dev/null 2>&1 &
+
+# Panel with launcher, window list, sound, network, memory and clock
+waybar >/dev/null 2>&1 &
+
+# Asks for your password when a program needs administrator rights
+lxpolkit >/dev/null 2>&1 &
+
+# Lock the screen after 5 minutes without input, and before sleeping
+swayidle -w timeout 300 'swaylock -f -c 1e2430' before-sleep 'swaylock -f -c 1e2430' >/dev/null 2>&1 &

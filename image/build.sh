@@ -1,0 +1,301 @@
+#!/bin/sh
+# Build the Personal OS live image (64-bit PC).
+#
+# Run on Debian 13 (trixie), as root, with about 20 GB of free disk space and
+# a network connection:
+#
+#     sudo sh image/build.sh
+#
+# Options
+#   --stage-only  assemble the live-build configuration tree and stop. Needs no
+#                 root, no network and installs nothing. The tests use it.
+#   --clean       delete the work directory before starting
+#   --no-verify   do not run verify-iso.sh on the finished image
+#   -h, --help    show this text
+#
+# Environment (all optional)
+#   WORK=DIR              work directory (default: build/ in this repository)
+#   OUT=DIR               where the finished files go (default: dist/)
+#   WITH_BROWSER=0|1      include the web browser (default 1)
+#   KEEP_DOCS=0|1         keep man pages and package documentation (default 0)
+#   DEBIAN_SNAPSHOT=STAMP build from snapshot.debian.org, for example
+#                         20261201T000000Z, so the same inputs can be fetched
+#                         again later
+#   SIGNING_KEY=ID        sign SHA256SUMS with this GnuPG key
+#   EXTRA_APPEND="..."    extra words for the live boot command line
+#   EXTRA_PACKAGES="a b"  more Debian packages for this image, for example
+#                         "bluez libspa-0.2-bluetooth" for Bluetooth. Plain
+#                         package names only. Personal OS does not review them,
+#                         and verify-iso.sh reports a FAIL if one is a network
+#                         service that Personal OS forbids.
+#   ALLOW_OTHER_HOST=1    build on something other than Debian (unsupported)
+#
+# Remember that "sudo" drops your environment. Pass options like this:
+#
+#     sudo env WITH_BROWSER=0 EXTRA_PACKAGES="bluez" sh image/build.sh
+#
+# Status: --stage-only is tested, and the build steps around live-build are
+# tested with stand-ins for lb, debootstrap and the other tools. The real
+# live-build commands have not been run yet, because the workspace this was
+# written in cannot reach Debian's servers.
+
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/.." && pwd)
+PROG=build.sh
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { say "$*"; exit 1; }
+
+STAGE_ONLY=0
+CLEAN=0
+VERIFY=1
+while [ $# -gt 0 ]; do
+  case $1 in
+    --stage-only) STAGE_ONLY=1 ;;
+    --clean)      CLEAN=1 ;;
+    --no-verify)  VERIFY=0 ;;
+    -h|--help)    sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *)            die "unknown option: $1" ;;
+  esac
+  shift
+done
+
+# shellcheck source=settings.sh
+. "$HERE/settings.sh"
+
+# These values are pasted into files of the image, so keep them plain.
+for v in "$IMAGE_MIRROR" "$IMAGE_MIRROR_SECURITY" "$DISTRIBUTION"; do
+  case $v in
+    ''|*[!A-Za-z0-9:/._-]*) die "settings.sh: '$v' may hold only letters, digits and : / . _ -" ;;
+  esac
+done
+
+WORK=${WORK:-$REPO/build}
+OUT=${OUT:-$REPO/dist}
+WITH_BROWSER=${WITH_BROWSER:-1}
+KEEP_DOCS=${KEEP_DOCS:-0}
+EXTRA_APPEND=${EXTRA_APPEND:-}
+
+# Test hooks: the tests point these at stand-ins. Leave them alone otherwise.
+OS_RELEASE=${PERSONAL_OS_OS_RELEASE:-/etc/os-release}
+RUN_UID=${PERSONAL_OS_TEST_UID:-$(id -u)}
+
+# Only plain Debian package names may reach a package list. Globbing is off
+# while the words are split, so a "*" stays a "*" and is then refused.
+clean=
+set -f
+for p in ${EXTRA_PACKAGES:-}; do
+  printf '%s\n' "$p" | LC_ALL=C grep -Eq '^[a-z0-9][a-z0-9+.-]+$' ||
+    die "EXTRA_PACKAGES: '$p' is not a plain package name (lower-case letters, digits, + - . only)"
+  clean="$clean $p"
+done
+set +f
+EXTRA_PACKAGES=${clean# }
+
+# PERSONAL_OS_BUILD_MIRROR / PERSONAL_OS_BUILD_MIRROR_SECURITY point the build
+# at another mirror (for example a local caching mirror) without editing
+# settings.sh. The finished image still gets the https mirrors from settings.sh.
+BUILD_MIRROR_URL=${PERSONAL_OS_BUILD_MIRROR:-$BUILD_MIRROR}
+BUILD_SEC_URL=${PERSONAL_OS_BUILD_MIRROR_SECURITY:-$BUILD_MIRROR_SECURITY}
+# A build downloads well over a thousand files; one dropped connection should
+# not throw away an hour of work.
+APT_OPTIONS="--yes -o Acquire::Retries=5"
+if [ -n "${DEBIAN_SNAPSHOT:-}" ]; then
+  case $DEBIAN_SNAPSHOT in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
+    *) die "DEBIAN_SNAPSHOT must look like 20261201T000000Z" ;;
+  esac
+  BUILD_MIRROR_URL=http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT/
+  BUILD_SEC_URL=http://snapshot.debian.org/archive/debian-security/$DEBIAN_SNAPSHOT/
+  # Old snapshots have expired Release files; the signatures are still checked.
+  APT_OPTIONS="$APT_OPTIONS -o Acquire::Check-Valid-Until=false"
+fi
+
+# Same timestamps for the same inputs, as far as live-build supports it.
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+  SOURCE_DATE_EPOCH=$(git -C "$REPO" log -1 --format=%ct 2>/dev/null || date +%s)
+fi
+export SOURCE_DATE_EPOCH
+
+# stage: put our package lists, files and hooks into the live-build tree.
+# Only files that belong to us are touched, because "lb config" puts its own
+# package lists and hooks in the same folders.
+stage() {
+  cfg=$WORK/config
+  # live-build's current name for "files copied in after the packages are
+  # installed". The old name (includes.chroot) must not hold files as well:
+  # live-build refuses to build when both do.
+  inc=$cfg/includes.chroot_after_packages
+  mkdir -p "$cfg/package-lists" "$cfg/hooks/live"
+  rm -rf "$inc" "$cfg/includes.chroot"
+  mkdir -p "$inc"
+
+  cp "$HERE"/config/package-lists/*.list.chroot "$cfg/package-lists/"
+  if [ "$WITH_BROWSER" != 1 ]; then
+    rm -f "$cfg/package-lists/browser.list.chroot"
+  fi
+  # A list left over from an earlier run must not leak into this one.
+  rm -f "$cfg/package-lists/extra.list.chroot"
+  if [ -n "$EXTRA_PACKAGES" ]; then
+    {
+      printf '%s\n' '# Generated by image/build.sh from EXTRA_PACKAGES.'
+      for _p in $EXTRA_PACKAGES; do printf '%s\n' "$_p"; done
+    } > "$cfg/package-lists/extra.list.chroot"
+  fi
+
+  cp "$HERE"/config/hooks/live/*.hook.chroot "$cfg/hooks/live/"
+  cp -R "$HERE/config/includes.chroot/." "$inc/"
+  if [ "$KEEP_DOCS" = 1 ]; then
+    rm -f "$cfg/hooks/live/5400-personal-os-trim.hook.chroot"
+    rm -f "$inc/etc/dpkg/dpkg.cfg.d/01-personal-os-nodoc"
+  fi
+
+  mkdir -p "$inc/etc/default/grub.d" "$inc/usr/share/personal-os" \
+    "$inc/usr/local/bin" "$inc/usr/local/sbin" \
+    "$inc/usr/share/applications" "$inc/etc/systemd/system"
+
+  # Kernel command line for installed systems (the live menu gets the same
+  # words through --bootappend-live below).
+  {
+    printf '%s\n' '# Generated by image/build.sh from image/settings.sh. Edit that file instead.'
+    # shellcheck disable=SC2016
+    printf 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT %s"\n' "$KERNEL_PARAMS"
+  } > "$inc/etc/default/grub.d/50-personal-os.cfg"
+
+  # The installer's last package-source step (see the comment in the file).
+  mkdir -p "$inc/usr/share/calamares/helpers"
+  sed -e "s|@MIRROR@|$IMAGE_MIRROR|g" -e "s|@SECURITY@|$IMAGE_MIRROR_SECURITY|g" \
+      -e "s|@DIST@|$DISTRIBUTION|g" "$HERE/calamares-sources-final.in" \
+      > "$inc/usr/share/calamares/helpers/calamares-sources-final"
+
+  # The audit tool on the installed system reads its expectations from here.
+  cp "$HERE/settings.sh" "$inc/usr/share/personal-os/settings.sh"
+
+  cp "$REPO"/launcher/bin/* "$inc/usr/local/bin/"
+  cp "$REPO"/launcher/data/*.desktop "$inc/usr/share/applications/"
+  cp "$REPO/security/personal-os-audit" "$REPO/security/personal-os-firstboot-harden" \
+    "$inc/usr/local/sbin/"
+  cp "$REPO/security/personal-os-firstboot.service" "$inc/etc/systemd/system/"
+
+  find "$inc" -type d -exec chmod 0755 {} +
+  find "$inc" -type f -exec chmod 0644 {} +
+  chmod 0755 "$inc"/usr/local/bin/* "$inc"/usr/local/sbin/*
+  chmod 0755 "$inc/usr/share/calamares/helpers/calamares-sources-final"
+  chmod 0755 "$inc/etc/skel/.config/labwc/autostart"
+  chmod 0440 "$inc/etc/sudoers.d/10-personal-os"
+  chmod 0755 "$cfg"/hooks/live/*personal-os*.hook.chroot
+}
+
+if [ "$CLEAN" -eq 1 ]; then
+  case $WORK in
+    "$REPO"/build|"$REPO"/build/*) rm -rf "$WORK" ;;
+    *) die "--clean only deletes a work folder inside $REPO/build, not $WORK" ;;
+  esac
+fi
+
+mkdir -p "$WORK"
+stage
+
+if [ "$STAGE_ONLY" -eq 1 ]; then
+  say "configuration tree written to $WORK/config"
+  exit 0
+fi
+
+# ---- the real build ---------------------------------------------------------
+
+[ "$RUN_UID" -eq 0 ] || die "run this as root (for example: sudo sh image/build.sh)"
+
+# shellcheck source=/dev/null
+host_id=$(. "$OS_RELEASE" 2>/dev/null; printf '%s' "${ID:-unknown}")
+# shellcheck source=/dev/null
+host_ver=$(. "$OS_RELEASE" 2>/dev/null; printf '%s' "${VERSION_ID:-?}")
+# shellcheck source=/dev/null
+host_codename=$(. "$OS_RELEASE" 2>/dev/null; printf '%s' "${VERSION_CODENAME:-}")
+if [ "$host_id" != debian ] && [ "${ALLOW_OTHER_HOST:-0}" != 1 ]; then
+  die "build on Debian 13 (this machine is $host_id $host_ver). Set ALLOW_OTHER_HOST=1 to try anyway."
+fi
+
+missing=
+for c in lb debootstrap mksquashfs xorriso gpg; do
+  command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+done
+if [ -n "$missing" ]; then
+  say "missing tools:$missing"
+  say "install them with: apt install live-build debootstrap squashfs-tools xorriso mtools dosfstools syslinux syslinux-utils isolinux grub-efi-amd64-bin grub-pc-bin gnupg ca-certificates"
+  exit 1
+fi
+
+# A misspelled package name would otherwise stop the build an hour from now.
+if [ "$host_codename" = trixie ] && command -v apt-cache >/dev/null 2>&1; then
+  say "checking that every package name exists"
+  EXTRA_PACKAGES=$EXTRA_PACKAGES sh "$HERE/check-packages.sh" >&2 ||
+    die "the package check failed (see above). Run 'apt update', fix the names and try again."
+else
+  say "skipping the package-name check: this machine is '${host_codename:-unknown}', not trixie"
+fi
+
+cd "$WORK"
+
+say "configuring live-build"
+lb config \
+  --distribution "$DISTRIBUTION" \
+  --architecture "$ARCHITECTURE" \
+  --archive-areas "main non-free-firmware" \
+  --debootstrap-options "--variant=minbase" \
+  --mirror-bootstrap "$BUILD_MIRROR_URL" \
+  --mirror-chroot "$BUILD_MIRROR_URL" \
+  --mirror-chroot-security "$BUILD_SEC_URL" \
+  --mirror-binary "$IMAGE_MIRROR" \
+  --mirror-binary-security "$IMAGE_MIRROR_SECURITY" \
+  --security true --updates true --backports false \
+  --apt-secure true --apt-recommends false \
+  --apt-indices false --apt-source-archives false \
+  --apt-options "$APT_OPTIONS" \
+  --binary-image iso-hybrid \
+  --bootloaders "syslinux,grub-efi" \
+  --uefi-secure-boot enable \
+  --initramfs live-boot --initsystem systemd \
+  --firmware-chroot false --firmware-binary false \
+  --chroot-squashfs-compression-type xz \
+  --checksums sha256 \
+  --debian-installer none --memtest none --win32-loader false \
+  --zsync false --source false --cache false \
+  --image-name "$IMAGE_NAME" \
+  --iso-application "$ISO_APPLICATION" \
+  --iso-publisher "Personal OS project" \
+  --iso-volume "$ISO_VOLUME" \
+  --bootappend-live "boot=live components hostname=$LIVE_HOSTNAME username=$LIVE_USER $KERNEL_PARAMS $EXTRA_APPEND"
+
+# lb config has just created its own files; add ours on top.
+stage
+
+say "building (this takes a while). Progress: tail -f $WORK/build.log"
+if ! lb build > "$WORK/build.log" 2>&1; then
+  tail -n 40 "$WORK/build.log" >&2
+  die "lb build failed. The full log is $WORK/build.log"
+fi
+
+iso=
+for f in "$WORK"/*.iso; do
+  [ -f "$f" ] && iso=$f
+done
+[ -n "$iso" ] || die "the build finished but no .iso file was found in $WORK"
+
+mkdir -p "$OUT"
+final=$IMAGE_NAME-$(date -u +%Y%m%d)-$ARCHITECTURE.iso
+mv "$iso" "$OUT/$final"
+(cd "$OUT" && sha256sum "$final" > SHA256SUMS)
+if [ -n "${SIGNING_KEY:-}" ]; then
+  gpg --batch --yes --armor --detach-sign --local-user "$SIGNING_KEY" \
+    --output "$OUT/SHA256SUMS.asc" "$OUT/SHA256SUMS"
+  say "signed SHA256SUMS with key $SIGNING_KEY"
+else
+  say "SHA256SUMS is not signed (set SIGNING_KEY to sign it)"
+fi
+say "image: $OUT/$final"
+
+if [ "$VERIFY" -eq 1 ]; then
+  sh "$HERE/verify-iso.sh" "$OUT/$final"
+fi

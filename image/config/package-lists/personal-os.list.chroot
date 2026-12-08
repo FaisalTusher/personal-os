@@ -1,0 +1,120 @@
+# Personal OS base packages (Debian 13 "trixie", 64-bit PC).
+#
+# The image is built with --apt-recommends false, so nothing arrives just
+# because something else recommended it. Every package the system needs is
+# named here. Run image/check-packages.sh on the build machine to catch typos.
+#
+# Windows (Wine), Mac (Darling) and Android (Waydroid) layers are not in the
+# base image. They are modules added later.
+
+# Boot, login and the basics
+live-boot
+live-config
+live-config-systemd
+# live-config only recommends user-setup, but without it the live session has
+# no user at all: nobody could log in.
+user-setup
+udev
+libpam-systemd
+dbus-user-session
+polkitd
+pkexec
+lxpolkit
+sudo
+procps
+iproute2
+netbase
+less
+nano
+htop
+pciutils
+usbutils
+ca-certificates
+debian-archive-keyring
+locales
+keyboard-configuration
+# Applies the chosen keyboard layout to the text console as well. Login and the
+# disk-encryption password are typed there, so without this a non-US keyboard
+# would type a different password than the one given to the installer.
+console-setup
+tzdata
+systemd-timesyncd
+xdg-utils
+iputils-ping
+logrotate
+# hwclock (the installer sets the hardware clock with it)
+util-linux-extra
+# Smaller, faster start-up image (Debian's default compression)
+zstd
+
+# Desktop: labwc compositor on Wayland, with a small panel and launcher
+labwc
+xwayland
+foot
+# Linux programs packaged as an AppImage need this to start.
+libfuse2t64
+waybar
+fuzzel
+swaybg
+swaylock
+swayidle
+pcmanfm
+udisks2
+gvfs
+adwaita-icon-theme
+fonts-dejavu-core
+fonts-liberation
+# Letters of most of the world's languages (Bengali, Hindi, Arabic, Thai and
+# many more), so that web pages and file names do not show as empty boxes.
+# About 14 MB. Chinese, Japanese and Korean are larger and stay optional.
+fonts-noto-core
+
+# Graphics (Mesa) and sound (PipeWire)
+libgl1-mesa-dri
+libegl-mesa0
+libglx-mesa0
+libgles2
+pipewire
+pipewire-pulse
+wireplumber
+# Sound-card profiles; many recent laptops have no working speakers or
+# microphone without them.
+alsa-ucm-conf
+
+# Network
+network-manager
+wpasupplicant
+wireless-regdb
+
+# Security and memory
+nftables
+apparmor
+unattended-upgrades
+bubblewrap
+systemd-zram-generator
+earlyoom
+cryptsetup
+cryptsetup-initramfs
+# Opens encrypted disks other than the system disk during start-up. A separate
+# package since Debian 13, and only recommended by systemd.
+systemd-cryptsetup
+
+# Installer, boot loader and Secure Boot
+calamares
+calamares-settings-debian
+# The installer runs as administrator and is an X11 program here; xhost lets
+# it open its window (see /usr/local/bin/personal-os-install).
+x11-xserver-utils
+# Finds Windows and other systems, so they stay in the start-up menu.
+os-prober
+rsync
+squashfs-tools
+dosfstools
+parted
+ntfs-3g
+shim-signed
+grub-efi-amd64
+grub-efi-amd64-signed
+grub-pc-bin
+efibootmgr
+mokutil

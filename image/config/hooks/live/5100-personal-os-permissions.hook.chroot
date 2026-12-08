@@ -1,0 +1,14 @@
+#!/bin/sh
+# Personal OS build hook: make sure the files we ship have the right owner and
+# permissions, and that the sudo rules are valid before they are baked in.
+set -eu
+
+chown -R root:root /etc/sudoers.d /etc/sysctl.d /etc/modprobe.d /etc/nftables.conf \
+  /usr/local/bin /usr/local/sbin /usr/share/personal-os
+chmod 0750 /etc/sudoers.d
+chmod 0440 /etc/sudoers.d/10-personal-os
+chmod 0644 /etc/nftables.conf
+chmod 0755 /usr/local/bin/* /usr/local/sbin/*
+
+# A broken sudoers file would lock everyone out of administrator rights.
+visudo -cf /etc/sudoers.d/10-personal-os

@@ -1,0 +1,7 @@
+#!/bin/sh
+# mac - a macOS-style shell with Mac command-line tools, through Darling.
+if ! command -v darling >/dev/null 2>&1; then
+  echo "mac: the Mac layer is not installed. Add it in Settings, under Modules." >&2
+  exit 3
+fi
+exec darling shell "$@"

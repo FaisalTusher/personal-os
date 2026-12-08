@@ -1,0 +1,9 @@
+# Web browser. Left out when the image is built with WITH_BROWSER=0.
+# Chromium is Debian's build of the engine behind Google Chrome, so websites,
+# extensions from the Chrome Web Store and the look all match what a Windows
+# user is used to. Debian updates it through its security archive. It has no
+# Google account sync and no Widevine video protection; real Google Chrome can be
+# added on the running system with: sudo personal-os-add-chrome. Its process sandbox uses user namespaces, which
+# Personal OS leaves switched on for that reason. For something lighter, swap
+# this line for epiphany-browser.
+chromium

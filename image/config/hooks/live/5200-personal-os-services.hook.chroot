@@ -1,0 +1,20 @@
+#!/bin/sh
+# Personal OS build hook: switch on the services the security design relies on.
+# "set -e" is on purpose: a misspelled unit name stops the build.
+set -eu
+
+systemctl enable \
+  nftables.service \
+  apparmor.service \
+  NetworkManager.service \
+  earlyoom.service \
+  systemd-timesyncd.service \
+  unattended-upgrades.service \
+  apt-daily.timer \
+  apt-daily-upgrade.timer \
+  personal-os-firstboot.service
+
+# Ctrl+Alt+Delete on a text console should not restart the computer.
+systemctl mask ctrl-alt-del.target
+
+update-desktop-database /usr/share/applications 2>/dev/null || true

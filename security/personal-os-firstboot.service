@@ -1,0 +1,17 @@
+[Unit]
+Description=Personal OS first-boot hardening
+# Only on an installed system, and only once.
+ConditionKernelCommandLine=!boot=live
+ConditionPathExists=!/var/lib/personal-os/firstboot-done
+After=local-fs.target
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/personal-os-firstboot-harden
+RemainAfterExit=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

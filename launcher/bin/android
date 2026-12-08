@@ -1,0 +1,17 @@
+#!/bin/sh
+# android - a shell inside the Android container, through Waydroid.
+#
+# Waydroid only opens this shell for the administrator, so sudo asks for your
+# password first.
+if ! command -v waydroid >/dev/null 2>&1; then
+  echo "android: the Android layer is not installed. Add it in Settings, under Modules." >&2
+  exit 3
+fi
+if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+  exec waydroid shell "$@"
+fi
+if ! command -v sudo >/dev/null 2>&1; then
+  echo "android: the Android shell needs administrator rights, and sudo is not installed." >&2
+  exit 3
+fi
+exec sudo waydroid shell "$@"

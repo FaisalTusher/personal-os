@@ -1,0 +1,338 @@
+#!/bin/sh
+# Tests for personal-os-sandbox with the real bubblewrap. Needs bubblewrap and a
+# kernel that lets it create namespaces; otherwise the tests are skipped.
+# shellcheck disable=SC2016  # single-quoted text below is program code on purpose
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+SB=$HERE/../bin/personal-os-sandbox
+# Work under /var/tmp, not /tmp: the sandbox replaces /tmp with an empty one, so a
+# home folder under /tmp would look hidden even if the sandbox did nothing.
+T=$(mktemp -d /var/tmp/personal-os-sandbox-test.XXXXXX 2>/dev/null || mktemp -d)
+MARK=$(mktemp)
+OWN=/tmp/personal-os-sandbox-own.$$
+trap 'rm -rf "$T" "$MARK" "$OWN"' EXIT
+
+PASS=0
+FAIL=0
+
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"
+  fi
+}
+
+if ! command -v bwrap >/dev/null 2>&1; then
+  echo "SKIP sandbox tests: bubblewrap is not installed"
+  exit 0
+fi
+# Can bubblewrap make namespaces here at all? Probe with the same system folders
+# the sandbox uses, so that a missing library folder is not mistaken for a
+# kernel that refuses.
+probe_args=
+for d in bin sbin lib lib32 lib64 libx32; do
+  if [ -L "/$d" ]; then
+    probe_args="$probe_args --symlink $(readlink "/$d") /$d"
+  elif [ -d "/$d" ]; then
+    probe_args="$probe_args --ro-bind /$d /$d"
+  fi
+done
+# shellcheck disable=SC2086  # fixed system paths without spaces
+if ! bwrap --ro-bind /usr /usr $probe_args --unshare-all true >/dev/null 2>&1; then
+  echo "SKIP sandbox tests: bubblewrap cannot create namespaces on this machine"
+  exit 0
+fi
+
+HOME=$T/home
+export HOME
+mkdir -p "$HOME/proj" "$T/outside"
+unset DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XAUTHORITY XDG_DATA_HOME
+echo "top secret" > "$HOME/secret.txt"
+echo "one" > "$HOME/proj/file"
+echo "data" > "$T/ro.txt"
+
+code() { "$@" >/dev/null 2>&1; echo $?; }
+
+# ---- it runs, and passes results back ---------------------------------------
+check run-basic "ok" "$("$SB" -- sh -c 'echo ok')"
+check run-exit-status 7 "$(code "$SB" -- sh -c 'exit 7')"
+check run-args-exact "a b'c\"d\$e" "$("$SB" -- sh -c 'printf "%s" "$1"' sh "a b'c\"d\$e")"
+
+# ---- what it hides ----------------------------------------------------------
+check home-secret-hidden "hidden" "$("$SB" -- sh -c '[ -e "$HOME/secret.txt" ] && echo visible || echo hidden')"
+check home-empty "" "$("$SB" -- sh -c 'ls -A "$HOME"')"
+check home-scratch-writable "ok" "$("$SB" -- sh -c 'echo x > "$HOME/scratch" && echo ok')"
+check home-scratch-not-kept "no" "$([ -e "$HOME/scratch" ] && echo yes || echo no)"
+check shadow-hidden "hidden" "$("$SB" -- sh -c '[ -e /etc/shadow ] && echo visible || echo hidden')"
+check root-home-hidden "hidden" "$("$SB" -- sh -c '[ -e /root ] && echo visible || echo hidden')"
+check var-hidden "hidden" "$("$SB" -- sh -c '[ -e /var/lib ] && echo visible || echo hidden')"
+check passwd-visible "visible" "$("$SB" -- sh -c '[ -e /etc/passwd ] && echo visible || echo hidden')"
+check tmp-private "hidden" "$("$SB" -- sh -c '[ -e "$1" ] && echo visible || echo hidden' sh "$MARK")"
+check tmp-writable-but-private "ok" "$("$SB" -- sh -c 'echo x > "$1" && [ -e "$1" ] && echo ok' sh "$OWN")"
+check tmp-own-file-not-kept "no" "$([ -e "$OWN" ] && echo yes || echo no)"
+check usr-readonly "blocked" "$("$SB" -- sh -c 'touch /usr/x 2>/dev/null && echo wrote || echo blocked')"
+check env-cleared "0" "$(SECRET_TOKEN=abc "$SB" -- env | grep -c SECRET_TOKEN)"
+check env-home-set "$HOME" "$("$SB" -- sh -c 'printf "%s" "$HOME"')"
+few=$("$SB" -- sh -c 'ls /proc | grep -c "^[0-9]"')
+check pid-namespace "yes" "$([ "$few" -le 8 ] && echo yes || echo "no ($few processes visible)")"
+
+# ---- what it allows ---------------------------------------------------------
+check share-readable "one" "$("$SB" --share "$HOME/proj" -- sh -c 'cat "$HOME/proj/file"')"
+"$SB" --share "$HOME/proj" -- sh -c 'echo two > "$HOME/proj/new"'
+check share-writable "two" "$(cat "$HOME/proj/new" 2>/dev/null)"
+check share-only-that-folder "hidden" "$("$SB" --share "$HOME/proj" -- sh -c '[ -e "$HOME/secret.txt" ] && echo visible || echo hidden')"
+check ro-readable "data" "$("$SB" --ro "$T/ro.txt" -- cat "$T/ro.txt")"
+check ro-not-writable "blocked" "$("$SB" --ro "$T/ro.txt" -- sh -c '{ echo x >> "$1"; } 2>/dev/null && echo wrote || echo blocked' sh "$T/ro.txt")"
+check ro-unchanged "data" "$(cat "$T/ro.txt")"
+
+# Windows drive
+check drive-env "$T/drive" "$("$SB" --wineprefix "$T/drive" -- sh -c 'printf "%s" "$WINEPREFIX"')"
+"$SB" --wineprefix "$T/drive" -- sh -c 'echo kept > "$WINEPREFIX/f"'
+check drive-writable "kept" "$(cat "$T/drive/f" 2>/dev/null)"
+check drive-private-mode "700" "$(stat -c %a "$T/drive")"
+
+# ---- tricks that should not work -------------------------------------------
+# a link inside a shared folder that points at something that is not shared
+ln -s "$HOME/secret.txt" "$HOME/proj/sneaky"
+check link-to-hidden-file "blocked" "$("$SB" --share "$HOME/proj" -- sh -c 'cat "$HOME/proj/sneaky" >/dev/null 2>&1 && echo read || echo blocked')"
+ln -s /etc/shadow "$HOME/proj/shadowlink"
+check link-to-shadow "blocked" "$("$SB" --share "$HOME/proj" -- sh -c 'cat "$HOME/proj/shadowlink" >/dev/null 2>&1 && echo read || echo blocked')"
+rm -f "$HOME/proj/sneaky" "$HOME/proj/shadowlink"
+
+# one file from inside the home folder, without its neighbours
+check ro-in-home-readable "one" "$("$SB" --ro "$HOME/proj/file" -- cat "$HOME/proj/file")"
+check ro-in-home-neighbours-hidden "hidden" "$("$SB" --ro "$HOME/proj/file" -- sh -c '[ -e "$HOME/secret.txt" ] && echo visible || echo hidden')"
+
+# the Windows drive inside the home folder, as it will be in real use
+WP=$HOME/.local/share/personal-os/wine/default
+"$SB" --wineprefix "$WP" -- sh -c 'echo drive > "$WINEPREFIX/c.txt"'
+check drive-in-home-kept "drive" "$(cat "$WP/c.txt" 2>/dev/null)"
+check drive-in-home-neighbours-hidden "hidden" "$("$SB" --wineprefix "$WP" -- sh -c '[ -e "$HOME/secret.txt" ] && echo visible || echo hidden')"
+
+# a program may not make namespaces of its own (where bubblewrap can stop that)
+if bwrap --help 2>&1 | grep -q -- --disable-userns; then
+  check no-nested-userns "blocked" "$("$SB" -- sh -c 'unshare --user true 2>/dev/null && echo allowed || echo blocked')"
+fi
+
+# system-wide places a program might look for other programs' sockets
+check run-hidden "hidden" "$("$SB" -- sh -c '[ -e /run/systemd ] || [ -e /run/dbus ] && echo visible || echo hidden')"
+check var-run-hidden "hidden" "$("$SB" -- sh -c '[ -e /var/run ] && echo visible || echo hidden')"
+
+# ---- screen, sound: only the sockets ----------------------------------------
+if command -v python3 >/dev/null 2>&1; then
+  RT=$T/run-user
+  XD=$T/x11
+  mkdir -p "$RT/pulse" "$XD"
+  chmod 700 "$RT"
+  cat > "$T/mksock.py" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+PY
+  for f in wayland-0 bus pulse/native pipewire-0; do python3 "$T/mksock.py" "$RT/$f"; done
+  python3 "$T/mksock.py" "$XD/X7"
+  python3 "$T/mksock.py" "$XD/X8"
+  echo "do not share" > "$RT/token"
+  echo "cookie" > "$T/xauth"
+
+  see() { # PATH -> visible | hidden, with a typical desktop environment
+    env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 DISPLAY=:7.0 XAUTHORITY="$T/xauth" \
+        PERSONAL_OS_X11_DIR="$XD" "$SB" -- sh -c '[ -e "$1" ] && echo visible || echo hidden' sh "$1"
+  }
+  check rt-wayland-visible   visible "$(see "$RT/wayland-0")"
+  check rt-pulse-visible     visible "$(see "$RT/pulse/native")"
+  check rt-pipewire-visible  visible "$(see "$RT/pipewire-0")"
+  check rt-session-bus-hidden hidden "$(see "$RT/bus")"
+  check rt-other-files-hidden hidden "$(see "$RT/token")"
+  check x11-own-socket-visible visible "$(see "$XD/X7")"
+  check x11-other-socket-hidden hidden "$(see "$XD/X8")"
+  check xauthority-visible   visible "$(see "$T/xauth")"
+  check rt-env-passed "$RT" "$(env XDG_RUNTIME_DIR="$RT" "$SB" -- sh -c 'printf "%s" "$XDG_RUNTIME_DIR"')"
+
+  # and the read-only socket can really be talked to
+  cat > "$T/srv.py" <<'PY'
+import os, socket, sys
+path, ready = sys.argv[1], sys.argv[2]
+os.unlink(path)
+s = socket.socket(socket.AF_UNIX)
+s.bind(path)
+s.listen(1)
+open(ready, "w").close()
+c, _ = s.accept()
+c.sendall(b"hello")
+c.close()
+PY
+  python3 "$T/srv.py" "$RT/wayland-0" "$T/ready" &
+  srv=$!
+  i=0
+  while [ ! -e "$T/ready" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  check rt-socket-connects "hello" "$(env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 "$SB" -- \
+    python3 -c 'import socket,sys; c=socket.socket(socket.AF_UNIX); c.connect(sys.argv[1]); print(c.recv(5).decode())' "$RT/wayland-0" 2>&1)"
+  kill "$srv" 2>/dev/null
+  wait "$srv" 2>/dev/null
+else
+  echo "SKIP socket tests: python3 is not installed"
+fi
+
+# the program must not outlive the launcher
+if command -v pgrep >/dev/null 2>&1; then
+  "$SB" -- sleep 31337 &
+  bpid=$!
+  i=0
+  while [ "$i" -lt 50 ] && ! pgrep -f '^sleep 31337$' >/dev/null 2>&1; do sleep 0.1; i=$((i + 1)); done
+  kill -9 "$bpid" 2>/dev/null
+  wait "$bpid" 2>/dev/null
+  i=0
+  while [ "$i" -lt 50 ] && pgrep -f '^sleep 31337$' >/dev/null 2>&1; do sleep 0.1; i=$((i + 1)); done
+  check dies-with-launcher "gone" "$(pgrep -f '^sleep 31337$' >/dev/null 2>&1 && echo still-running || echo gone)"
+  pkill -f '^sleep 31337$' 2>/dev/null
+else
+  echo "SKIP launcher-exit test: pgrep is not installed"
+fi
+
+# ---- network ----------------------------------------------------------------
+check nonet-only-loopback "1" "$("$SB" --no-network -- sh -c 'grep -c : /proc/net/dev')"
+check net-has-loopback "yes" "$("$SB" -- sh -c 'grep -q "lo:" /proc/net/dev && echo yes || echo no')"
+
+# ---- refusals ---------------------------------------------------------------
+check refuse-home      2 "$(code "$SB" --share "$HOME" -- true)"
+check refuse-root      2 "$(code "$SB" --share / -- true)"
+check refuse-etc       2 "$(code "$SB" --share /etc -- true)"
+check refuse-tmp       2 "$(code "$SB" --share /tmp -- true)"
+check refuse-missing   2 "$(code "$SB" --share "$T/nope" -- true)"
+check refuse-prefix-home 2 "$(code "$SB" --wineprefix "$HOME" -- true)"
+ln -s /etc "$T/linketc"
+check refuse-symlink-to-etc 2 "$(code "$SB" --share "$T/linketc" -- true)"
+check refuse-no-command 2 "$(code "$SB")"
+check refuse-bad-option 2 "$(code "$SB" --nope -- true)"
+check refuse-share-noarg 2 "$(code "$SB" --share)"
+check bwrap-missing 3 "$(code env PATH=/nonexistent /bin/sh "$SB" -- true)"
+
+# ---- the command it would run -----------------------------------------------
+dry=$("$SB" --dry-run --share "$HOME/proj" -- wine 'my file.exe')
+for want in --unshare-all --die-with-parent --new-session --cap-drop --clearenv --share-net \
+            "'--ro-bind' '/usr' '/usr'" "'wine' 'my file.exe'"; do
+  case $dry in
+    *"$want"*) check "dry-has-$want" ok ok ;;
+    *) check "dry-has-$want" "contains $want" "$dry" ;;
+  esac
+done
+# the terminal: kept only where the kernel itself blocks typing into it
+echo 0 > "$T/tiocsti-off"
+echo 1 > "$T/tiocsti-on"
+kt() { PERSONAL_OS_TIOCSTI_FILE=$1 "$SB" --dry-run "$2" -- true 2>&1; }
+case $(kt "$T/tiocsti-off" --keep-terminal) in
+  *--new-session*) check keep-terminal-when-safe "no new session" "has one" ;;
+  *) check keep-terminal-when-safe ok ok ;;
+esac
+case $(kt "$T/tiocsti-on" --keep-terminal) in
+  *--new-session*) check keep-terminal-refused-when-unsafe ok ok ;;
+  *) check keep-terminal-refused-when-unsafe "a new session" "none" ;;
+esac
+case $(kt "$T/tiocsti-on" --keep-terminal) in
+  *warning*) check keep-terminal-warns ok ok ;;
+  *) check keep-terminal-warns "a warning" "none" ;;
+esac
+case $(kt "$T/tiocsti-off" --no-network) in
+  *--new-session*) check new-session-by-default ok ok ;;
+  *) check new-session-by-default "a new session" "none" ;;
+esac
+case $(PERSONAL_OS_TIOCSTI_FILE=$T/not-there "$SB" --dry-run --keep-terminal -- true 2>&1) in
+  *--new-session*) check keep-terminal-unknown-kernel ok ok ;;
+  *) check keep-terminal-unknown-kernel "a new session" "none" ;;
+esac
+
+nonet=$("$SB" --dry-run --no-network -- true)
+case $nonet in
+  *--share-net*) check dry-nonet-no-share-net "no --share-net" "has it" ;;
+  *) check dry-nonet-no-share-net ok ok ;;
+esac
+
+# ---- folders that would let a program out for good --------------------------
+# A program that may change a hidden folder of the home folder can plant a
+# start-up file there; one that reaches the session folder can talk to the
+# desktop. Neither may be shared.
+mkdir -p "$HOME/.config/labwc" "$HOME/.ssh" "$HOME/work/.git" "$T/rt2/sub"
+check refuse-hidden-home-folder 2 "$(code "$SB" --share "$HOME/.config" -- true)"
+check refuse-inside-hidden-home-folder 2 "$(code "$SB" --share "$HOME/.config/labwc" -- true)"
+check refuse-ssh-folder 2 "$(code "$SB" --share "$HOME/.ssh" -- true)"
+ln -s "$HOME/.config" "$HOME/work/link-to-config"
+check refuse-hidden-through-link 2 "$(code "$SB" --share "$HOME/work/link-to-config" -- true)"
+case $("$SB" --share "$HOME/.config" -- true 2>&1) in
+  *"hidden folders in your home folder"*) check refuse-hidden-says-why yes yes ;;
+  *) check refuse-hidden-says-why yes no ;;
+esac
+check hidden-folder-deeper-is-fine 0 "$(code "$SB" --share "$HOME/work/.git" -- true)"
+check hidden-folder-read-only-is-fine 0 "$(code "$SB" --ro "$HOME/.config" -- true)"
+check refuse-session-folder 2 "$(code env XDG_RUNTIME_DIR="$T/rt2" "$SB" --share "$T/rt2" -- true)"
+check refuse-inside-session-folder 2 "$(code env XDG_RUNTIME_DIR="$T/rt2" "$SB" --share "$T/rt2/sub" -- true)"
+check session-folder-of-nobody-is-a-folder 0 "$(code "$SB" --share "$T/rt2/sub" -- true)"
+for d in /proc/self /sys/kernel /dev/shm /run/lock; do
+  [ -d "$d" ] || continue
+  check "refuse-system-$d" 2 "$(code "$SB" --share "$d" -- true)"
+done
+
+# ---- one sandbox per Windows drive ------------------------------------------
+if command -v flock >/dev/null 2>&1; then
+  D1=$T/drive-lock
+  D2=$T/drive-other
+  mkdir -p "$T/lockshare"
+  "$SB" --wineprefix "$D1" --share "$T/lockshare" -- sh -c 'echo started > "$1/started"; sleep 4' sh "$T/lockshare" &
+  holder=$!
+  i=0
+  while [ ! -e "$T/lockshare/started" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  out=$("$SB" --wineprefix "$D1" -- true 2>&1); rc=$?
+  check drive-busy-exit 5 "$rc"
+  case $out in
+    *"already running in this Windows drive"*) check drive-busy-says-why yes yes ;;
+    *) check drive-busy-says-why yes "no: $out" ;;
+  esac
+  check drive-other-drive-is-free 0 "$(code "$SB" --wineprefix "$D2" -- true)"
+  check drive-busy-dry-run-still-works 0 "$(code "$SB" --dry-run --wineprefix "$D1" -- true)"
+  wait "$holder"
+  check drive-free-again 0 "$(code "$SB" --wineprefix "$D1" -- true)"
+  # the lock file is outside what the program can see, and the program does not
+  # get the open lock either
+  check drive-lock-file-outside yes "$([ -f "$D1.lock" ] && echo yes || echo no)"
+  check drive-lock-file-hidden hidden "$("$SB" --wineprefix "$D1" -- sh -c '[ -e "$WINEPREFIX.lock" ] && echo visible || echo hidden')"
+  check drive-lock-not-handed-on closed "$("$SB" --wineprefix "$D1" -- sh -c '[ -e /proc/self/fd/9 ] && echo open || echo closed')"
+else
+  echo "SKIP drive lock tests: flock is not installed"
+fi
+
+# ---- the sandbox waits for the whole Windows side ---------------------------
+# Stand-in for "wineserver -w": notes that it was asked to wait, then waits for
+# the helper the main program left behind.
+WSD=$T/ws
+mkdir -p "$WSD"
+cat > "$WSD/fake-wineserver" <<'EOF'
+#!/bin/sh
+d=$(dirname "$0")
+echo "called with: $* (main program finished: $([ -e "$d/main-done" ] && echo yes || echo no))" > "$d/ws.log"
+i=0
+while [ ! -e "$d/late" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+exit 0
+EOF
+chmod 0755 "$WSD/fake-wineserver"
+rm -f "$WSD/late" "$WSD/main-done" "$WSD/ws.log"
+PERSONAL_OS_WINESERVER="$WSD/fake-wineserver" "$SB" --wineprefix "$T/drive-wait" --share "$WSD" -- \
+  sh -c '(sleep 1; echo late > "$1/late") & echo done > "$1/main-done"; exit 7' sh "$WSD"
+check wait-keeps-exit-status 7 "$?"
+check wait-asked-wineserver "called with: -w (main program finished: yes)" "$(cat "$WSD/ws.log" 2>/dev/null)"
+check wait-helper-survived "late" "$(cat "$WSD/late" 2>/dev/null)"
+# without a Windows drive nothing waits, and no wrapper is put around the program
+rm -f "$WSD/ws.log"
+PERSONAL_OS_WINESERVER="$WSD/fake-wineserver" "$SB" --share "$WSD" -- true
+check nowait-without-drive no "$([ -e "$WSD/ws.log" ] && echo yes || echo no)"
+case $("$SB" --dry-run -- true) in
+  *wineserver*|*"trap :"*) check nowait-no-wrapper yes no ;;
+  *) check nowait-no-wrapper yes yes ;;
+esac
+# no wineserver in the sandbox (Wine not installed): the program still runs
+check wait-without-wineserver 3 "$(code "$SB" --wineprefix "$T/drive-wait" -- sh -c 'exit 3')"
+
+printf '%s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

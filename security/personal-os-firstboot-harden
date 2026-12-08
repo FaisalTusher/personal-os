@@ -1,0 +1,129 @@
+#!/bin/sh
+# personal-os-firstboot-harden - tidy up the first time an installed Personal OS
+# starts.
+#
+# It runs once, from personal-os-firstboot.service, on an installed system and
+# never in the live session. It
+#   1. removes leftovers of the live session (passwordless sudo, automatic
+#      login) and the "Install Personal OS" entries, which only work there
+#   2. locks the root password, if at least one regular user can use sudo
+#   3. runs the security audit and keeps the report in /var/log/personal-os-audit.log
+#   4. remembers that it has run
+#
+# Usage: personal-os-firstboot-harden [--root DIR]     (--root is for tests)
+#
+# Status: tested against a made-up file tree only. It has not run on a real
+# installed system yet, because the installer has not been run yet.
+
+set -u
+
+ROOT=/
+while [ $# -gt 0 ]; do
+  case $1 in
+    --root) [ $# -ge 2 ] || { echo "personal-os-firstboot-harden: --root needs a folder" >&2; exit 2; }
+            ROOT=$2; shift ;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "personal-os-firstboot-harden: unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+p() { printf '%s%s' "${ROOT%/}" "$1"; }
+log() { printf 'personal-os-firstboot-harden: %s\n' "$*"; }
+
+# 1. leftovers of the live session
+if [ -f "$(p /etc/sudoers.d/live)" ]; then
+  rm -f "$(p /etc/sudoers.d/live)"
+  log "removed the live session's passwordless sudo rule"
+fi
+# Only files the live session makes itself (live-config writes them under this
+# name); an automatic login you set up yourself is left alone.
+for f in "$(p /etc/systemd/system)"/getty@*.service.d/live-config_autologin.conf \
+         "$(p /etc/systemd/system)"/serial-getty@*.service.d/live-config_autologin.conf; do
+  [ -f "$f" ] || continue
+  rm -f "$f"
+  log "removed automatic login ($f)"
+done
+if [ -d "$(p /etc/live)" ]; then
+  rm -rf "$(p /etc/live)"
+  log "removed the live session's settings folder"
+fi
+# The live session's rule that gives its user every administrator right
+# without a password (polkit). Never wanted on an installed system.
+for f in "$(p /usr/share/polkit-1/rules.d/sudo_on_live.rules)" \
+         "$(p /etc/polkit-1/rules.d/sudo_on_live.rules)"; do
+  if [ -f "$f" ] || [ -L "$f" ]; then
+    rm -f "$f"
+    log "removed the live session's passwordless administrator rule (${f#"${ROOT%/}"})"
+  fi
+done
+
+# The installer cannot run on an installed system; take its entries out of
+# the menus so nobody is offered something that only prints an error.
+for f in "$(p /usr/share/applications/personal-os-install.desktop)" \
+         "$(p /usr/local/bin/personal-os-install)"; do
+  if [ -f "$f" ]; then
+    rm -f "$f"
+    log "removed ${f#"${ROOT%/}"}"
+  fi
+done
+for f in "$(p /etc/skel)"/.config/labwc/menu.xml "$(p /home)"/*/.config/labwc/menu.xml; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  if grep -q '<item label="Install Personal OS">' "$f"; then
+    # The new text is prepared in a private temporary file, never next to the
+    # menu: a home folder belongs to its user, and this program runs as
+    # administrator. Writing it back in place keeps the owner and permissions.
+    tmp=$(mktemp) || continue
+    if sed '/<item label="Install Personal OS">/,/<\/item>/d' "$f" > "$tmp" &&
+       [ -f "$f" ] && [ ! -L "$f" ] && cat "$tmp" > "$f"; then
+      log "removed the installer from the desktop menu (${f#"${ROOT%/}"})"
+    fi
+    rm -f "$tmp"
+  fi
+done
+
+# 2. root password
+have_admin=0
+members=$(awk -F: '$1 == "sudo" { print $4 }' "$(p /etc/group)" 2>/dev/null | tr ',' ' ')
+for u in $members; do
+  uid=$(awk -F: -v u="$u" '$1 == u { print $3 }' "$(p /etc/passwd)" 2>/dev/null)
+  if [ -n "$uid" ] && [ "$uid" -ge 1000 ] 2>/dev/null; then have_admin=1; fi
+done
+rootpw=$(awk -F: '$1 == "root" { print $2 }' "$(p /etc/shadow)" 2>/dev/null)
+case $rootpw in
+  '!'*|'*'*)
+    log "the root account is already locked" ;;
+  *)
+    if [ "$have_admin" -eq 1 ]; then
+      if [ "$ROOT" = / ]; then
+        passwd -l root >/dev/null 2>&1
+      else
+        sh=$(p /etc/shadow)
+        awk -F: -v OFS=: '$1 == "root" && $2 !~ /^[!*]/ { $2 = "!" $2 } { print }' "$sh" > "$sh.new" &&
+          cat "$sh.new" > "$sh"
+        rm -f "$sh.new"
+      fi
+      log "locked the root password (use sudo instead)"
+    else
+      log "no regular user can use sudo yet, so root is left as it is"
+    fi ;;
+esac
+
+# 3. audit
+AUDIT=${PERSONAL_OS_AUDIT:-/usr/local/sbin/personal-os-audit}
+LOG=$(p /var/log/personal-os-audit.log)
+profile=image
+[ "$ROOT" != / ] || profile=live
+mkdir -p "$(dirname "$LOG")"
+if [ -f "$AUDIT" ]; then
+  sh "$AUDIT" --profile "$profile" --root "$ROOT" > "$LOG" 2>&1
+  rc=$?
+  log "security audit finished (exit status $rc); the report is in /var/log/personal-os-audit.log"
+else
+  log "the audit tool was not found at $AUDIT"
+fi
+
+# 4. done
+mkdir -p "$(p /var/lib/personal-os)"
+date -u +%Y-%m-%dT%H:%M:%SZ > "$(p /var/lib/personal-os/firstboot-done)"
+exit 0

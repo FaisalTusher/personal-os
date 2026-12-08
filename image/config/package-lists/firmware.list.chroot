@@ -1,0 +1,16 @@
+# Firmware and CPU microcode. These live in Debian's "non-free-firmware" area,
+# which the build turns on. Without them many Wi-Fi cards and graphics chips
+# do not work and CPU security fixes are missing.
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-amd-graphics
+firmware-intel-graphics
+amd64-microcode
+intel-microcode
+# MediaTek Wi-Fi and Bluetooth chips, found in some recent laptops (about 19 MB).
+firmware-mediatek
+# Sound firmware ("Sound Open Firmware") that many recent Intel laptops need
+# before their speakers and microphones work (about 1 MB).
+firmware-sof-signed

@@ -1,0 +1,379 @@
+#!/bin/sh
+# open-app - open a file or program with the right Personal OS layer.
+#
+# Plain POSIX sh on purpose: it needs nothing but the tools every Debian
+# system has.
+#
+# Exit codes: 0 done, 2 bad usage or missing file, 3 layer not installed,
+#             4 type not supported (yet), 5 not enough free memory, the
+#             Android container did not start, or another Windows program is
+#             still running in the Windows drive, 6 refused to run as root.
+#
+# Windows programs are started inside personal-os-sandbox, which hides the
+# rest of your files from them (see that program for what it does and does not
+# stop). Use --share DIR to let one use a folder, or --no-sandbox to switch the
+# protection off.
+#
+# Status: file-type detection, command selection, the sandbox wrapping and the
+# refusal to run as root are covered by tests/run-tests.sh. The commands handed
+# to Wine, Darling and Waydroid have not been run against the real programs yet.
+
+set -u
+
+PROG=open-app
+DRY=0
+FORCE=0
+DETECT_ONLY=0
+NOTE=
+LAYER=none
+LAYERNAME=
+REQCMD=
+CMDSTR=
+PREPSTR=
+SANDBOX=0
+NOSANDBOX=0
+SHAREARGS=
+SBX=personal-os-sandbox
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+
+usage() {
+  cat >&2 <<EOF
+Usage: $PROG [options] [--] FILE
+
+Opens FILE with the right layer: Linux (native), Windows (Wine),
+Mac (Darling) or Android (Waydroid).
+
+  --detect       print the detected file type and stop
+  --dry-run      print what would run, without running it
+  --force        skip the free-memory check
+  --share DIR    let a Windows program read and change the folder DIR
+                 (repeat for more folders)
+  --no-sandbox   run a Windows program without the sandbox (risky)
+EOF
+}
+
+# hex FILE OFFSET COUNT -> lowercase hex of COUNT bytes starting at OFFSET
+hex() { od -An -tx1 -j"$2" -N"$3" "$1" 2>/dev/null | tr -d ' \n'; }
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# has_ext NAME EXT -> true if NAME ends in .EXT (any letter case)
+has_ext() {
+  case "$(lower "$1")" in
+    *."$2") return 0 ;;
+  esac
+  return 1
+}
+
+# quote STRING -> STRING in single quotes, safe to hand to eval. The x keeps
+# newlines at the end of STRING, which $(...) would otherwise swallow.
+quote() {
+  _q=$(printf '%sx' "$1" | sed "s/'/'\\\\''/g")
+  printf "'%s'" "${_q%x}"
+}
+
+# is_pe FILE -> true for a Windows PE program (checks MZ, then PE at e_lfanew)
+is_pe() {
+  [ "$(hex "$1" 0 2)" = 4d5a ] || return 1
+  # shellcheck disable=SC2046
+  set -- "$1" $(od -An -tu1 -j60 -N4 "$1" 2>/dev/null)
+  [ $# -eq 5 ] || return 1
+  off=$(( $2 + $3 * 256 + $4 * 65536 + $5 * 16777216 ))
+  [ "$(hex "$1" "$off" 4)" = 50450000 ]
+}
+
+# fat_count FILE -> number of architectures in a fat Mach-O header
+fat_count() {
+  # shellcheck disable=SC2046
+  set -- $(od -An -tu1 -j4 -N4 "$1" 2>/dev/null)
+  [ $# -eq 4 ] || { echo 0; return; }
+  echo $(( $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 ))
+}
+
+# detect PATH -> prints the kind
+detect() {
+  f=$1
+  if [ -d "$f" ]; then
+    if has_ext "$f" app && [ -d "$f/Contents/MacOS" ]; then
+      echo mac-app
+    else
+      echo unknown
+    fi
+    return
+  fi
+  [ -f "$f" ] || { echo missing; return; }
+
+  m4=$(hex "$f" 0 4)
+  case $m4 in
+    7f454c46)
+      a=$(hex "$f" 8 3)
+      if [ "$a" = 414902 ] || [ "$a" = 414901 ]; then
+        echo linux-appimage
+      else
+        echo linux-elf
+      fi
+      return ;;
+    feedface|feedfacf|cefaedfe|cffaedfe)
+      echo mac-macho; return ;;
+    cafebabe|cafebabf)
+      # Same first bytes as a Java class file; a real fat Mach-O has a small
+      # architecture count where a Java class has its version number (45+).
+      n=$(fat_count "$f")
+      if [ "$n" -ge 1 ] && [ "$n" -le 30 ]; then echo mac-macho; else echo unknown; fi
+      return ;;
+    78617221)
+      echo mac-pkg; return ;;
+    213c6172)
+      if [ "$(hex "$f" 0 8)" = 213c617263683e0a ] && has_ext "$f" deb; then
+        echo linux-deb; return
+      fi ;;
+    d0cf11e0)
+      if has_ext "$f" msi; then echo win-msi; return; fi ;;
+    504b0304)
+      if has_ext "$f" apk || grep -a -q 'AndroidManifest.xml' "$f" 2>/dev/null; then
+        echo android-apk; return
+      fi ;;
+  esac
+
+  if [ "$(hex "$f" 0 2)" = 4d5a ]; then
+    if is_pe "$f"; then echo win-exe; else echo unknown; fi
+    return
+  fi
+
+  if has_ext "$f" bat || has_ext "$f" cmd; then echo win-script; return; fi
+  if has_ext "$f" dmg; then echo mac-dmg; return; fi
+  if has_ext "$f" flatpak || has_ext "$f" flatpakref; then echo linux-flatpak; return; fi
+  if [ "$(hex "$f" 0 2)" = 2321 ]; then echo linux-script; return; fi
+  echo unknown
+}
+
+# mac_app_exe APP -> prints the program inside a .app bundle
+mac_app_exe() {
+  app=$1
+  plist=$app/Contents/Info.plist
+  name=
+  if [ -f "$plist" ] && [ "$(hex "$plist" 0 6)" != 62706c697374 ]; then
+    name=$(tr -d '\n' < "$plist" |
+      sed -n 's/.*<key>CFBundleExecutable<\/key>[[:space:]]*<string>\([^<]*\)<\/string>.*/\1/p')
+  fi
+  # The name comes from a file inside the bundle; it must name a file in the
+  # bundle's own program folder, never a path that leads somewhere else.
+  case $name in
+    */*) name= ;;
+  esac
+  if [ -n "$name" ] && [ -f "$app/Contents/MacOS/$name" ]; then
+    printf '%s\n' "$app/Contents/MacOS/$name"
+    return 0
+  fi
+  n=0
+  only=
+  for p in "$app"/Contents/MacOS/*; do
+    if [ -f "$p" ]; then n=$((n + 1)); only=$p; fi
+  done
+  if [ "$n" -eq 1 ]; then printf '%s\n' "$only"; return 0; fi
+  return 1
+}
+
+# plan KIND FILE -> sets LAYER, LAYERNAME, REQCMD, CMDSTR, PREPSTR, NOTE.
+# Returns 4 when the type cannot be opened.
+plan() {
+  kind=$1
+  file=$2
+  case $kind in
+    linux-elf|linux-appimage|linux-script)
+      LAYER=core
+      if [ ! -x "$file" ]; then
+        NOTE="This program is not marked as executable. Run: chmod +x $(quote "$file")"
+        return 4
+      fi
+      CMDSTR=$(quote "$file") ;;
+    linux-deb)
+      # Not offered for a double-click (see data/personal-os-open.desktop): a
+      # package runs its own set-up programs as administrator.
+      say "note: installing a package gives its author full control of this computer. Only go on if you trust where $(quote "$file") came from."
+      LAYER=core; LAYERNAME="package installer"; REQCMD=pkexec
+      CMDSTR="pkexec apt-get install -y $(quote "$file")" ;;
+    linux-flatpak)
+      LAYER=core; LAYERNAME="Flatpak"; REQCMD=flatpak
+      CMDSTR="flatpak install -y $(quote "$file")" ;;
+    win-exe)
+      LAYER=wine; LAYERNAME="Windows layer"; REQCMD=wine; SANDBOX=1
+      CMDSTR="wine $(quote "$file")" ;;
+    win-msi)
+      LAYER=wine; LAYERNAME="Windows layer"; REQCMD=wine; SANDBOX=1
+      CMDSTR="wine msiexec /i $(quote "$file")" ;;
+    win-script)
+      LAYER=wine; LAYERNAME="Windows layer"; REQCMD=wine; SANDBOX=1
+      CMDSTR="wine cmd /c $(quote "$file")" ;;
+    mac-macho)
+      LAYER=darling; LAYERNAME="Mac layer"; REQCMD=darling
+      CMDSTR="darling $(quote "$file")" ;;
+    mac-app)
+      LAYER=darling; LAYERNAME="Mac layer"; REQCMD=darling
+      if ! exe=$(mac_app_exe "$file"); then
+        NOTE="Could not tell which program inside this Mac app to start."
+        return 4
+      fi
+      CMDSTR="darling $(quote "$exe")" ;;
+    mac-dmg|mac-pkg)
+      LAYER=darling; LAYERNAME="Mac layer"; REQCMD=darling
+      NOTE="Mac disk images and installers are not supported yet."
+      return 4 ;;
+    android-apk)
+      LAYER=waydroid; LAYERNAME="Android layer"; REQCMD=waydroid
+      PREPSTR='# start the Android container first if it is not running'
+      CMDSTR="waydroid app install $(quote "$file")" ;;
+    *)
+      LAYER=none
+      NOTE="This file type is not recognised."
+      return 4 ;;
+  esac
+  return 0
+}
+
+# Free-memory floor per layer, in MB. Rough starting values, to be measured.
+min_mb() {
+  case $1 in
+    wine)    echo "${PERSONAL_OS_MIN_MB_WINE:-300}" ;;
+    darling) echo "${PERSONAL_OS_MIN_MB_DARLING:-300}" ;;
+    waydroid) echo "${PERSONAL_OS_MIN_MB_WAYDROID:-1200}" ;;
+    *)       echo 0 ;;
+  esac
+}
+
+avail_mb() {
+  awk '/^MemAvailable:/ { print int($2 / 1024); exit }' \
+    "${PERSONAL_OS_MEMINFO:-/proc/meminfo}" 2>/dev/null
+}
+
+check_memory() {
+  need=$(min_mb "$LAYER")
+  [ "$need" -gt 0 ] || return 0
+  have=$(avail_mb)
+  [ -n "$have" ] || return 0
+  if [ "$have" -lt "$need" ]; then
+    say "low memory: ${have} MB free, about ${need} MB recommended for the ${LAYERNAME}. Close some apps first, or use --force."
+    return 1
+  fi
+  return 0
+}
+
+# Start the Android container in the background and wait for it (untested).
+android_running() {
+  waydroid status 2>/dev/null | grep -Eqi '^Session:[[:space:]]*RUNNING'
+}
+
+ensure_android() {
+  if android_running; then return 0; fi
+  waydroid session start >/dev/null 2>&1 &
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if android_running; then return 0; fi
+    sleep 1
+    i=$((i + 1))
+  done
+  say "the Android container did not start in 30 seconds."
+  return 1
+}
+
+# ---- main ----------------------------------------------------------------
+
+FILE=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dry-run)    DRY=1 ;;
+    --detect)     DETECT_ONLY=1 ;;
+    --force)      FORCE=1 ;;
+    --no-sandbox) NOSANDBOX=1 ;;
+    --share)
+      if [ $# -lt 2 ]; then say "--share needs a folder"; exit 2; fi
+      if [ ! -d "$2" ]; then say "no such folder: $2"; exit 2; fi
+      SHAREARGS="$SHAREARGS --share $(quote "$2")"
+      shift ;;
+    -h|--help)    usage; exit 0 ;;
+    --)           shift; FILE=${1-}; break ;;
+    -*)           say "unknown option: $1"; usage; exit 2 ;;
+    *)            FILE=$1 ;;
+  esac
+  shift
+done
+
+if [ -z "$FILE" ]; then usage; exit 2; fi
+
+if [ ! -e "$FILE" ]; then
+  say "no such file: $FILE"
+  exit 2
+fi
+
+# Make the path absolute so layers that change directory still find it.
+case $FILE in
+  /*) ABS=$FILE ;;
+  *)  ABS=$(cd "$(dirname -- "$FILE")" && pwd)/$(basename -- "$FILE") ;;
+esac
+
+KIND=$(detect "$ABS")
+
+if [ "$DETECT_ONLY" -eq 1 ]; then
+  echo "$KIND"
+  exit 0
+fi
+
+if ! plan "$KIND" "$ABS"; then
+  say "$NOTE"
+  exit 4
+fi
+
+if [ -n "$REQCMD" ] && ! command -v "$REQCMD" >/dev/null 2>&1; then
+  say "the ${LAYERNAME} is not installed. Add it in Settings, under Modules."
+  exit 3
+fi
+
+if [ "$SANDBOX" -eq 1 ]; then
+  if [ "$NOSANDBOX" -eq 1 ]; then
+    say "warning: starting this Windows program without the sandbox. It can read and change everything your user account can."
+  else
+    if ! command -v "$SBX" >/dev/null 2>&1; then
+      say "the sandbox ($SBX) is not installed, so this Windows program was not started. Install it, or use --no-sandbox if you accept the risk."
+      exit 3
+    fi
+    if [ -z "${HOME:-}" ]; then
+      say "HOME is not set, so there is no place for the Windows drive."
+      exit 2
+    fi
+    WINEDRIVE=${XDG_DATA_HOME:-$HOME/.local/share}/personal-os/wine/default
+    # A program that lives in the Windows drive can be reached already. Sharing
+    # its file a second time, read-only, would only stop it from updating or
+    # removing itself.
+    case $ABS in
+      "$WINEDRIVE"/*) ROARG= ;;
+      *)              ROARG=" --ro $(quote "$ABS")" ;;
+    esac
+    CMDSTR="$SBX --wineprefix $(quote "$WINEDRIVE")$SHAREARGS$ROARG -- $CMDSTR"
+  fi
+fi
+
+if [ "$FORCE" -eq 0 ]; then
+  check_memory || exit 5
+fi
+
+if [ "$DRY" -eq 1 ]; then
+  [ -z "$PREPSTR" ] || printf '%s\n' "$PREPSTR"
+  printf '%s\n' "$CMDSTR"
+  exit 0
+fi
+
+# Programs opened here are the user's own; never hand one the whole computer.
+# (PERSONAL_OS_TEST_UID exists for the tests; it only changes this check.)
+RUN_UID=${PERSONAL_OS_TEST_UID:-$(id -u)}
+if [ "$RUN_UID" = 0 ]; then
+  say "refusing to run programs as root: a Windows, Mac or Android program must not get full control of the computer. Log in as a normal user and try again."
+  exit 6
+fi
+
+if [ "$LAYER" = waydroid ]; then
+  ensure_android || exit 5
+fi
+
+# shellcheck disable=SC2086
+eval "exec $CMDSTR"

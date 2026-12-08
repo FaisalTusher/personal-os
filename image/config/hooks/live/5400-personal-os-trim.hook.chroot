@@ -1,0 +1,19 @@
+#!/bin/sh
+# Personal OS build hook: shrink the image. Removes documentation and manual
+# pages that were installed before the dpkg exclusion file (01-personal-os-nodoc)
+# was in place. Licence texts (copyright files) are kept.
+set -eu
+
+find /usr/share/doc -mindepth 2 \( -type f -o -type l \) ! -name copyright -delete
+find /usr/share/doc -mindepth 1 -type d -empty -delete
+
+# Manual pages: delete the pages but keep the folders man1 to man8. A package
+# installed later may link a manual page into them, and its installation fails
+# if the folder is not there (Java is the well-known case).
+find /usr/share/man -mindepth 1 \( -type f -o -type l \) -delete
+find /usr/share/man -mindepth 1 -depth -type d -empty -delete
+for n in 1 2 3 4 5 6 7 8; do
+  mkdir -p "/usr/share/man/man$n"
+done
+
+rm -rf /usr/share/info/* /usr/share/lintian/* /usr/share/groff/*

@@ -1,0 +1,109 @@
+# Build the Personal OS ISO in the cloud, inside a Debian 13 container, so you do
+# not need a Debian computer. Run it by hand: Actions tab, "Build Personal OS
+# ISO", Run workflow. README.md has the step-by-step version.
+#
+# Status: never run. It has not built an image yet, so expect to fix something
+# on the first run. The build script it calls (image/build.sh) is tested with
+# stand-ins for live-build; the real live-build commands are not.
+#
+# Safety: only someone who may change the repository can start it (with the
+# button, or by pushing to the branch "build-iso"), it can only read the
+# repository, it uses no secrets, and it uses only actions published by GitHub
+# itself.
+# The tags below (v7) are not pinned to an exact commit; for stricter pinning,
+# replace them with commit hashes.
+
+name: Build Personal OS ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      extra_packages:
+        description: "More Debian packages for the image, separated by spaces (optional). Example: bluez libspa-0.2-bluetooth"
+        required: false
+        default: ""
+        type: string
+      with_browser:
+        description: "Include the web browser (Chromium)"
+        required: false
+        default: true
+        type: boolean
+  # A push to this one branch starts a build with the default choices. It needs
+  # the same write access as the button; nobody else can push here.
+  push:
+    branches:
+      - build-iso
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the ISO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      # The inputs reach the build through environment variables, never through
+      # the text of the script, and image/build.sh accepts only plain package names.
+      - name: Build inside Debian 13
+        env:
+          EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+          WITH_BROWSER: ${{ (github.event_name != 'workflow_dispatch' || inputs.with_browser) && '1' || '0' }}
+        run: |
+          docker run --rm --privileged \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            --env EXTRA_PACKAGES --env WITH_BROWSER \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                live-build debootstrap squashfs-tools xorriso mtools dosfstools \
+                syslinux syslinux-utils isolinux grub-efi-amd64-bin grub-pc-bin \
+                gnupg ca-certificates sbsigntool
+              sh image/build.sh
+            '
+
+      - name: Show the checksum
+        run: |
+          ls -l dist
+          cat dist/SHA256SUMS
+          {
+            echo '### Personal OS image'
+            echo
+            echo 'Compare your download with this line before you use it:'
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the image
+        uses: actions/upload-artifact@v7
+        with:
+          name: personal-os-iso
+          path: |
+            dist/*.iso
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Keep the build log if something went wrong
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log
+          path: build/build.log
+          if-no-files-found: ignore
+          retention-days: 14

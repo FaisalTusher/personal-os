@@ -1,0 +1,800 @@
+#!/bin/sh
+# personal-os-audit - check a Personal OS tree or a running system against the
+# security settings Personal OS promises.
+#
+# Usage: personal-os-audit [options]
+#   --profile overlay|image|live   what is being checked (default: live)
+#   --root DIR                     treat DIR as "/" (default: /)
+#   --settings FILE                settings file (default: usr/share/personal-os/settings.sh under the root)
+#   -q, --quiet                    print only FAIL and WARN lines and the summary
+#   -h, --help
+#
+# Profiles
+#   overlay  the files Personal OS adds on top of Debian (the staged includes.chroot folder)
+#   image    an unpacked root file system, for example the one inside the ISO
+#   live     a running system: everything in "image", plus what the kernel and
+#            the network are really doing right now
+#
+# Output: one line per check, a level, an id and a sentence.
+#   PASS  as promised
+#   FAIL  a promised setting is missing or wrong
+#   WARN  worth a look, but not a broken promise
+#   SKIP  cannot be checked in this profile or on this machine
+# Exit status: 0 no FAIL, 1 at least one FAIL, 2 usage error.
+#
+# The audit reads files of the tree as text and never runs anything from it.
+# It does trust that the tree's folders are what they say they are, so run it
+# on a copy you unpacked yourself, not on an image built to confuse it.
+
+set -u
+
+PROG=personal-os-audit
+ROOT=/
+PROFILE=live
+SETTINGS=
+QUIET=0
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --profile)  [ $# -ge 2 ] || { usage; exit 2; }; PROFILE=$2; shift ;;
+    --root)     [ $# -ge 2 ] || { usage; exit 2; }; ROOT=$2; shift ;;
+    --settings) [ $# -ge 2 ] || { usage; exit 2; }; SETTINGS=$2; shift ;;
+    -q|--quiet) QUIET=1 ;;
+    -h|--help)  usage; exit 0 ;;
+    *)          say "unknown option: $1"; usage; exit 2 ;;
+  esac
+  shift
+done
+
+case $PROFILE in
+  overlay|image|live) ;;
+  *) say "unknown profile: $PROFILE"; exit 2 ;;
+esac
+[ -d "$ROOT" ] || { say "no such folder: $ROOT"; exit 2; }
+
+T=$(mktemp -d) || exit 2
+trap 'rm -rf "$T"' EXIT
+: > "$T/levels"
+
+# p PATH -> PATH inside the tree being checked
+p() { printf '%s%s' "${ROOT%/}" "$1"; }
+
+[ -n "$SETTINGS" ] || SETTINGS=$(p /usr/share/personal-os/settings.sh)
+
+out() {
+  printf '%s\n' "$1" >> "$T/levels"
+  if [ "$QUIET" -eq 1 ] && { [ "$1" = PASS ] || [ "$1" = SKIP ]; }; then
+    return 0
+  fi
+  printf '%-4s %-12s %s\n' "$1" "$2" "$3"
+}
+pass() { out PASS "$1" "$2"; }
+fail() { out FAIL "$1" "$2"; }
+warn() { out WARN "$1" "$2"; }
+skip() { out SKIP "$1" "$2"; }
+
+is_image() { [ "$PROFILE" != overlay ]; }
+is_live()  { [ "$PROFILE" = live ]; }
+# Is the running system a live session (started from the USB stick or disc)?
+# Some things are expected there and nowhere else.
+in_live_session() { is_live && grep -qw 'boot=live' "$(p /proc/cmdline)" 2>/dev/null; }
+AUDIT_UID=$(id -u)
+
+# Questions to the running kernel (sysctl, nft, ss) only make sense when the
+# tree being checked is the running system. The tests set
+# PERSONAL_OS_AUDIT_RUNTIME=1 to use fake commands against a fake tree.
+runtime() { is_live && { [ "$ROOT" = / ] || [ "${PERSONAL_OS_AUDIT_RUNTIME:-0}" = 1 ]; }; }
+
+# get_setting NAME -> value of NAME="value" in the settings file (read as text)
+get_setting() {
+  [ -f "$SETTINGS" ] || return 1
+  sed -n "s/^$1=\"\(.*\)\"[[:space:]]*\$/\1/p" "$SETTINGS" | head -n 1
+}
+
+# ---- kernel settings (sysctl) ---------------------------------------------
+
+# All sysctl.d files of the tree, later names winning, as key=value lines.
+sysctl_map() {
+  for d in etc/sysctl.d run/sysctl.d usr/lib/sysctl.d lib/sysctl.d; do
+    [ -d "$(p "/$d")" ] || continue
+    for f in "$(p "/$d")"/*.conf; do
+      [ -f "$f" ] && basename "$f"
+    done
+  done | sort -u | while read -r n; do
+    for d in etc/sysctl.d run/sysctl.d usr/lib/sysctl.d lib/sysctl.d; do
+      if [ -f "$(p "/$d/$n")" ]; then cat "$(p "/$d/$n")"; break; fi
+    done
+  done > "$T/sysctl.raw"
+  if [ -f "$(p /etc/sysctl.conf)" ]; then cat "$(p /etc/sysctl.conf)" >> "$T/sysctl.raw"; fi
+  sed -e 's/[#;].*$//' -e 's/^[[:space:]]*-\{0,1\}[[:space:]]*//' \
+      -e 's/[[:space:]]*=[[:space:]]*/=/' -e 's/[[:space:]]*$//' -e '/^$/d' "$T/sysctl.raw" |
+    awk -F= '{ k = $1; v = $0; sub(/^[^=]*=/, "", v); val[k] = v } END { for (k in val) print k "=" val[k] }'
+}
+
+# meets ACTUAL OP WANTED  (eq: same text; ge: number at least)
+meets() {
+  case $2 in
+    eq) [ "$1" = "$3" ] ;;
+    ge) [ "$1" -ge "$3" ] 2>/dev/null ;;
+    *)  return 1 ;;
+  esac
+}
+
+cat > "$T/sysctl.rules" <<'EOF'
+kernel.kptr_restrict ge 2
+kernel.dmesg_restrict eq 1
+kernel.perf_event_paranoid ge 2
+kernel.sysrq eq 0
+kernel.kexec_load_disabled eq 1
+kernel.randomize_va_space eq 2
+kernel.yama.ptrace_scope ge 1
+dev.tty.ldisc_autoload eq 0
+dev.tty.legacy_tiocsti eq 0
+kernel.io_uring_disabled eq 2
+kernel.unprivileged_bpf_disabled ge 1
+net.core.bpf_jit_harden eq 2
+fs.protected_symlinks eq 1
+fs.protected_hardlinks eq 1
+fs.protected_fifos ge 2
+fs.protected_regular ge 2
+fs.suid_dumpable eq 0
+vm.mmap_min_addr ge 65536
+kernel.core_pattern eq |/bin/false
+net.ipv4.tcp_syncookies eq 1
+net.ipv4.tcp_rfc1337 eq 1
+net.ipv4.icmp_echo_ignore_broadcasts eq 1
+net.ipv4.conf.all.rp_filter ge 1
+net.ipv4.conf.default.rp_filter ge 1
+net.ipv4.conf.all.accept_redirects eq 0
+net.ipv4.conf.default.accept_redirects eq 0
+net.ipv4.conf.all.secure_redirects eq 0
+net.ipv4.conf.default.secure_redirects eq 0
+net.ipv4.conf.all.send_redirects eq 0
+net.ipv4.conf.default.send_redirects eq 0
+net.ipv4.conf.all.accept_source_route eq 0
+net.ipv4.conf.default.accept_source_route eq 0
+net.ipv6.conf.all.accept_redirects eq 0
+net.ipv6.conf.default.accept_redirects eq 0
+net.ipv6.conf.all.accept_source_route eq 0
+net.ipv6.conf.default.accept_source_route eq 0
+EOF
+
+check_sysctl() {
+  if runtime && command -v sysctl >/dev/null 2>&1; then
+    src="the running kernel"
+  else
+    sysctl_map > "$T/sysctl.map"
+    src="the sysctl.d files"
+  fi
+  while read -r key op want; do
+    [ -n "$key" ] || continue
+    if [ "$src" = "the running kernel" ]; then
+      have=$(sysctl -n "$key" 2>/dev/null) || have=
+      if [ -z "$have" ]; then skip SYSCTL "$key is not present in this kernel"; continue; fi
+    else
+      have=$(awk -F= -v k="$key" '$1 == k { print substr($0, length(k) + 2); exit }' "$T/sysctl.map")
+      if [ -z "$have" ]; then fail SYSCTL "$key is not set (want $op $want)"; continue; fi
+    fi
+    if meets "$have" "$op" "$want"; then
+      pass SYSCTL "$key = $have"
+    else
+      fail SYSCTL "$key is $have, want $op $want ($src)"
+    fi
+  done < "$T/sysctl.rules"
+}
+
+# ---- kernel modules -------------------------------------------------------
+
+check_modules() {
+  cat "$(p /etc/modprobe.d)"/*.conf "$(p /usr/lib/modprobe.d)"/*.conf \
+      "$(p /lib/modprobe.d)"/*.conf 2>/dev/null > "$T/modprobe.all"
+  for m in dccp sctp rds tipc ax25 netrom rose cramfs freevxfs jffs2 hfs \
+           firewire-core firewire-ohci firewire-sbp2; do
+    pat=$(printf '%s' "$m" | sed 's/-/[-_]/g')
+    if grep -Eq "^[[:space:]]*install[[:space:]]+${pat}[[:space:]]+/bin/(false|true)([[:space:]]|\$)" "$T/modprobe.all"; then
+      pass MODULES "$m cannot be loaded"
+    else
+      fail MODULES "$m is not blocked in modprobe.d"
+    fi
+  done
+}
+
+# ---- firewall -------------------------------------------------------------
+
+nft_policy() { # CHAIN, rules on stdin -> drop or accept
+  awk -v want="$1" '
+    { sub(/#.*/, "") }
+    /^[[:space:]]*chain[[:space:]]/ { c = $2 }
+    /policy[[:space:]]+(drop|accept)/ && c == want {
+      for (i = 1; i <= NF; i++) if ($i == "policy") { v = $(i + 1); sub(/;.*/, "", v); print v; exit }
+    }'
+}
+
+check_firewall() {
+  conf=$(p /etc/nftables.conf)
+  if [ ! -f "$conf" ]; then
+    fail FIREWALL "/etc/nftables.conf is missing"
+  else
+    if grep -q 'table inet personal_os' "$conf"; then
+      pass FIREWALL "the Personal OS firewall table is defined"
+    else
+      fail FIREWALL "/etc/nftables.conf does not define table inet personal_os"
+    fi
+    for ch in input forward; do
+      pol=$(nft_policy "$ch" < "$conf")
+      if [ "$pol" = drop ]; then
+        pass FIREWALL "$ch chain drops by default"
+      else
+        fail FIREWALL "$ch chain policy is '${pol:-missing}', want drop"
+      fi
+    done
+    if grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset' "$conf"; then
+      warn FIREWALL "the file flushes the whole ruleset; that also removes rules added by NetworkManager and the Android layer"
+    fi
+  fi
+  if runtime; then
+    if command -v nft >/dev/null 2>&1 && nft list table inet personal_os > "$T/nft.live" 2>/dev/null; then
+      for ch in input forward; do
+        pol=$(nft_policy "$ch" < "$T/nft.live")
+        if [ "$pol" = drop ]; then
+          pass FIREWALL "loaded: $ch chain drops by default"
+        else
+          fail FIREWALL "loaded: $ch chain policy is '${pol:-missing}', want drop"
+        fi
+      done
+    else
+      warn FIREWALL "could not read the loaded firewall (run as root, and check that nftables.service is running)"
+    fi
+  fi
+}
+
+# ---- kernel command line --------------------------------------------------
+
+words_of() { tr -d '"' < "$1" | tr '[:space:]' '\n' | sed '/^$/d'; }
+
+check_boot() {
+  want=$(get_setting KERNEL_PARAMS) || want=
+  forbid=$(get_setting FORBIDDEN_PARAMS) || forbid=
+  if [ -z "$want" ]; then
+    skip BOOT "no settings file at $SETTINGS, so the kernel parameters cannot be compared"
+    return 0
+  fi
+  : > "$T/cmdwords"
+  cfg=$(p /etc/default/grub.d/50-personal-os.cfg)
+  if [ -f "$cfg" ]; then
+    words_of "$cfg" >> "$T/cmdwords"
+  else
+    fail BOOT "/etc/default/grub.d/50-personal-os.cfg is missing, so installed systems would start without the hardening parameters"
+  fi
+  [ ! -f "$(p /etc/default/grub)" ] || words_of "$(p /etc/default/grub)" >> "$T/cmdwords"
+  if is_live && [ -r "$(p /proc/cmdline)" ]; then
+    words_of "$(p /proc/cmdline)" > "$T/livewords"
+    for w in $want; do
+      if grep -qxF -- "$w" "$T/livewords"; then
+        pass BOOT "this system was started with $w"
+      else
+        fail BOOT "this system was started without $w"
+      fi
+    done
+    cat "$T/livewords" >> "$T/cmdwords"
+  elif [ -f "$cfg" ]; then
+    for w in $want; do
+      if grep -qxF -- "$w" "$T/cmdwords"; then
+        pass BOOT "installed systems start with $w"
+      else
+        fail BOOT "installed systems would start without $w"
+      fi
+    done
+  fi
+  for w in $forbid; do
+    if grep -qxF -- "$w" "$T/cmdwords"; then
+      fail BOOT "the kernel command line contains $w, which switches a protection off"
+    fi
+  done
+}
+
+# ---- packages -------------------------------------------------------------
+
+check_packages() {
+  st=$(p /var/lib/dpkg/status)
+  if [ ! -f "$st" ]; then
+    skip PACKAGES "no package database in this tree"
+    return 0
+  fi
+  awk 'BEGIN { RS = ""; FS = "\n" }
+    { n = ""; s = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^Package: /) n = substr($i, 10)
+        else if ($i ~ /^Status: /) s = substr($i, 9)
+      }
+      if (n != "" && s ~ /install ok installed/) print n }' "$st" > "$T/installed"
+
+  bad=0
+  for pkg in openssh-server telnetd rsh-server avahi-daemon cups cups-browsed \
+             rpcbind nfs-kernel-server samba vsftpd proftpd-basic apache2 nginx \
+             exim4-daemon-light postfix; do
+    if grep -qxF -- "$pkg" "$T/installed"; then
+      fail PACKAGES "$pkg is installed; it opens the computer to the network and is not part of Personal OS"
+      bad=1
+    fi
+  done
+  [ "$bad" -eq 1 ] || pass PACKAGES "none of the network services Personal OS leaves out is installed"
+
+  miss=0
+  for pkg in apparmor nftables unattended-upgrades earlyoom bubblewrap sudo \
+             libpam-systemd polkitd network-manager systemd-zram-generator \
+             shim-signed grub-efi-amd64-signed; do
+    if ! grep -qxF -- "$pkg" "$T/installed"; then
+      fail PACKAGES "$pkg is not installed, but the security design relies on it"
+      miss=1
+    fi
+  done
+  [ "$miss" -eq 1 ] || pass PACKAGES "every package the security design relies on is installed"
+}
+
+# ---- package sources and updates -----------------------------------------
+
+check_apt() {
+  find "$(p /etc/apt)" -type f > "$T/aptfiles" 2>/dev/null
+  : > "$T/apttext"
+  while read -r f; do
+    [ -f "$f" ] && cat "$f" >> "$T/apttext"
+  done < "$T/aptfiles"
+
+  if grep -Eiq '(AllowUnauthenticated|AllowInsecureRepositories|AllowWeakRepositories|AllowDowngradeToInsecureRepositories)[^;]*(true|yes|1)|--allow-unauthenticated' "$T/apttext"; then
+    fail APT "apt is set to accept packages without a valid signature"
+  else
+    pass APT "apt insists on signed packages"
+  fi
+  if grep -Eiq '\[[^]]*trusted=yes|^[[:space:]]*Trusted:[[:space:]]*yes' "$T/apttext"; then
+    fail APT "a package source is marked trusted=yes, which skips the signature check"
+  else
+    pass APT "no package source skips the signature check"
+  fi
+  if grep -Eiq '\[[^]]*(allow-insecure|allow-weak|allow-downgrade-to-insecure)=yes|^[[:space:]]*(Allow-Insecure|Allow-Weak|Allow-Downgrade-To-Insecure):[[:space:]]*yes' "$T/apttext"; then
+    fail APT "a package source may have a weak or missing signature (allow-insecure, allow-weak or allow-downgrade-to-insecure)"
+  else
+    pass APT "no package source may have a weak or missing signature"
+  fi
+  if grep -Eiq '(Verify-Peer|Verify-Host)[^;]*"(false|no|0)"' "$T/apttext"; then
+    fail APT "apt is told not to check which server it is talking to (Verify-Peer or Verify-Host is off)"
+  else
+    pass APT "apt checks which https server it is talking to"
+  fi
+  if grep -Eiq 'Check-Valid-Until[^;]*(false|no|0)' "$T/apttext"; then
+    warn APT "apt does not check how fresh package lists are (normal for a pinned snapshot build, not for a released image)"
+  fi
+  if is_image; then
+    if grep -Eq '^[[:space:]]*(deb|deb-src)[[:space:]]+(\[[^]]*\][[:space:]]+)?http://|^URIs:[[:space:]]*http://' "$T/apttext"; then
+      warn APT "a package source uses plain http (signatures are still checked, but downloads are not private)"
+    fi
+  fi
+
+  # Package sources signed by a key that is not Debian's (for example Google's,
+  # added with personal-os-add-chrome). A choice, not a broken promise, but it
+  # widens who can put programs on the computer, so it is always shown.
+  { sed -n 's/^[[:space:]]*[Ss]igned-[Bb]y:[[:space:]]*//p' "$T/apttext"
+    grep -Eio 'signed-by=[^] ,]+' "$T/apttext" | sed 's/^[^=]*=//'
+  } | sort -u > "$T/keyrings"
+  while IFS= read -r k; do
+    case $k in
+      ''|/usr/share/keyrings/debian-archive-*) ;;
+      *) warn APT "a package source is signed by $k, not by Debian's key; its owner can put programs on this computer" ;;
+    esac
+  done < "$T/keyrings"
+
+  # Which origins may install by themselves? Debian's security archive must be
+  # among them. Google's (added by personal-os-add-chrome) is reported under APT
+  # above. Anything else is somebody's addition and is shown.
+  uu_patterns > "$T/uu.patterns"
+  sec=0
+  while IFS= read -r pat; do
+    # shellcheck disable=SC2016  # ${distro_codename} is literal text in apt's file
+    case $pat in
+      'origin=Debian,codename=${distro_codename}-security,label=Debian-Security') sec=1 ;;
+      'origin=Google LLC,codename=stable,label=Google') ;;
+      *) warn UPDATES "updates are also installed by themselves from: $pat" ;;
+    esac
+  done < "$T/uu.patterns"
+  au=$(p /etc/apt/apt.conf.d/20auto-upgrades)
+  if [ "$sec" -eq 1 ] && [ -f "$au" ] && grep -Eq 'Unattended-Upgrade[[:space:]]+"1"' "$au"; then
+    pass UPDATES "security updates install by themselves"
+  else
+    fail UPDATES "automatic security updates are not set up"
+  fi
+  if is_image; then
+    for t in apt-daily.timer apt-daily-upgrade.timer; do
+      if unit_enabled "$t"; then
+        pass UPDATES "$t is switched on"
+      else
+        fail UPDATES "$t is not switched on, so nothing starts the automatic updates"
+      fi
+    done
+  fi
+}
+
+# uu_patterns -> the package origins that may be installed without asking, one
+# per line. Reads the settings folder the way apt does: files in name order,
+# "#clear" empties the list, { ... } blocks and "::" lines add to it.
+uu_patterns() {
+  for f in "$(p /etc/apt/apt.conf.d)"/*; do
+    [ -f "$f" ] || continue
+    case ${f##*/} in
+      *.conf) ;;
+      *.*) continue ;;
+    esac
+    cat "$f"
+    echo
+  done | awk '
+    { line = $0
+      sub(/^[ \t]*\/\/.*/, "", line)
+      sub(/;[ \t]*\/\/.*$/, ";", line) }
+    line ~ /^[ \t]*#clear[ \t]+Unattended-Upgrade::(Origins-Pattern|Allowed-Origins)[ \t]*;/ { n = 0; next }
+    line ~ /Unattended-Upgrade::(Origins-Pattern|Allowed-Origins)[ \t]*\{/ { inb = 1; sub(/.*\{/, "", line) }
+    inb == 1 {
+      rest = line
+      while (match(rest, /"[^"]*"/)) {
+        pat[++n] = substr(rest, RSTART + 1, RLENGTH - 2)
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      noq = line
+      gsub(/"[^"]*"/, "", noq)                 # a "}" inside quotes is part of a name
+      if (noq ~ /\}/) inb = 0
+      next
+    }
+    line ~ /Unattended-Upgrade::(Origins-Pattern|Allowed-Origins)::[ \t]*"/ {
+      rest = line
+      sub(/.*::[ \t]*"/, "\"", rest)
+      if (match(rest, /"[^"]*"/)) pat[++n] = substr(rest, RSTART + 1, RLENGTH - 2)
+    }
+    END { for (i = 1; i <= n; i++) print pat[i] }'
+}
+
+# ---- accounts and sudo ----------------------------------------------------
+
+check_accounts() {
+  sh=$(p /etc/shadow)
+  pw=$(p /etc/passwd)
+  if [ ! -r "$sh" ] || [ ! -r "$pw" ]; then
+    skip ACCOUNTS "cannot read /etc/passwd and /etc/shadow here (run as root?)"
+    return 0
+  fi
+  rootpw=$(awk -F: '$1 == "root" { print $2 }' "$sh")
+  case $rootpw in
+    '!'*|'*'*) pass ACCOUNTS "the root account has no usable password" ;;
+    '')        fail ACCOUNTS "root has an empty password" ;;
+    *)         fail ACCOUNTS "root has a password, so it can be logged in to directly; lock it with: passwd -l root" ;;
+  esac
+  empty=$(awk -F: '$2 == "" { print $1 }' "$sh")
+  if [ -n "$empty" ]; then
+    for u in $empty; do fail ACCOUNTS "$u has an empty password"; done
+  else
+    pass ACCOUNTS "no account has an empty password"
+  fi
+  extra=$(awk -F: '$3 == 0 && $1 != "root" { print $1 }' "$pw")
+  if [ -n "$extra" ]; then
+    for u in $extra; do fail ACCOUNTS "$u has user id 0 (it is a second root)"; done
+  else
+    pass ACCOUNTS "root is the only account with user id 0"
+  fi
+}
+
+check_sudo() {
+  ours=$(p /etc/sudoers.d/10-personal-os)
+  if [ ! -f "$ours" ]; then
+    fail SUDO "/etc/sudoers.d/10-personal-os is missing"
+  else
+    if grep -Eq '^[[:space:]]*Defaults[[:space:]]+use_pty' "$ours"; then
+      pass SUDO "sudo programs get their own terminal (use_pty)"
+    else
+      fail SUDO "use_pty is not set"
+    fi
+    if grep -Eq '^[[:space:]]*Defaults[[:space:]]+timestamp_timeout=([0-9]|1[0-5])([[:space:]]|$)' "$ours"; then
+      pass SUDO "the sudo password is asked again after at most 15 minutes"
+    else
+      fail SUDO "timestamp_timeout is missing or longer than 15 minutes"
+    fi
+    if grep -Eq '^[^#]*(NOPASSWD|!authenticate)' "$ours"; then
+      fail SUDO "10-personal-os lets someone use sudo without a password"
+    fi
+  fi
+  for f in "$(p /etc/sudoers.d)"/*; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$ours" ] && continue
+    if grep -Eq '^[^#]*!authenticate' "$f"; then
+      warn SUDO "$(basename "$f") switches off the sudo password (!authenticate)"
+    fi
+    case ${f##*/} in
+      *.*|*~) warn SUDO "sudo ignores ${f##*/} because of the dot or ~ in its name; whatever it sets is not in effect" ;;
+    esac
+    if grep -Eq '^[^#]*NOPASSWD' "$f"; then
+      if in_live_session && [ "$(basename "$f")" = live ]; then
+        warn SUDO "the live session lets its user use sudo without a password; an installed system does not get this rule"
+      elif is_live && [ "$(basename "$f")" = live ]; then
+        fail SUDO "the live session's rule for sudo without a password is still here on an installed system; delete /etc/sudoers.d/live"
+      else
+        warn SUDO "$(basename "$f") allows sudo without a password"
+      fi
+    fi
+  done
+  if [ -f "$(p /etc/sudoers)" ] && grep -Eq '^[^#]*(NOPASSWD|!authenticate)' "$(p /etc/sudoers)"; then
+    warn SUDO "/etc/sudoers allows sudo without a password"
+  fi
+  # The lines above live in /etc/sudoers.d, which sudo only reads when the main
+  # file says so ("@includedir", or "#includedir" in older versions).
+  if [ -f "$(p /etc/sudoers)" ] &&
+     ! grep -Eq '^[[:space:]]*[#@]includedir[[:space:]]+/etc/sudoers\.d' "$(p /etc/sudoers)"; then
+    fail SUDO "/etc/sudoers does not read /etc/sudoers.d, so the Personal OS sudo settings are not in effect"
+  fi
+}
+
+# ---- administrator rights without a password (polkit) ---------------------
+
+# A polkit rule that answers "yes" without naming the actions it is about hands
+# out everything. The live session has one on purpose; nothing else should.
+check_polkit() {
+  found=0
+  for d in /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d /usr/local/share/polkit-1/rules.d; do
+    for f in "$(p "$d")"/*.rules; do
+      [ -f "$f" ] || continue
+      grep -v '^[[:space:]]*//' "$f" > "$T/rule.txt"
+      grep -q 'polkit\.Result\.YES' "$T/rule.txt" || continue
+      grep -q 'action\.id' "$T/rule.txt" && continue
+      found=1
+      if in_live_session && [ "${f##*/}" = sudo_on_live.rules ]; then
+        warn POLKIT "the live session lets its user do anything as administrator without a password; an installed system has no such rule"
+      else
+        fail POLKIT "$d/${f##*/} gives administrator rights for anything without a password"
+      fi
+    done
+  done
+  [ "$found" -eq 1 ] || pass POLKIT "no rule gives out administrator rights without a password"
+}
+
+# ---- who may change the files that decide who may do what -----------------
+
+perm_one() { # PATH-INSIDE-THE-TREE
+  _f=$(p "$1")
+  [ -f "$_f" ] || return 0
+  if [ -n "$(find -L "$_f" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+    fail PERMS "$1 can be changed by users other than its owner"
+    permbad=1
+  elif [ "$AUDIT_UID" = 0 ] && is_image && [ -n "$(find -L "$_f" -maxdepth 0 ! -user 0 2>/dev/null)" ]; then
+    fail PERMS "$1 does not belong to the administrator (root)"
+    permbad=1
+  fi
+}
+
+check_perms() {
+  permbad=0
+  for f in /etc/sudoers /etc/nftables.conf /etc/profile.d/personal-os-session.sh \
+           /usr/share/personal-os/settings.sh /etc/systemd/system/personal-os-firstboot.service; do
+    perm_one "$f"
+  done
+  for d in /etc/sudoers.d /usr/local/bin /usr/local/sbin /etc/apt/apt.conf.d /etc/sysctl.d \
+           /etc/modprobe.d /etc/polkit-1/rules.d /etc/profile.d; do
+    for f in "$(p "$d")"/*; do
+      [ -e "$f" ] || continue
+      perm_one "$d/${f##*/}"
+    done
+  done
+  if [ -f "$(p /etc/shadow)" ] && [ -n "$(find -L "$(p /etc/shadow)" -maxdepth 0 -perm /004 2>/dev/null)" ]; then
+    fail PERMS "/etc/shadow (the stored passwords) can be read by everyone"
+    permbad=1
+  fi
+  if is_image; then
+    find "$(p /etc)" "$(p /usr)" -xdev -type f -perm -0002 2>/dev/null | head -n 5 > "$T/ww"
+    while IFS= read -r f; do
+      fail PERMS "${f#"${ROOT%/}"} can be changed by every user"
+      permbad=1
+    done < "$T/ww"
+  fi
+  [ "$permbad" -eq 1 ] || pass PERMS "the files that decide who may do what can be changed only by the administrator"
+}
+
+# ---- core dumps, network privacy ------------------------------------------
+
+check_misc_files() {
+  if cat "$(p /etc/security)"/limits.d/*.conf "$(p /etc/security/limits.conf)" 2>/dev/null |
+       grep -Eq '^[[:space:]]*(\*|root)[[:space:]]+hard[[:space:]]+core[[:space:]]+0'; then
+    pass COREDUMP "core dumps are limited to zero size"
+  else
+    fail COREDUMP "no 'hard core 0' limit is set"
+  fi
+  cat "$(p /etc/NetworkManager)"/conf.d/*.conf "$(p /etc/NetworkManager/NetworkManager.conf)" 2>/dev/null > "$T/nm.all"
+  if grep -Eq '^[[:space:]]*wifi\.scan-rand-mac-address[[:space:]]*=[[:space:]]*yes' "$T/nm.all"; then
+    pass NETWORK "the real hardware address is hidden while scanning for Wi-Fi"
+  else
+    fail NETWORK "Wi-Fi scanning does not hide the hardware address"
+  fi
+  if grep -Eq '^[[:space:]]*wifi\.cloned-mac-address[[:space:]]*=[[:space:]]*(random|stable)' "$T/nm.all"; then
+    pass NETWORK "Wi-Fi connections use a made-up hardware address"
+  else
+    fail NETWORK "Wi-Fi connections use the real hardware address"
+  fi
+  if grep -Eq '^[[:space:]]*ipv6\.ip6-privacy[[:space:]]*=[[:space:]]*2' "$T/nm.all"; then
+    pass NETWORK "IPv6 uses temporary addresses"
+  else
+    fail NETWORK "IPv6 temporary addresses are not preferred"
+  fi
+}
+
+# ---- services -------------------------------------------------------------
+
+# unit_enabled UNIT -> true if something pulls UNIT in at start-up. A unit that
+# is masked (its name links to /dev/null) never starts, whatever else is there.
+unit_enabled() {
+  _u=$(p "/etc/systemd/system/$1")
+  if [ -L "$_u" ]; then
+    case $(readlink "$_u") in
+      /dev/null) return 1 ;;
+    esac
+  fi
+  find "$(p /etc/systemd/system)" \( -path "*.wants/$1" -o -path "*.requires/$1" \) 2>/dev/null | grep -q .
+}
+
+check_services() {
+  for u in nftables.service apparmor.service NetworkManager.service earlyoom.service; do
+    if unit_enabled "$u"; then
+      pass SERVICES "$u is enabled"
+    else
+      fail SERVICES "$u is not enabled"
+    fi
+  done
+  for u in ssh.service sshd.service avahi-daemon.service cups.service rpcbind.service; do
+    if unit_enabled "$u"; then
+      fail SERVICES "$u is enabled; it listens on the network and is not part of Personal OS"
+    fi
+  done
+  _c=$(p /etc/systemd/system/ctrl-alt-del.target)
+  if [ -L "$_c" ] && [ "$(readlink "$_c")" = /dev/null ]; then
+    pass SERVICES "Ctrl+Alt+Delete on a text console does not restart the computer"
+  else
+    fail SERVICES "Ctrl+Alt+Delete on a text console restarts the computer (anyone at the keyboard can do it, even when the screen is locked)"
+  fi
+}
+
+# ---- set-user-id programs -------------------------------------------------
+
+check_suid() {
+  find "$ROOT" -xdev -type f \( -perm -4000 -o -perm -2000 \) > "$T/suid.found" 2>/dev/null
+  allow=" usr/bin/sudo usr/bin/su usr/bin/mount usr/bin/umount usr/bin/passwd usr/bin/chfn usr/bin/chsh usr/bin/gpasswd usr/bin/newgrp usr/bin/chage usr/bin/expiry usr/bin/wall usr/bin/write.ul usr/bin/pkexec usr/bin/fusermount3 usr/bin/ntfs-3g usr/bin/dotlockfile usr/lib/dbus-1.0/dbus-daemon-launch-helper usr/lib/polkit-1/polkit-agent-helper-1 usr/sbin/unix_chkpwd usr/sbin/pam_extrausers_chkpwd usr/lib/chromium/chrome-sandbox opt/google/chrome/chrome-sandbox "
+  odd=0
+  while IFS= read -r f; do
+    rel=${f#"${ROOT%/}/"}
+    case $allow in
+      *" $rel "*) ;;
+      *) warn SUID "$rel runs with extra privileges and is not on the usual list"; odd=1 ;;
+    esac
+  done < "$T/suid.found"
+  [ "$odd" -eq 1 ] || pass SUID "every set-user-id or set-group-id program is on the usual list"
+}
+
+# ---- is the system disk encrypted? -----------------------------------------
+
+# dm_is_crypt NAME DEPTH -> true if the device-mapper device NAME is an encrypted
+# volume, or sits on one (LVM on top of an encrypted partition).
+dm_is_crypt() {
+  [ "$2" -le 4 ] || return 1
+  for _d in "$(p /sys/block)"/dm-*; do
+    [ "$(cat "$_d/dm/name" 2>/dev/null)" = "$1" ] || continue
+    case $(cat "$_d/dm/uuid" 2>/dev/null) in
+      CRYPT-*) return 0 ;;
+    esac
+    for _s in "$_d"/slaves/dm-*; do
+      [ -e "$_s" ] || continue
+      _n=$(cat "$_s/dm/name" 2>/dev/null)
+      [ -n "$_n" ] && ( dm_is_crypt "$_n" $(($2 + 1)) ) && return 0
+    done
+  done
+  return 1
+}
+
+check_disk() {
+  if in_live_session; then
+    skip DISK "live session: nothing is installed on a disk yet"
+    return 0
+  fi
+  src=$(awk '$2 == "/" { s = $1 } END { print s }' "$(p /proc/mounts)" 2>/dev/null)
+  case $src in
+    /dev/mapper/*)
+      if dm_is_crypt "${src#/dev/mapper/}" 1; then
+        pass DISK "the system disk is encrypted"
+        return 0
+      fi ;;
+    '')
+      skip DISK "could not tell which disk the system is on"
+      return 0 ;;
+  esac
+  warn DISK "the system disk is not encrypted: whoever takes this computer or its disk can read everything on it (encryption is chosen in the installer)"
+}
+
+# ---- what the running system is really doing -----------------------------
+
+check_runtime() {
+  if [ "$(cat "$(p /sys/module/apparmor/parameters/enabled)" 2>/dev/null)" = Y ]; then
+    pass RUNTIME "AppArmor is active"
+  else
+    fail RUNTIME "AppArmor is not active"
+  fi
+
+  if [ ! -d "$(p /sys/firmware/efi)" ]; then
+    skip RUNTIME "started in old BIOS mode, so Secure Boot does not apply"
+  elif command -v mokutil >/dev/null 2>&1; then
+    sb=$(mokutil --sb-state 2>&1)
+    case $sb in
+      *"SecureBoot enabled"*)  pass RUNTIME "Secure Boot is on" ;;
+      *"SecureBoot disabled"*) warn RUNTIME "Secure Boot is off in this computer's firmware" ;;
+      *)                       skip RUNTIME "could not read the Secure Boot state" ;;
+    esac
+  else
+    skip RUNTIME "mokutil is not installed, so the Secure Boot state is unknown"
+  fi
+
+  lk=$(cat "$(p /sys/kernel/security/lockdown)" 2>/dev/null)
+  case $lk in
+    *"[integrity]"*|*"[confidentiality]"*) pass RUNTIME "kernel lockdown is on" ;;
+    *"[none]"*) warn RUNTIME "kernel lockdown is off (it turns on by itself under Secure Boot)" ;;
+    *) skip RUNTIME "kernel lockdown state is not readable" ;;
+  esac
+
+  check_disk
+
+  if command -v ss >/dev/null 2>&1; then
+    ss -H -tuln 2>/dev/null | awk '
+      { addr = $5; port = addr; sub(/.*:/, "", port); host = addr; sub(/:[^:]*$/, "", host)
+        if (host ~ /^127\./ || host == "[::1]" || host == "::1" || host ~ /^\[::1\]/) next
+        if (port == "68" || port == "546") next
+        print $1, addr }' > "$T/listen"
+    if [ -s "$T/listen" ]; then
+      while read -r proto addr; do
+        warn LISTEN "something is listening on $proto $addr"
+      done < "$T/listen"
+    else
+      pass LISTEN "nothing listens on the network (apart from the address-assignment client)"
+    fi
+  else
+    skip LISTEN "ss is not installed, so listening ports cannot be checked"
+  fi
+}
+
+# ---- run ------------------------------------------------------------------
+
+echo "personal-os-audit: profile $PROFILE, root $ROOT"
+
+check_sysctl
+check_modules
+check_firewall
+check_boot
+check_apt
+check_misc_files
+check_polkit
+check_perms
+
+if is_image; then
+  check_packages
+  check_accounts
+  check_services
+  check_suid
+else
+  skip PACKAGES "not checked in the overlay profile (no package database)"
+  skip ACCOUNTS "not checked in the overlay profile"
+  skip SERVICES "not checked in the overlay profile (they are switched on while the image is built)"
+  skip SUID "not checked in the overlay profile"
+fi
+check_sudo
+
+if is_live; then
+  check_runtime
+fi
+
+np=$(grep -c '^PASS$' "$T/levels")
+nf=$(grep -c '^FAIL$' "$T/levels")
+nw=$(grep -c '^WARN$' "$T/levels")
+ns=$(grep -c '^SKIP$' "$T/levels")
+echo
+printf 'summary: %s passed, %s failed, %s warnings, %s skipped\n' "$np" "$nf" "$nw" "$ns"
+[ "$nf" -eq 0 ]

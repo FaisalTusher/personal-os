@@ -1,0 +1,347 @@
+#!/bin/sh
+# Tests for open-app and the wrappers. Needs only POSIX sh and standard tools.
+# shellcheck disable=SC2016  # single-quoted text below is program code on purpose
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+OA=$HERE/../bin/open-app
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+# A made-up home folder, and a user id that is not root (the tests may run as root).
+HOME=$T/home
+export HOME
+mkdir -p "$HOME"
+unset XDG_DATA_HOME
+PERSONAL_OS_TEST_UID=1000
+export PERSONAL_OS_TEST_UID
+
+PASS=0
+FAIL=0
+
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"
+  fi
+}
+
+pad() { dd if=/dev/zero bs=1 count="$1" 2>/dev/null; }
+
+kind() { "$OA" --detect "$1"; }
+
+# ---- sample files ----------------------------------------------------------
+{ printf 'MZ'; pad 58; printf '\100\000\000\000'; printf 'PE\000\000'; pad 20; } > "$T/app.exe"
+{ printf 'MZ'; pad 100; } > "$T/fake.exe"
+{ printf '\320\317\021\340\241\261\032\341'; pad 32; } > "$T/setup.msi"
+cp "$T/setup.msi" "$T/letter.doc"
+{ printf '\177ELF\002\001\001\000'; pad 16; } > "$T/prog"
+{ printf '\177ELF\002\001\001\000AI\002'; pad 16; } > "$T/tool.AppImage"
+{ printf '\317\372\355\376'; pad 16; } > "$T/macprog"
+{ printf '\312\376\272\276\000\000\000\002'; pad 16; } > "$T/fatprog"
+{ printf '\312\376\272\276\000\000\000\064'; pad 16; } > "$T/Thing.class"
+{ printf 'PK\003\004'; pad 8; printf 'AndroidManifest.xml'; pad 8; } > "$T/game.apk"
+{ printf 'PK\003\004'; pad 8; printf 'AndroidManifest.xml'; pad 8; } > "$T/noext"
+{ printf 'PK\003\004'; pad 8; printf 'hello.txt'; pad 8; } > "$T/plain.zip"
+{ printf '!<arch>\ndebian-binary   '; pad 8; } > "$T/pkg.deb"
+{ printf 'xar!'; pad 16; } > "$T/inst.pkg"
+{ pad 16; printf 'koly'; } > "$T/disk.dmg"
+printf '@echo off\r\ndir\r\n' > "$T/run.BAT"
+printf '#!/bin/sh\necho hi\n' > "$T/script.sh"
+printf 'hello\n' > "$T/notes.txt"
+printf '[Flatpak Ref]\n' > "$T/thing.flatpakref"
+
+mkdir -p "$T/Cool.app/Contents/MacOS" "$T/Odd.app/Contents/MacOS" "$T/Two.app/Contents/MacOS"
+printf '<plist><dict><key>CFBundleExecutable</key>\n<string>coolbin</string></dict></plist>' > "$T/Cool.app/Contents/Info.plist"
+pad 4 > "$T/Cool.app/Contents/MacOS/coolbin"
+pad 4 > "$T/Cool.app/Contents/MacOS/helper"
+pad 4 > "$T/Odd.app/Contents/MacOS/only"
+pad 4 > "$T/Two.app/Contents/MacOS/a"
+pad 4 > "$T/Two.app/Contents/MacOS/b"
+mkdir -p "$T/folder"
+
+# ---- detection -------------------------------------------------------------
+check detect-pe          win-exe        "$(kind "$T/app.exe")"
+check detect-fake-exe    unknown        "$(kind "$T/fake.exe")"
+check detect-msi         win-msi        "$(kind "$T/setup.msi")"
+check detect-ole-not-msi unknown        "$(kind "$T/letter.doc")"
+check detect-elf         linux-elf      "$(kind "$T/prog")"
+check detect-appimage    linux-appimage "$(kind "$T/tool.AppImage")"
+check detect-macho       mac-macho      "$(kind "$T/macprog")"
+check detect-fat-macho   mac-macho      "$(kind "$T/fatprog")"
+check detect-java-class  unknown        "$(kind "$T/Thing.class")"
+check detect-apk         android-apk    "$(kind "$T/game.apk")"
+check detect-apk-noext   android-apk    "$(kind "$T/noext")"
+check detect-zip         unknown        "$(kind "$T/plain.zip")"
+check detect-deb         linux-deb      "$(kind "$T/pkg.deb")"
+check detect-pkg         mac-pkg        "$(kind "$T/inst.pkg")"
+check detect-dmg         mac-dmg        "$(kind "$T/disk.dmg")"
+check detect-bat         win-script     "$(kind "$T/run.BAT")"
+check detect-shell       linux-script   "$(kind "$T/script.sh")"
+check detect-flatpak     linux-flatpak  "$(kind "$T/thing.flatpakref")"
+check detect-text        unknown        "$(kind "$T/notes.txt")"
+check detect-app         mac-app        "$(kind "$T/Cool.app")"
+check detect-folder      unknown        "$(kind "$T/folder")"
+
+# ---- fake layers on PATH ---------------------------------------------------
+# The fake sandbox records its arguments and then runs what follows "--", so the
+# whole chain open-app -> sandbox -> layer can be followed.
+FAKE=$T/fake
+mkdir -p "$FAKE"
+for c in wine darling waydroid pkexec flatpak; do
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/%s.log"\n' "$T" "$c" > "$FAKE/$c"
+  chmod +x "$FAKE/$c"
+done
+mkfake_sandbox() { # DIR
+  {
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/sandbox.log"\n' "$T"
+    printf 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
+  } > "$1/personal-os-sandbox"
+  chmod +x "$1/personal-os-sandbox"
+}
+mkfake_sandbox "$FAKE"
+WITH="$FAKE:/usr/bin:/bin"
+WITHOUT="/usr/bin:/bin"
+
+# only Wine, no sandbox
+FAKE_NOSB=$T/fake-nosandbox
+mkdir -p "$FAKE_NOSB"
+cp "$FAKE/wine" "$FAKE_NOSB/wine"
+WITH_NOSB="$FAKE_NOSB:/usr/bin:/bin"
+
+dry() { PATH=$WITH "$OA" --dry-run "$@" 2>&1; }
+
+# ---- commands --------------------------------------------------------------
+SB="personal-os-sandbox --wineprefix '$HOME/.local/share/personal-os/wine/default'"
+check cmd-exe     "$SB --ro '$T/app.exe' -- wine '$T/app.exe'"              "$(dry "$T/app.exe")"
+check cmd-msi     "$SB --ro '$T/setup.msi' -- wine msiexec /i '$T/setup.msi'" "$(dry "$T/setup.msi")"
+check cmd-bat     "$SB --ro '$T/run.BAT' -- wine cmd /c '$T/run.BAT'"       "$(dry "$T/run.BAT")"
+check cmd-macho   "darling '$T/macprog'"                      "$(dry "$T/macprog")"
+check cmd-app     "darling '$T/Cool.app/Contents/MacOS/coolbin'" "$(dry "$T/Cool.app")"
+check cmd-app-one "darling '$T/Odd.app/Contents/MacOS/only'"  "$(dry "$T/Odd.app")"
+check cmd-apk     "waydroid app install '$T/game.apk'"        "$(dry "$T/game.apk" | tail -n 1)"
+check cmd-deb     "pkexec apt-get install -y '$T/pkg.deb'"    "$(dry "$T/pkg.deb" | tail -n 1)"
+case $(dry "$T/pkg.deb") in
+  *"gives its author full control of this computer"*) check cmd-deb-warns yes yes ;;
+  *) check cmd-deb-warns yes no ;;
+esac
+# a double-click in the file manager must never start a system package installation
+check desktop-entry-not-for-packages 0 "$(grep -c 'debian' "$HERE/../data/personal-os-open.desktop")"
+check desktop-entry-still-for-windows 1 "$(grep -c 'application/x-msdownload' "$HERE/../data/personal-os-open.desktop")"
+check cmd-flatpak "flatpak install -y '$T/thing.flatpakref'"  "$(dry "$T/thing.flatpakref")"
+
+chmod +x "$T/prog" "$T/script.sh"
+check cmd-elf     "'$T/prog'"                                 "$(dry "$T/prog")"
+check cmd-script  "'$T/script.sh'"                            "$(dry "$T/script.sh")"
+
+# path with a quote and spaces
+cp "$T/app.exe" "$T/it's here.exe"
+Q="'$T/it'\\''s here.exe'"
+check cmd-quote "$SB --ro $Q -- wine $Q" "$(dry "$T/it's here.exe")"
+
+# relative path is made absolute
+check cmd-relative "$SB --ro '$T/app.exe' -- wine '$T/app.exe'" \
+  "$(cd "$T" && PATH=$WITH "$OA" --dry-run app.exe 2>&1)"
+
+# ---- sandbox options -------------------------------------------------------
+mkdir -p "$T/docs" "$T/docs2"
+check share-one "$SB --share '$T/docs' --ro '$T/app.exe' -- wine '$T/app.exe'" \
+  "$(dry --share "$T/docs" "$T/app.exe")"
+check share-two "$SB --share '$T/docs' --share '$T/docs2' --ro '$T/app.exe' -- wine '$T/app.exe'" \
+  "$(dry --share "$T/docs" --share "$T/docs2" "$T/app.exe")"
+check no-sandbox-cmd "wine '$T/app.exe'" \
+  "$(PATH=$WITH "$OA" --dry-run --no-sandbox "$T/app.exe" 2>/dev/null)"
+case $(PATH=$WITH "$OA" --dry-run --no-sandbox "$T/app.exe" 2>&1 >/dev/null) in
+  *"without the sandbox"*) check no-sandbox-warns ok ok ;;
+  *) check no-sandbox-warns "a warning" "none" ;;
+esac
+# the sandbox only applies to Windows programs
+check share-ignored-linux "'$T/prog'" "$(dry --share "$T/docs" "$T/prog")"
+
+# ---- exit codes ------------------------------------------------------------
+code() { "$@" >/dev/null 2>&1; echo $?; }
+
+check exit-no-file     2 "$(code env PATH="$WITH" "$OA" "$T/missing.exe")"
+check exit-no-args     2 "$(code env PATH="$WITH" "$OA")"
+check exit-bad-option  2 "$(code env PATH="$WITH" "$OA" --nope "$T/app.exe")"
+check exit-bad-share   2 "$(code env PATH="$WITH" "$OA" --share "$T/not-here" "$T/app.exe")"
+check exit-share-noarg 2 "$(code env PATH="$WITH" "$OA" --share)"
+check exit-dmg         4 "$(code env PATH="$WITH" "$OA" "$T/disk.dmg")"
+check exit-unknown     4 "$(code env PATH="$WITH" "$OA" "$T/notes.txt")"
+check exit-two-exes    4 "$(code env PATH="$WITH" "$OA" "$T/Two.app")"
+# The program name inside a Mac app comes from the app itself; it must not be
+# able to point outside the app's own program folder.
+mkdir -p "$T/Sly.app/Contents/MacOS"
+printf '<plist><dict><key>CFBundleExecutable</key><string>../outside</string></dict></plist>' > "$T/Sly.app/Contents/Info.plist"
+pad 4 > "$T/Sly.app/Contents/outside"
+pad 4 > "$T/Sly.app/Contents/MacOS/a"
+pad 4 > "$T/Sly.app/Contents/MacOS/b"
+check exit-app-name-with-path 4 "$(code env PATH="$WITH" "$OA" "$T/Sly.app")"
+rm -f "$T/Sly.app/Contents/MacOS/b"
+check cmd-app-name-with-path-falls-back "darling '$T/Sly.app/Contents/MacOS/a'" "$(dry "$T/Sly.app")"
+chmod -x "$T/prog"
+check exit-not-exec    4 "$(code env PATH="$WITH" "$OA" "$T/prog")"
+chmod +x "$T/prog"
+
+if ! PATH=$WITHOUT command -v wine >/dev/null 2>&1; then
+  check exit-no-wine     3 "$(code env PATH="$WITHOUT" "$OA" "$T/app.exe")"
+  check exit-no-darling  3 "$(code env PATH="$WITHOUT" "$OA" "$T/macprog")"
+  check exit-no-waydroid 3 "$(code env PATH="$WITHOUT" "$OA" "$T/game.apk")"
+  msg=$(PATH=$WITHOUT "$OA" "$T/app.exe" 2>&1)
+  case $msg in
+    *"Windows layer is not installed"*) check msg-no-wine ok ok ;;
+    *) check msg-no-wine "mentions the Windows layer" "$msg" ;;
+  esac
+fi
+
+# Wine present, sandbox missing: refuse, unless told otherwise
+check exit-no-sandbox   3 "$(code env PATH="$WITH_NOSB" "$OA" "$T/app.exe")"
+msg=$(PATH=$WITH_NOSB "$OA" "$T/app.exe" 2>&1)
+case $msg in
+  *"sandbox"*"not installed"*) check msg-no-sandbox ok ok ;;
+  *) check msg-no-sandbox "mentions the sandbox" "$msg" ;;
+esac
+check no-sandbox-flag-works "wine '$T/app.exe'" \
+  "$(PATH=$WITH_NOSB "$OA" --dry-run --no-sandbox "$T/app.exe" 2>/dev/null)"
+
+# ---- refusing to run as root -----------------------------------------------
+printf 'MemTotal:    4000000 kB\nMemAvailable: 3000000 kB\n' > "$T/ok-meminfo"
+check exit-root-exe   6 "$(code env PATH="$WITH" PERSONAL_OS_MEMINFO="$T/ok-meminfo" PERSONAL_OS_TEST_UID=0 "$OA" "$T/app.exe")"
+check exit-root-elf   6 "$(code env PATH="$WITH" PERSONAL_OS_TEST_UID=0 "$OA" "$T/prog")"
+check root-dry-run-ok 0 "$(code env PATH="$WITH" PERSONAL_OS_MEMINFO="$T/ok-meminfo" PERSONAL_OS_TEST_UID=0 "$OA" --dry-run "$T/app.exe")"
+check root-detect-ok  0 "$(code env PERSONAL_OS_TEST_UID=0 "$OA" --detect "$T/app.exe")"
+rm -f "$T/wine.log"
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo PERSONAL_OS_TEST_UID=0 "$OA" "$T/app.exe" >/dev/null 2>&1
+check root-nothing-started "no" "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+
+# ---- memory check ----------------------------------------------------------
+printf 'MemTotal:    4000000 kB\nMemAvailable:  102400 kB\n' > "$T/low-meminfo"
+
+out=$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/low-meminfo "$OA" --dry-run "$T/app.exe" 2>&1)
+case $out in
+  *"low memory"*) check mem-low-warns ok ok ;;
+  *) check mem-low-warns "a low memory warning" "$out" ;;
+esac
+check mem-low-exit 5 "$(code env PATH="$WITH" PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/app.exe")"
+check mem-force-ok "$SB --ro '$T/app.exe' -- wine '$T/app.exe'" \
+  "$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/low-meminfo "$OA" --dry-run --force "$T/app.exe" 2>&1)"
+check mem-enough   "$SB --ro '$T/app.exe' -- wine '$T/app.exe'" \
+  "$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --dry-run "$T/app.exe" 2>&1)"
+check mem-android-low 5 \
+  "$(code env PATH="$WITH" PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/game.apk")"
+
+# ---- real run hands the right arguments to the layer -----------------------
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
+check run-wine "$T/app.exe" "$(cat "$T/wine.log" 2>/dev/null)"
+check run-sandbox-args \
+  "--wineprefix $HOME/.local/share/personal-os/wine/default --ro $T/app.exe -- wine $T/app.exe" \
+  "$(cat "$T/sandbox.log" 2>/dev/null)"
+PATH=$WITH "$OA" "$T/macprog"
+check run-darling "$T/macprog" "$(cat "$T/darling.log" 2>/dev/null)"
+
+# ---- hostile file names ----------------------------------------------------
+# A file name must never be run as a command. The fake Wine writes the first
+# argument it receives, exactly, and the payloads try to create files named
+# pwned1..3 in the folder the test runs in.
+FAKE2=$T/fake2
+mkdir -p "$FAKE2" "$T/work"
+printf '#!/bin/sh\nprintf "%%s" "$1" > "%s/wine-arg.log"\nprintf "%%s" "$#" > "%s/wine-argc.log"\n' "$T" "$T" > "$FAKE2/wine"
+chmod +x "$FAKE2/wine"
+mkfake_sandbox "$FAKE2"
+WITH2="$FAKE2:/usr/bin:/bin"
+
+hostile() { # label, file name
+  label=$1
+  name=$2
+  path=$T/work/$name
+  cp "$T/app.exe" "$path"
+  rm -f "$T/wine-arg.log" "$T/wine-argc.log"
+  (cd "$T/work" && PATH=$WITH2 PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$path" >/dev/null 2>&1)
+  printf '%s' "$path" > "$T/expected-arg"
+  if cmp -s "$T/expected-arg" "$T/wine-arg.log"; then got=exact; else got=different; fi
+  check "hostile-$label-arg" exact "$got"
+  check "hostile-$label-argc" 1 "$(cat "$T/wine-argc.log" 2>/dev/null)"
+  rm -f "$path"
+}
+hostile space      'a b.exe'
+hostile squote     "it's.exe"
+hostile dquote     'q"d.exe'
+hostile dollar     '$(touch pwned1).exe'
+hostile backtick   '`touch pwned2`.exe'
+hostile semicolon  'x;touch pwned3;.exe'
+hostile glob       'g*?[x].exe'
+hostile backslash  'back\slash.exe'
+hostile newline    'new
+line.exe'
+n=0
+for f in "$T/work"/pwned*; do [ -e "$f" ] && n=$((n + 1)); done
+check hostile-nothing-ran 0 "$n"
+
+# a name that starts with a dash must not be taken for an option
+mkdir -p "$T/dash"
+cp "$T/app.exe" "$T/dash/-dash.exe"
+rm -f "$T/wine-arg.log"
+(cd "$T/dash" && PATH=$WITH2 PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" -- -dash.exe >/dev/null 2>&1)
+check hostile-leading-dash "$T/dash/-dash.exe" "$(cat "$T/wine-arg.log" 2>/dev/null)"
+
+# A program installed inside the Windows drive is not shared a second time
+# (a read-only copy of its own file would stop it updating or removing itself).
+DRV=$HOME/.local/share/personal-os/wine/default
+mkdir -p "$DRV/drive_c/Program Files/App"
+cp "$T/app.exe" "$DRV/drive_c/Program Files/App/app.exe"
+check cmd-exe-inside-drive \
+  "personal-os-sandbox --wineprefix '$DRV' -- wine '$DRV/drive_c/Program Files/App/app.exe'" \
+  "$(dry "$DRV/drive_c/Program Files/App/app.exe")"
+case $(dry "$T/app.exe") in
+  *" --ro '$T/app.exe' -- wine '$T/app.exe'") check cmd-exe-outside-drive-read-only yes yes ;;
+  *) check cmd-exe-outside-drive-read-only yes "no: $(dry "$T/app.exe")" ;;
+esac
+
+# ---- wrappers --------------------------------------------------------------
+BIN=$HERE/../bin
+mkdir -p "$T/proj"
+rm -f "$T/sandbox.log"
+(cd "$T/proj" && PATH=$WITH "$BIN/cmd" /c dir)
+check wrap-cmd "cmd /c dir" "$(cat "$T/wine.log")"
+check wrap-cmd-sandbox \
+  "--wineprefix $HOME/.local/share/personal-os/wine/default --keep-terminal --share $T/proj -- wine cmd /c dir" \
+  "$(cat "$T/sandbox.log")"
+# started from the home folder: nothing of it is shared
+rm -f "$T/sandbox.log"
+(cd "$HOME" && PATH=$WITH "$BIN/cmd" /c dir 2>/dev/null)
+check wrap-cmd-home \
+  "--wineprefix $HOME/.local/share/personal-os/wine/default --keep-terminal -- wine cmd /c dir" \
+  "$(cat "$T/sandbox.log")"
+# switched off on purpose
+rm -f "$T/sandbox.log" "$T/wine.log"
+(cd "$T/proj" && PERSONAL_OS_NO_SANDBOX=1 PATH=$WITH "$BIN/cmd" /c dir 2>/dev/null)
+check wrap-cmd-nosandbox "cmd /c dir" "$(cat "$T/wine.log")"
+check wrap-cmd-nosandbox-direct "no" "$([ -e "$T/sandbox.log" ] && echo yes || echo no)"
+check wrap-cmd-root 6 "$(code env PATH="$WITH" PERSONAL_OS_TEST_UID=0 "$BIN/cmd")"
+check wrap-cmd-no-sandbox-installed 3 "$(code env PATH="$WITH_NOSB" "$BIN/cmd")"
+
+PATH=$WITH "$BIN/mac"
+check wrap-mac "shell" "$(cat "$T/darling.log")"
+# Waydroid opens its shell only for the administrator: the wrapper goes through sudo
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/sudo.log"\nexec "$@"\n' "$T" > "$FAKE/sudo"
+chmod +x "$FAKE/sudo"
+rm -f "$T/waydroid.log" "$T/sudo.log"
+PATH=$WITH "$BIN/android" ls /sdcard
+check wrap-android "shell ls /sdcard" "$(cat "$T/waydroid.log")"
+check wrap-android-through-sudo "waydroid shell ls /sdcard" "$(cat "$T/sudo.log")"
+rm -f "$T/waydroid.log" "$T/sudo.log"
+PERSONAL_OS_TEST_UID=0 PATH=$WITH "$BIN/android"
+check wrap-android-as-root "shell" "$(cat "$T/waydroid.log")"
+check wrap-android-as-root-no-sudo no "$([ -e "$T/sudo.log" ] && echo yes || echo no)"
+rm -f "$FAKE/sudo"
+if ! PATH=$WITHOUT command -v waydroid >/dev/null 2>&1; then
+  check wrap-android-missing 3 "$(code env PATH="$WITHOUT" "$BIN/android")"
+fi
+if ! PATH=$WITHOUT command -v wine >/dev/null 2>&1; then
+  check wrap-cmd-missing 3 "$(code env PATH="$WITHOUT" "$BIN/cmd")"
+fi
+
+printf '%s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Personal OS build hook: nobody can log in as root with a password.
+# Administrator rights come from sudo, for the first user.
+set -eu
+
+passwd -l root

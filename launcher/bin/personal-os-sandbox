@@ -1,0 +1,311 @@
+#!/bin/sh
+# personal-os-sandbox - run a program with only the files it needs.
+#
+# Usage: personal-os-sandbox [options] -- COMMAND [ARGUMENTS...]
+#
+#   --wineprefix DIR   a Windows "C: drive" the program may change (created if
+#                      it does not exist). Sets WINEPREFIX for the program.
+#   --share DIR        a folder the program may read and change (repeat for more)
+#   --ro PATH          a file or folder the program may read but not change
+#   --no-network       cut the program off from the network
+#   --keep-terminal    let the program keep your terminal, so that Ctrl-C reaches
+#                      it. Used only where the kernel stops programs from typing
+#                      into your terminal; otherwise ignored, with a warning.
+#   --dry-run          print the command that would run, and stop
+#   -h, --help
+#
+# What the program can see: the system programs and libraries (read-only), a
+# private empty temporary folder, the Windows drive and the folders you share.
+#
+# What it cannot see: the rest of your home folder, other users' files, the
+# system's settings and logs, other running programs, the session message bus,
+# and your environment variables (they often hold passwords and tokens).
+#
+# What this does NOT stop, so do not treat it as a vault:
+#   - The kernel is shared. A bug in the kernel can let a program out. There is
+#     no system-call filter yet.
+#   - The screen. Windows programs use X11, where any program can watch the
+#     keys typed into, and the windows of, other X11 programs.
+#   - The network, unless you pass --no-network. The program can reach every
+#     address your computer can, including other machines on your network.
+#   - Reading hardware details (processor, graphics card, network card address).
+#   - Harm to the folders you share and to its own Windows drive.
+#
+# Without --keep-terminal, Ctrl-C in the terminal closes the whole sandbox.
+#
+# With --wineprefix, two more things happen:
+#   - Only one sandbox may use a Windows drive at a time. A second one would
+#     start a second copy of Wine's background service on the same drive, and
+#     the two would overwrite each other's settings. It is refused (exit 5).
+#   - The sandbox stays until every Windows program in it has ended, not just
+#     the first one. Many Windows programs start another program and then end
+#     (installers, launchers, updaters); closing the sandbox at that moment
+#     would kill what they started and lose settings Wine had not saved yet.
+#
+# Exit codes: 2 bad usage or a folder that may not be shared, 3 bubblewrap is
+# not installed, 5 the Windows drive is in use; otherwise the program's own.
+#
+# Status: the isolation is tested with the real bubblewrap in
+# tests/sandbox-tests.sh. It has not been tried with Wine itself yet.
+
+set -u
+
+PROG=personal-os-sandbox
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+# quote STRING -> STRING in single quotes, safe to hand to eval
+quote() {
+  _q=$(printf '%sx' "$1" | sed "s/'/'\\\\''/g")
+  printf "'%s'" "${_q%x}"
+}
+
+BW=
+add() {
+  for _a in "$@"; do BW="$BW $(quote "$_a")"; done
+}
+
+canon_dir() { (cd "$1" 2>/dev/null && pwd -P); }
+
+DRY=0
+NONET=0
+KEEPTTY=0
+PREFIX=
+SHARES=
+ROS=
+
+HOMEC=
+if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then HOMEC=$(canon_dir "$HOME"); fi
+RTC=
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then RTC=$(canon_dir "$XDG_RUNTIME_DIR"); fi
+
+# refuse_wide PATH -> stop if PATH is a folder that would defeat the sandbox
+refuse_wide() {
+  case $1 in
+    /|/etc|/usr|/var|/run|/proc|/sys|/dev|/boot|/root|/home|/bin|/sbin|/lib|/lib32|/lib64|/libx32|/tmp|/var/tmp|/opt|/mnt|/media)
+      say "refusing to share $1: it would give the program far more than it needs. Share a smaller folder."
+      exit 2 ;;
+  esac
+  case $1 in
+    /proc/*|/sys/*|/dev/*|/run/*)
+      say "refusing to share $1: it belongs to the running system, not to you. Share a folder with your own files."
+      exit 2 ;;
+  esac
+  if [ -n "$HOMEC" ] && [ "$1" = "$HOMEC" ]; then
+    say "refusing to share your whole home folder: that is what the sandbox exists to prevent. Share a folder inside it."
+    exit 2
+  fi
+}
+
+# refuse_private PATH -> stop if a program that may change PATH could use it to
+# get out of the sandbox for good
+refuse_private() {
+  if [ -n "$HOMEC" ]; then
+    case $1 in
+      "$HOMEC"/.*)
+        say "refusing to share $1: the hidden folders in your home folder hold settings, keys and start-up files, and a program that can change them can take over your account. Share an ordinary folder."
+        exit 2 ;;
+    esac
+  fi
+  if [ -n "$RTC" ]; then
+    case $1 in
+      "$RTC"|"$RTC"/*)
+        say "refusing to share $1: it holds the connections to your desktop session."
+        exit 2 ;;
+    esac
+  fi
+}
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --wineprefix)
+      [ $# -ge 2 ] || { say "--wineprefix needs a folder"; exit 2; }
+      PREFIX=$2; shift ;;
+    --share)
+      [ $# -ge 2 ] || { say "--share needs a folder"; exit 2; }
+      if [ ! -d "$2" ]; then say "no such folder: $2"; exit 2; fi
+      c=$(canon_dir "$2") || { say "cannot open folder: $2"; exit 2; }
+      refuse_wide "$c"
+      refuse_private "$c"
+      SHARES="$SHARES $(quote "$c")"
+      shift ;;
+    --ro)
+      [ $# -ge 2 ] || { say "--ro needs a file or folder"; exit 2; }
+      if [ -d "$2" ]; then
+        c=$(canon_dir "$2") || { say "cannot open folder: $2"; exit 2; }
+      elif [ -e "$2" ]; then
+        d=$(canon_dir "$(dirname -- "$2")") || { say "cannot open: $2"; exit 2; }
+        c=$d/$(basename -- "$2")
+      else
+        say "no such file or folder: $2"; exit 2
+      fi
+      ROS="$ROS $(quote "$c")"
+      shift ;;
+    --no-network) NONET=1 ;;
+    --keep-terminal) KEEPTTY=1 ;;
+    --dry-run)    DRY=1 ;;
+    -h|--help)    usage; exit 0 ;;
+    --)           shift; break ;;
+    -*)           say "unknown option: $1"; usage; exit 2 ;;
+    *)            break ;;
+  esac
+  shift
+done
+
+if [ $# -eq 0 ]; then
+  say "no program given"
+  usage
+  exit 2
+fi
+
+if ! command -v bwrap >/dev/null 2>&1; then
+  say "bubblewrap is not installed, so nothing was started. Install it with: apt install bubblewrap"
+  exit 3
+fi
+if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
+  say "HOME is not set to a folder"
+  exit 2
+fi
+
+# ---- build the bubblewrap command ----------------------------------------
+
+add --unshare-all --unshare-user --die-with-parent --cap-drop ALL
+[ "$NONET" -eq 1 ] || add --share-net
+
+# A program in the sandbox must not create namespaces of its own: that opens up
+# a lot of kernel code to attack. (Needs bubblewrap 0.8 or newer; older ones
+# simply go without.)
+if bwrap --help 2>&1 | grep -q -- '--disable-userns'; then add --disable-userns; fi
+
+# A new terminal session stops the program typing into your terminal (the
+# TIOCSTI trick). The price is that Ctrl-C then closes the whole sandbox, so a
+# caller may ask to keep the terminal, but only where the kernel blocks that
+# trick on its own.
+NEWSESSION=1
+if [ "$KEEPTTY" -eq 1 ]; then
+  if [ "$(cat "${PERSONAL_OS_TIOCSTI_FILE:-/proc/sys/dev/tty/legacy_tiocsti}" 2>/dev/null)" = 0 ]; then
+    NEWSESSION=0
+  else
+    say "warning: this kernel still lets programs type into your terminal, so the program stays in a new terminal session and Ctrl-C will close it."
+  fi
+fi
+[ "$NEWSESSION" -eq 0 ] || add --new-session
+
+# Programs and libraries, read-only. Debian keeps /bin, /lib and friends as
+# links into /usr; copy the links so that paths like /bin/sh keep working.
+add --ro-bind /usr /usr
+for d in bin sbin lib lib32 lib64 libx32; do
+  if [ -L "/$d" ]; then
+    add --symlink "$(readlink "/$d")" "/$d"
+  elif [ -d "/$d" ]; then
+    add --ro-bind "/$d" "/$d"
+  fi
+done
+
+add --proc /proc --dev /dev --tmpfs /tmp
+add --dev-bind-try /dev/dri /dev/dri
+add --ro-bind-try /sys /sys
+
+# The few system files programs need to run, find fonts, trust websites and
+# look up names. Not the rest of /etc.
+for f in ld.so.cache ld.so.conf ld.so.conf.d alternatives fonts ssl ca-certificates \
+         localtime nsswitch.conf hosts host.conf resolv.conf passwd group os-release gai.conf; do
+  if [ -e "/etc/$f" ]; then add --ro-bind "/etc/$f" "/etc/$f"; fi
+done
+
+# A private, empty home folder; then only what was asked for.
+add --tmpfs "$HOME"
+if [ -n "$PREFIX" ]; then
+  mkdir -p "$PREFIX" && chmod 0700 "$PREFIX" 2>/dev/null
+  PREFIX=$(canon_dir "$PREFIX") || { say "cannot create the Windows drive folder"; exit 2; }
+  refuse_wide "$PREFIX"
+  add --bind "$PREFIX" "$PREFIX"
+fi
+
+# add_binds FLAG LIST -> "FLAG path path" for each quoted path in LIST
+add_binds() {
+  _flag=$1
+  eval "set -- $2"
+  for _d in "$@"; do add "$_flag" "$_d" "$_d"; done
+}
+add_binds --bind "$SHARES"
+add_binds --ro-bind "$ROS"
+
+# Screen, sound and graphics: only the sockets, not the whole runtime folder.
+RT=${XDG_RUNTIME_DIR:-}
+if [ -n "$RT" ] && [ -d "$RT" ]; then
+  add --perms 0700 --dir "$RT"
+  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    case $WAYLAND_DISPLAY in
+      /*) wl=$WAYLAND_DISPLAY ;;
+      *)  wl=$RT/$WAYLAND_DISPLAY ;;
+    esac
+    if [ -S "$wl" ]; then add --ro-bind "$wl" "$wl"; fi
+  fi
+  if [ -S "$RT/pulse/native" ]; then add --ro-bind "$RT/pulse/native" "$RT/pulse/native"; fi
+  if [ -S "$RT/pipewire-0" ]; then add --ro-bind "$RT/pipewire-0" "$RT/pipewire-0"; fi
+fi
+XA=
+if [ -n "${DISPLAY:-}" ]; then
+  case $DISPLAY in
+    :[0-9]*)
+      xs=${DISPLAY#:}
+      xs=${PERSONAL_OS_X11_DIR:-/tmp/.X11-unix}/X${xs%%.*}
+      if [ -S "$xs" ]; then add --ro-bind "$xs" "$xs"; fi ;;
+  esac
+  XA=${XAUTHORITY:-$HOME/.Xauthority}
+  if [ -f "$XA" ]; then add --ro-bind "$XA" "$XA"; else XA=; fi
+fi
+
+# Start from an empty environment and pass on only harmless, named variables.
+add --clearenv
+add --setenv PATH /usr/local/bin:/usr/bin:/bin
+add --setenv HOME "$HOME"
+for v in USER LOGNAME LANG LC_ALL LANGUAGE TERM DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR \
+         XDG_SESSION_TYPE XDG_CURRENT_DESKTOP WINEDEBUG WINEARCH WINEDLLOVERRIDES; do
+  eval "_set=\${$v+x}"
+  if [ -n "$_set" ]; then
+    eval "_val=\${$v}"
+    [ -z "$_val" ] || add --setenv "$v" "$_val"
+  fi
+done
+[ -z "$PREFIX" ] || add --setenv WINEPREFIX "$PREFIX"
+[ -z "$XA" ] || add --setenv XAUTHORITY "$XA"
+
+# ---- go -------------------------------------------------------------------
+
+if [ -n "$PREFIX" ]; then
+  # Wait for the whole Windows side, not only the first program (see the top
+  # of this file). "wineserver -w" returns when Wine's background service has
+  # ended, which it does a few seconds after the last Windows program.
+  # File descriptor 9 is the lock taken below: this small shell keeps it, the
+  # programs it starts do not get it.
+  WS=${PERSONAL_OS_WINESERVER:-wineserver}
+  # shellcheck disable=SC2016  # the text is a program for the inner shell
+  set -- sh -c 'ws=$1; shift; trap : INT; "$@" 9>&-; rc=$?; if command -v "$ws" >/dev/null 2>&1; then "$ws" -w 9>&-; fi; exit "$rc"' "$PROG" "$WS" "$@"
+fi
+
+if [ "$DRY" -eq 1 ]; then
+  printf 'bwrap%s --' "$BW"
+  for a in "$@"; do printf ' %s' "$(quote "$a")"; done
+  printf '\n'
+  exit 0
+fi
+
+if [ -n "$PREFIX" ] && command -v flock >/dev/null 2>&1; then
+  # The lock file sits next to the drive, where the sandboxed program cannot
+  # reach it. It is released when the shell started above ends.
+  LOCK=$PREFIX.lock
+  if ! ( : >> "$LOCK" ) 2>/dev/null; then
+    say "cannot write $LOCK, so the Windows drive cannot be reserved"
+    exit 2
+  fi
+  exec 9>>"$LOCK"
+  if ! flock -n 9; then
+    say "another program is already running in this Windows drive ($PREFIX). Wait until it has closed (that takes a few seconds after its last window), then try again. Two at once would overwrite each other's settings."
+    exit 5
+  fi
+fi
+
+eval "exec bwrap $BW -- \"\$@\""

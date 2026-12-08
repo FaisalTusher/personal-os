@@ -1,0 +1,78 @@
+#!/bin/sh
+# personal-os-install - start the installer from the live session.
+#
+# The installer (Calamares) must run as administrator, and on this desktop it
+# is an X11 program. Another account, even the administrator, may not open a
+# window on your desktop unless you allow it. So this program does what
+# Debian's own installer launcher does:
+#   1. moves the live session's /etc/fstab out of the way (it holds lines of
+#      the live session that confuse the partitioning step),
+#   2. lets the administrator account open a window on your desktop (xhost),
+#   3. starts the installer through pkexec, and
+#   4. undoes 1 and 2 when the installer closes.
+#
+# Exit codes: 1 not the live session, 2 not started from the desktop,
+#             3 a needed program is missing or step 2 failed;
+#             otherwise the installer's own.
+#
+# Status: the steps are tested with stand-ins (security/tests/run-tests.sh).
+# That the administrator is refused without step 2, and let in with it, was
+# checked with the real labwc and Xwayland. The installer itself has not been
+# run yet.
+
+PROG=personal-os-install
+# For the tests only: stand-ins for /proc/cmdline and /etc/fstab.
+CMDLINE=${PERSONAL_OS_CMDLINE:-/proc/cmdline}
+FSTAB=${PERSONAL_OS_FSTAB:-/etc/fstab}
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+
+if ! grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then
+  say "this is not the live session. The installer only runs from the live USB stick or disc."
+  exit 1
+fi
+
+for c in calamares pkexec xhost sudo; do
+  if ! command -v "$c" >/dev/null 2>&1; then
+    say "'$c' is not on this image, so the installer cannot start."
+    exit 3
+  fi
+done
+
+if [ -z "${DISPLAY:-}" ]; then
+  say "start the installer from the desktop (right-click the desktop and choose Install Personal OS), not from a text console."
+  exit 2
+fi
+
+moved=0
+granted=0
+# shellcheck disable=SC2329  # called through the trap below
+undo() {
+  if [ "$granted" = 1 ]; then
+    xhost -si:localuser:root >/dev/null 2>&1
+    granted=0
+  fi
+  if [ "$moved" = 1 ]; then
+    sudo -n mv -- "$FSTAB.orig.calamares" "$FSTAB" 2>/dev/null
+    moved=0
+  fi
+}
+trap undo EXIT
+trap 'exit 130' INT TERM HUP
+
+if [ -f "$FSTAB" ] && sudo -n mv -- "$FSTAB" "$FSTAB.orig.calamares" 2>/dev/null; then
+  moved=1
+fi
+
+if ! xhost +si:localuser:root >/dev/null 2>&1; then
+  say "could not let the installer use the screen (xhost failed). Is the desktop running?"
+  exit 3
+fi
+granted=1
+
+pkexec calamares "$@"
+rc=$?
+case $rc in
+  126|127) say "the installer was not started: administrator rights were not given." ;;
+esac
+exit "$rc"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Personal OS
+Comment=Install Personal OS on this computer
+Exec=personal-os-install
+Icon=calamares
+Terminal=false
+Categories=System;

@@ -1,0 +1,10 @@
+// Personal OS: install security updates by themselves, and nothing else.
+// Other updates wait until you run them. The computer is never restarted
+// automatically; a new kernel starts being used after the next restart.
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "false";

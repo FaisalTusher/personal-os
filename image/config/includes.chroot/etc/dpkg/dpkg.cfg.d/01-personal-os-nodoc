@@ -1,0 +1,9 @@
+# Personal OS: keep the system small. Documentation and manual pages are not
+# installed (licence texts are kept). Delete this file to get them back, then
+# reinstall a package to receive its documentation.
+path-exclude=/usr/share/doc/*
+path-include=/usr/share/doc/*/copyright
+path-exclude=/usr/share/man/*
+path-exclude=/usr/share/info/*
+path-exclude=/usr/share/lintian/*
+path-exclude=/usr/share/groff/*

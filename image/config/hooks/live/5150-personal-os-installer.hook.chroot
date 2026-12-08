@@ -1,0 +1,27 @@
+#!/bin/sh
+# Personal OS build hook: Personal OS replaces three files of Debian's installer
+# settings (see the comments in each). That only works while Debian keeps them
+# in the same place, so check it here and stop the build with a clear message
+# if a Debian update has moved them, instead of shipping an installer that
+# quietly behaves differently.
+set -eu
+
+owned() {
+  dpkg -L calamares-settings-debian | grep -qxF "$1" || {
+    echo "personal-os: Debian's installer settings no longer have $1." >&2
+    echo "personal-os: update image/config/includes.chroot and image/build.sh to the new layout." >&2
+    exit 1
+  }
+}
+owned /etc/calamares/modules/packages.conf
+owned /etc/calamares/modules/users.conf
+owned /usr/share/calamares/helpers/calamares-sources-final
+if ! grep -q '/usr/share/calamares/helpers/calamares-sources-final' \
+     /usr/lib/calamares/modules/sources-final/module.desc; then
+  echo "personal-os: the installer no longer calls calamares-sources-final from the place we replace." >&2
+  exit 1
+fi
+if [ ! -x /usr/share/calamares/helpers/calamares-sources-final ]; then
+  echo "personal-os: our calamares-sources-final is not executable." >&2
+  exit 1
+fi

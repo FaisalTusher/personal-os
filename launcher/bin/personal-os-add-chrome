@@ -1,0 +1,545 @@
+#!/bin/sh
+# personal-os-add-chrome - add Google Chrome from Google's own package source.
+#
+# Personal OS comes with Chromium, Debian's build of the same browser engine.
+# Google Chrome itself is only offered through Google's package source, so this
+# program sets that source up, with these safeguards:
+#
+#   - Google's package-signing key is downloaded over HTTPS and then compared
+#     with a fingerprint written into this file (PINNED_FPR below), not just
+#     trusted because it came from Google's address. If the key is anything
+#     else, nothing on the computer is changed.
+#   - Only that key may sign packages from that source (Signed-By).
+#   - A plain list of everything that will change is shown first, and nothing
+#     happens until you answer "y" (or use --yes).
+#   - If the source cannot be read or the install fails, the changes are undone.
+#   - Afterwards Chrome updates itself from Google's source (unless you use
+#     --no-auto-update). That means the holder of Google's key can put new
+#     programs on this computer at every update, as with Chrome on any Debian
+#     or Ubuntu PC. --remove undoes all of it.
+#
+# Usage: sudo personal-os-add-chrome [options]
+#   --check            show what is set up and change nothing (no sudo needed)
+#   --remove           remove Chrome, Google's package source, key and update rule
+#   --no-auto-update   do not let Chrome update by itself
+#   -y, --yes          do not ask before changing things
+#   -h, --help
+#
+# Exit codes: 0 done (or --check found nothing wrong), 1 --check found a
+# problem, 2 bad usage, 3 not possible on this computer, 4 the key did not
+# match the pinned fingerprint, 5 download, free space or apt problem,
+# 6 not run as root, 7 you answered no.
+#
+# The variables PERSONAL_OS_ROOT, PERSONAL_OS_TEST_UID, PERSONAL_OS_CMDLINE and
+# PERSONAL_OS_CHROME_MIN_KB exist for the tests; they only move the files,
+# pretend to be root, fake the kernel command line, or lower the free-space
+# check. The pinned fingerprint cannot be changed from outside.
+#
+# Status: tests/chrome-tests.sh covers every step with made-up apt-get, wget
+# and dpkg-query programs and a real gpg. The pinned key and the package
+# source were read from Google's servers once while writing this. It has not
+# yet been run on a Personal OS image against the real apt (Debian's servers
+# were not reachable when it was written).
+
+set -u
+umask 022
+LC_ALL=C
+export LC_ALL
+
+PROG=personal-os-add-chrome
+
+# Google's package-signing key (the main key; its signing subkeys change over
+# the years and are carried by the key file). Compare it with the fingerprint
+# on https://www.google.com/linuxrepositories/ before trusting this file.
+PINNED_FPR=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+KEY_URL=https://dl.google.com/linux/linux_signing_key.pub
+REPO_URI=https://dl.google.com/linux/chrome-stable/deb/
+PKG=google-chrome-stable
+
+# The same places Google's own package uses, so a later Chrome update finds
+# everything where it expects it (and refreshes the key file when Google adds
+# a new signing subkey).
+KEYRING=/usr/share/keyrings/google-chrome.gpg
+SOURCES=/etc/apt/sources.list.d/google-chrome.sources
+UPDATE_RULE=/etc/apt/apt.conf.d/53personal-os-chrome
+RULE_PATTERN='origin=Google LLC,codename=stable,label=Google'
+
+ROOT=${PERSONAL_OS_ROOT:-}
+RUN_UID=${PERSONAL_OS_TEST_UID:-$(id -u)}
+CMDLINE=${PERSONAL_OS_CMDLINE:-/proc/cmdline}
+MIN_KB=${PERSONAL_OS_CHROME_MIN_KB:-1000000}
+
+MODE=install
+AUTOUPDATE=1
+ASSUME_YES=0
+WORK=
+NTOUCH=0
+LIVE=0
+HELPERS=
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { _rc=$1; shift; say "$*"; exit "$_rc"; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+set_mode() {
+  if [ "$MODE" != install ] && [ "$MODE" != "$1" ]; then
+    say "use only one of --check and --remove"
+    exit 2
+  fi
+  MODE=$1
+}
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check)          set_mode check ;;
+    --remove)         set_mode remove ;;
+    --no-auto-update) AUTOUPDATE=0 ;;
+    -y|--yes)         ASSUME_YES=1 ;;
+    -h|--help)        usage; exit 0 ;;
+    *)                say "unknown option: $1"; usage; exit 2 ;;
+  esac
+  shift
+done
+
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+# Interrupted before Chrome is in place: put the files back the way they were.
+trap 'rollback; exit 130' INT TERM HUP
+
+# A private work folder; gpg gets its own home inside it, so the key checks
+# never read or change anybody's real key rings.
+setup_work() {
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/personal-os-chrome.XXXXXX") || die 5 "cannot make a temporary folder"
+  mkdir -m 700 "$WORK/gnupg" || die 5 "cannot make a temporary folder"
+}
+
+gpgq() {
+  GNUPGHOME=$WORK/gnupg gpg --no-options --batch --no-tty --quiet --no-autostart "$@"
+}
+
+# key_summary FILE -> "PRIMARY-KEYS SECRET-KEYS FINGERPRINT-OF-THE-FIRST-ONE".
+# The file is only read, never imported.
+key_summary() {
+  gpgq --show-keys --with-colons --fingerprint "$1" 2>/dev/null | awk -F: '
+    $1 == "pub" { pubs++; want = 1; next }
+    $1 == "sec" { secs++; want = 0; next }
+    $1 == "sub" || $1 == "ssb" { want = 0; next }
+    $1 == "fpr" && want == 1 { fpr = $10; want = 0 }
+    END { printf "%d %d %s\n", pubs, secs, fpr }'
+}
+
+# key_is_pinned FILE -> true only for exactly one public key with the pinned fingerprint
+key_is_pinned() {
+  _summary=$(key_summary "$1")
+  IFS=' ' read -r _pubs _secs _fpr <<EOF
+$_summary
+EOF
+  [ "${_pubs:-0}" = 1 ] && [ "${_secs:-0}" = 0 ] && [ "${_fpr:-}" = "$PINNED_FPR" ]
+}
+
+have_fetcher() { command -v wget >/dev/null 2>&1 || command -v curl >/dev/null 2>&1; }
+
+# fetch URL FILE: HTTPS with the system's certificate list; never skips the check
+fetch() {
+  if command -v wget >/dev/null 2>&1; then
+    wget --quiet --tries=3 --timeout=30 --output-document="$2" "$1"
+  else
+    curl --silent --show-error --fail --location --retry 3 --max-time 120 \
+      --proto '=https' --tlsv1.2 --output "$2" "$1"
+  fi
+}
+
+apt_run() { DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+
+pkg_installed() {
+  [ "$(dpkg-query -W -f='${db:Status-Status}' "$PKG" 2>/dev/null)" = installed ]
+}
+
+need_root() {
+  [ "$RUN_UID" = 0 ] || die 6 "this changes system files; run it with sudo: sudo $PROG $*"
+}
+
+need_apt() {
+  for _c in apt-get apt-cache dpkg dpkg-query; do
+    command -v "$_c" >/dev/null 2>&1 || die 3 "$_c is not available; this program is for Debian-based systems"
+  done
+}
+
+need_arch() {
+  _arch=$(dpkg --print-architecture 2>/dev/null)
+  [ "$_arch" = amd64 ] || die 3 "Google's Chrome package is offered here for 64-bit PCs (amd64) only; this computer reports '${_arch:-unknown}'"
+}
+
+check_space() {
+  _dir=${ROOT:-/}
+  _free=$(df -Pk "$_dir" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  case $_free in
+    ''|*[!0-9]*) die 5 "cannot tell how much free space there is" ;;
+  esac
+  if [ "$_free" -lt "$MIN_KB" ]; then
+    die 5 "not enough free space: about $((MIN_KB / 1024)) MB is needed on the system drive and $((_free / 1024)) MB is free"
+  fi
+}
+
+confirm() {
+  [ "$ASSUME_YES" = 1 ] && return 0
+  printf 'Go ahead? [y/N] '
+  _ans=
+  read -r _ans || _ans=
+  case $_ans in
+    y|Y|yes|YES|Yes) return 0 ;;
+  esac
+  return 1
+}
+
+# ---- undo support ---------------------------------------------------------
+
+# touch_file DEST: remember what is there now, so rollback can put it back
+touch_file() {
+  NTOUCH=$((NTOUCH + 1))
+  printf '%s\n' "$1" > "$WORK/touched.$NTOUCH.path"
+  if [ -e "$1" ]; then cp -p "$1" "$WORK/touched.$NTOUCH.old"; fi
+}
+
+rollback() {
+  _i=$NTOUCH
+  while [ "$_i" -ge 1 ]; do
+    _dest=$(cat "$WORK/touched.$_i.path")
+    if [ -e "$WORK/touched.$_i.old" ]; then
+      cp -p "$WORK/touched.$_i.old" "$_dest"
+    else
+      rm -f "$_dest"
+    fi
+    _i=$((_i - 1))
+  done
+  NTOUCH=0
+}
+
+# put_file MODE DEST SRC: write DEST in one step, after noting what was there
+put_file() {
+  touch_file "$2"
+  if install -m "$1" "$3" "$2.new.$$" && mv -f "$2.new.$$" "$2"; then
+    return 0
+  fi
+  rm -f "$2.new.$$"
+  rollback
+  die 5 "could not write $2"
+}
+
+write_sources() {
+  cat <<EOF
+# Written by $PROG. Remove it with: sudo $PROG --remove
+X-Repolib-Name: Google Chrome
+Types: deb
+URIs: $REPO_URI
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: $KEYRING
+EOF
+}
+
+write_rule() {
+  cat <<EOF
+// Written by $PROG. Lets Chrome update by itself, from Google's package
+// source only. Delete this file to update Chrome by hand instead.
+Unattended-Upgrade::Origins-Pattern {
+        "$RULE_PATTERN";
+};
+EOF
+}
+
+# ---- install ----------------------------------------------------------------
+
+show_plan() {
+  _spaced=$(printf '%s' "$PINNED_FPR" | sed 's/..../& /g; s/ $//')
+  cat <<EOF
+$PROG will change this computer as follows:
+
+  1. Download Google's package-signing key (from dl.google.com) and accept it
+     only if its fingerprint is exactly
+         $_spaced
+     Anything else stops the program before anything is changed.
+  2. Add Google's package source ($REPO_URI),
+     which only that key may sign.
+  3. Install $PKG (about 150 MB to download, about 470 MB on disk).
+EOF
+  if [ -n "$HELPERS" ]; then
+    printf "     First it installs the helper program(s)%s from Debian's archive.\n" "$HELPERS"
+  fi
+  if [ "$AUTOUPDATE" = 1 ]; then
+    printf '  4. Let Chrome update by itself from that source.\n'
+  else
+    printf '  4. (--no-auto-update) Chrome will NOT update by itself; you update it by hand.\n'
+  fi
+  cat <<EOF
+
+Chrome and its updates come from Google, not from Debian. Whoever holds
+Google's signing key can put programs on this computer through that source,
+the same trust as Chrome on any Debian or Ubuntu PC.
+Undo everything later with: sudo $PROG --remove
+EOF
+  if [ "$LIVE" = 1 ]; then
+    cat <<EOF
+
+This is the live session: Chrome (about 620 MB) would be kept in memory and
+be gone when you switch off. Install Personal OS first, then run this again
+on the installed system.
+EOF
+  fi
+  echo
+}
+
+do_install() {
+  setup_work
+  check_space
+  if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then LIVE=1; fi
+  have_fetcher || HELPERS="$HELPERS wget"
+  command -v gpg >/dev/null 2>&1 || HELPERS="$HELPERS gpg"
+
+  show_plan
+  confirm || die 7 "stopped; nothing was changed"
+
+  if [ -n "$HELPERS" ]; then
+    say "installing$HELPERS from Debian's archive (needed to fetch and check the key)"
+    apt_run update || die 5 "could not read Debian's package lists (is the network up?); nothing was changed"
+    # shellcheck disable=SC2086  # HELPERS is a list of plain package names
+    apt_run install -y --no-install-recommends $HELPERS || die 5 "could not install$HELPERS; nothing else was changed"
+  fi
+
+  # 1. the key: downloaded, then compared with the pin. Apart from the helper
+  #    programs above, nothing is changed until the key has passed.
+  fetch "$KEY_URL" "$WORK/key.asc" || die 5 "could not download Google's key from $KEY_URL; nothing was changed"
+  _size=$(wc -c < "$WORK/key.asc")
+  if [ "${_size:-0}" -lt 100 ] || [ "$_size" -gt 200000 ]; then
+    die 4 "the download is not a key file ($_size bytes); nothing was changed"
+  fi
+  key_is_pinned "$WORK/key.asc" ||
+    die 4 "the downloaded key does not have the fingerprint this program expects ($PINNED_FPR), so it was NOT accepted; nothing was changed. Do not work around this: compare the fingerprint on https://www.google.com/linuxrepositories/ first."
+
+  # What is installed is a clean copy that gpg itself rebuilt (only valid
+  # parts of the one pinned key), then checked again.
+  gpgq --import "$WORK/key.asc" 2>"$WORK/gpg.err" || die 4 "gpg could not read the downloaded key; nothing was changed"
+  gpgq --export --export-options export-minimal "$PINNED_FPR" > "$WORK/keyring.gpg" 2>>"$WORK/gpg.err" ||
+    die 4 "gpg could not prepare the key; nothing was changed"
+  key_is_pinned "$WORK/keyring.gpg" || die 4 "the prepared key file is not the pinned key; nothing was changed"
+
+  # 2. the package source
+  install -d -m 0755 "$ROOT/usr/share/keyrings" "$ROOT/etc/apt/sources.list.d" "$ROOT/etc/apt/apt.conf.d" ||
+    die 5 "could not make the folders for the key and the source"
+  write_sources > "$WORK/google-chrome.sources"
+  put_file 0644 "$ROOT$KEYRING" "$WORK/keyring.gpg"
+  put_file 0644 "$ROOT$SOURCES" "$WORK/google-chrome.sources"
+
+  if ! apt_run update; then
+    rollback
+    die 5 "apt could not read Google's package list, so the new source and key were removed again. Check the network and try again."
+  fi
+  _policy=$(apt-cache policy "$PKG" 2>/dev/null)
+  if ! printf '%s\n' "$_policy" | grep -q '^ *Candidate: [^(]' ||
+     ! printf '%s\n' "$_policy" | grep -q 'dl\.google\.com'; then
+    rollback
+    apt_run update >/dev/null 2>&1
+    die 5 "apt does not offer $PKG from Google's source, so the new source and key were removed again."
+  fi
+
+  # 3. Chrome itself
+  if ! apt_run install -y --no-install-recommends "$PKG"; then
+    if ! pkg_installed; then
+      rollback
+      apt_run update >/dev/null 2>&1
+      die 5 "the install of $PKG failed, so the new source and key were removed again. Check the messages above and try again."
+    fi
+    die 5 "apt reported a problem while installing $PKG; look at the messages above"
+  fi
+
+  # Chrome is in place: from here on only the update rule can still change, and
+  # a failure there must not take the source and key away from a working Chrome.
+  NTOUCH=0
+
+  # 4. updates
+  if [ "$AUTOUPDATE" = 1 ]; then
+    write_rule > "$WORK/rule"
+    put_file 0644 "$ROOT$UPDATE_RULE" "$WORK/rule"
+  else
+    rm -f "$ROOT$UPDATE_RULE"
+  fi
+
+  cat <<EOF
+
+Done. Google Chrome is installed.
+  start it:         $PKG   (or "Google Chrome" in the menu)
+  make it default:  xdg-settings set default-web-browser google-chrome.desktop
+                    (run that as your normal user, not with sudo)
+  look it over:     $PROG --check
+  take it away:     sudo $PROG --remove
+EOF
+  if [ "$AUTOUPDATE" = 0 ]; then
+    echo "  update by hand:   sudo apt-get update && sudo apt-get install --only-upgrade $PKG"
+  fi
+}
+
+# ---- remove -----------------------------------------------------------------
+
+do_remove() {
+  _found=0
+  if pkg_installed; then _found=1; fi
+  for _f in "$ROOT$SOURCES" "$ROOT$KEYRING" "$ROOT$UPDATE_RULE"; do
+    [ -e "$_f" ] && _found=1
+  done
+  if [ "$_found" = 0 ]; then
+    echo "Nothing to remove: Google Chrome is not set up on this computer."
+    return 0
+  fi
+  cat <<EOF
+$PROG will:
+  - remove the package $PKG, if it is installed (your Chrome profile in
+    your home folder is kept)
+  - delete Google's package source, its key and the automatic-update rule
+EOF
+  echo
+  confirm || die 7 "stopped; nothing was changed"
+
+  if pkg_installed; then
+    apt_run purge -y "$PKG" || die 5 "apt could not remove $PKG; the source and key were left in place"
+  fi
+  rm -f "$ROOT$UPDATE_RULE" "$ROOT$SOURCES" "$ROOT$KEYRING"
+  apt_run update >/dev/null 2>&1 || say "note: could not refresh the package lists just now; run 'sudo apt-get update' later"
+  cat <<EOF
+
+Done. Chrome, Google's source and key are gone.
+The libraries Chrome needed stay installed; 'sudo apt-get autoremove' lists
+the ones nothing else uses.
+EOF
+}
+
+# ---- check ------------------------------------------------------------------
+
+NPASS=0
+NFAIL=0
+NWARN=0
+res() { # LEVEL ID TEXT
+  case $1 in
+    PASS) NPASS=$((NPASS + 1)) ;;
+    FAIL) NFAIL=$((NFAIL + 1)) ;;
+    WARN) NWARN=$((NWARN + 1)) ;;
+  esac
+  printf '%-5s %-9s %s\n' "$1" "$2" "$3"
+}
+
+do_check() {
+  setup_work
+  _src=$ROOT$SOURCES
+  _key=$ROOT$KEYRING
+  _rule=$ROOT$UPDATE_RULE
+  _inst=0
+  if pkg_installed; then _inst=1; fi
+  _cfg=0
+  for _f in "$_src" "$_key" "$_rule"; do
+    [ -e "$_f" ] && _cfg=1
+  done
+
+  if [ "$_inst" = 0 ] && [ "$_cfg" = 0 ]; then
+    echo "Google Chrome is not set up on this computer (add it with: sudo $PROG)."
+    return 0
+  fi
+
+  if [ "$_inst" = 1 ]; then
+    res PASS PACKAGE "$PKG $(dpkg-query -W -f='${Version}' "$PKG" 2>/dev/null) is installed"
+  else
+    res WARN PACKAGE "Google's package source is set up but $PKG is not installed (clean up with: sudo $PROG --remove)"
+  fi
+
+  if [ -f "$_src" ]; then
+    _hosts=$(sed -n 's/^[[:space:]]*[Uu][Rr][Ii][Ss]:[[:space:]]*//p' "$_src")
+    _other=
+    for _h in $_hosts; do
+      case $_h in
+        https://dl.google.com/linux/*) ;;
+        *) _other="$_other $_h" ;;
+      esac
+    done
+    if [ -z "$_hosts" ]; then
+      res FAIL SOURCE "$SOURCES has no address"
+    elif [ -n "$_other" ]; then
+      res FAIL SOURCE "$SOURCES points somewhere other than dl.google.com:$_other"
+    else
+      res PASS SOURCE "the package source points only at dl.google.com"
+    fi
+    _sb=$(sed -n 's/^[[:space:]]*[Ss]igned-[Bb]y:[[:space:]]*//p' "$_src" | sed 's/[[:space:]]*$//')
+    if [ "$_sb" = "$KEYRING" ]; then
+      res PASS SIGNEDBY "only the key file $KEYRING may sign packages from it"
+    else
+      res FAIL SIGNEDBY "$SOURCES does not limit the source to $KEYRING"
+    fi
+    if grep -Eiq '\[[^]]*trusted=yes|^[[:space:]]*Trusted:[[:space:]]*yes' "$_src"; then
+      res FAIL SIGNATURE "$SOURCES skips the signature check (trusted=yes)"
+    else
+      res PASS SIGNATURE "the source does not skip the signature check"
+    fi
+  else
+    res FAIL SOURCE "$SOURCES is missing"
+  fi
+
+  for _f in "$ROOT/etc/apt/sources.list" "$ROOT"/etc/apt/sources.list.d/*; do
+    [ -f "$_f" ] || continue
+    [ "$_f" = "$_src" ] && continue
+    if grep -q 'dl\.google\.com' "$_f" 2>/dev/null; then
+      res WARN SOURCE "$_f also mentions dl.google.com (an older Chrome install); remove it so the source is listed once"
+    fi
+  done
+
+  if [ -f "$_key" ]; then
+    if command -v gpg >/dev/null 2>&1; then
+      if key_is_pinned "$_key"; then
+        res PASS KEY "the key file holds exactly the pinned Google key"
+      else
+        res FAIL KEY "$KEYRING is not the one pinned Google key (expected fingerprint $PINNED_FPR)"
+      fi
+    else
+      res WARN KEY "gpg is not installed, so the key cannot be compared with the pin (sudo apt-get install gpg)"
+    fi
+  else
+    res FAIL KEY "$KEYRING is missing"
+  fi
+
+  if [ -f "$_rule" ] && grep -Fq "\"$RULE_PATTERN\";" "$_rule"; then
+    res PASS UPDATES "Chrome updates by itself from Google's source"
+  else
+    res WARN UPDATES "Chrome will not update by itself; update it with: sudo apt-get update && sudo apt-get install --only-upgrade $PKG"
+  fi
+
+  if [ "$_inst" = 1 ]; then
+    _policy=$(apt-cache policy "$PKG" 2>/dev/null)
+    _have=$(printf '%s\n' "$_policy" | sed -n 's/^ *Installed: //p' | head -n 1)
+    _cand=$(printf '%s\n' "$_policy" | sed -n 's/^ *Candidate: //p' | head -n 1)
+    if [ -n "$_cand" ] && [ "$_cand" != '(none)' ] && [ "$_cand" != "$_have" ]; then
+      res WARN VERSION "a newer Chrome is waiting ($_cand; installed $_have): sudo apt-get update && sudo apt-get install --only-upgrade $PKG"
+    else
+      res PASS VERSION "no newer Chrome is listed in the package lists"
+    fi
+  fi
+
+  printf 'summary: %s passed, %s failed, %s warnings\n' "$NPASS" "$NFAIL" "$NWARN"
+  [ "$NFAIL" -eq 0 ]
+}
+
+# ---- main -------------------------------------------------------------------
+
+case $MODE in
+  check)
+    do_check
+    exit $?
+    ;;
+  remove)
+    need_root --remove
+    need_apt
+    do_remove
+    ;;
+  install)
+    need_root
+    need_apt
+    need_arch
+    do_install
+    ;;
+esac

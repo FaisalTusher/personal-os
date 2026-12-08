@@ -1,0 +1,1631 @@
+#!/bin/sh
+# Tests for the security tools and the image scripts:
+#   - the audit (personal-os-audit) on the staged overlay, on a made-up image and
+#     on a made-up running system, each with deliberate breakage that it must catch
+#   - personal-os-firstboot-harden, on a made-up installed system
+#   - verify-iso.sh, on a small made-up ISO
+#   - run-vm.sh (command line only) and check-packages.sh
+#   - build.sh --stage-only, and the real build path with stand-ins for live-build
+#
+# Needs: POSIX sh, GNU sed, xorriso, mksquashfs. Optional: gpg, pgrep.
+# Nothing here needs root, a network or a Debian machine.
+# shellcheck disable=SC2016  # single-quoted text below is program code on purpose
+
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+AUDIT=$REPO/security/personal-os-audit
+FIRST=$REPO/security/personal-os-firstboot-harden
+BUILD=$REPO/image/build.sh
+VERIFY=$REPO/image/verify-iso.sh
+RUNVM=$REPO/image/run-vm.sh
+CHECKPKG=$REPO/image/check-packages.sh
+LISTS=$REPO/image/config/package-lists
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+PASS=0
+FAIL=0
+
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"
+  fi
+}
+
+# check_has NAME TEXT REGEX -> TEXT must match the extended regular expression
+check_has() {
+  if printf '%s\n' "$2" | grep -Eq -- "$3"; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  wanted a line matching: %s\n  got:\n%s\n' "$1" "$3" "$(printf '%s\n' "$2" | head -n 12 | sed 's/^/    /')"
+  fi
+}
+
+check_lacks() {
+  if printf '%s\n' "$2" | grep -Eq -- "$3"; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  did not want a line matching: %s\n  got:\n%s\n' "$1" "$3" "$(printf '%s\n' "$2" | grep -E -- "$3" | head -n 5 | sed 's/^/    /')"
+  else
+    PASS=$((PASS + 1))
+  fi
+}
+
+# run_audit ARGS... -> $OUT (everything printed) and $RC (exit status)
+run_audit() {
+  OUT=$(sh "$AUDIT" "$@" 2>&1)
+  RC=$?
+}
+
+# ---- 1. the staged overlay ---------------------------------------------------
+
+WORK=$T/work sh "$BUILD" --stage-only >"$T/stage.log" 2>&1
+check stage-exit 0 "$?"
+OV=$T/work/config/includes.chroot_after_packages
+[ -d "$OV" ] || { echo "cannot continue: the overlay was not staged"; cat "$T/stage.log"; exit 1; }
+
+run_audit --profile overlay --root "$OV"
+check overlay-exit 0 "$RC"
+check_has overlay-summary "$OUT" '^summary: [0-9]+ passed, 0 failed, 0 warnings'
+check_lacks overlay-no-fail "$OUT" '^FAIL'
+passed=$(printf '%s\n' "$OUT" | sed -n 's/^summary: \([0-9][0-9]*\) passed.*/\1/p')
+check overlay-many-checks yes "$([ "${passed:-0}" -ge 60 ] && echo yes || echo "no ($passed)")"
+
+# the same tree through a relative path and with a trailing slash
+(cd "$OV/.." && run_audit --profile overlay --root includes.chroot_after_packages/)
+check overlay-trailing-slash 0 "$RC"
+
+# ---- 2. breaking the overlay -------------------------------------------------
+# mutated NAME ID REGEX FUNCTION [PROFILE]: copy the tree, break it with
+# FUNCTION (which sees the copy as $M), and expect exit status 1 and a FAIL
+# line for ID that matches REGEX.
+
+M=
+mutated() {
+  _name=$1; _id=$2; _re=$3; _fn=$4; _prof=${5:-overlay}
+  _base=$OV
+  [ "$_prof" = overlay ] || _base=$T/image
+  rm -rf "$T/m"
+  cp -R "$_base" "$T/m"
+  chmod -R u+rwX "$T/m"
+  M=$T/m
+  "$_fn"
+  run_audit --profile "$_prof" --root "$T/m"
+  _line=$(printf '%s\n' "$OUT" | grep -E "^FAIL +$_id " | grep -E -- "$_re" | head -n 1)
+  if [ "$RC" -eq 1 ] && [ -n "$_line" ]; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  wanted exit 1 and a FAIL %s line matching: %s\n  got exit %s:\n%s\n' \
+      "$_name" "$_id" "$_re" "$RC" "$(printf '%s\n' "$OUT" | grep -E '^(FAIL|WARN)' | head -n 4 | sed 's/^/    /')"
+  fi
+}
+
+# warned NAME ID REGEX FUNCTION [PROFILE]: expect exit 0 and a WARN line
+warned() {
+  _name=$1; _id=$2; _re=$3; _fn=$4; _prof=${5:-overlay}
+  _base=$OV
+  [ "$_prof" = overlay ] || _base=$T/image
+  rm -rf "$T/m"
+  cp -R "$_base" "$T/m"
+  chmod -R u+rwX "$T/m"
+  M=$T/m
+  "$_fn"
+  run_audit --profile "$_prof" --root "$T/m"
+  _line=$(printf '%s\n' "$OUT" | grep -E "^WARN +$_id " | grep -E -- "$_re" | head -n 1)
+  if [ "$RC" -eq 0 ] && [ -n "$_line" ]; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  wanted exit 0 and a WARN %s line matching: %s\n  got exit %s:\n%s\n' \
+      "$_name" "$_id" "$_re" "$RC" "$(printf '%s\n' "$OUT" | grep -E '^(FAIL|WARN)' | head -n 4 | sed 's/^/    /')"
+  fi
+}
+
+# clean NAME FUNCTION [PROFILE]: after the change there must still be no FAIL and no WARN
+clean() {
+  _name=$1; _fn=$2; _prof=${3:-overlay}
+  _base=$OV
+  [ "$_prof" = overlay ] || _base=$T/image
+  rm -rf "$T/m"
+  cp -R "$_base" "$T/m"
+  chmod -R u+rwX "$T/m"
+  M=$T/m
+  "$_fn"
+  run_audit --profile "$_prof" --root "$T/m"
+  if [ "$RC" -eq 0 ] && ! printf '%s\n' "$OUT" | grep -Eq '^(FAIL|WARN)'; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n  wanted a clean result, got exit %s:\n%s\n' \
+      "$_name" "$RC" "$(printf '%s\n' "$OUT" | grep -E '^(FAIL|WARN)' | head -n 4 | sed 's/^/    /')"
+  fi
+}
+
+SYSCTL=etc/sysctl.d/90-personal-os-hardening.conf
+MODPROBE=etc/modprobe.d/personal-os-hardening.conf
+
+# kernel settings
+m_kptr()        { sed -i 's/^kernel.kptr_restrict.*/kernel.kptr_restrict = 0/' "$M/$SYSCTL"; }
+m_sysrq_gone()  { sed -i '/^kernel.sysrq/d' "$M/$SYSCTL"; }
+m_later_file()  { printf 'kernel.dmesg_restrict = 0\n' > "$M/etc/sysctl.d/99-zz.conf"; }
+m_sysctl_conf() { printf 'kernel.sysrq = 1\n' > "$M/etc/sysctl.conf"; }
+m_core_pattern(){ sed -i 's#^kernel.core_pattern.*#kernel.core_pattern = core#' "$M/$SYSCTL"; }
+m_mmap_low()    { sed -i 's/^vm.mmap_min_addr.*/vm.mmap_min_addr = 4096/' "$M/$SYSCTL"; }
+m_higher_ok()   { sed -i 's/^kernel.kptr_restrict.*/kernel.kptr_restrict = 3/; s/^fs.protected_fifos.*/fs.protected_fifos=2/' "$M/$SYSCTL"; }
+mutated sysctl-wrong-value   SYSCTL 'kernel.kptr_restrict is 0'      m_kptr
+mutated sysctl-key-removed   SYSCTL 'kernel.sysrq is not set'        m_sysrq_gone
+mutated sysctl-later-file    SYSCTL 'kernel.dmesg_restrict is 0'     m_later_file
+mutated sysctl-conf-wins     SYSCTL 'kernel.sysrq is 1'              m_sysctl_conf
+mutated sysctl-core-pattern  SYSCTL 'kernel.core_pattern'            m_core_pattern
+mutated sysctl-mmap-too-low  SYSCTL 'vm.mmap_min_addr is 4096'       m_mmap_low
+clean   sysctl-stricter-ok   m_higher_ok
+
+# kernel modules
+m_mod_dccp()    { sed -i '/^install dccp /d' "$M/$MODPROBE"; }
+m_mod_comment() { sed -i 's/^install sctp/# install sctp/' "$M/$MODPROBE"; }
+m_mod_true()    { sed -i 's#^install firewire-core /bin/false#install firewire-core /bin/true#' "$M/$MODPROBE"; }
+m_mod_underscore() { sed -i 's/^install firewire-core /install firewire_core /' "$M/$MODPROBE"; }
+m_mod_nofile()  { rm -f "$M/$MODPROBE"; }
+m_mod_lookalike() { sed -i 's/^install hfs /install hfsplus /' "$M/$MODPROBE"; }
+mutated modules-line-removed MODULES 'dccp'     m_mod_dccp
+mutated modules-commented    MODULES 'sctp'     m_mod_comment
+mutated modules-file-gone    MODULES 'dccp'     m_mod_nofile
+mutated modules-hfs-vs-hfsplus MODULES 'hfs is' m_mod_lookalike
+clean   modules-true-accepted    m_mod_true
+clean   modules-underscore-accepted m_mod_underscore
+
+# firewall
+m_nft_input()   { sed -i '/chain input/,/}/ s/policy drop/policy accept/' "$M/etc/nftables.conf"; }
+m_nft_forward() { sed -i '/chain forward/,/}/ s/policy drop/policy accept/' "$M/etc/nftables.conf"; }
+m_nft_table()   { sed -i 's/personal_os/something_else/g' "$M/etc/nftables.conf"; }
+m_nft_gone()    { rm -f "$M/etc/nftables.conf"; }
+m_nft_flush()   { printf 'flush ruleset\n' >> "$M/etc/nftables.conf"; }
+m_nft_commented_flush() { printf '# flush ruleset\n' >> "$M/etc/nftables.conf"; }
+mutated firewall-input-accept   FIREWALL 'input chain policy is .accept' m_nft_input
+mutated firewall-forward-accept FIREWALL 'forward chain policy is .accept' m_nft_forward
+mutated firewall-table-renamed  FIREWALL 'does not define table'  m_nft_table
+mutated firewall-file-gone      FIREWALL 'is missing'             m_nft_gone
+warned  firewall-flush-warns    FIREWALL 'flushes the whole ruleset' m_nft_flush
+clean   firewall-commented-flush-ok m_nft_commented_flush
+
+# sudo
+m_sudo_nopasswd() { printf 'user ALL=(ALL) NOPASSWD: ALL\n' >> "$M/etc/sudoers.d/10-personal-os"; }
+m_sudo_nopty()    { sed -i '/use_pty/d' "$M/etc/sudoers.d/10-personal-os"; }
+m_sudo_long()     { sed -i 's/timestamp_timeout=5/timestamp_timeout=60/' "$M/etc/sudoers.d/10-personal-os"; }
+m_sudo_gone()     { rm -f "$M/etc/sudoers.d/10-personal-os"; }
+m_sudo_other()    { printf 'alice ALL=(ALL) NOPASSWD: ALL\n' > "$M/etc/sudoers.d/90-extra"; }
+m_sudo_other_comment() { printf '# alice ALL=(ALL) NOPASSWD: ALL\n' > "$M/etc/sudoers.d/90-extra"; }
+m_sudo_timeout_15() { sed -i 's/timestamp_timeout=5/timestamp_timeout=15/' "$M/etc/sudoers.d/10-personal-os"; }
+m_sudo_timeout_150() { sed -i 's/timestamp_timeout=5/timestamp_timeout=150/' "$M/etc/sudoers.d/10-personal-os"; }
+mutated sudo-nopasswd-in-ours  SUDO 'without a password' m_sudo_nopasswd
+m_sudo_noauth_ours()  { printf 'Defaults !authenticate\n' >> "$M/etc/sudoers.d/10-personal-os"; }
+m_sudo_noauth_other() { printf 'Defaults:alice !authenticate\n' > "$M/etc/sudoers.d/90-extra"; }
+m_sudo_noauth_comment() { printf '# Defaults !authenticate\n' > "$M/etc/sudoers.d/90-extra"; }
+mutated sudo-noauth-in-ours    SUDO 'without a password' m_sudo_noauth_ours
+warned  sudo-noauth-other      SUDO '90-extra switches off the sudo password' m_sudo_noauth_other
+clean   sudo-noauth-commented-ok m_sudo_noauth_comment
+mutated sudo-pty-removed       SUDO 'use_pty'            m_sudo_nopty
+mutated sudo-timeout-long      SUDO 'timestamp_timeout'  m_sudo_long
+mutated sudo-timeout-150       SUDO 'timestamp_timeout'  m_sudo_timeout_150
+mutated sudo-file-gone         SUDO 'is missing'         m_sudo_gone
+warned  sudo-other-nopasswd    SUDO '90-extra allows sudo without a password' m_sudo_other
+clean   sudo-other-commented-ok m_sudo_other_comment
+clean   sudo-timeout-15-ok      m_sudo_timeout_15
+
+# package sources and updates
+m_apt_trusted()  { mkdir -p "$M/etc/apt/sources.list.d"; echo 'deb [trusted=yes] https://example.invalid/ x main' > "$M/etc/apt/sources.list.d/x.list"; }
+m_apt_trusted2() { mkdir -p "$M/etc/apt/sources.list.d"; printf 'Types: deb\nURIs: https://example.invalid/\nSuites: x\nComponents: main\nTrusted: yes\n' > "$M/etc/apt/sources.list.d/x.sources"; }
+m_apt_unauth()   { echo 'APT::Get::AllowUnauthenticated "true";' > "$M/etc/apt/apt.conf.d/99x"; }
+m_apt_insecure() { echo 'Acquire::AllowInsecureRepositories "true";' > "$M/etc/apt/apt.conf.d/99x"; }
+m_apt_unauth_off() { echo 'APT::Get::AllowUnauthenticated "false";' > "$M/etc/apt/apt.conf.d/99x"; }
+m_apt_validuntil() { echo 'Acquire::Check-Valid-Until "false";' > "$M/etc/apt/apt.conf.d/99x"; }
+m_apt_http()     { echo 'deb http://deb.debian.org/debian trixie main' > "$M/etc/apt/sources.list"; }
+m_upd_off()      { rm -f "$M/etc/apt/apt.conf.d/20auto-upgrades"; }
+m_upd_zero()     { sed -i 's/Unattended-Upgrade "1"/Unattended-Upgrade "0"/' "$M/etc/apt/apt.conf.d/20auto-upgrades"; }
+m_upd_nosec()    { sed -i 's/-security/-updates/g' "$M/etc/apt/apt.conf.d/52personal-os-unattended"; }
+mutated apt-trusted-yes        APT 'trusted=yes'         m_apt_trusted
+mutated apt-trusted-deb822     APT 'trusted=yes'         m_apt_trusted2
+mutated apt-allow-unauth       APT 'without a valid signature' m_apt_unauth
+mutated apt-allow-insecure     APT 'without a valid signature' m_apt_insecure
+mutated updates-switched-off   UPDATES 'not set up'      m_upd_off
+mutated updates-zero           UPDATES 'not set up'      m_upd_zero
+mutated updates-not-security   UPDATES 'not set up'      m_upd_nosec
+warned  apt-valid-until-warns  APT 'how fresh'           m_apt_validuntil
+clean   apt-unauth-false-ok    m_apt_unauth_off
+clean   apt-http-fine-in-overlay m_apt_http
+m_apt_google()   { mkdir -p "$M/etc/apt/sources.list.d"; printf 'Types: deb\nURIs: https://dl.google.com/linux/chrome-stable/deb/\nSuites: stable\nComponents: main\nSigned-By: /usr/share/keyrings/google-chrome.gpg\n' > "$M/etc/apt/sources.list.d/google-chrome.sources"; }
+m_apt_oldstyle() { mkdir -p "$M/etc/apt/sources.list.d"; echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/x.gpg] https://example.invalid/ x main' > "$M/etc/apt/sources.list.d/x.list"; }
+m_apt_debkey()   { mkdir -p "$M/etc/apt/sources.list.d"; printf 'Types: deb\nURIs: https://deb.debian.org/debian/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' > "$M/etc/apt/sources.list.d/debian.sources"; }
+warned  apt-other-signer-warns APT 'signed by /usr/share/keyrings/google-chrome.gpg, not by Debian' m_apt_google
+warned  apt-other-signer-oldstyle APT 'signed by /etc/apt/keyrings/x.gpg, not by Debian' m_apt_oldstyle
+clean   apt-debian-signer-ok   m_apt_debkey
+
+# package sources that may be unsigned in other spellings, and https checks off
+m_apt_allow_insecure() { mkdir -p "$M/etc/apt/sources.list.d"; echo 'deb [allow-insecure=yes] https://example.invalid/ x main' > "$M/etc/apt/sources.list.d/x.list"; }
+m_apt_allow_weak822()  { mkdir -p "$M/etc/apt/sources.list.d"; printf 'Types: deb\nURIs: https://example.invalid/\nSuites: x\nComponents: main\nAllow-Weak: yes\n' > "$M/etc/apt/sources.list.d/x.sources"; }
+m_apt_downgrade()      { mkdir -p "$M/etc/apt/sources.list.d"; echo 'deb [arch=amd64 allow-downgrade-to-insecure=yes] https://example.invalid/ x main' > "$M/etc/apt/sources.list.d/x.list"; }
+m_apt_weakrepo()       { echo 'Acquire::AllowWeakRepositories "true";' > "$M/etc/apt/apt.conf.d/99x"; }
+m_apt_nopeer()         { echo 'Acquire::https::Verify-Peer "false";' > "$M/etc/apt/apt.conf.d/99x"; }
+m_apt_nohost()         { echo 'Acquire::https::example.invalid::Verify-Host "false";' > "$M/etc/apt/apt.conf.d/99x"; }
+m_apt_peer_on()        { echo 'Acquire::https::Verify-Peer "true";' > "$M/etc/apt/apt.conf.d/99x"; }
+mutated apt-allow-insecure-source APT 'weak or missing signature' m_apt_allow_insecure
+mutated apt-allow-weak-deb822     APT 'weak or missing signature' m_apt_allow_weak822
+mutated apt-allow-downgrade       APT 'weak or missing signature' m_apt_downgrade
+mutated apt-allow-weak-repos      APT 'without a valid signature' m_apt_weakrepo
+mutated apt-verify-peer-off       APT 'not to check which server' m_apt_nopeer
+mutated apt-verify-host-off       APT 'not to check which server' m_apt_nohost
+clean   apt-verify-peer-on-ok     m_apt_peer_on
+
+# which origins update by themselves
+D50='Unattended-Upgrade::Origins-Pattern {\n//      "origin=Debian,codename=${distro_codename}-updates";\n        "origin=Debian,codename=${distro_codename},label=Debian";\n        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";\n};\n'
+m_uu_debian_default() { printf '%b' "$D50" > "$M/etc/apt/apt.conf.d/50unattended-upgrades"; }
+m_uu_extra_later()    { printf 'Unattended-Upgrade::Origins-Pattern {\n        "origin=Example,codename=anything";\n};\n' > "$M/etc/apt/apt.conf.d/60extra"; }
+m_uu_extra_append()   { printf 'Unattended-Upgrade::Origins-Pattern:: "site=example.invalid";\n' > "$M/etc/apt/apt.conf.d/60extra.conf"; }
+m_uu_clear_later()    { printf '#clear Unattended-Upgrade::Origins-Pattern;\nUnattended-Upgrade::Origins-Pattern { "origin=Example"; };\n' > "$M/etc/apt/apt.conf.d/90clear"; }
+m_uu_no_clear()       { m_uu_debian_default; sed -i '/^#clear/d' "$M/etc/apt/apt.conf.d/52personal-os-unattended"; }
+m_uu_google()         { printf 'Unattended-Upgrade::Origins-Pattern {\n        "origin=Google LLC,codename=stable,label=Google";\n};\n' > "$M/etc/apt/apt.conf.d/53personal-os-chrome"; }
+m_uu_ignored_name()   { printf 'Unattended-Upgrade::Origins-Pattern { "origin=Example"; };\n' > "$M/etc/apt/apt.conf.d/60extra.dpkg-old"; }
+m_uu_commented()      { printf '// Unattended-Upgrade::Origins-Pattern:: "origin=Example";\n' > "$M/etc/apt/apt.conf.d/60extra"; }
+clean   updates-debian-default-cleared-ok m_uu_debian_default
+warned  updates-extra-origin      UPDATES 'also installed by themselves from: origin=Example,codename=anything' m_uu_extra_later
+warned  updates-extra-origin-appended UPDATES 'also installed by themselves from: site=example.invalid' m_uu_extra_append
+mutated updates-cleared-by-later-file UPDATES 'not set up' m_uu_clear_later
+warned  updates-debian-default-not-cleared UPDATES 'from: origin=Debian,codename=\$\{distro_codename\},label=Debian$' m_uu_no_clear
+clean   updates-chrome-origin-ok  m_uu_google
+clean   updates-ignored-file-name-ok m_uu_ignored_name
+clean   updates-commented-origin-ok m_uu_commented
+
+# administrator rights without a password (polkit)
+m_polkit_yes()     { mkdir -p "$M/etc/polkit-1/rules.d"; printf 'polkit.addRule(function(action, subject) {\n  if (subject.isInGroup("users")) { return polkit.Result.YES; }\n});\n' > "$M/etc/polkit-1/rules.d/49-all.rules"; }
+m_polkit_trick()   { m_polkit_yes; printf '// action.id is not looked at here\n' >> "$M/etc/polkit-1/rules.d/49-all.rules"; }
+m_polkit_scoped()  { mkdir -p "$M/etc/polkit-1/rules.d"; printf 'polkit.addRule(function(action, subject) {\n  if (action.id == "org.example.one" && subject.isInGroup("users")) { return polkit.Result.YES; }\n});\n' > "$M/etc/polkit-1/rules.d/49-one.rules"; }
+m_polkit_no()      { mkdir -p "$M/etc/polkit-1/rules.d"; printf 'polkit.addRule(function(action, subject) { return polkit.Result.AUTH_ADMIN; });\n' > "$M/etc/polkit-1/rules.d/49-strict.rules"; }
+mutated polkit-everything-without-password POLKIT '49-all.rules gives administrator rights' m_polkit_yes
+mutated polkit-comment-does-not-hide-it    POLKIT '49-all.rules gives administrator rights' m_polkit_trick
+clean   polkit-named-action-ok  m_polkit_scoped
+clean   polkit-stricter-rule-ok m_polkit_no
+
+# who may change the files that decide who may do what
+m_perm_sudoers_group() { chmod 0460 "$M/etc/sudoers.d/10-personal-os"; }
+m_perm_script_world()  { chmod 0757 "$M/usr/local/bin/open-app"; }
+m_perm_audit_group()   { chmod 0775 "$M/usr/local/sbin/personal-os-audit"; }
+m_perm_link()          { echo x > "$M/usr/local/loose"; chmod 0666 "$M/usr/local/loose"; ln -s ../loose "$M/usr/local/bin/extra-tool"; }
+m_perm_sysctl()        { chmod 0664 "$M/etc/sysctl.d/90-personal-os-hardening.conf"; }
+m_perm_session()       { chmod 0646 "$M/etc/profile.d/personal-os-session.sh"; }
+mutated perms-sudo-rules-group-writable PERMS '/etc/sudoers.d/10-personal-os can be changed' m_perm_sudoers_group
+mutated perms-launcher-world-writable   PERMS '/usr/local/bin/open-app can be changed' m_perm_script_world
+mutated perms-audit-group-writable      PERMS '/usr/local/sbin/personal-os-audit can be changed' m_perm_audit_group
+mutated perms-link-to-loose-file        PERMS '/usr/local/bin/extra-tool can be changed' m_perm_link
+mutated perms-kernel-settings-writable  PERMS '90-personal-os-hardening.conf can be changed' m_perm_sysctl
+mutated perms-session-script-writable   PERMS 'personal-os-session.sh can be changed' m_perm_session
+
+# sudo ignores files with a dot or a ~ in the name
+m_sudo_dotname()  { printf 'Defaults passwd_tries=3\n' > "$M/etc/sudoers.d/20-extra.conf"; }
+m_sudo_tilde()    { printf 'Defaults passwd_tries=3\n' > "$M/etc/sudoers.d/20-extra~"; }
+warned  sudo-ignored-dot-name   SUDO 'sudo ignores 20-extra.conf' m_sudo_dotname
+warned  sudo-ignored-tilde-name SUDO 'sudo ignores 20-extra~' m_sudo_tilde
+
+# kernel command line
+GRUBCFG=etc/default/grub.d/50-personal-os.cfg
+m_boot_forbidden() { sed -i 's/"$/ mitigations=off"/' "$M/$GRUBCFG"; }
+m_boot_missing()   { sed -i 's/ slab_nomerge//' "$M/$GRUBCFG"; }
+m_boot_nocfg()     { rm -f "$M/$GRUBCFG"; }
+m_boot_default()   { mkdir -p "$M/etc/default"; echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet nokaslr"' > "$M/etc/default/grub"; }
+m_boot_lookalike() { sed -i 's/ slab_nomerge/ slab_nomerge_not/' "$M/$GRUBCFG"; }
+m_boot_noenv()     { rm -f "$M/usr/share/personal-os/settings.sh"; }
+mutated boot-forbidden-word    BOOT 'mitigations=off'    m_boot_forbidden
+mutated boot-word-missing      BOOT 'without slab_nomerge' m_boot_missing
+mutated boot-file-missing      BOOT '50-personal-os.cfg is missing' m_boot_nocfg
+mutated boot-forbidden-in-default-grub BOOT 'nokaslr'    m_boot_default
+mutated boot-lookalike-word    BOOT 'without slab_nomerge' m_boot_lookalike
+run_audit --profile overlay --root "$OV" --settings "$T/nowhere.sh"
+check_has boot-no-settings-skips "$OUT" '^SKIP +BOOT '
+
+# core dumps and network privacy
+m_core_gone()   { rm -f "$M/etc/security/limits.d/10-personal-os-coredump.conf"; }
+m_core_soft()   { sed -i 's/ hard core / soft core /' "$M/etc/security/limits.d/10-personal-os-coredump.conf"; }
+m_nm_scan()     { sed -i 's/scan-rand-mac-address=yes/scan-rand-mac-address=no/' "$M/etc/NetworkManager/conf.d/90-personal-os.conf"; }
+m_nm_clone()    { sed -i '/wifi.cloned-mac-address/d' "$M/etc/NetworkManager/conf.d/90-personal-os.conf"; }
+m_nm_clone_perm() { sed -i 's/wifi.cloned-mac-address=stable/wifi.cloned-mac-address=permanent/' "$M/etc/NetworkManager/conf.d/90-personal-os.conf"; }
+m_nm_clone_random() { sed -i 's/wifi.cloned-mac-address=stable/wifi.cloned-mac-address=random/' "$M/etc/NetworkManager/conf.d/90-personal-os.conf"; }
+m_nm_ipv6()     { sed -i '/ip6-privacy/d' "$M/etc/NetworkManager/conf.d/90-personal-os.conf"; }
+mutated coredump-limit-gone   COREDUMP 'no .hard core 0' m_core_gone
+mutated coredump-only-soft    COREDUMP 'no .hard core 0' m_core_soft
+mutated network-scan-mac      NETWORK 'scanning'          m_nm_scan
+mutated network-clone-missing NETWORK 'real hardware address' m_nm_clone
+mutated network-clone-permanent NETWORK 'real hardware address' m_nm_clone_perm
+mutated network-ipv6-privacy  NETWORK 'IPv6'              m_nm_ipv6
+clean   network-clone-random-ok m_nm_clone_random
+
+# ---- 3. the audit itself is safe and well-behaved ----------------------------
+
+run_audit --profile bogus --root "$OV"
+check profile-bogus 2 "$RC"
+run_audit --profile overlay --root "$T/does-not-exist"
+check root-missing 2 "$RC"
+run_audit --nope
+check option-unknown 2 "$RC"
+run_audit --profile
+check option-needs-value 2 "$RC"
+run_audit -h
+check help-exit 0 "$RC"
+check_has help-text "$OUT" 'Usage: personal-os-audit'
+
+run_audit -q --profile overlay --root "$OV"
+check quiet-exit 0 "$RC"
+check_lacks quiet-hides-pass "$OUT" '^PASS'
+check_has quiet-keeps-summary "$OUT" '^summary:'
+
+# Nothing found in the tree may be run. Hostile values sit where the audit reads.
+rm -rf "$T/m"; cp -R "$OV" "$T/m"; chmod -R u+rwX "$T/m"
+printf 'kernel.kptr_restrict = $(touch %s/pwned1)\n' "$T" >> "$T/m/etc/sysctl.d/99-hostile.conf"
+printf 'kernel.sysrq = `touch %s/pwned2`\n' "$T" >> "$T/m/etc/sysctl.d/99-hostile.conf"
+printf 'install dccp /bin/false; touch %s/pwned3\n' "$T" >> "$T/m/etc/modprobe.d/zz.conf"
+printf 'KERNEL_PARAMS="$(touch %s/pwned4)"\nFORBIDDEN_PARAMS="`touch %s/pwned5`"\n' "$T" "$T" > "$T/hostile-settings.sh"
+run_audit --profile overlay --root "$T/m" --settings "$T/hostile-settings.sh"
+n=0
+for f in "$T"/pwned*; do [ -e "$f" ] && n=$((n + 1)); done
+check hostile-tree-not-executed 0 "$n"
+check hostile-tree-still-checked 1 "$RC"
+
+# a made-up file name with spaces and newlines in the tree
+rm -rf "$T/m"; cp -R "$OV" "$T/m"; chmod -R u+rwX "$T/m"
+: > "$T/m/etc/sysctl.d/odd name.conf"
+mkdir -p "$T/m/etc/apt/sources.list.d"
+: > "$T/m/etc/apt/sources.list.d/new
+line.list"
+run_audit --profile overlay --root "$T/m"
+check odd-file-names-fine 0 "$RC"
+
+# ---- 4. the package lists agree with the audit --------------------------------
+
+REQUIRED="apparmor nftables unattended-upgrades earlyoom bubblewrap sudo libpam-systemd polkitd network-manager systemd-zram-generator shim-signed grub-efi-amd64-signed"
+FORBIDDEN="openssh-server telnetd rsh-server avahi-daemon cups cups-browsed rpcbind nfs-kernel-server samba vsftpd proftpd-basic apache2 nginx exim4-daemon-light postfix"
+
+sh "$CHECKPKG" --list > "$T/pkgs.txt"
+check checkpkg-list-exit 0 "$?"
+for pkg in $REQUIRED; do
+  if grep -qxF -- "$pkg" "$T/pkgs.txt"; then PASS=$((PASS + 1)); else
+    FAIL=$((FAIL + 1)); printf 'FAIL required-package-in-lists\n  the audit requires %s but no package list names it\n' "$pkg"
+  fi
+  if grep -qF -- " $pkg " "$AUDIT" || grep -qF -- " $pkg" "$AUDIT"; then PASS=$((PASS + 1)); else
+    FAIL=$((FAIL + 1)); printf 'FAIL required-package-in-audit\n  %s is in this test but not in the audit\n' "$pkg"
+  fi
+done
+for pkg in $FORBIDDEN; do
+  if grep -qxF -- "$pkg" "$T/pkgs.txt"; then
+    FAIL=$((FAIL + 1)); printf 'FAIL forbidden-package-in-lists\n  %s is in a package list but the audit forbids it\n' "$pkg"
+  else
+    PASS=$((PASS + 1))
+  fi
+done
+# The image is built without "recommended" packages, so whatever the live
+# session, the desktop and the installer cannot work without has to be named.
+# Each name here was found necessary by reading the real Debian packages (for
+# example: live-config only recommends user-setup, yet creates no user without
+# it; systemd only recommends systemd-cryptsetup; the installer needs xhost).
+for pkg in live-boot live-config live-config-systemd user-setup sudo locales \
+           keyboard-configuration console-setup dbus-user-session libpam-systemd \
+           wpasupplicant wireless-regdb xwayland x11-xserver-utils \
+           calamares calamares-settings-debian rsync squashfs-tools dosfstools os-prober \
+           cryptsetup cryptsetup-initramfs systemd-cryptsetup \
+           grub-efi-amd64 grub-pc-bin efibootmgr alsa-ucm-conf zstd util-linux-extra; do
+  check "needed-package-listed-$pkg" yes "$(grep -qxF -- "$pkg" "$T/pkgs.txt" && echo yes || echo no)"
+done
+bad_names=$(grep -Ev '^[a-z0-9][a-z0-9+.-]+$' "$T/pkgs.txt")
+check package-names-well-formed "" "$bad_names"
+dups=$(cat "$LISTS"/*.list.chroot | sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' | sort | uniq -d)
+check package-names-unique "" "$dups"
+# the firmware that real laptops need is in the lists (Wi-Fi, sound, Bluetooth chips)
+for pkg in firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 \
+           firmware-mediatek firmware-sof-signed amd64-microcode intel-microcode; do
+  check "firmware-listed-$pkg" yes "$(grep -qxF -- "$pkg" "$T/pkgs.txt" && echo yes || echo no)"
+done
+
+# check-packages.sh with an apt-cache that does not know one name
+mkdir -p "$T/fakeapt"
+cat > "$T/fakeapt/apt-cache" <<'EOF'
+#!/bin/sh
+# fake: "apt-cache policy NAME"; knows everything except "labwc"
+printf '%s:\n' "$2"
+if [ "$2" = labwc ]; then
+  printf '  Installed: (none)\n  Candidate: (none)\n'
+else
+  printf '  Installed: (none)\n  Candidate: 1.0\n'
+fi
+EOF
+chmod +x "$T/fakeapt/apt-cache"
+out=$(PATH="$T/fakeapt:$PATH" sh "$CHECKPKG" 2>&1); rc=$?
+check checkpkg-missing-exit 1 "$rc"
+check_has checkpkg-missing-name "$out" '^MISSING labwc$'
+check_has checkpkg-missing-count "$out" ' 1 missing$'
+cp "$T/fakeapt/apt-cache" "$T/fakeapt/apt-cache.real"
+sed -i 's/= labwc/= nothing-has-this-name/' "$T/fakeapt/apt-cache"
+out=$(PATH="$T/fakeapt:$PATH" sh "$CHECKPKG" 2>&1); rc=$?
+check checkpkg-all-found-exit 0 "$rc"
+check_has checkpkg-all-found-text "$out" ' 0 missing$'
+sh "$CHECKPKG" --bogus >/dev/null 2>&1
+check checkpkg-usage 2 "$?"
+
+# EXTRA_PACKAGES: listed, checked, and refused when it is not a plain name
+out=$(EXTRA_PACKAGES="bluez libspa-0.2-bluetooth" sh "$CHECKPKG" --list 2>&1)
+check_has checkpkg-list-extra-1 "$out" '^bluez$'
+check_has checkpkg-list-extra-2 "$out" '^libspa-0\.2-bluetooth$'
+out=$(PATH="$T/fakeapt:$PATH" EXTRA_PACKAGES="nothing-has-this-name" sh "$CHECKPKG" 2>&1); rc=$?
+check checkpkg-extra-missing-exit 1 "$rc"
+check_has checkpkg-extra-missing-name "$out" '^MISSING nothing-has-this-name$'
+out=$(EXTRA_PACKAGES='bluez;reboot' sh "$CHECKPKG" --list 2>&1); rc=$?
+check checkpkg-extra-bad-exit 2 "$rc"
+check_has checkpkg-extra-bad-text "$out" "not a plain package name"
+out=$(EXTRA_PACKAGES='Bluez' sh "$CHECKPKG" --list 2>&1); rc=$?
+check checkpkg-extra-uppercase-exit 2 "$rc"
+# (run in a folder whose files have plain names: if "*" were expanded they would be accepted)
+mkdir -p "$T/globdir"; : > "$T/globdir/aaa"; : > "$T/globdir/bbb"
+ORIG=$(pwd)
+cd "$T/globdir" || exit 1
+out=$(EXTRA_PACKAGES='*' sh "$CHECKPKG" --list 2>&1); rc=$?
+cd "$ORIG" || exit 1
+check checkpkg-extra-glob-exit 2 "$rc"
+check_has checkpkg-extra-glob-text "$out" "'\*' is not a plain package name"
+# a "*" inside a package list is looked up as it is, never expanded to file names
+mkdir -p "$T/starlists"
+printf '*\n' > "$T/starlists/star.list.chroot"
+cd "$T/globdir" || exit 1
+out=$(LISTS="$T/starlists" PATH="$T/fakeapt:$PATH" sh "$CHECKPKG" 2>&1); rc=$?
+cd "$ORIG" || exit 1
+check_has checkpkg-list-glob-not-expanded "$out" '^1 packages checked, 0 missing$'
+
+# an empty package index must not be reported as "every package is missing"
+mkdir -p "$T/emptyapt"
+cat > "$T/emptyapt/apt-cache" <<'EOF'
+#!/bin/sh
+printf '%s:\n  Installed: (none)\n  Candidate: (none)\n' "$2"
+EOF
+chmod +x "$T/emptyapt/apt-cache"
+out=$(PATH="$T/emptyapt:$PATH" sh "$CHECKPKG" 2>&1); rc=$?
+check checkpkg-empty-index-exit 3 "$rc"
+check_has checkpkg-empty-index-text "$out" 'apt update'
+check_lacks checkpkg-empty-index-no-missing-list "$out" '^MISSING '
+
+# ---- 5. a made-up image: the overlay plus a package database, accounts ------
+
+mkstatus() { # FILE PACKAGE...
+  _f=$1; shift
+  : > "$_f"
+  for _p in "$@"; do
+    printf 'Package: %s\nStatus: install ok installed\nVersion: 1\n\n' "$_p" >> "$_f"
+  done
+}
+
+IMG=$T/image
+rm -rf "$IMG"
+cp -R "$OV" "$IMG"
+chmod -R u+rwX "$IMG"
+mkdir -p "$IMG/var/lib/dpkg" "$IMG/etc/systemd/system/multi-user.target.wants" "$IMG/etc/systemd/system/getty@tty1.service.d"
+# shellcheck disable=SC2086  # a word list on purpose
+mkstatus "$IMG/var/lib/dpkg/status" $REQUIRED
+printf 'root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n' > "$IMG/etc/passwd"
+printf 'root:!:19000:0:99999:7:::\nalice:$6$x$y:19000:0:99999:7:::\n' > "$IMG/etc/shadow"
+printf 'root:x:0:\nsudo:x:27:alice\n' > "$IMG/etc/group"
+for u in nftables apparmor NetworkManager earlyoom; do : > "$IMG/etc/systemd/system/multi-user.target.wants/$u.service"; done
+chmod 0640 "$IMG/etc/shadow"
+mkdir -p "$IMG/etc/systemd/system/timers.target.wants"
+: > "$IMG/etc/systemd/system/timers.target.wants/apt-daily.timer"
+: > "$IMG/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer"
+ln -s /dev/null "$IMG/etc/systemd/system/ctrl-alt-del.target"
+printf 'Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n%%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > "$IMG/etc/sudoers"
+chmod 0440 "$IMG/etc/sudoers"
+mkdir -p "$IMG/usr/share/polkit-1/rules.d" "$IMG/etc/polkit-1/rules.d"
+# a rule as Debian ships them: "yes" only for named actions
+printf 'polkit.addRule(function(action, subject) {\n  if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.isInGroup("netdev")) {\n    return polkit.Result.YES;\n  }\n});\n' > "$IMG/usr/share/polkit-1/rules.d/org.freedesktop.NetworkManager.rules"
+
+run_audit --profile image --root "$IMG"
+check image-exit 0 "$RC"
+check_has image-summary "$OUT" '^summary: [0-9]+ passed, 0 failed, 0 warnings'
+check_has image-checks-packages "$OUT" '^PASS +PACKAGES +every package the security design relies on'
+check_has image-checks-accounts "$OUT" '^PASS +ACCOUNTS +the root account has no usable password'
+check_has image-checks-services "$OUT" '^PASS +SERVICES +nftables.service is enabled'
+
+# accounts
+m_root_unlocked() { sed -i 's/^root:!:/root:$6$abc$def:/' "$M/etc/shadow"; }
+m_root_empty()    { sed -i 's/^root:!:/root::/' "$M/etc/shadow"; }
+m_root_star()     { sed -i 's/^root:!:/root:*:/' "$M/etc/shadow"; }
+m_extra_root()    { echo 'toor:x:0:0::/root:/bin/sh' >> "$M/etc/passwd"; echo 'toor:!:19000:0:99999:7:::' >> "$M/etc/shadow"; }
+m_user_nopw()     { sed -i 's/^alice:[^:]*:/alice::/' "$M/etc/shadow"; }
+m_no_shadow()     { rm -f "$M/etc/shadow"; }
+mutated accounts-root-unlocked ACCOUNTS 'root has a password' m_root_unlocked image
+mutated accounts-root-empty    ACCOUNTS 'root has an empty password' m_root_empty image
+mutated accounts-second-root   ACCOUNTS 'toor has user id 0' m_extra_root image
+mutated accounts-empty-password ACCOUNTS 'alice has an empty password' m_user_nopw image
+clean   accounts-root-star-ok  m_root_star image
+rm -rf "$T/m"; cp -R "$IMG" "$T/m"; chmod -R u+rwX "$T/m"; M=$T/m; m_no_shadow
+run_audit --profile image --root "$T/m"
+check_has accounts-no-shadow-skips "$OUT" '^SKIP +ACCOUNTS '
+
+# packages
+m_pkg_ssh()     { printf 'Package: openssh-server\nStatus: install ok installed\nVersion: 1\n\n' >> "$M/var/lib/dpkg/status"; }
+m_pkg_cups()    { printf 'Package: cups\nStatus: install ok installed\nVersion: 1\n\n' >> "$M/var/lib/dpkg/status"; }
+m_pkg_apparmor_gone() {
+  # shellcheck disable=SC2046,SC2086
+  mkstatus "$M/var/lib/dpkg/status" $(printf '%s\n' $REQUIRED | grep -vx apparmor)
+}
+m_pkg_ssh_removed() { printf 'Package: openssh-server\nStatus: deinstall ok config-files\nVersion: 1\n\n' >> "$M/var/lib/dpkg/status"; }
+m_pkg_apparmor_halfway() {
+  sed -i '/^Package: apparmor$/{n;s/install ok installed/install ok half-configured/}' "$M/var/lib/dpkg/status"
+}
+m_pkg_lookalike() { printf 'Package: openssh-server-extras\nStatus: install ok installed\nVersion: 1\n\n' >> "$M/var/lib/dpkg/status"; }
+mutated packages-ssh-installed     PACKAGES 'openssh-server is installed' m_pkg_ssh image
+mutated packages-cups-installed    PACKAGES 'cups is installed' m_pkg_cups image
+mutated packages-apparmor-missing  PACKAGES 'apparmor is not installed' m_pkg_apparmor_gone image
+mutated packages-half-configured   PACKAGES 'apparmor is not installed' m_pkg_apparmor_halfway image
+clean   packages-removed-ssh-ok    m_pkg_ssh_removed image
+clean   packages-lookalike-name-ok m_pkg_lookalike image
+
+# services
+W=etc/systemd/system/multi-user.target.wants
+m_svc_ssh()     { : > "$M/$W/ssh.service"; }
+m_svc_avahi()   { : > "$M/$W/avahi-daemon.service"; }
+m_svc_nft_gone(){ rm -f "$M/$W/nftables.service"; }
+m_svc_aa_gone() { rm -f "$M/$W/apparmor.service"; }
+mutated services-ssh-enabled   SERVICES 'ssh.service is enabled' m_svc_ssh image
+mutated services-avahi-enabled SERVICES 'avahi-daemon.service is enabled' m_svc_avahi image
+mutated services-nftables-off  SERVICES 'nftables.service is not enabled' m_svc_nft_gone image
+mutated services-apparmor-off  SERVICES 'apparmor.service is not enabled' m_svc_aa_gone image
+# A masked unit never starts, even when a "wants" link is still there.
+m_svc_nft_masked() { ln -sf /dev/null "$M/etc/systemd/system/nftables.service"; }
+m_svc_ssh_masked() { : > "$M/$W/ssh.service"; ln -sf /dev/null "$M/etc/systemd/system/ssh.service"; }
+# A unit file that merely lies in /etc/systemd/system is not switched on.
+m_svc_file_only() { rm -f "$M/$W/earlyoom.service"; : > "$M/etc/systemd/system/earlyoom.service"; }
+m_svc_requires()  { rm -f "$M/$W/earlyoom.service"; mkdir -p "$M/etc/systemd/system/basic.target.requires"; : > "$M/etc/systemd/system/basic.target.requires/earlyoom.service"; }
+mutated services-nftables-masked SERVICES 'nftables.service is not enabled' m_svc_nft_masked image
+mutated services-file-not-enabled SERVICES 'earlyoom.service is not enabled' m_svc_file_only image
+clean   services-ssh-masked-ok   m_svc_ssh_masked image
+clean   services-requires-link-ok m_svc_requires image
+
+# the update timers, Ctrl+Alt+Delete, the password file, sudo's main file
+m_tmr_gone()      { rm -f "$M/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer"; }
+m_tmr_masked()    { ln -sf /dev/null "$M/etc/systemd/system/apt-daily.timer"; }
+m_cad_unmasked()  { rm -f "$M/etc/systemd/system/ctrl-alt-del.target"; }
+m_cad_other()     { rm -f "$M/etc/systemd/system/ctrl-alt-del.target"; ln -s /usr/lib/systemd/system/reboot.target "$M/etc/systemd/system/ctrl-alt-del.target"; }
+m_shadow_open()   { chmod 0644 "$M/etc/shadow"; }
+m_sudoers_noinc() { printf 'root ALL=(ALL:ALL) ALL\n' > "$M/etc/sudoers"; chmod 0440 "$M/etc/sudoers"; }
+m_sudoers_oldinc(){ printf 'root ALL=(ALL:ALL) ALL\n#includedir /etc/sudoers.d\n' > "$M/etc/sudoers"; chmod 0440 "$M/etc/sudoers"; }
+m_sudoers_loose() { chmod 0464 "$M/etc/sudoers"; }
+m_img_polkit()    { printf 'polkit.addRule(function(action, subject) {\n  if (subject.isInGroup("sudo")) { return polkit.Result.YES; }\n});\n' > "$M/usr/share/polkit-1/rules.d/sudo_on_live.rules"; }
+m_usr_world()     { mkdir -p "$M/usr/share/thing"; : > "$M/usr/share/thing/data"; chmod 0666 "$M/usr/share/thing/data"; }
+mutated updates-timer-gone      UPDATES 'apt-daily-upgrade.timer is not switched on' m_tmr_gone image
+mutated updates-timer-masked    UPDATES 'apt-daily.timer is not switched on' m_tmr_masked image
+mutated services-ctrl-alt-del   SERVICES 'Ctrl\+Alt\+Delete on a text console restarts' m_cad_unmasked image
+mutated services-ctrl-alt-del-other-link SERVICES 'Ctrl\+Alt\+Delete on a text console restarts' m_cad_other image
+mutated perms-shadow-readable   PERMS '/etc/shadow .* can be read by everyone' m_shadow_open image
+mutated sudo-main-file-skips-folder SUDO 'does not read /etc/sudoers.d' m_sudoers_noinc image
+clean   sudo-old-include-spelling-ok m_sudoers_oldinc image
+mutated perms-sudo-main-file-writable PERMS '/etc/sudoers can be changed' m_sudoers_loose image
+mutated polkit-live-rule-in-image POLKIT 'sudo_on_live.rules gives administrator rights' m_img_polkit image
+mutated perms-world-writable-in-usr PERMS '/usr/share/thing/data can be changed by every user' m_usr_world image
+if [ "$(id -u)" -eq 0 ] && id nobody >/dev/null 2>&1; then
+  m_owner_other() { chown nobody "$M/usr/local/bin/open-app"; }
+  mutated perms-launcher-not-roots PERMS '/usr/local/bin/open-app does not belong to the administrator' m_owner_other image
+else
+  echo "SKIP owner check: needs administrator rights to give a file to another user"
+fi
+
+# set-user-id programs
+m_suid_odd()    { mkdir -p "$M/usr/bin"; : > "$M/usr/bin/oddtool"; chmod 4755 "$M/usr/bin/oddtool"; }
+m_sgid_odd()    { mkdir -p "$M/usr/bin"; : > "$M/usr/bin/oddtool2"; chmod 2755 "$M/usr/bin/oddtool2"; }
+m_suid_sudo()   { mkdir -p "$M/usr/bin"; : > "$M/usr/bin/sudo"; chmod 4755 "$M/usr/bin/sudo"; }
+warned  suid-unknown-program  SUID 'usr/bin/oddtool runs with extra privileges' m_suid_odd image
+warned  sgid-unknown-program  SUID 'usr/bin/oddtool2 runs with extra privileges' m_sgid_odd image
+clean   suid-sudo-allowed     m_suid_sudo image
+m_suid_chrome() { mkdir -p "$M/opt/google/chrome"; : > "$M/opt/google/chrome/chrome-sandbox"; chmod 4755 "$M/opt/google/chrome/chrome-sandbox"; }
+m_suid_chrome_other() { mkdir -p "$M/opt/google/chrome"; : > "$M/opt/google/chrome/other"; chmod 4755 "$M/opt/google/chrome/other"; }
+clean   suid-chrome-sandbox-allowed m_suid_chrome image
+warned  suid-chrome-other-warns SUID 'opt/google/chrome/other runs with extra privileges' m_suid_chrome_other image
+
+# sudo rules left over from the live session
+m_live_sudo()   { printf 'user ALL=(ALL) NOPASSWD: ALL\n' > "$M/etc/sudoers.d/live"; }
+warned  image-live-sudo-warns SUDO 'live allows sudo without a password' m_live_sudo image
+warned  apt-http-in-image     APT 'plain http' m_apt_http image
+
+# ---- 6. a made-up running system (fake sysctl, nft, ss, mokutil) --------------
+
+LIVE=$T/live
+FAKEBIN=$T/fakebin
+mkdir -p "$FAKEBIN"
+sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$IMG/$SYSCTL" > "$T/sysctl.values"
+
+cat > "$FAKEBIN/sysctl" <<'EOF'
+#!/bin/sh
+# fake "sysctl -n KEY": values come from the file named in FAKE_SYSCTL_FILE
+[ "$1" = -n ] && shift
+awk -v k="$1" '{
+  n = index($0, "="); key = substr($0, 1, n - 1); val = substr($0, n + 1)
+  gsub(/^[ \t]+|[ \t]+$/, "", key); gsub(/^[ \t]+|[ \t]+$/, "", val)
+  if (key == k) { print val; found = 1; exit }
+} END { exit !found }' "$FAKE_SYSCTL_FILE"
+EOF
+cat > "$FAKEBIN/nft" <<'EOF'
+#!/bin/sh
+# fake "nft list table inet personal_os": prints the file named in FAKE_NFT_FILE
+[ "$1 $2 $3 $4" = "list table inet personal_os" ] || exit 1
+[ -f "$FAKE_NFT_FILE" ] || exit 1
+cat "$FAKE_NFT_FILE"
+EOF
+cat > "$FAKEBIN/ss" <<'EOF'
+#!/bin/sh
+# fake "ss -H -tuln": prints the file named in FAKE_SS_FILE
+cat "$FAKE_SS_FILE"
+EOF
+cat > "$FAKEBIN/mokutil" <<'EOF'
+#!/bin/sh
+# fake "mokutil --sb-state"
+printf '%s\n' "$FAKE_SB_STATE"
+EOF
+chmod +x "$FAKEBIN"/*
+
+mklive() {
+  rm -rf "$LIVE"
+  cp -R "$IMG" "$LIVE"
+  chmod -R u+rwX "$LIVE"
+  mkdir -p "$LIVE/proc" "$LIVE/sys/module/apparmor/parameters" "$LIVE/sys/firmware/efi" "$LIVE/sys/kernel/security"
+  echo Y > "$LIVE/sys/module/apparmor/parameters/enabled"
+  echo 'none [integrity] confidentiality' > "$LIVE/sys/kernel/security/lockdown"
+  kp=$(sed -n 's/^KERNEL_PARAMS="\(.*\)"/\1/p' "$REPO/image/settings.sh")
+  echo "BOOT_IMAGE=/live/vmlinuz boot=live components quiet $kp" > "$LIVE/proc/cmdline"
+  cp "$T/sysctl.values" "$T/live.sysctl"
+  cp "$IMG/etc/nftables.conf" "$T/live.nft"
+  printf 'udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*\ntcp LISTEN 0 4096 127.0.0.1:631 0.0.0.0:*\ntcp LISTEN 0 4096 [::1]:631 [::]:*\n' > "$T/live.ss"
+  FAKE_SB_STATE="SecureBoot enabled"
+}
+
+# run_live -> the audit's live profile against $LIVE with the fake commands
+run_live() {
+  OUT=$(PATH="$FAKEBIN:$PATH" PERSONAL_OS_AUDIT_RUNTIME=1 FAKE_SYSCTL_FILE="$T/live.sysctl" \
+        FAKE_NFT_FILE="$T/live.nft" FAKE_SS_FILE="$T/live.ss" FAKE_SB_STATE="$FAKE_SB_STATE" \
+        sh "$AUDIT" --profile live --root "$LIVE" 2>&1)
+  RC=$?
+}
+
+mklive
+run_live
+check live-exit 0 "$RC"
+check_has live-reads-kernel "$OUT" '^PASS +SYSCTL +kernel.kptr_restrict = 2'
+check_has live-firewall-loaded "$OUT" '^PASS +FIREWALL +loaded: input chain drops by default'
+check_has live-apparmor "$OUT" '^PASS +RUNTIME +AppArmor is active'
+check_has live-secure-boot "$OUT" '^PASS +RUNTIME +Secure Boot is on'
+check_has live-lockdown "$OUT" '^PASS +RUNTIME +kernel lockdown is on'
+check_has live-cmdline "$OUT" '^PASS +BOOT +this system was started with slab_nomerge'
+check_has live-nothing-listens "$OUT" '^PASS +LISTEN +nothing listens'
+check_has live-summary "$OUT" '^summary: [0-9]+ passed, 0 failed, 0 warnings'
+
+# without PERSONAL_OS_AUDIT_RUNTIME the audit must not ask the real kernel about a fake tree
+OUT=$(PATH="$FAKEBIN:$PATH" FAKE_SYSCTL_FILE="$T/live.sysctl" FAKE_NFT_FILE="$T/live.nft" FAKE_SS_FILE="$T/live.ss" \
+      FAKE_SB_STATE=x sh "$AUDIT" --profile live --root "$LIVE" 2>&1)
+check_has live-fake-root-reads-files "$OUT" '^PASS +SYSCTL +kernel.kptr_restrict = 2'
+check_lacks live-fake-root-no-kernel-ask "$OUT" 'running kernel'
+
+# the running kernel disagrees with the files
+mklive; sed -i 's/^kernel.kptr_restrict.*/kernel.kptr_restrict = 0/' "$T/live.sysctl"; run_live
+check live-kernel-differs-exit 1 "$RC"
+check_has live-kernel-differs "$OUT" '^FAIL +SYSCTL +kernel.kptr_restrict is 0, want ge 2 \(the running kernel\)'
+mklive; sed -i '/^kernel.io_uring_disabled/d' "$T/live.sysctl"; run_live
+check_has live-key-absent-skips "$OUT" '^SKIP +SYSCTL +kernel.io_uring_disabled is not present in this kernel'
+check live-key-absent-exit 0 "$RC"
+
+# the loaded firewall is open
+mklive; sed -i '/chain input/,/}/ s/policy drop/policy accept/' "$T/live.nft"; run_live
+check_has live-firewall-open "$OUT" '^FAIL +FIREWALL +loaded: input chain policy is .accept'
+mklive; rm -f "$T/live.nft"; run_live
+check_has live-firewall-unreadable "$OUT" '^WARN +FIREWALL +could not read the loaded firewall'
+
+# started without the hardening words, or with one that switches protection off
+mklive; sed -i 's/ slab_nomerge//' "$LIVE/proc/cmdline"; run_live
+check_has live-cmdline-missing-word "$OUT" '^FAIL +BOOT +this system was started without slab_nomerge'
+mklive; echo "boot=live nokaslr $(cat "$LIVE/proc/cmdline")" > "$LIVE/proc/cmdline"; run_live
+check_has live-cmdline-forbidden "$OUT" '^FAIL +BOOT +the kernel command line contains nokaslr'
+
+# AppArmor off, Secure Boot off or unreadable, lockdown off
+mklive; echo N > "$LIVE/sys/module/apparmor/parameters/enabled"; run_live
+check_has live-apparmor-off "$OUT" '^FAIL +RUNTIME +AppArmor is not active'
+mklive; FAKE_SB_STATE="SecureBoot disabled"; run_live
+check_has live-secure-boot-off "$OUT" '^WARN +RUNTIME +Secure Boot is off'
+check live-secure-boot-off-exit 0 "$RC"
+mklive; FAKE_SB_STATE="EFI variables are not supported on this system"; run_live
+check_has live-secure-boot-unknown "$OUT" '^SKIP +RUNTIME +could not read the Secure Boot state'
+mklive; rmdir "$LIVE/sys/firmware/efi"; run_live
+check_has live-bios-boot "$OUT" '^SKIP +RUNTIME +started in old BIOS mode'
+mklive; echo '[none] integrity confidentiality' > "$LIVE/sys/kernel/security/lockdown"; run_live
+check_has live-lockdown-off "$OUT" '^WARN +RUNTIME +kernel lockdown is off'
+
+# something listens on the network
+mklive; printf 'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n' >> "$T/live.ss"; run_live
+check_has live-listener "$OUT" '^WARN +LISTEN +something is listening on tcp 0.0.0.0:22'
+check live-listener-exit 0 "$RC"
+mklive; printf 'udp UNCONN 0 0 [::]:546 [::]:*\ntcp LISTEN 0 128 [::]:8080 [::]:*\n' >> "$T/live.ss"; run_live
+check_has live-listener-v6 "$OUT" '^WARN +LISTEN +something is listening on tcp \[::\]:8080'
+check_lacks live-dhcp-ignored "$OUT" 'on udp .*:546'
+
+# the live session's passwordless sudo is explained, not alarming
+mklive; printf 'user ALL=(ALL) NOPASSWD: ALL\n' > "$LIVE/etc/sudoers.d/live"; run_live
+check_has live-session-sudo "$OUT" '^WARN +SUDO +the live session lets its user use sudo without a password; an installed system does not get this rule'
+check live-session-sudo-exit 0 "$RC"
+
+# The live session's "everything without a password" rules are expected there
+# and are a failure anywhere else.
+LIVERULE='polkit.addRule(function(action, subject) {\n  if (subject.local && subject.active && subject.user === "user" && subject.isInGroup("sudo")) {\n    return polkit.Result.YES;\n  }\n});\n'
+mklive; printf '%b' "$LIVERULE" > "$LIVE/usr/share/polkit-1/rules.d/sudo_on_live.rules"; run_live
+check_has live-session-polkit "$OUT" '^WARN +POLKIT +the live session lets its user do anything as administrator without a password'
+check live-session-polkit-exit 0 "$RC"
+check_has live-session-disk-skipped "$OUT" '^SKIP +DISK +live session'
+mkinstalled() { # a running system that was installed: no boot=live, root on a disk
+  mklive
+  sed -i 's/ boot=live components//; s#/live/vmlinuz#/boot/vmlinuz#' "$LIVE/proc/cmdline"
+  printf 'sysfs /sys sysfs rw 0 0\n/dev/sda2 / ext4 rw,noatime 0 0\n' > "$LIVE/proc/mounts"
+}
+mkinstalled; run_live
+check installed-clean-exit 0 "$RC"
+check_has installed-disk-not-encrypted "$OUT" '^WARN +DISK +the system disk is not encrypted'
+mkinstalled; printf 'user ALL=(ALL) NOPASSWD: ALL\n' > "$LIVE/etc/sudoers.d/live"; run_live
+check_has installed-live-sudo-left-over "$OUT" '^FAIL +SUDO +the live session.s rule for sudo without a password is still here'
+check installed-live-sudo-left-over-exit 1 "$RC"
+mkinstalled; printf '%b' "$LIVERULE" > "$LIVE/usr/share/polkit-1/rules.d/sudo_on_live.rules"; run_live
+check_has installed-live-polkit-left-over "$OUT" '^FAIL +POLKIT +/usr/share/polkit-1/rules.d/sudo_on_live.rules gives administrator rights'
+check installed-live-polkit-left-over-exit 1 "$RC"
+# disk encryption as the kernel reports it
+dm() { # NUMBER NAME UUID [SLAVE-NUMBER]
+  mkdir -p "$LIVE/sys/block/dm-$1/dm" "$LIVE/sys/block/dm-$1/slaves"
+  echo "$2" > "$LIVE/sys/block/dm-$1/dm/name"; echo "$3" > "$LIVE/sys/block/dm-$1/dm/uuid"
+  [ -z "${4:-}" ] || ln -s "../../dm-$4" "$LIVE/sys/block/dm-$1/slaves/dm-$4"
+}
+mkinstalled; printf '/dev/mapper/luks-1234 / ext4 rw 0 0\n' > "$LIVE/proc/mounts"; dm 0 luks-1234 CRYPT-LUKS2-abcdef-luks-1234; run_live
+check_has installed-disk-encrypted "$OUT" '^PASS +DISK +the system disk is encrypted'
+mkinstalled; printf '/dev/mapper/vg-root / ext4 rw 0 0\n' > "$LIVE/proc/mounts"; dm 0 cryptpv CRYPT-LUKS2-abcdef-cryptpv; dm 1 vg-root LVM-xyz 0; run_live
+check_has installed-disk-encrypted-under-lvm "$OUT" '^PASS +DISK +the system disk is encrypted'
+mkinstalled; printf '/dev/mapper/vg-root / ext4 rw 0 0\n' > "$LIVE/proc/mounts"; dm 0 vg-root LVM-xyz; dm 1 other CRYPT-LUKS2-zzz-other; run_live
+check_has installed-disk-lvm-without-encryption "$OUT" '^WARN +DISK +the system disk is not encrypted'
+mkinstalled; rm -f "$LIVE/proc/mounts"; run_live
+check_has installed-disk-unknown "$OUT" '^SKIP +DISK +could not tell'
+
+# smoke test on the machine running the tests: it is not Personal OS, so FAILs are
+# expected, but the tool must finish, print a summary and exit with 0 or 1
+OUT=$(sh "$AUDIT" --profile live 2>&1)
+rc=$?
+check smoke-exit-code "ok" "$([ "$rc" -eq 0 ] || [ "$rc" -eq 1 ] && echo ok || echo "bad: $rc")"
+check_has smoke-summary "$OUT" '^summary: [0-9]+ passed, [0-9]+ failed, [0-9]+ warnings, [0-9]+ skipped'
+
+# ---- 7. first boot after installing ------------------------------------------
+
+mkfirst() { # DIR
+  rm -rf "$1"
+  mkdir -p "$1/etc/sudoers.d" "$1/etc/systemd/system/getty@tty1.service.d" "$1/etc/live" "$1/var/lib" "$1/var/log"
+  printf 'user ALL=(ALL) NOPASSWD: ALL\n' > "$1/etc/sudoers.d/live"
+  # live-config's own file goes; an automatic login somebody set up by hand stays
+  printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin user --noclear %%I $TERM\n' > "$1/etc/systemd/system/getty@tty1.service.d/live-config_autologin.conf"
+  mkdir -p "$1/etc/systemd/system/getty@.service.d"
+  cp "$1/etc/systemd/system/getty@tty1.service.d/live-config_autologin.conf" "$1/etc/systemd/system/getty@.service.d/live-config_autologin.conf"
+  printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin alice --noclear %%I $TERM\n' > "$1/etc/systemd/system/getty@tty1.service.d/autologin.conf"
+  # the live session's "everything without a password" rule (polkit)
+  mkdir -p "$1/usr/share/polkit-1/rules.d" "$1/etc/polkit-1/rules.d"
+  echo 'polkit.addRule(function(a, s) { return polkit.Result.YES; });' > "$1/usr/share/polkit-1/rules.d/sudo_on_live.rules"
+  cp "$1/usr/share/polkit-1/rules.d/sudo_on_live.rules" "$1/etc/polkit-1/rules.d/sudo_on_live.rules"
+  echo '// another rule' > "$1/usr/share/polkit-1/rules.d/50-default.rules"
+  # the installer's entries, which only work in the live session
+  mkdir -p "$1/usr/share/applications" "$1/usr/local/bin" "$1/etc/skel/.config/labwc" "$1/home/alice/.config/labwc" "$1/home/bob/.config/labwc"
+  : > "$1/usr/share/applications/personal-os-install.desktop"; : > "$1/usr/share/applications/other.desktop"
+  : > "$1/usr/local/bin/personal-os-install"; : > "$1/usr/local/bin/open-app"
+  cp "$OV/etc/skel/.config/labwc/menu.xml" "$1/etc/skel/.config/labwc/menu.xml"
+  cp "$OV/etc/skel/.config/labwc/menu.xml" "$1/home/alice/.config/labwc/menu.xml"
+  chmod 0600 "$1/home/alice/.config/labwc/menu.xml"
+  printf '<openbox_menu><menu id="root-menu"><item label="Mine"><action name="Exit" /></item></menu></openbox_menu>\n' > "$1/home/bob/.config/labwc/menu.xml"
+  printf '[Service]\nEnvironment=KEEP=me\n' > "$1/etc/systemd/system/getty@tty1.service.d/other.conf"
+  echo "LIVE_USERNAME=user" > "$1/etc/live/config.conf"
+  printf 'root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\nsvc:x:999:999::/:/usr/sbin/nologin\n' > "$1/etc/passwd"
+  printf 'root:$6$abc$def:19000:0:99999:7:::\nalice:$6$x$y:19000:0:99999:7:::\nsvc:!:19000::::::\n' > "$1/etc/shadow"
+  printf 'root:x:0:\nsudo:x:27:alice\n' > "$1/etc/group"
+  chmod 0640 "$1/etc/shadow"
+}
+
+F=$T/first
+mkfirst "$F"
+out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$F" 2>&1); rc=$?
+check first-exit 0 "$rc"
+check first-live-sudo-removed no "$([ -e "$F/etc/sudoers.d/live" ] && echo yes || echo no)"
+check first-autologin-removed "no no" "$([ -e "$F/etc/systemd/system/getty@tty1.service.d/live-config_autologin.conf" ] && echo yes || echo no) $([ -e "$F/etc/systemd/system/getty@.service.d/live-config_autologin.conf" ] && echo yes || echo no)"
+check first-live-polkit-rule-removed "no no" "$([ -e "$F/usr/share/polkit-1/rules.d/sudo_on_live.rules" ] && echo yes || echo no) $([ -e "$F/etc/polkit-1/rules.d/sudo_on_live.rules" ] && echo yes || echo no)"
+check first-other-polkit-rule-kept yes "$([ -e "$F/usr/share/polkit-1/rules.d/50-default.rules" ] && echo yes || echo no)"
+check first-own-autologin-kept yes "$([ -e "$F/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && echo yes || echo no)"
+check first-installer-entries-removed "no no" "$([ -e "$F/usr/share/applications/personal-os-install.desktop" ] && echo yes || echo no) $([ -e "$F/usr/local/bin/personal-os-install" ] && echo yes || echo no)"
+check first-other-programs-kept "yes yes" "$([ -e "$F/usr/share/applications/other.desktop" ] && echo yes || echo no) $([ -e "$F/usr/local/bin/open-app" ] && echo yes || echo no)"
+for m in "$F/etc/skel/.config/labwc/menu.xml" "$F/home/alice/.config/labwc/menu.xml"; do
+  check "first-menu-installer-gone-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" 0 "$(grep -c 'Install Personal OS\|personal-os-install' "$m")"
+  check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "8 1" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
+  if command -v xmllint >/dev/null 2>&1; then
+    check "first-menu-still-xml-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "" "$(xmllint --noout "$m" 2>&1 | head -n 2)"
+  fi
+done
+check first-menu-keeps-permissions 600 "$(stat -c %a "$F/home/alice/.config/labwc/menu.xml")"
+check first-own-menu-untouched 1 "$(grep -c 'label="Mine"' "$F/home/bob/.config/labwc/menu.xml")"
+check first-no-temp-files "" "$(find "$F" -name '*personal-os-tmp*' | head -n 1)"
+check first-other-dropin-kept yes "$([ -e "$F/etc/systemd/system/getty@tty1.service.d/other.conf" ] && echo yes || echo no)"
+check first-live-folder-removed no "$([ -e "$F/etc/live" ] && echo yes || echo no)"
+check first-root-locked '!$6$abc$def' "$(awk -F: '$1 == "root" { print $2 }' "$F/etc/shadow")"
+check first-user-untouched '$6$x$y' "$(awk -F: '$1 == "alice" { print $2 }' "$F/etc/shadow")"
+check first-marker yes "$([ -s "$F/var/lib/personal-os/firstboot-done" ] && echo yes || echo no)"
+check_has first-log-written "$(cat "$F/var/log/personal-os-audit.log" 2>/dev/null)" '^summary: '
+check_has first-says-locked "$out" 'locked the root password'
+
+# running it again changes nothing more
+sh "$FIRST" --root "$F" >/dev/null 2>&1
+check first-second-run-exit 0 "$?"
+check first-root-locked-once '!$6$abc$def' "$(awk -F: '$1 == "root" { print $2 }' "$F/etc/shadow")"
+out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$F" 2>&1)
+check_has first-already-locked "$out" 'already locked'
+
+# nobody can use sudo yet: root must stay usable
+mkfirst "$F"; printf 'root:x:0:\nsudo:x:27:\n' > "$F/etc/group"
+out=$(sh "$FIRST" --root "$F" 2>&1)
+check first-no-admin-root-kept '$6$abc$def' "$(awk -F: '$1 == "root" { print $2 }' "$F/etc/shadow")"
+check_has first-no-admin-says "$out" 'no regular user can use sudo yet'
+# a system account in the sudo group does not count as a person
+mkfirst "$F"; printf 'root:x:0:\nsudo:x:27:svc\n' > "$F/etc/group"
+sh "$FIRST" --root "$F" >/dev/null 2>&1
+check first-system-account-not-admin '$6$abc$def' "$(awk -F: '$1 == "root" { print $2 }' "$F/etc/shadow")"
+# a sudo member who is not in passwd does not count either
+mkfirst "$F"; printf 'root:x:0:\nsudo:x:27:ghost\n' > "$F/etc/group"
+sh "$FIRST" --root "$F" >/dev/null 2>&1
+check first-ghost-not-admin '$6$abc$def' "$(awk -F: '$1 == "root" { print $2 }' "$F/etc/shadow")"
+# several members, one real
+mkfirst "$F"; printf 'root:x:0:\nsudo:x:27:svc,alice\n' > "$F/etc/group"
+sh "$FIRST" --root "$F" >/dev/null 2>&1
+check first-second-member-counts '!$6$abc$def' "$(awk -F: '$1 == "root" { print $2 }' "$F/etc/shadow")"
+# an empty root password gets locked too
+mkfirst "$F"; sed -i 's/^root:[^:]*:/root::/' "$F/etc/shadow"
+sh "$FIRST" --root "$F" >/dev/null 2>&1
+check first-empty-root-locked '!' "$(awk -F: '$1 == "root" { print $2 }' "$F/etc/shadow")"
+
+# the audit tool is missing: still finishes and says so
+mkfirst "$F"
+out=$(PERSONAL_OS_AUDIT="$T/no-such-audit" sh "$FIRST" --root "$F" 2>&1); rc=$?
+check first-no-audit-exit 0 "$rc"
+check_has first-no-audit-says "$out" 'audit tool was not found'
+check first-no-audit-marker yes "$([ -s "$F/var/lib/personal-os/firstboot-done" ] && echo yes || echo no)"
+
+sh "$FIRST" --root >/dev/null 2>&1
+check first-root-needs-value 2 "$?"
+sh "$FIRST" --nope >/dev/null 2>&1
+check first-unknown-option 2 "$?"
+sh "$FIRST" -h >/dev/null 2>&1
+check first-help 0 "$?"
+
+# the service file
+unit=$REPO/security/personal-os-firstboot.service
+check_has unit-not-in-live "$(cat "$unit")" '^ConditionKernelCommandLine=!boot=live'
+check_has unit-once "$(cat "$unit")" '^ConditionPathExists=!/var/lib/personal-os/firstboot-done'
+check_has unit-before-login "$(cat "$unit")" '^Before=.*systemd-user-sessions.service'
+if command -v systemd-analyze >/dev/null 2>&1; then
+  ua=$(systemd-analyze verify "$unit" 2>&1 | grep -v -e 'personal-os-firstboot-harden' -e 'is not executable' -e 'Command .* not found' | grep -i -e 'unknown key' -e 'unknown section' -e 'invalid' -e 'failed to parse' | head -n 3)
+  check unit-parses "" "$ua"
+fi
+
+# ---- 8. checking a finished image --------------------------------------------
+
+mkiso() { # NAME  (uses $T/image as the file system; writes $T/iso-NAME/os.iso)
+  _d=$T/iso-$1
+  rm -rf "$_d"
+  mkdir -p "$_d/tree/live" "$_d/tree/EFI/boot"
+  mksquashfs "$T/image" "$_d/tree/live/filesystem.squashfs" -noappend -quiet >/dev/null 2>&1
+  printf 'boot' > "$_d/tree/EFI/boot/bootx64.efi"
+  printf 'grub' > "$_d/tree/EFI/boot/grubx64.efi"
+  xorriso -as mkisofs -R -J -quiet -o "$_d/os.iso" "$_d/tree" >/dev/null 2>&1
+  (cd "$_d" && sha256sum os.iso > SHA256SUMS)
+}
+
+if command -v xorriso >/dev/null 2>&1 && command -v mksquashfs >/dev/null 2>&1 && command -v unsquashfs >/dev/null 2>&1; then
+  mkiso good
+  out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-good/os.iso" 2>&1); rc=$?
+  check verify-good-exit 0 "$rc"
+  check_has verify-checksum "$out" '^PASS +CHECKSUM +matches SHA256SUMS'
+  check_has verify-bootfiles "$out" '^PASS +BOOTFILES +/EFI/boot/bootx64.efi is on the image'
+  check_has verify-unsigned-warns "$out" '^WARN +SIGNATURE +the image is not signed'
+  check_has verify-audit-ran "$out" '^summary: [0-9]+ passed, 0 failed'
+  check_has verify-final "$out" 'verify-iso: all checks passed'
+
+  # a changed image no longer matches its checksum
+  printf 'tampered' >> "$T/iso-good/os.iso"
+  out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-good/os.iso" 2>&1); rc=$?
+  check verify-tampered-exit 1 "$rc"
+  check_has verify-tampered "$out" '^FAIL +CHECKSUM '
+
+  # no checksum file
+  mkiso nosum; rm -f "$T/iso-nosum/SHA256SUMS"
+  out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-nosum/os.iso" 2>&1)
+  check_has verify-no-checksum-warns "$out" '^WARN +CHECKSUM +no SHA256SUMS'
+
+  # a checksum file that lists another image
+  mkiso other; (cd "$T/iso-other" && sha256sum os.iso | sed 's/os.iso/another.iso/' > SHA256SUMS)
+  out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-other/os.iso" 2>&1); rc=$?
+  check verify-unlisted-exit 1 "$rc"
+  check_has verify-unlisted "$out" '^FAIL +CHECKSUM '
+
+  # missing boot files
+  mkiso noboot
+  xorriso -dev "$T/iso-noboot/os.iso" -rm /EFI/boot/bootx64.efi -commit >/dev/null 2>&1
+  (cd "$T/iso-noboot" && sha256sum os.iso > SHA256SUMS)
+  out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-noboot/os.iso" 2>&1); rc=$?
+  check verify-no-bootfile-exit 1 "$rc"
+  check_has verify-no-bootfile "$out" '^FAIL +BOOTFILES +/EFI/boot/bootx64.efi is missing'
+
+  # no file system
+  mkiso nofs
+  xorriso -dev "$T/iso-nofs/os.iso" -rm /live/filesystem.squashfs -commit >/dev/null 2>&1
+  (cd "$T/iso-nofs" && sha256sum os.iso > SHA256SUMS)
+  out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-nofs/os.iso" 2>&1); rc=$?
+  check verify-no-fs-exit 1 "$rc"
+  check_has verify-no-fs "$out" '^FAIL +FILESYSTEM +/live/filesystem.squashfs is missing'
+
+  # a file system that breaks a promise (the firewall accepts everything)
+  cp -R "$T/image" "$T/image-good"
+  sed -i '/chain input/,/}/ s/policy drop/policy accept/' "$T/image/etc/nftables.conf"
+  mkiso weak
+  rm -rf "$T/image"; mv "$T/image-good" "$T/image"
+  out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-weak/os.iso" 2>&1); rc=$?
+  check verify-weak-fs-exit 1 "$rc"
+  check_has verify-weak-fs "$out" '^FAIL +FIREWALL +input chain policy is .accept'
+
+  # a signature: good, then wrong
+  if command -v gpg >/dev/null 2>&1; then
+    GH=$T/gnupg
+    mkdir -m 700 "$GH"
+    if GNUPGHOME=$GH gpg --batch --passphrase '' --quick-gen-key 'Test <test@example.invalid>' ed25519 sign never >/dev/null 2>&1; then
+      mkiso signed
+      GNUPGHOME=$GH gpg --batch --yes --armor --detach-sign --output "$T/iso-signed/SHA256SUMS.asc" "$T/iso-signed/SHA256SUMS" >/dev/null 2>&1
+      out=$(GNUPGHOME=$GH PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-signed/os.iso" 2>&1); rc=$?
+      check verify-signed-exit 0 "$rc"
+      check_has verify-signed "$out" '^PASS +SIGNATURE +SHA256SUMS is signed'
+      # same signature, but the checksum file changed afterwards
+      printf '# changed\n' >> "$T/iso-signed/SHA256SUMS"
+      out=$(GNUPGHOME=$GH PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-signed/os.iso" 2>&1); rc=$?
+      check verify-bad-signature-exit 1 "$rc"
+      check_has verify-bad-signature "$out" '^FAIL +SIGNATURE '
+      # a signature from a key this keyring does not know
+      mkdir -m 700 "$T/gnupg-other"
+      out=$(GNUPGHOME=$T/gnupg-other PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" "$T/iso-signed/os.iso" 2>&1)
+      check_has verify-unknown-key "$out" '^FAIL +SIGNATURE '
+    else
+      echo "SKIP signature tests: gpg could not make a test key here"
+    fi
+  else
+    echo "SKIP signature tests: gpg is not installed"
+  fi
+
+  # --keep leaves the unpacked file system behind
+  mkiso keep
+  out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$VERIFY" --keep "$T/iso-keep/os.iso" 2>&1)
+  keepdir=$(printf '%s\n' "$out" | sed -n 's/^unpacked files stay in //p')
+  check verify-keep-folder yes "$([ -n "$keepdir" ] && [ -d "$keepdir/root/etc" ] && echo yes || echo no)"
+  [ -z "$keepdir" ] || rm -rf "$keepdir"
+else
+  echo "SKIP image-check tests: xorriso and squashfs-tools are needed"
+fi
+
+sh "$VERIFY" >/dev/null 2>&1
+check verify-usage 2 "$?"
+sh "$VERIFY" "$T/not-there.iso" >/dev/null 2>&1
+check verify-missing-file 2 "$?"
+sh "$VERIFY" --nope >/dev/null 2>&1
+check verify-unknown-option 2 "$?"
+
+# ---- 9. the virtual machine command line -------------------------------------
+
+OVMF=$T/ovmf
+mkdir -p "$OVMF"
+for f in OVMF_CODE_4M.secboot.fd OVMF_VARS_4M.ms.fd OVMF_CODE_4M.fd OVMF_VARS_4M.fd; do : > "$OVMF/$f"; done
+: > "$T/some.iso"
+vm() { PERSONAL_OS_OVMF_DIR="$OVMF" sh "$RUNVM" --dry-run "$@" 2>&1; }
+
+out=$(vm "$T/some.iso")
+check_has vm-ram-default "$out" "'-m' '4096'"
+check_has vm-secure-firmware "$out" 'OVMF_CODE_4M.secboot.fd'
+check_has vm-secure-smm "$out" 'q35,smm=on'
+check_has vm-secure-pflash "$out" 'secure,value=on'
+check_has vm-cdrom "$out" "'file=$T/some.iso,media=cdrom,readonly=on'"
+check_has vm-firmware-readonly "$out" 'OVMF_CODE_4M.secboot.fd,readonly=on'
+out=$(vm --ram 2048 "$T/some.iso")
+check_has vm-ram-custom "$out" "'-m' '2048'"
+out=$(vm --no-secure-boot "$T/some.iso")
+check_has vm-plain-uefi "$out" 'OVMF_CODE_4M.fd'
+check_lacks vm-plain-uefi-no-secboot "$out" 'secboot|smm=on'
+out=$(vm --bios "$T/some.iso")
+check_lacks vm-bios-no-firmware "$out" 'pflash|OVMF'
+check_has vm-bios-machine "$out" "'q35'"
+: > "$T/odd,name.iso"
+out=$(vm "$T/odd,name.iso")
+check_has vm-comma-in-name-doubled "$out" "'file=$T/odd,,name.iso,media=cdrom,readonly=on'"
+vm --ram abc "$T/some.iso" >/dev/null
+check vm-bad-ram 2 "$?"
+vm --ram "" "$T/some.iso" >/dev/null
+check vm-empty-ram 2 "$?"
+vm --ram >/dev/null
+check vm-ram-needs-value 2 "$?"
+vm >/dev/null
+check vm-needs-image 2 "$?"
+vm "$T/no-such.iso" >/dev/null
+check vm-missing-image 2 "$?"
+vm --nope "$T/some.iso" >/dev/null
+check vm-unknown-option 2 "$?"
+out=$(PERSONAL_OS_OVMF_DIR="$T/no-ovmf" sh "$RUNVM" --dry-run "$T/some.iso" 2>&1); rc=$?
+check vm-no-firmware-exit 3 "$rc"
+check_has vm-no-firmware-says "$out" 'apt install ovmf'
+
+# a file name with spaces and a quote arrives as one argument; the fake qemu writes
+# the arguments it received, one per line
+mkdir -p "$T/fakeqemu"
+cat > "$T/fakeqemu/qemu-system-x86_64" <<'EOF'
+#!/bin/sh
+for a in "$@"; do printf '%s\n' "$a"; done > "$FAKE_QEMU_LOG"
+EOF
+chmod +x "$T/fakeqemu/qemu-system-x86_64"
+cp "$T/some.iso" "$T/it's a test.iso"
+PATH="$T/fakeqemu:$PATH" FAKE_QEMU_LOG="$T/qemu.log" PERSONAL_OS_OVMF_DIR="$OVMF" sh "$RUNVM" "$T/it's a test.iso" >/dev/null 2>&1
+check vm-real-run-exit 0 "$?"
+check_has vm-odd-name-one-argument "$(cat "$T/qemu.log")" "^file=$T/it's a test.iso,media=cdrom,readonly=on\$"
+leftover=$(sed -n 's/^.*file=\(.*personal-os-vars[^,]*\),readonly.*$/\1/p' "$T/qemu.log" | head -n 1)
+check vm-vars-copy-removed "" "$(for f in /tmp/personal-os-vars.*; do [ -e "$f" ] && echo "$f"; done | head -n 1)"
+: "$leftover"
+out=$(PATH=/usr/bin:/bin PERSONAL_OS_OVMF_DIR="$OVMF" sh "$RUNVM" "$T/some.iso" 2>&1); rc=$?
+if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
+  check vm-no-qemu-exit 3 "$rc"
+  check_has vm-no-qemu-says "$out" 'qemu is not installed'
+fi
+rm -f /tmp/personal-os-vars.* 2>/dev/null
+
+# ---- 10. the build script, stage only ----------------------------------------
+
+check build-grub-words yes "$(
+  cfg=$OV/etc/default/grub.d/50-personal-os.cfg
+  kp=$(sed -n 's/^KERNEL_PARAMS="\(.*\)"/\1/p' "$REPO/image/settings.sh")
+  ok=yes
+  for w in $kp; do grep -qF -- " $w" "$cfg" || grep -qF -- "$w\"" "$cfg" || ok=no; done
+  echo $ok
+)"
+check build-settings-copied yes "$(cmp -s "$REPO/image/settings.sh" "$OV/usr/share/personal-os/settings.sh" && echo yes || echo no)"
+for f in open-app personal-os-sandbox cmd mac android; do
+  check "build-launcher-$f" 755 "$(stat -c %a "$OV/usr/local/bin/$f" 2>/dev/null)"
+done
+check build-audit-installed 755 "$(stat -c %a "$OV/usr/local/sbin/personal-os-audit" 2>/dev/null)"
+check build-firstboot-installed 755 "$(stat -c %a "$OV/usr/local/sbin/personal-os-firstboot-harden" 2>/dev/null)"
+check build-unit-installed 644 "$(stat -c %a "$OV/etc/systemd/system/personal-os-firstboot.service" 2>/dev/null)"
+check build-sudoers-mode 440 "$(stat -c %a "$OV/etc/sudoers.d/10-personal-os")"
+not_exec=0
+n_hooks=0
+for h in "$T"/work/config/hooks/live/*personal-os*.hook.chroot; do
+  n_hooks=$((n_hooks + 1))
+  [ -x "$h" ] || not_exec=$((not_exec + 1))
+done
+check build-hooks-found yes "$([ "$n_hooks" -ge 4 ] && echo yes || echo "no ($n_hooks)")"
+check build-hooks-executable 0 "$not_exec"
+check build-no-world-writable "" "$(find "$T/work/config" -perm -0002 ! -type l 2>/dev/null | head -n 1)"
+check build-browser-list yes "$([ -f "$T/work/config/package-lists/browser.list.chroot" ] && echo yes || echo no)"
+
+WORK=$T/work2 WITH_BROWSER=0 KEEP_DOCS=1 sh "$BUILD" --stage-only >/dev/null 2>&1
+check build-no-browser-list no "$([ -f "$T/work2/config/package-lists/browser.list.chroot" ] && echo yes || echo no)"
+check build-keep-docs-hook no "$([ -f "$T/work2/config/hooks/live/5400-personal-os-trim.hook.chroot" ] && echo yes || echo no)"
+check build-keep-docs-nodoc no "$([ -f "$T/work2/config/includes.chroot_after_packages/etc/dpkg/dpkg.cfg.d/01-personal-os-nodoc" ] && echo yes || echo no)"
+check build-default-trim-hook yes "$([ -f "$T/work/config/hooks/live/5400-personal-os-trim.hook.chroot" ] && echo yes || echo no)"
+
+# EXTRA_PACKAGES becomes one more package list, and only plain names get in
+check build-no-extra-list no "$([ -f "$T/work/config/package-lists/extra.list.chroot" ] && echo yes || echo no)"
+WORK=$T/work5 EXTRA_PACKAGES="bluez   libspa-0.2-bluetooth" sh "$BUILD" --stage-only >/dev/null 2>&1
+check build-extra-exit 0 "$?"
+check build-extra-list "bluez libspa-0.2-bluetooth" \
+  "$(grep -v '^#' "$T/work5/config/package-lists/extra.list.chroot" | tr '\n' ' ' | sed 's/ $//')"
+WORK=$T/work5 sh "$BUILD" --stage-only >/dev/null 2>&1
+check build-extra-removed-on-restage no "$([ -f "$T/work5/config/package-lists/extra.list.chroot" ] && echo yes || echo no)"
+n=0
+ORIG=$(pwd)
+cd "$T/globdir" || exit 1   # holds files with plain names: if "*" were expanded they would be accepted
+for bad in 'bluez;reboot' 'Bluez' '*' '$(id)' '../x' 'a' '-x' 'bluez=1.0' 'ok bad!'; do
+  n=$((n + 1))
+  out=$(WORK=$T/work6 EXTRA_PACKAGES="$bad" sh "$BUILD" --stage-only 2>&1); rc=$?
+  check "build-extra-refuses-$n-exit" 1 "$rc"
+  check_has "build-extra-refuses-$n-text" "$out" 'not a plain package name'
+  check "build-extra-refuses-$n-nothing-written" no "$([ -f "$T/work6/config/package-lists/extra.list.chroot" ] && echo yes || echo no)"
+done
+out=$(WORK=$T/work6 EXTRA_PACKAGES='*' sh "$BUILD" --stage-only 2>&1)
+check_has build-extra-glob-not-expanded "$out" "'\*' is not a plain package name"
+cd "$ORIG" || exit 1
+
+# restaging replaces our files and leaves live-build's own alone
+mkdir -p "$T/work/config/package-lists" "$T/work/config/hooks/live"
+echo foo > "$T/work/config/package-lists/live.list.chroot"
+echo "stale" > "$T/work/config/includes.chroot_after_packages/etc/stale-file"
+# live-build refuses to build when the folder with the old name holds files too
+mkdir -p "$T/work/config/includes.chroot/etc"; echo "old" > "$T/work/config/includes.chroot/etc/left-over"
+WORK=$T/work sh "$BUILD" --stage-only >/dev/null 2>&1
+check build-restage-keeps-lb-files yes "$([ -f "$T/work/config/package-lists/live.list.chroot" ] && echo yes || echo no)"
+check build-restage-drops-stale no "$([ -e "$T/work/config/includes.chroot_after_packages/etc/stale-file" ] && echo yes || echo no)"
+check build-restage-empties-old-name no "$([ -e "$T/work/config/includes.chroot" ] && echo yes || echo no)"
+
+# refusing to delete a folder that is not the build folder
+mkdir -p "$T/precious"; echo keep > "$T/precious/file"
+WORK=$T/precious sh "$BUILD" --clean --stage-only >/dev/null 2>&1
+check build-clean-refuses 1 "$?"
+check build-clean-kept-file yes "$([ -f "$T/precious/file" ] && echo yes || echo no)"
+sh "$BUILD" --nope >/dev/null 2>&1
+check build-unknown-option 1 "$?"
+WORK=$T/work3 DEBIAN_SNAPSHOT=yesterday sh "$BUILD" --stage-only >/dev/null 2>&1
+check build-bad-snapshot 1 "$?"
+WORK=$T/work3 DEBIAN_SNAPSHOT=20261201T000000Z sh "$BUILD" --stage-only >/dev/null 2>&1
+check build-good-snapshot 0 "$?"
+sh "$BUILD" -h >/dev/null 2>&1
+check build-help 0 "$?"
+
+# the real build must refuse to start here: not root, or not Debian
+. /etc/os-release 2>/dev/null
+if [ "$(id -u)" -ne 0 ]; then
+  out=$(WORK=$T/work4 sh "$BUILD" 2>&1); rc=$?
+  check build-needs-root-exit 1 "$rc"
+  check_has build-needs-root "$out" 'run this as root'
+elif [ "${ID:-}" != debian ]; then
+  out=$(WORK=$T/work4 sh "$BUILD" 2>&1); rc=$?
+  check build-needs-debian-exit 1 "$rc"
+  check_has build-needs-debian "$out" 'build on Debian 13'
+else
+  echo "SKIP build refusal test: this is Debian and root, so the real build would start"
+fi
+
+# ---- 11. the configuration files can be read by the programs that use them -----
+# Each check is skipped when the tool that judges it is not installed here.
+
+for f in $(find "$OV" -name '*.xml' | sort); do
+  rel=${f#"$OV"/}
+  if command -v xmllint >/dev/null 2>&1; then
+    check "xml-wellformed-$rel" "" "$(xmllint --noout "$f" 2>&1 | head -n 3)"
+  fi
+done
+
+if command -v python3 >/dev/null 2>&1; then
+  check json-waybar "" "$(python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$OV/etc/skel/.config/waybar/config" 2>&1 | tail -n 1)"
+fi
+
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  for f in "$OV"/usr/share/applications/*.desktop "$REPO"/launcher/data/*.desktop; do
+    check "desktop-file-$(basename "$f")" "" "$(desktop-file-validate "$f" 2>&1 | head -n 3)"
+  done
+fi
+
+if command -v visudo >/dev/null 2>&1; then
+  for f in "$OV"/etc/sudoers.d/*; do
+    out=$(visudo -cf "$f" 2>&1); rc=$?
+    check "sudoers-syntax-$(basename "$f")" 0 "$rc"
+  done
+fi
+
+if command -v nft >/dev/null 2>&1; then
+  nft -c -f "$OV/etc/nftables.conf" >"$T/nft.out" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    PASS=$((PASS + 1))
+  elif grep -qiE 'operation not permitted|permission denied' "$T/nft.out"; then
+    echo "SKIP nft syntax check: this account may not use the firewall tool"
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL nft-syntax\n%s\n' "$(head -n 6 "$T/nft.out" | sed 's/^/    /')"
+  fi
+fi
+
+# every script we ship has valid shell syntax
+for f in "$OV"/usr/local/bin/* "$OV"/usr/local/sbin/* "$OV"/etc/skel/.config/labwc/autostart \
+         "$OV"/etc/skel/.config/labwc/environment "$OV"/etc/profile.d/*.sh \
+         "$T"/work/config/hooks/live/*.hook.chroot; do
+  [ -f "$f" ] || continue
+  check "shell-syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)"
+done
+
+# hooks stop on the first error, and every hook has a shebang
+for f in "$T"/work/config/hooks/live/*personal-os*.hook.chroot; do
+  check "hook-shebang-${f##*/}" '#!/bin/sh' "$(head -n 1 "$f")"
+  check "hook-stops-on-error-${f##*/}" yes "$(grep -Eq '^set -[a-z]*e' "$f" && echo yes || echo no)"
+done
+
+# nothing in the overlay is writable by everyone, and nothing is set-user-id
+check overlay-no-setuid "" "$(find "$OV" -type f \( -perm -4000 -o -perm -2000 \) | head -n 1)"
+
+# ---- 12. the real build path, with stand-ins for live-build and its helpers ----
+# build.sh calls lb, debootstrap, mksquashfs, xorriso and gpg. Here they are
+# small stand-ins that record what they were asked to do, so every step around
+# them runs for real: the options, staging after "lb config", the package check,
+# the checksum, the signature, verify-iso.sh, and the refusals. None of this
+# proves that live-build itself accepts those options; only a real build does.
+
+FB=$T/fakebin
+mkdir -p "$FB"
+cat > "$FB/lb" <<'EOF'
+#!/bin/sh
+# stand-in for live-build: record the call, make the files it would make
+echo "$*" >> "$FAKE_LOG"
+case $1 in
+  config) mkdir -p config/package-lists config/hooks/live
+          echo live-builds-own-file > config/package-lists/live.list.chroot ;;
+  build)  printf 'pretend iso\n' > live-image-amd64.hybrid.iso ;;
+esac
+exit 0
+EOF
+for t in debootstrap mksquashfs xorriso; do printf '#!/bin/sh\nexit 0\n' > "$FB/$t"; done
+cat > "$FB/gpg" <<'EOF'
+#!/bin/sh
+# stand-in: records its arguments; "gpg ... --output FILE ..." creates FILE
+echo "gpg $*" >> "$FAKE_LOG"
+while [ $# -gt 0 ]; do
+  if [ "$1" = --output ]; then printf 'signature\n' > "$2"; fi
+  shift
+done
+exit 0
+EOF
+cat > "$FB/apt-cache" <<'EOF'
+#!/bin/sh
+# stand-in: knows every package except the one named in FAKE_APT_UNKNOWN
+printf '%s:\n' "$2"
+if [ "$2" = "${FAKE_APT_UNKNOWN:-}" ]; then
+  printf '  Installed: (none)\n  Candidate: (none)\n'
+else
+  printf '  Installed: (none)\n  Candidate: 1.0\n'
+fi
+EOF
+chmod +x "$FB"/*
+printf 'ID=debian\nVERSION_ID=13\nVERSION_CODENAME=trixie\n' > "$T/os-trixie"
+printf 'ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\n' > "$T/os-ubuntu"
+
+# fakebuild [NAME=VALUE...] -> $OUT_B (everything printed) and $RC_B (exit status)
+fakebuild() {
+  rm -f "$T/lb.log"
+  OUT_B=$(env FAKE_LOG="$T/lb.log" PATH="$FB:$PATH" PERSONAL_OS_TEST_UID=0 \
+    PERSONAL_OS_OS_RELEASE="$T/os-trixie" WORK="$T/rw" OUT="$T/rout" \
+    "$@" sh "$BUILD" --no-verify 2>&1)
+  RC_B=$?
+}
+
+rm -rf "$T/rw" "$T/rout"
+fakebuild
+check fakebuild-exit 0 "$RC_B"
+iso=
+for f in "$T"/rout/personal-os-*-amd64.iso; do [ -f "$f" ] && iso=$f; done
+check fakebuild-iso-moved yes "$([ -n "$iso" ] && [ -f "$iso" ] && echo yes || echo no)"
+check fakebuild-iso-name yes "$(case ${iso##*/} in personal-os-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-amd64.iso) echo yes ;; *) echo no ;; esac)"
+check fakebuild-sums-verify 0 "$(cd "$T/rout" && sha256sum -c SHA256SUMS >/dev/null 2>&1; echo $?)"
+check_has fakebuild-unsigned-note "$OUT_B" 'SHA256SUMS is not signed'
+check fakebuild-no-sig-file no "$([ -f "$T/rout/SHA256SUMS.asc" ] && echo yes || echo no)"
+check_has fakebuild-pkgcheck-ran "$OUT_B" 'packages checked, 0 missing'
+
+first=$(sed -n 1p "$T/lb.log")
+check_has fakebuild-apt-retries "$first" '--apt-options --yes -o Acquire::Retries=5 '
+check_has fakebuild-lb-config "$first" '^config '
+check fakebuild-lb-build build "$(sed -n 2p "$T/lb.log")"
+for opt in '--distribution trixie' '--architecture amd64' '--archive-areas main non-free-firmware' \
+           '--debootstrap-options --variant=minbase' '--uefi-secure-boot enable' '--apt-recommends false' \
+           '--apt-secure true' '--debian-installer none' '--binary-image iso-hybrid' \
+           '--bootloaders syslinux,grub-efi' '--checksums sha256' '--initsystem systemd' \
+           '--chroot-squashfs-compression-type xz' '--security true' '--backports false' \
+           '--iso-volume PERSONAL_OS' '--firmware-chroot false'; do
+  check_has "fakebuild-opt-$opt" "$first" "$opt"
+done
+check_has fakebuild-bootappend "$first" '--bootappend-live boot=live components hostname=personal-os username=user apparmor=1 security=apparmor init_on_alloc=1 slab_nomerge'
+check fakebuild-lb-own-file-kept yes "$([ -f "$T/rw/config/package-lists/live.list.chroot" ] && echo yes || echo no)"
+check fakebuild-our-lists-staged yes "$([ -f "$T/rw/config/package-lists/personal-os.list.chroot" ] && echo yes || echo no)"
+check fakebuild-our-hooks-staged yes "$([ -f "$T/rw/config/hooks/live/5100-personal-os-permissions.hook.chroot" ] && echo yes || echo no)"
+
+fakebuild SIGNING_KEY=TESTKEY
+check fakebuild-signed-exit 0 "$RC_B"
+check_has fakebuild-signed-note "$OUT_B" 'signed SHA256SUMS with key TESTKEY'
+check fakebuild-sig-file yes "$([ -f "$T/rout/SHA256SUMS.asc" ] && echo yes || echo no)"
+check_has fakebuild-gpg-key "$(cat "$T/lb.log")" '^gpg .*--detach-sign .*--local-user TESTKEY '
+check_has fakebuild-gpg-output "$(cat "$T/lb.log")" '--output .*/rout/SHA256SUMS\.asc .*/rout/SHA256SUMS$'
+
+fakebuild EXTRA_PACKAGES="bluez libspa-0.2-bluetooth"
+check fakebuild-extra-exit 0 "$RC_B"
+check fakebuild-extra-list "bluez libspa-0.2-bluetooth" \
+  "$(grep -v '^#' "$T/rw/config/package-lists/extra.list.chroot" | tr '\n' ' ' | sed 's/ $//')"
+fakebuild EXTRA_PACKAGES="bluez" FAKE_APT_UNKNOWN=bluez
+check fakebuild-extra-unknown-exit 1 "$RC_B"
+check_has fakebuild-extra-unknown-name "$OUT_B" '^MISSING bluez$'
+check_has fakebuild-extra-unknown-text "$OUT_B" 'package check failed'
+check fakebuild-extra-unknown-lb-not-run no "$([ -f "$T/lb.log" ] && echo yes || echo no)"
+fakebuild FAKE_APT_UNKNOWN=labwc
+check fakebuild-base-unknown-exit 1 "$RC_B"
+check_has fakebuild-base-unknown-name "$OUT_B" '^MISSING labwc$'
+
+# other computers: refused unless asked, and the package check is skipped
+out=$(env FAKE_LOG="$T/lb.log" PATH="$FB:$PATH" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_OS_RELEASE="$T/os-ubuntu" \
+  WORK="$T/rw2" OUT="$T/rout2" sh "$BUILD" --no-verify 2>&1); rc=$?
+check fakebuild-ubuntu-refused-exit 1 "$rc"
+check_has fakebuild-ubuntu-refused "$out" 'build on Debian 13'
+rm -f "$T/lb.log"
+out=$(env FAKE_LOG="$T/lb.log" PATH="$FB:$PATH" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_OS_RELEASE="$T/os-ubuntu" \
+  ALLOW_OTHER_HOST=1 WORK="$T/rw2" OUT="$T/rout2" sh "$BUILD" --no-verify 2>&1); rc=$?
+check fakebuild-ubuntu-allowed-exit 0 "$rc"
+check_has fakebuild-ubuntu-skips-pkgcheck "$out" "skipping the package-name check: this machine is 'noble', not trixie"
+out=$(env FAKE_LOG="$T/lb.log" PATH="$FB:$PATH" PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_OS_RELEASE="$T/os-trixie" \
+  WORK="$T/rw3" OUT="$T/rout3" sh "$BUILD" --no-verify 2>&1); rc=$?
+check fakebuild-not-root-exit 1 "$rc"
+check_has fakebuild-not-root "$out" 'run this as root'
+
+# without --no-verify, build.sh runs verify-iso.sh on the finished file, and a
+# failed check makes the whole build fail (a copy of the repository holds a stand-in)
+rm -rf "$T/repocopy"
+cp -R "$REPO" "$T/repocopy"
+cat > "$T/repocopy/image/verify-iso.sh" <<'EOF'
+#!/bin/sh
+echo "verify called with: $1" >> "$FAKE_LOG"
+[ -f "$1" ] || exit 9
+exit "${FAKE_VERIFY_RC:-0}"
+EOF
+rm -f "$T/lb.log"
+out=$(env FAKE_LOG="$T/lb.log" PATH="$FB:$PATH" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_OS_RELEASE="$T/os-trixie" \
+  WORK="$T/rw4" OUT="$T/rout4" sh "$T/repocopy/image/build.sh" 2>&1); rc=$?
+check fakebuild-verify-exit 0 "$rc"
+check_has fakebuild-verify-called "$(cat "$T/lb.log")" '^verify called with: .*/rout4/personal-os-[0-9]{8}-amd64\.iso$'
+out=$(env FAKE_LOG="$T/lb.log" FAKE_VERIFY_RC=1 PATH="$FB:$PATH" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_OS_RELEASE="$T/os-trixie" \
+  WORK="$T/rw4" OUT="$T/rout4" sh "$T/repocopy/image/build.sh" 2>&1); rc=$?
+check fakebuild-verify-failure-propagates 1 "$rc"
+
+# ---- 13. the cloud-build recipe ----------------------------------------------
+# Static rules only (see check-workflow.py). The recipe has never run.
+
+WF=$REPO/.github/workflows/build-iso.yml
+check workflow-exists yes "$([ -f "$WF" ] && echo yes || echo no)"
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null; then
+  CHK=$HERE/check-workflow.py
+  check workflow-rules-hold "" "$(python3 -I "$CHK" "$WF" 2>&1)"
+  # the checker must be able to fail: each copy below breaks one rule
+  breakit() { # NAME SED-EXPRESSION REGEX-FOR-THE-COMPLAINT
+    sed "$2" "$WF" > "$T/wf-$1.yml"
+    check_has "workflow-checker-catches-$1" "$(python3 -I "$CHK" "$T/wf-$1.yml" 2>&1)" "$3"
+  }
+  breakit pull-request 's/^  workflow_dispatch:$/  pull_request:\n  workflow_dispatch:/' 'started by something other than a person'
+  breakit push-any-branch "s/^      - build-iso\$/      - '**'/" 'started by something other than a person'
+  breakit push-second-branch 's/^      - build-iso$/      - build-iso\n      - main/' 'started by something other than a person'
+  breakit push-tags 's/^    branches:$/    tags: ["*"]\n    branches:/' 'started by something other than a person'
+  breakit no-button '/^  workflow_dispatch:$/,/^        type: boolean$/d' 'started by something other than a person'
+  breakit write-permission 's/^  contents: read$/  contents: write/' 'permissions must be exactly'
+  breakit third-party 's#uses: actions/upload-artifact@v7#uses: someone/else@v1#' 'not published by GitHub'
+  breakit unversioned 's#uses: actions/checkout@v7#uses: actions/checkout#' 'without a version'
+  breakit injection 's#^          ls -l dist$#          echo ${{ inputs.extra_packages }}#' 'expression inside a script'
+  breakit no-privileged 's/ --privileged//' '--privileged'
+  breakit secrets 's#^          df -h /$#          echo ${{ secrets.TOKEN }}#' 'uses secrets'
+  breakit no-timeout '/timeout-minutes/d' 'needs a timeout'
+  breakit wrong-image 's#debian:trixie#debian:bookworm#' 'inside debian:trixie'
+  breakit no-iso-upload 's#dist/\*\.iso#dist/nothing#' 'ISO is not uploaded'
+  breakit input-not-from-env 's#EXTRA_PACKAGES: ${{ inputs.extra_packages }}#EXTRA_PACKAGES: nothing#' 'must come from the extra_packages input'
+else
+  echo "SKIP workflow checks: python3 with PyYAML is not available"
+fi
+
+# ---- 14. starting the installer --------------------------------------------------
+# personal-os-install with stand-ins for sudo, xhost, pkexec and calamares.
+
+INST=$OV/usr/local/bin/personal-os-install
+IB=$T/instbin
+mkdir -p "$IB" "$T/instbase"
+for c in grep sh mv cat printf env; do
+  p=$(command -v "$c") && ln -sf "$p" "$T/instbase/$c"
+done
+cat > "$IB/sudo" <<'EOF'
+#!/bin/sh
+echo "sudo $*" >> "$INST_LOG"
+[ "${FAKE_SUDO_FAILS:-0}" = 1 ] && exit 1
+[ "$1" = -n ] && shift
+exec "$@"
+EOF
+cat > "$IB/xhost" <<'EOF'
+#!/bin/sh
+echo "xhost $*" >> "$INST_LOG"
+case $1 in +*) exit "${FAKE_XHOST_RC:-0}" ;; esac
+exit 0
+EOF
+cat > "$IB/pkexec" <<'EOF'
+#!/bin/sh
+echo "pkexec $* fstab=$([ -e "$PERSONAL_OS_FSTAB" ] && echo there || echo moved)" >> "$INST_LOG"
+exit "${FAKE_PKEXEC_RC:-0}"
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$IB/calamares"
+chmod 0755 "$IB"/*
+echo "BOOT_IMAGE=/live/vmlinuz boot=live components" > "$T/cmdline.live"
+echo "BOOT_IMAGE=/vmlinuz root=/dev/sda2 ro" > "$T/cmdline.disk"
+
+inst() { # runs the launcher; extra environment comes first, then its arguments
+  : > "$T/inst.log"
+  printf 'overlay / overlay rw 0 0\n' > "$T/fstab"
+  rm -f "$T/fstab.orig.calamares"
+  OUT_I=$(env INST_LOG="$T/inst.log" PATH="$IB:$T/instbase" DISPLAY=:0 \
+    PERSONAL_OS_CMDLINE="$T/cmdline.live" PERSONAL_OS_FSTAB="$T/fstab" "$@" 2>&1)
+  RC_I=$?
+}
+instlog() { tr '\n' '|' < "$T/inst.log"; }
+
+inst sh "$INST"
+check install-exit 0 "$RC_I"
+check install-steps-in-order \
+  "sudo -n mv -- $T/fstab $T/fstab.orig.calamares|xhost +si:localuser:root|pkexec calamares fstab=moved|xhost -si:localuser:root|sudo -n mv -- $T/fstab.orig.calamares $T/fstab|" \
+  "$(instlog)"
+check install-fstab-back "overlay / overlay rw 0 0" "$(cat "$T/fstab")"
+check install-no-fstab-copy-left no "$([ -e "$T/fstab.orig.calamares" ] && echo yes || echo no)"
+inst FAKE_PKEXEC_RC=7 sh "$INST"
+check install-passes-installer-status 7 "$RC_I"
+check_has install-still-undoes-after-failure "$(instlog)" 'xhost -si:localuser:root\|sudo -n mv -- .*fstab\.orig\.calamares .*fstab\|$'
+inst FAKE_PKEXEC_RC=126 sh "$INST"
+check install-not-authorised-status 126 "$RC_I"
+check_has install-not-authorised-says "$OUT_I" 'administrator rights were not given'
+inst sh "$INST" -d
+check_has install-passes-arguments "$(instlog)" 'pkexec calamares -d '
+
+inst PERSONAL_OS_CMDLINE="$T/cmdline.disk" sh "$INST"
+check install-refuses-installed-system 1 "$RC_I"
+check install-refuses-installed-system-untouched "" "$(instlog)"
+inst DISPLAY= sh "$INST"
+check install-needs-desktop 2 "$RC_I"
+check_has install-needs-desktop-says "$OUT_I" 'from the desktop'
+check install-needs-desktop-untouched "" "$(instlog)"
+inst FAKE_XHOST_RC=1 sh "$INST"
+check install-xhost-fails 3 "$RC_I"
+check_lacks install-xhost-fails-no-installer "$(instlog)" 'pkexec'
+check install-xhost-fails-fstab-back "overlay / overlay rw 0 0" "$(cat "$T/fstab")"
+check_lacks install-xhost-fails-no-revoke "$(instlog)" 'xhost -si'
+# sudo refuses (should not happen in the live session): the installer still starts
+inst FAKE_SUDO_FAILS=1 sh "$INST"
+check install-sudo-refused-still-runs 0 "$RC_I"
+check_has install-sudo-refused-fstab-stays "$(instlog)" 'pkexec calamares fstab=there'
+for missing in calamares pkexec xhost sudo; do
+  mv "$IB/$missing" "$T/$missing.away"
+  inst sh "$INST"
+  mv "$T/$missing.away" "$IB/$missing"
+  check "install-missing-$missing" 3 "$RC_I"
+  check_has "install-missing-$missing-says" "$OUT_I" "'$missing' is not on this image"
+done
+# the menu entry and the launcher agree on the name
+check install-menu-entry 1 "$(grep -c '<command>personal-os-install</command>' "$OV/etc/skel/.config/labwc/menu.xml")"
+
+# ---- 15. the installer's settings -------------------------------------------------
+
+# Debian's list uses "remove", which fails the whole installation when apt does
+# not know one name; ours must use try_remove and take the installer off too.
+PKGCONF=$OV/etc/calamares/modules/packages.conf
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null; then
+  got=$(python3 -I -c '
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+ops = d["operations"]
+keys = sorted(k for op in ops for k in op)
+names = [n for op in ops for v in op.values() for n in v]
+print(d["backend"], ",".join(keys), " ".join(names))' "$PKGCONF" 2>&1)
+  check installer-removal-list \
+    "apt try_remove live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares-settings-debian calamares" \
+    "$got"
+else
+  echo "SKIP installer removal list: python3 with PyYAML is not available"
+fi
+
+# The account rules: Debian's file, with a minimum length for the password.
+USERSCONF=$OV/etc/calamares/modules/users.conf
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null; then
+  got=$(python3 -I -c '
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+r = d["passwordRequirements"]
+print(r["nonempty"], r["minLength"], ",".join(r["libpwquality"]), d["allowWeakPasswords"], d["allowWeakPasswordsDefault"],
+      d["setRootPassword"], d["sudoersGroup"], "sudo" in d["defaultGroups"], "autologin" in d["defaultGroups"])' "$USERSCONF" 2>&1)
+  check installer-password-rules "True 8 minlen=8,minclass=0 False False False sudo True False" "$got"
+fi
+check_has guard-hook-checks-users-conf "$(cat "$T/work/config/hooks/live/5150-personal-os-installer.hook.chroot")" '^owned /etc/calamares/modules/users\.conf$'
+
+# The last package-source step: keep the image's own list, never write plain http.
+SF=$OV/usr/share/calamares/helpers/calamares-sources-final
+check sources-final-executable yes "$([ -x "$SF" ] && echo yes || echo no)"
+check_lacks sources-final-no-http "$(grep -v '^[[:space:]]*#' "$SF")" 'http://|backports|deb-src'
+check_lacks sources-final-no-placeholders "$(cat "$SF")" '@[A-Z]+@'
+SB2=$T/sfbin
+mkdir -p "$SB2"
+printf '#!/bin/sh\necho "proc on %s/proc type proc (rw)"\necho "sysfs on /sys type sysfs (rw)"\n' "$T/calamares-root-x" > "$SB2/mount"
+chmod 0755 "$SB2/mount"
+sf() { PATH="$SB2:$PATH" sh "$SF"; }
+rm -rf "$T/calamares-root-x"; mkdir -p "$T/calamares-root-x/etc/apt/sources.list.d"
+printf 'deb https://example.invalid/debian trixie main\n' > "$T/calamares-root-x/etc/apt/sources.list"
+sf; check sources-final-exit 0 "$?"
+check sources-final-keeps-list "deb https://example.invalid/debian trixie main" "$(cat "$T/calamares-root-x/etc/apt/sources.list")"
+rm -f "$T/calamares-root-x/etc/apt/sources.list"
+sf
+check sources-final-writes-when-missing \
+  "deb https://deb.debian.org/debian/ trixie main non-free-firmware|deb https://deb.debian.org/debian/ trixie-updates main non-free-firmware|deb https://deb.debian.org/debian-security/ trixie-security main non-free-firmware|" \
+  "$(tr '\n' '|' < "$T/calamares-root-x/etc/apt/sources.list")"
+rm -f "$T/calamares-root-x/etc/apt/sources.list"
+printf 'Types: deb\n' > "$T/calamares-root-x/etc/apt/sources.list.d/debian.sources"
+sf
+check sources-final-respects-other-format no "$([ -e "$T/calamares-root-x/etc/apt/sources.list" ] && echo yes || echo no)"
+# the installer's mount is not there: nothing may be written anywhere
+printf '#!/bin/sh\necho "proc on /proc type proc (rw)"\n' > "$SB2/mount"
+rm -rf "$T/calamares-root-x"
+sf; check sources-final-no-target-exit 0 "$?"
+check sources-final-no-target-writes-nothing no "$([ -e "$T/calamares-root-x" ] && echo yes || echo no)"
+# a mirror with odd characters must not reach the generated file
+out=$(sed 's|^IMAGE_MIRROR=.*|IMAGE_MIRROR="https://x/$(id)/"|' "$REPO/image/settings.sh" > "$T/bad-settings.sh"; \
+      rm -rf "$T/badrepo"; mkdir -p "$T/badrepo"; cp -R "$REPO/image" "$REPO/launcher" "$REPO/security" "$T/badrepo/"; \
+      cp "$T/bad-settings.sh" "$T/badrepo/image/settings.sh"; WORK="$T/badwork" sh "$T/badrepo/image/build.sh" --stage-only 2>&1); rc=$?
+check build-refuses-odd-mirror 1 "$rc"
+check_has build-refuses-odd-mirror-says "$out" 'may hold only letters'
+
+# The build stops if Debian moves the two files we replace.
+GUARD=$T/work/config/hooks/live/5150-personal-os-installer.hook.chroot
+check guard-hook-staged yes "$([ -x "$GUARD" ] && echo yes || echo no)"
+check_has guard-hook-checks-packages-conf "$(cat "$GUARD")" '^owned /etc/calamares/modules/packages\.conf$'
+check_has guard-hook-checks-helper "$(cat "$GUARD")" '^owned /usr/share/calamares/helpers/calamares-sources-final$'
+
+# ---- 16. desktop and firewall details found by running the real programs ----------
+
+check_has desktop-background-colour-has-hash "$(cat "$OV/etc/skel/.config/labwc/autostart")" "^swaybg -c '#[0-9a-f]{6}' "
+check_has desktop-keeps-x11-helper "$(tr -d ' \n' < "$OV/etc/skel/.config/labwc/rc.xml")" '<core>.*<xwaylandPersistence>yes</xwaylandPersistence>.*</core>'
+check_has firewall-answers-group-queries "$(cat "$OV/etc/nftables.conf")" 'icmpv6 type \{[^}]*mld-listener-query'
+
+# The trim hook, run for real against a made-up /usr/share (inside bubblewrap,
+# so the real folder is never touched).
+TRIM=$T/work/config/hooks/live/5400-personal-os-trim.hook.chroot
+check_lacks trim-keeps-man-folders-text "$(cat "$TRIM")" 'rm -rf /usr/share/man'
+if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / true 2>/dev/null; then
+  FS=$T/fakeshare
+  rm -rf "$FS"
+  mkdir -p "$FS/doc/pkg" "$FS/doc/empty" "$FS/man/man1" "$FS/man/de/man1" "$FS/man/man3" "$FS/info" "$FS/lintian/overrides" "$FS/groff/1.23" "$FS/keep"
+  : > "$FS/doc/pkg/copyright"; : > "$FS/doc/pkg/changelog.gz"; : > "$FS/doc/empty/README"
+  : > "$FS/man/man1/ls.1.gz"; ln -s ls.1.gz "$FS/man/man1/dir.1.gz"; : > "$FS/man/de/man1/ls.1.gz"; : > "$FS/man/man3/x.3.gz"
+  : > "$FS/info/dir"; : > "$FS/lintian/overrides/x"; : > "$FS/groff/1.23/f"; : > "$FS/keep/me"
+  bwrap --ro-bind / / --bind "$FS" /usr/share --dev /dev sh "$TRIM" >"$T/trim.out" 2>&1
+  check trim-exit 0 "$?"
+  check trim-man-pages-gone 0 "$(find "$FS/man" \( -type f -o -type l \) | wc -l | tr -d ' ')"
+  check trim-man-folders-kept "man1 man2 man3 man4 man5 man6 man7 man8" "$(find "$FS/man" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+  check trim-licence-kept yes "$([ -f "$FS/doc/pkg/copyright" ] && echo yes || echo no)"
+  check trim-other-doc-gone "no no" "$([ -e "$FS/doc/pkg/changelog.gz" ] && echo yes || echo no) $([ -e "$FS/doc/empty" ] && echo yes || echo no)"
+  check trim-info-lintian-groff-gone 0 "$(find "$FS/info" "$FS/lintian" "$FS/groff" -mindepth 1 | wc -l | tr -d ' ')"
+  check trim-leaves-the-rest yes "$([ -f "$FS/keep/me" ] && echo yes || echo no)"
+  # what the kept folders are for: a later package can link a manual page there
+  if command -v update-alternatives >/dev/null 2>&1; then
+    mkdir -p "$T/alt/a" "$T/alt/d" "$T/alt/bin" "$T/alt/jvm"
+    printf '#!/bin/sh\n' > "$T/alt/jvm/java"; chmod 0755 "$T/alt/jvm/java"; : > "$T/alt/jvm/java.1.gz"
+    update-alternatives --altdir "$T/alt/a" --admindir "$T/alt/d" --install "$T/alt/bin/java" java "$T/alt/jvm/java" 10 \
+      --slave "$FS/man/man1/java.1.gz" java.1.gz "$T/alt/jvm/java.1.gz" >/dev/null 2>&1
+    check trim-later-manual-link-works 0 "$?"
+  fi
+else
+  echo "SKIP trim hook run: bubblewrap cannot be used here"
+fi
+
+# ---- 17. our reading of apt's settings agrees with apt's own ------------------------
+# The audit reads the update origins as text. Where apt-config is installed,
+# compare that reading with what apt itself makes of the same folders.
+if command -v apt-config >/dev/null 2>&1; then
+  uu_ours() { # TREE -> our list, sorted
+    sed -n '/^uu_patterns() {$/,/^}$/p' "$AUDIT" > "$T/uu-fn.sh"
+    # shellcheck disable=SC1091,SC2329  # the file is written just above; p is used by the function in it
+    ( ROOT=$1; p() { printf '%s%s' "${ROOT%/}" "$1"; }; . "$T/uu-fn.sh"; uu_patterns ) | sort
+  }
+  uu_apts() { # TREE -> apt's list, sorted
+    printf 'Dir::Etc::parts "%s/etc/apt/apt.conf.d";\nDir::Etc::main "/dev/null";\n' "$1" > "$T/apt-root.conf"
+    APT_CONFIG="$T/apt-root.conf" apt-config dump 2>/dev/null |
+      sed -n 's/^Unattended-Upgrade::\(Origins-Pattern\|Allowed-Origins\):: "\(.*\)";$/\2/p' | sort
+  }
+  n=0
+  for fn in : m_uu_debian_default m_uu_extra_later m_uu_extra_append m_uu_clear_later m_uu_no_clear m_uu_google m_uu_ignored_name m_uu_commented; do
+    n=$((n + 1))
+    rm -rf "$T/m"; cp -R "$OV" "$T/m"; chmod -R u+rwX "$T/m"; M=$T/m
+    "$fn"
+    check "apt-agrees-on-origins-$n-${fn#m_uu_}" "$(uu_apts "$M")" "$(uu_ours "$M")"
+  done
+else
+  echo "SKIP apt cross-check: apt-config is not installed"
+fi
+
+printf '%s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

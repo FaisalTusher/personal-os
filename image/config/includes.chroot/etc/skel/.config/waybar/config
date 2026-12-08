@@ -1,0 +1,42 @@
+{
+  "layer": "top",
+  "position": "bottom",
+  "height": 30,
+  "spacing": 8,
+  "modules-left": ["custom/menu", "wlr/taskbar"],
+  "modules-right": ["pulseaudio", "network", "memory", "battery", "clock"],
+  "custom/menu": {
+    "format": "Apps",
+    "tooltip": false,
+    "on-click": "fuzzel"
+  },
+  "wlr/taskbar": {
+    "format": "{title}",
+    "on-click": "activate",
+    "on-click-middle": "close"
+  },
+  "pulseaudio": {
+    "format": "vol {volume}%",
+    "format-muted": "muted"
+  },
+  "network": {
+    "format-wifi": "wifi {signalStrength}%",
+    "format-ethernet": "wired",
+    "format-disconnected": "offline",
+    "tooltip-format": "{ifname} {ipaddr}",
+    "on-click": "foot -e nmtui"
+  },
+  "memory": {
+    "format": "mem {percentage}%",
+    "interval": 10
+  },
+  "battery": {
+    "format": "bat {capacity}%",
+    "format-charging": "bat {capacity}% (charging)",
+    "states": { "warning": 20, "critical": 10 }
+  },
+  "clock": {
+    "format": "{:%a %d %b  %H:%M}",
+    "tooltip": false
+  }
+}

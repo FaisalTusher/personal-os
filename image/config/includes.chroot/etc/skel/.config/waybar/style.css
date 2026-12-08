@@ -1,0 +1,41 @@
+* {
+  font-family: "DejaVu Sans", sans-serif;
+  font-size: 13px;
+}
+
+window#waybar {
+  background: #1e2430;
+  color: #dfe5ee;
+}
+
+#custom-menu,
+#pulseaudio,
+#network,
+#memory,
+#battery,
+#clock {
+  padding: 0 10px;
+}
+
+#custom-menu {
+  background: #3b6ea5;
+  color: #ffffff;
+}
+
+#taskbar button {
+  padding: 0 8px;
+  color: #dfe5ee;
+  border-radius: 0;
+}
+
+#taskbar button.active {
+  background: #33405a;
+}
+
+#battery.warning {
+  color: #e8b04a;
+}
+
+#battery.critical {
+  color: #e8584a;
+}

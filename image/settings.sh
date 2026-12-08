@@ -1,0 +1,33 @@
+#!/bin/sh
+# Personal OS image settings: the one place the build, the audit and the
+# tests read their values from.
+#
+# Keep every setting on one line in the plain form NAME="value", with no
+# variable expansion and no commands. The audit tool reads this file as text
+# and never runs it, so it can safely inspect an image it did not build.
+
+# shellcheck disable=SC2034  # these variables are used by the scripts that source this file
+IMAGE_NAME="personal-os"
+ISO_APPLICATION="Personal OS"
+ISO_VOLUME="PERSONAL_OS"
+LIVE_HOSTNAME="personal-os"
+LIVE_USER="user"
+
+# Apple silicon needs a different image (arm64) in a later milestone.
+DISTRIBUTION="trixie"
+ARCHITECTURE="amd64"
+
+# Mirrors used while building: plain http, because the base system cannot check
+# an https certificate before it has the certificate package. apt still checks
+# every signature. The finished image gets the https mirrors below.
+BUILD_MIRROR="http://deb.debian.org/debian/"
+BUILD_MIRROR_SECURITY="http://deb.debian.org/debian-security/"
+IMAGE_MIRROR="https://deb.debian.org/debian/"
+IMAGE_MIRROR_SECURITY="https://deb.debian.org/debian-security/"
+
+# Kernel command line words added on top of the defaults, for the live boot
+# menu and (through /etc/default/grub.d) for installed systems.
+KERNEL_PARAMS="apparmor=1 security=apparmor init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 randomize_kstack_offset=on vsyscall=none"
+
+# Words the audit treats as a failure if it finds them on a kernel command line.
+FORBIDDEN_PARAMS="mitigations=off nokaslr norandmaps nopti pti=off nosmep nosmap apparmor=0 init_on_alloc=0 spectre_v2=off spec_store_bypass_disable=off l1tf=off mds=off tsx_async_abort=off"

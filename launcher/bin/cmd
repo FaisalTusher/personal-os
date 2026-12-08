@@ -1,0 +1,37 @@
+#!/bin/sh
+# cmd - a Windows Command Prompt, through Wine, inside the Personal OS sandbox.
+#
+# The prompt can use the folder you start it from and nothing else of yours.
+# Set PERSONAL_OS_NO_SANDBOX=1 to run it without the sandbox (risky).
+#
+# Exit codes: 3 the Windows layer or the sandbox is not installed,
+#             6 refused to run as root; otherwise the prompt's own.
+
+if ! command -v wine >/dev/null 2>&1; then
+  echo "cmd: the Windows layer is not installed. Add it in Settings, under Modules." >&2
+  exit 3
+fi
+
+if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+  echo "cmd: refusing to run as root: a Windows program must not get full control of the computer." >&2
+  exit 6
+fi
+
+if [ "${PERSONAL_OS_NO_SANDBOX:-0}" = 1 ]; then
+  echo "cmd: warning: running without the sandbox. The prompt can read and change everything your user account can." >&2
+  exec wine cmd "$@"
+fi
+
+if ! command -v personal-os-sandbox >/dev/null 2>&1; then
+  echo "cmd: the sandbox (personal-os-sandbox) is not installed, so nothing was started. Set PERSONAL_OS_NO_SANDBOX=1 to run without it (risky)." >&2
+  exit 3
+fi
+
+drive=${XDG_DATA_HOME:-${HOME:-}/.local/share}/personal-os/wine/default
+
+if [ "$PWD" = "${HOME:-}" ] || [ "$PWD" = / ]; then
+  echo "cmd: this folder is too wide to share, so the prompt starts without access to your files. Change into a folder first to use its files." >&2
+  exec personal-os-sandbox --wineprefix "$drive" --keep-terminal -- wine cmd "$@"
+fi
+
+exec personal-os-sandbox --wineprefix "$drive" --keep-terminal --share "$PWD" -- wine cmd "$@"
