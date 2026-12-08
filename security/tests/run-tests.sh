@@ -1610,10 +1610,12 @@ print(d["backend"], ",".join(keys), " ".join(names))' "$PKGCONF" 2>&1)
   # Qt parts the package list names for the installer alone leave with it:
   # named packages are not cleaned up by themselves.
   missing=
-  for p in $(grep -E '^qml6?-' "$REPO"/image/config/package-lists/personal-os.list.chroot); do
+  grep -E '^qml6?-' "$REPO"/image/config/package-lists/personal-os.list.chroot > "$T/qt-parts"
+  while read -r p; do
     case " $got " in *" $p "*) ;; *) missing="$missing $p" ;; esac
-  done
+  done < "$T/qt-parts"
   check installer-takes-its-qt-parts-along "" "$missing"
+  check installer-qt-parts-listed 2 "$(wc -l < "$T/qt-parts" | tr -d ' ')"
 else
   echo "SKIP installer removal list: python3 with PyYAML is not available"
 fi

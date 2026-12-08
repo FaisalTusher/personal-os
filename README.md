@@ -29,7 +29,7 @@ not been started on a real computer yet.**
 | Google Chrome add-on (`personal-os-add-chrome`) | 203 checks pass with stand-ins. On the image, in the live session, it installed Chrome from Google's server, Chrome showed a page, and its own check passed. |
 | Windows-program sandbox | 102 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`. Not tried with Wine itself. |
 | Launcher (`open-app`, `cmd`, `mac`, `android`) | Written. 109 checks pass, using stand-ins for Wine, Darling and Waydroid. The real programs have not been tried. |
-| Security settings, audit tool and image scripts | 756 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
+| Security settings, audit tool and image scripts | 757 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
 | Wine, Darling, Waydroid modules | Not in the base image yet (later milestones). |
 | Windows/macOS helper that writes the USB stick | Not written yet. Use Rufus (see "Try it"). |
 | Start-up screen and login | No picture while starting: the kernel's text messages show, and an installed system asks for name and password at a text prompt before the desktop starts. The start-up menu and the firmware's boot entry say "Debian"; that name has to stay, because Debian's signed boot loader looks for its files under it. |
@@ -267,7 +267,7 @@ sh launcher/tests/sandbox-tests.sh    # the sandbox, with real bubblewrap
 sh launcher/tests/chrome-tests.sh     # the Google Chrome add-on, with real gpg
 ```
 
-Each ends with a line like `756 passed, 0 failed`. A check whose tool is not
+Each ends with a line like `757 passed, 0 failed`. A check whose tool is not
 installed is skipped, so counts differ a little between computers (the
 firewall-syntax check needs administrator rights, and the build-refusal test is
 skipped on a Debian computer running as root, so the real build never starts by

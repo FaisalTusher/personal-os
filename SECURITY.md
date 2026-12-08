@@ -12,7 +12,7 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 | Secure Boot | In the virtual PC, with Secure Boot switched on and the firmware's standard keys, the live session and the installed system both start, and the kernel reports its lockdown mode as active. A real PC's firmware has not been tried (item 15 below). |
 | The audit on a running system | Run by the test inside the live session and inside the installed system: no `FAIL` in either. The warnings are the expected ones (item 7 below; "the disk is not encrypted" on the installed system). |
 | Installer and the first-start step | Run by the test: default answers, "Erase disk", empty virtual disk. Afterwards the live user, the automatic login, the passwordless `sudo` and polkit rule, and the installer are gone, the root password is locked, and the package sources are the https ones. **Not tried:** disk encryption, installing next to another system, manual partitioning. |
-| Settings, scripts, the audit tool and the build steps around live-build | 756 checks on made-up file trees and with stand-ins (754 as a normal user). |
+| Settings, scripts, the audit tool and the build steps around live-build | 757 checks on made-up file trees and with stand-ins (755 as a normal user). |
 | Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. On the image (Debian 13's apt), in the live session, it installed Chrome from Google's server and its own check passed. |
 | Windows-program sandbox | 102 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. **Not yet tried with Wine itself.** |
 | Launcher (`open-app`, `cmd`) | 109 checks, including hostile file names. The commands that start Wine, Darling and Waydroid were run only against stand-ins. |
@@ -97,7 +97,7 @@ What it does **not** stop: see "Not covered" below.
 
 ```sh
 # On the build computer (no ISO needed). Each ends with "N passed, 0 failed".
-sh security/tests/run-tests.sh        # 756 checks (754 for a normal user: the firewall-syntax check needs administrator rights)
+sh security/tests/run-tests.sh        # 757 checks (755 for a normal user: the firewall-syntax check needs administrator rights)
 sh launcher/tests/run-tests.sh        # 109 checks
 sh launcher/tests/sandbox-tests.sh    # 102 checks, needs bubblewrap
 sh launcher/tests/chrome-tests.sh     # 203 checks, needs gpg
