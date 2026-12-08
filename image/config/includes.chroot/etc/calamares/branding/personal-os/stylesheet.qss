@@ -1,11 +1,11 @@
-/* Personal OS: the installer's look beside the sidebar ("Dawn" on paper).
+/* Personal OS: the installer's look beside the sidebar.
  *
  * Light on purpose: the installer's own pictures (the time-zone map, the
  * keyboard, the disk bars, its black icons) are drawn for a light page.
- * The sidebar's colours are in branding.desc.
+ * The page keeps Qt's own light grey: a colour set here reaches the page's
+ * frame but not the lists and boxes inside it, which then stand out as
+ * grey patches. The sidebar's colours are in branding.desc.
  */
-
-#mainApp { background-color: #f5f3ee; }
 
 QPushButton {
     background-color: #ffffff;

@@ -1605,8 +1605,15 @@ keys = sorted(k for op in ops for k in op)
 names = [n for op in ops for v in op.values() for n in v]
 print(d["backend"], ",".join(keys), " ".join(names))' "$PKGCONF" 2>&1)
   check installer-removal-list \
-    "apt try_remove live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares-settings-debian calamares" \
+    "apt try_remove live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares-settings-debian calamares qml6-module-qtquick-window qml6-module-qtquick" \
     "$got"
+  # Qt parts the package list names for the installer alone leave with it:
+  # named packages are not cleaned up by themselves.
+  missing=
+  for p in $(grep -E '^qml6?-' "$REPO"/image/config/package-lists/personal-os.list.chroot); do
+    case " $got " in *" $p "*) ;; *) missing="$missing $p" ;; esac
+  done
+  check installer-takes-its-qt-parts-along "" "$missing"
 else
   echo "SKIP installer removal list: python3 with PyYAML is not available"
 fi
@@ -2266,6 +2273,7 @@ package live-config: config-files
 package calamares: not-installed
 tools kept: .
 an automatic clean-up would remove: libkpmcore12 libqt6widgets6 .
+left of the installer's own libraries (Qt, KDE): 0
 first-start hardening: success active; marker: 2026-12-08T19:00:00Z
 automatic login left over: 
 sudo rules: 10-personal-os README 
@@ -2315,6 +2323,42 @@ for what, old, new in (
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_installed(good.replace(old, new), True))[:110])
 print("unfinished:", "; ".join(bt.judge_installed(good, False)))
+
+class LockPC:
+    """a made-up installed PC for the screen-lock test: what the lock does with keys"""
+    def __init__(self, ready=True, locks=True, opens_for_wrong=False, opens_for_right=True):
+        self.serial = "PERSONAL-OS-TEST-END\n" + ("PERSONAL-OS-LOCK-READY\n" if ready else "")
+        self.locks, self.opens_for_wrong, self.opens_for_right = locks, opens_for_wrong, opens_for_right
+        self.locked, self.box, self.tried = False, "", []
+    def key(self, name):
+        if name == "meta_l-l" and self.locks:
+            self.locked = True
+            self.serial += "PERSONAL-OS-LOCK-ON\n"
+        elif name == "esc":
+            self.box = ""
+    def type(self, text):
+        for ch in text:
+            if ch != "\n":
+                self.box += ch
+                continue
+            if self.locked:
+                self.tried.append(self.box == bt.TEST_PASSWORD)
+                if self.opens_for_right if self.box == bt.TEST_PASSWORD else self.opens_for_wrong:
+                    self.locked = False
+                    self.serial += "PERSONAL-OS-LOCK-OPENED\n"
+            self.box = ""
+    def serial_text(self):
+        return self.serial
+    def screen(self, label):
+        return (0, 0, b"")
+
+for name, options in (("works", {}), ("checks did not get there", {"ready": False}), ("never locks", {"locks": False}),
+                      ("opens for anything", {"opens_for_wrong": True}), ("stays shut", {"opens_for_right": False})):
+    pc = LockPC(**options)
+    clock[0] = 0.0
+    with contextlib.redirect_stdout(io.StringIO()):
+        problems = bt.lock_test(pc, 1)
+    print("lock, %s: %s | passwords tried: %s" % (name, "; ".join(problems) or "ok", pc.tried))
 EOF
 )
   check boot-test-install-parts "5 ('Erase', 10, 20, 50, 15) [(57, 27)] [(85, 27), (220, 52)] []
@@ -2353,7 +2397,12 @@ no password window: not seen: password window open (a request is waiting): 1
 firewall off: not seen: firewall=active
 no updates: not seen: updates=enabled
 audit: audit: FAIL DISK the system disk is not encrypted
-unfinished: the checks inside the installed system did not finish" "$got"
+unfinished: the checks inside the installed system did not finish
+lock, works: ok | passwords tried: [False, True]
+lock, checks did not get there: the screen lock could not be tried (the checks inside did not get that far) | passwords tried: []
+lock, never locks: the screen did not lock with the Windows key + L shortcut | passwords tried: []
+lock, opens for anything: the locked screen opened for a wrong password | passwords tried: [False]
+lock, stays shut: the locked screen did not open for the right password | passwords tried: [False, True]" "$got"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

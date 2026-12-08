@@ -250,6 +250,7 @@ for p in live-boot live-boot-initramfs-tools live-config live-config-systemd liv
 done
 echo "tools kept: $(for c in mkfs.ext4 e2fsck fsck.ext4 update-initramfs grub-install sfdisk; do command -v "$c" >/dev/null || printf 'MISSING:%s ' "$c"; done)."
 echo "an automatic clean-up would remove: $(apt-get -s autoremove 2>/dev/null | sed -n 's/^Remv \([^ ]*\).*/\1/p' | tr '\n' ' ')."
+echo "left of the installer's own libraries (Qt, KDE): $(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'libqt*' 'qml*' 'libkf*' 'libkpmcore*' 2>/dev/null | grep -c '^installed ')"
 echo "first-start hardening: $(systemctl show -p Result --value personal-os-firstboot 2>&1) $(systemctl is-active personal-os-firstboot 2>&1); marker: $(cat /var/lib/personal-os/firstboot-done 2>&1 | head -c 40)"
 journalctl -b -u personal-os-firstboot --no-pager -o cat 2>&1 | tail -n 14 | cut -c 1-220 | sed 's/^/first start: /'
 # there FILE-OR-FOLDER...: the ones that exist, on one line
@@ -308,11 +309,26 @@ echo "screen locked: $(pgrep -c -x swaylock) after $(($(date +%s) - began)) seco
 # Ask for administrator rights as the user, the way a desktop program does.
 # The request waits for as long as the window that asks for the password is
 # open; without such a window it is refused at once. The test's next picture
-# shows the window.
-asuser sh -c 'pkexec true >/dev/null 2>&1 &'
+# shows the window. (The shell that asks has to stay: pkexec serves nobody
+# whose parent process has gone.)
+asuser sh -c 'pkexec true >/dev/null 2>&1; exit 0' &
 sleep 5
 echo "password window open (a request is waiting): $(pgrep -c -x pkexec)"
 echo PERSONAL-OS-TEST-END
+# The screen lock. The test works it with the keyboard (the desktop's lock
+# shortcut, a wrong password, the right one); this part only watches the
+# lock come and go and says so.
+echo PERSONAL-OS-LOCK-READY
+i=0
+while [ "$i" -lt 90 ] && ! pgrep -x swaylock >/dev/null; do sleep 1; i=$((i + 1)); done
+if pgrep -x swaylock >/dev/null; then
+  echo PERSONAL-OS-LOCK-ON
+  i=0
+  while [ "$i" -lt 150 ] && pgrep -x swaylock >/dev/null; do sleep 1; i=$((i + 1)); done
+  if pgrep -x swaylock >/dev/null; then echo PERSONAL-OS-LOCK-STAYED; else echo PERSONAL-OS-LOCK-OPENED; fi
+else
+  echo PERSONAL-OS-LOCK-NEVER
+fi
 exit 0
 """
 
@@ -837,6 +853,53 @@ def wait_for_serial(machine, word, limit):
     return text
 
 
+def wait_for_any(machine, words, limit):
+    """-> everything the system has sent so far, once it holds one of the words or the time is up"""
+    text = ""
+    waited = 0
+    while waited < limit:
+        time.sleep(2)
+        waited += 2
+        text = machine.serial_text()
+        if any(word in text for word in words):
+            break
+    return text
+
+
+def lock_test(machine, slow):
+    """The installed system's screen lock, worked with the keyboard like a
+    person would: lock with the desktop's shortcut, type a wrong password, then
+    the right one. The checks script inside reports when the lock comes and
+    goes. -> problems"""
+    machine.key("esc")                      # closes the password window of the check before
+    text = wait_for_any(machine, ("PERSONAL-OS-LOCK-READY",), 40 * slow)
+    if "PERSONAL-OS-LOCK-READY" not in text:
+        return ["the screen lock could not be tried (the checks inside did not get that far)"]
+    time.sleep(2 * slow)
+    machine.key("meta_l-l")                 # the desktop's shortcut for locking
+    text = wait_for_any(machine, ("PERSONAL-OS-LOCK-ON", "PERSONAL-OS-LOCK-NEVER"), 100 * slow)
+    if "PERSONAL-OS-LOCK-ON" not in text:
+        return ["the screen did not lock with the Windows key + L shortcut"]
+    time.sleep(3 * slow)
+    print_picture("installed-locked", *machine.screen("installed-locked"), colour=True)
+    machine.type("not-the-password\n")
+    time.sleep(10 * slow)                   # a refused password is followed by a short pause
+    if "PERSONAL-OS-LOCK-OPENED" in machine.serial_text():
+        return ["the locked screen opened for a wrong password"]
+    machine.key("esc")                      # empties the password box
+    time.sleep(1)
+    machine.type(TEST_PASSWORD + "\n")
+    text = wait_for_any(machine, ("PERSONAL-OS-LOCK-OPENED", "PERSONAL-OS-LOCK-STAYED"), 60 * slow)
+    if "PERSONAL-OS-LOCK-OPENED" not in text:
+        shot = machine.screen("installed-lock-stayed")
+        show("the screen that stayed locked", shot)
+        print_picture("installed-lock-stayed", *shot)
+        return ["the locked screen did not open for the right password"]
+    print("screen lock: locks with the shortcut, stays shut for a wrong password, opens for the right one",
+          flush=True)
+    return []
+
+
 def tour(machine, slow):
     """Pictures of the desktop as a person meets it, in colour, into the log: the
     empty desktop, the launcher, the file manager. The file manager stays open."""
@@ -1179,6 +1242,8 @@ def install(iso, out):
         problems = judge_installed(report, "PERSONAL-OS-TEST-END" in text)
         if not wallpaper:
             problems.append("the wallpaper is not shown")
+        if "PERSONAL-OS-TEST-END" in text:
+            problems += lock_test(machine, slow)
         return problems
     finally:
         machine.stop()

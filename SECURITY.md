@@ -4,21 +4,22 @@ Personal OS is **hardened and checkable. It is not "fully secure"**, and no
 operating system can honestly be called that. This file says what is set, how
 to check each setting, and what is *not* covered, so nobody has to guess.
 
-## Status (8 December 2026)
+## Status (9 December 2026)
 
 | Part | State |
 |---|---|
-| Settings, scripts, the audit tool and the build steps around live-build | Written and tested on made-up file trees and with stand-ins for live-build: 624 checks (622 as a normal user). |
-| Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. Also run once for real on Ubuntu 24.04 (apt 2.7): install from Google's server, its own check, the real update tool matching the rule to Chrome and to nothing else, a start of Chrome, and removal. **Not yet run on Debian 13, whose apt checks signatures with a different program.** |
-| Windows-program sandbox | Tested with the real sandbox program (bubblewrap) on an ordinary Linux computer, once as administrator and once as a normal user: 102 checks. **Not yet tried with Wine itself.** |
+| **The image (ISO)** | Built in the cloud. `image/verify-iso.sh` passes on it. Every build is started in a virtual PC by `image/boot-test.py` (README, "What the cloud build tests"). **Never started on a real computer.** |
+| Secure Boot | In the virtual PC, with Secure Boot switched on and the firmware's standard keys, the live session and the installed system both start, and the kernel reports its lockdown mode as active. A real PC's firmware has not been tried (item 15 below). |
+| The audit on a running system | Run by the test inside the live session and inside the installed system: no `FAIL` in either. The warnings are the expected ones (item 7 below; "the disk is not encrypted" on the installed system). |
+| Installer and the first-start step | Run by the test: default answers, "Erase disk", empty virtual disk. Afterwards the live user, the automatic login, the passwordless `sudo` and polkit rule, and the installer are gone, the root password is locked, and the package sources are the https ones. **Not tried:** disk encryption, installing next to another system, manual partitioning. |
+| Settings, scripts, the audit tool and the build steps around live-build | 756 checks on made-up file trees and with stand-ins (754 as a normal user). |
+| Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. On the image (Debian 13's apt), in the live session, it installed Chrome from Google's server and its own check passed. |
+| Windows-program sandbox | 102 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. **Not yet tried with Wine itself.** |
 | Launcher (`open-app`, `cmd`) | 109 checks, including hostile file names. The commands that start Wine, Darling and Waydroid were run only against stand-ins. |
-| Cloud-build recipe (GitHub Actions) | Written. The tests check its safety rules, and 11 deliberate breaks of those rules are caught. **Never run.** |
-| **The image (ISO)** | **Never built and never booted.** The computer this was written on could not reach Debian's servers. Everything below is configuration plus tests; none of it has been seen on a running Personal OS. |
-| Secure Boot, installer, disk encryption, the first-start step on an installed system | Not run yet. |
+| Cloud-build recipe (GitHub Actions) | In use. The tests check its safety rules, and 11 deliberate breaks of those rules are caught. |
 
-Rule for the first real build: `image/verify-iso.sh` must pass on the ISO, and
-`personal-os-audit` must pass on the booted system, before any claim in this
-file is trusted.
+What a virtual PC cannot show: real Wi-Fi, sound and graphics hardware, a real
+firmware's Secure Boot, sleep and wake-up. None of that has been seen.
 
 ## What it is designed against
 
@@ -61,10 +62,11 @@ second column below.
 | Core dumps | Limited to zero size, and the kernel does not write them. | COREDUMP, SYSCTL | `/etc/security/limits.d/`, sysctl file |
 | Privileged programs | Any set-user-id or set-group-id program that is not on the usual list is flagged. | SUID | `personal-os-audit` |
 | Running system | AppArmor is active, Secure Boot state, kernel lockdown state, listening ports, live kernel values, and whether the system disk is encrypted (a warning if not). | RUNTIME, LISTEN, SYSCTL, DISK | `personal-os-audit` on a running system |
-| Administrator rights | No polkit rule gives out administrator rights without a password (the live session's own rule is expected there, and a failure anywhere else; the first start of an installed system deletes it). The live session's passwordless sudo rule is a failure on an installed system. The installer asks for an account password of at least 8 characters. | POLKIT, SUDO | audit, first-start step, tests |
+| Administrator rights | No polkit rule gives out administrator rights without a password (the live session's own rule is expected there, and a failure anywhere else; the first start of an installed system deletes it). The live session's passwordless sudo rule is a failure on an installed system. | POLKIT, SUDO | audit, first-start step, tests |
+| Installer | The account password must be at least 8 characters long and pass the usual weakness check against a word list (the word list has to be in the image, or the check would refuse every password). The tools an installation runs are in the image. The installer's names and pictures are complete (it does not start otherwise). Its first page has no link buttons: the installer runs as administrator, and so would a browser opened from it. | INSTALLER | `/etc/calamares/`, build hooks `5150` and `5160` |
 | Who may change the settings | The sudo rules, the firewall file, the kernel settings, the update settings, the launcher and audit programs and the session start-up script can be changed only by the administrator; `/etc/shadow` is not readable by everyone; nothing under `/etc` or `/usr` is writable by everyone. | PERMS | audit, tests |
 | What updates by itself | Only Debian's security archive (and Google's source, if you add Chrome). Any other origin that has been added is shown. The timers that start the updates must be switched on. A package source may not be marked as allowed to be unsigned in any spelling, and apt must check which https server it talks to. | UPDATES, APT | audit, tests (the reading of apt's files is compared with apt's own) |
-| Desktop | No graphical login screen (one less program to attack): the desktop starts when you log in on the first text console. The screen locks after 5 minutes without input. | not audited | `/etc/profile.d/personal-os-session.sh`, `~/.config/labwc/autostart` |
+| Desktop | No graphical login screen (one less program to attack): the desktop starts when you log in on the first text console. An installed system locks the screen after 5 minutes without input; the live session does not lock by itself (item 7 below). | not audited | `/etc/profile.d/personal-os-session.sh`, `~/.config/labwc/autostart` |
 | Windows programs | Start inside `personal-os-sandbox` (see below). The launcher refuses to run as root, and a file name can never be run as a command. | tests | `launcher/` |
 | Download and build | Packages come from Debian over signed apt. Each image gets SHA-256 checksums and, if the builder sets `SIGNING_KEY`, a GnuPG signature. The build runs only on Debian 13. `verify-iso.sh` checks the result. | `verify-iso.sh` | `image/build.sh`, `image/verify-iso.sh` |
 | Extra packages | `EXTRA_PACKAGES` accepts plain package names only (lower-case letters, digits, `+`, `-`, `.`), and the build checks each one against Debian's package list before it starts. The packages themselves are **not reviewed**; `verify-iso.sh` still fails an image that contains one of the forbidden network services above. | PACKAGES, SERVICES | `image/build.sh`, `image/check-packages.sh` |
@@ -95,7 +97,7 @@ What it does **not** stop: see "Not covered" below.
 
 ```sh
 # On the build computer (no ISO needed). Each ends with "N passed, 0 failed".
-sh security/tests/run-tests.sh        # 624 checks (622 for a normal user: the firewall-syntax check needs administrator rights)
+sh security/tests/run-tests.sh        # 756 checks (754 for a normal user: the firewall-syntax check needs administrator rights)
 sh launcher/tests/run-tests.sh        # 109 checks
 sh launcher/tests/sandbox-tests.sh    # 102 checks, needs bubblewrap
 sh launcher/tests/chrome-tests.sh     # 203 checks, needs gpg
@@ -103,6 +105,10 @@ python3 -I security/tests/check-workflow.py .github/workflows/build-iso.yml   # 
 
 # The finished ISO (build.sh does this by itself unless you pass --no-verify):
 sudo sh image/verify-iso.sh dist/personal-os-YYYYMMDD-amd64.iso
+
+# Start it and install it in a virtual PC, and check both from inside
+# (the cloud build does this after every build; needs qemu-system-x86, ovmf, tesseract-ocr, xorriso):
+sudo python3 image/boot-test.py dist/personal-os-YYYYMMDD-amd64.iso pictures/
 
 # A running system, live or installed:
 sudo personal-os-audit                       # every check
@@ -133,12 +139,13 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
 
 ## Not covered, and what is unverified
 
-1. **The whole image is untested.** Never built, never booted, no Secure Boot
-   test. No Debian package index was reachable where this was written, so apt
-   has never confirmed the names in the package lists. The build now checks
-   every name before it starts and stops if one is missing, but that check has
-   only run against stand-ins. The names added later (the two firmware
-   packages, and the add-on examples in the README) were checked by hand
+1. **The image has only run in a virtual PC.** There it starts with Secure
+   Boot, installs and passes its checks (Status, above). It has never been
+   started on a real computer, so nothing is known yet about real Wi-Fi, sound
+   and graphics chips, a real firmware's Secure Boot, or laptops. The build
+   checks every package name against Debian's index before it starts and
+   stops if one is missing; that check has stopped a build for real. The
+   add-on examples in the README (`EXTRA_PACKAGES`) were checked by hand
    against Debian's package web pages, which is weaker.
 2. **The sandbox limits files, not the rest.** The kernel is shared (a kernel
    bug can let a program out, and there is no system-call filter yet). On X11,
@@ -158,16 +165,20 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
    image and the file system). Check the ISO's checksum and signature.
 6. **`/boot` of an installed system is not encrypted**, so someone holding the
    computer can change it. The installer offers disk encryption for the rest;
-   that has not been tried. Calamares has not been run, and it is unverified
-   that it works in this desktop (there is no display manager).
+   **that choice has not been tried**, and neither has the password prompt it
+   brings at start-up. Without it, anyone who takes the disk can read it; the
+   audit shows a `WARN` for that.
 7. **The live session is for trying, not for private work.** It logs in by
    itself as `user` with the password `live`, and `sudo` needs no password,
    because that is how Debian's live system works. The password is public (it
-   is the same on every Debian live system), so the 5-minute screen lock keeps
-   out a passer-by, not someone who knows Debian. The audit shows a `WARN` for
-   this. An installed system removes the automatic login and the passwordless
-   `sudo` on its first start.
-8. **Not present:** filtering of outgoing traffic, a password-strength rule,
+   is the same on every Debian live system), so a locked live session keeps
+   nobody out who knows that; it therefore does not lock by itself (a long
+   installation would end behind a lock for no gain). The audit shows a
+   `WARN` for the passwordless rights. An installed system removes the
+   automatic login and the passwordless `sudo` on its first start; the test
+   in the virtual PC confirms that.
+8. **Not present:** filtering of outgoing traffic, a password-strength rule
+   for passwords changed after the installation (the installer has one),
    intrusion detection, file-change monitoring. Ping is answered (limited).
    Unprivileged user namespaces stay on, because the sandbox and Chromium need
    them, which gives the kernel more to defend. AppArmor is on with the
@@ -182,8 +193,9 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
    lists as known. If a Chrome update ever needs a newer Debian library that is
    not a security update, the automatic update skips it;
    `personal-os-add-chrome --check` then shows a newer version waiting. The
-   add-on ran once for real on Ubuntu 24.04; it has not run on Debian 13, and
-   Chrome has not been started on Personal OS.
+   cloud test runs the add-on on the image in the live session (install from
+   Google's server, a page shown, its own check); on an installed system it
+   has not been run.
 10. **Builds are not bit-for-bit reproducible.** `DEBIAN_SNAPSHOT` fixes which
     package versions go in, nothing more. Downloads during the build use plain
     `http` (apt still checks every signature, but others on the network can
@@ -193,10 +205,11 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     (Intel, Realtek, Atheros, Broadcom and MediaTek Wi-Fi; Intel "Sound Open
     Firmware"; Intel and AMD graphics) and CPU security fixes arrive that way.
     You cannot inspect it.
-12. **Parts of the audit that read a running kernel** (`RUNTIME`, `LISTEN`, live
-    `SYSCTL`) were tested with stand-ins only. So were the desktop pieces: the
-    screen lock (`swaylock` and its login service), the start of the desktop
-    without a login screen, and the installer in that setting.
+12. **What the test in the virtual PC does not exercise.** It runs the audit
+    on the running system, starts the desktop without a login screen and
+    works the installer, but several paths stay untried: the installer's
+    other choices (item 6), sleep and wake-up, more than one user, and
+    everything that needs real hardware.
 13. **Extra packages are not reviewed.** `EXTRA_PACKAGES` (and `apt install` on a
     running system) can add anything in Debian. The audit still fails an image
     that contains a forbidden network service, but it does not judge other
@@ -211,7 +224,10 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     cannot sign the image. The checksum on the run page comes from the same run
     as the ISO: it shows the download is undamaged, **not** that the build was
     honest. The container runs with extra privileges because live-build needs
-    them. It has never run. The repository is public by default (a free private
+    them. The test that follows the build runs on the same GitHub computer, as
+    administrator, with hardware virtualisation; it installs four packages
+    from Ubuntu's archive there (QEMU, the firmware for it, tesseract,
+    xorriso). The repository is public by default (a free private
     one has too little storage for the ISO), so anyone can read the files and
     download the ISO from the run page; nothing in them is secret.
 15. **Secure Boot certificates changed in 2026.** Microsoft's 2011 certificates
@@ -219,19 +235,26 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     which of them signs the boot loader in Debian 13, so a PC that trusts only
     one set may refuse the stick until its firmware is updated. Switching
     Secure Boot off to get around that removes this protection and can make
-    Windows ask for the BitLocker recovery key.
+    Windows ask for the BitLocker recovery key. The virtual PC of the cloud
+    test starts the image with Secure Boot on, using the key set that comes
+    with Ubuntu's firmware package for QEMU (`OVMF_VARS_4M.ms.fd`); which of
+    Microsoft's certificates that set holds was not looked at, so the test
+    does not answer this question.
 16. **The installer runs as administrator with a window on your desktop.**
     While it is open, the administrator account may connect to the desktop's
     X11 helper (`xhost +si:localuser:root`, the same thing Debian's own
     launcher does); the permission is taken back when the installer closes.
-    The installer comes from Debian with two changes of ours: it keeps the
+    The installer comes from Debian with these changes of ours: it keeps the
     https package sources of the image instead of writing plain-http ones with
-    backports, and it removes the live tools and itself one name at a time, so
-    an installation without a network connection does not fail. The build stops
-    if a Debian update moves those two files. On a PC that starts in old BIOS
-    mode and is installed without a network connection, the boot loader works
-    but the package that refreshes it on updates (`grub-pc`) is not installed.
-    All of this is read from Debian's packages, not seen running.
+    backports; it removes the live tools and itself one name at a time, so an
+    installation without a network connection does not fail; its password
+    rule is stricter; it shows Personal OS names and pictures; and its first
+    page has no link buttons. The build stops if a Debian update moves the
+    files these changes touch. On a PC that starts in old BIOS mode and is
+    installed without a network connection, the boot loader works but the
+    package that refreshes it on updates (`grub-pc`) is not installed. The
+    installation in the virtual PC was a UEFI one with a network connection;
+    a BIOS installation and one without a network have not been tried.
 17. **Hardware limits.** Intel Macs with Apple's T2 chip (2017 to 2020 models)
     are not supported: Debian's kernel lacks the drivers for their keyboard,
     trackpad and audio, and the community patches for them (the t2linux
