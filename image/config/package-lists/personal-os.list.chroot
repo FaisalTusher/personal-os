@@ -102,6 +102,10 @@ systemd-cryptsetup
 # Installer, boot loader and Secure Boot
 calamares
 calamares-settings-debian
+# The word list the installer checks new passwords against. Without it the
+# check refuses every password, and no installation could get past the
+# account page (only recommended by the library, so it must be named here).
+cracklib-runtime
 # The installer runs as administrator and is an X11 program here; xhost lets
 # it open its window (see /usr/local/bin/personal-os-install).
 x11-xserver-utils

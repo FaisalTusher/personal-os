@@ -693,6 +693,33 @@ dm_is_crypt() {
   return 1
 }
 
+# The installer's account page. Personal OS tells it to refuse weak passwords.
+# The check behind that looks every new password up in a word list, and
+# without the word list it refuses all of them: nobody could finish an
+# installation.
+check_installer() {
+  conf=$(p /etc/calamares/modules/users.conf)
+  if [ ! -r "$conf" ]; then
+    skip INSTALLER "no installer settings here (an installed system has none)"
+    return 0
+  fi
+  if grep -Eq '^allowWeakPasswords:[[:space:]]*false' "$conf" &&
+     grep -Eq '^allowWeakPasswordsDefault:[[:space:]]*false' "$conf"; then
+    pass INSTALLER "the installer refuses weak passwords"
+  else
+    fail INSTALLER "the installer accepts weak passwords (allowWeakPasswords in /etc/calamares/modules/users.conf)"
+  fi
+  if grep -Eq '^[[:space:]]*-[[:space:]]*dictcheck=0' "$conf"; then
+    warn INSTALLER "the installer does not compare new passwords with a word list (dictcheck=0)"
+  elif ! is_image; then
+    skip INSTALLER "the installer's word list is not checked in the overlay profile (it comes with a package)"
+  elif [ -s "$(p /var/cache/cracklib/cracklib_dict.pwd)" ]; then
+    pass INSTALLER "the word list the installer checks passwords against is present"
+  else
+    fail INSTALLER "the installer would refuse every password: its word list is missing (package cracklib-runtime)"
+  fi
+}
+
 check_disk() {
   if in_live_session; then
     skip DISK "live session: nothing is installed on a disk yet"
@@ -773,6 +800,7 @@ check_apt
 check_misc_files
 check_polkit
 check_perms
+check_installer
 
 if is_image; then
   check_packages

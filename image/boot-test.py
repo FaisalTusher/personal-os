@@ -21,13 +21,27 @@ text version of each is printed.
 If a start never reaches the desktop, the image is started once more with its
 messages sent to the serial port, and the last of them are printed.
 
+Then comes the install test (UEFI with Secure Boot, an empty 24 GB disk): the
+image's own installer is started from the live session and operated like a
+person would, by reading its window (with tesseract) and clicking and typing:
+default answers, "Erase disk", one account. The PC restarts from the disk,
+the test logs in at the text prompt, waits for the desktop and checks the
+installed system from inside: that the live session's user, automatic login,
+password-free sudo and the installer are gone, the first-start hardening ran,
+the audit, updates, browser and sandbox.
+
+The environment variable BOOT_TESTS can name the parts to run, for example
+BOOT_TESTS="install" (default: "uefi bios install").
+
 Exit status: 0 everything expected was seen, 1 something was not, 2 usage.
 
-Needs qemu-system-x86 and ovmf (and xorriso for the extra start after a
-failure). Written for the cloud build, where it runs after the image is made;
-it works on any Linux PC that has those.
+Needs qemu-system-x86 and ovmf, tesseract-ocr for the install test, and
+xorriso for the extra start after a failure. Written for the cloud build,
+where it runs after the image is made; it works on any Linux PC that has those.
 """
 
+import itertools
+import json
 import os
 import re
 import shutil
@@ -35,6 +49,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -134,7 +149,136 @@ echo PERSONAL-OS-TEST-END
 exit 0
 """
 
-KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret"}
+# The account the install test makes, and its password (a throw-away virtual PC).
+TEST_USER = "tester"
+TEST_PASSWORD = "Kv7-tpm4-Rzw9q"
+
+# Used by the install test, twice: first in the live session, where it starts
+# the installer and reports its progress while the test operates the window;
+# then on the installed system, where it checks what the installation left.
+INSTALL_SCRIPT = r"""exec </dev/null >/dev/ttyS0 2>&1
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+U=$(id -nu 1000 2>/dev/null)
+RT=/run/user/1000
+wb=$(pgrep -x waybar | head -n 1)
+env_of() {
+  [ -n "$wb" ] || return 0
+  tr '\0' '\n' <"/proc/$wb/environ" | sed -n "s/^$1=//p" | head -n 1
+}
+X=$(env_of DISPLAY)
+W=$(env_of WAYLAND_DISPLAY)
+asuser() {
+  runuser -u "$U" -- env HOME="/home/$U" USER="$U" LOGNAME="$U" \
+    PATH=/usr/local/bin:/usr/bin:/bin DISPLAY="${X:-:0}" \
+    WAYLAND_DISPLAY="${W:-wayland-0}" XDG_RUNTIME_DIR="$RT" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" "$@"
+}
+if grep -qw 'boot=live' /proc/cmdline; then
+  echo PERSONAL-OS-INSTALL-BEGIN
+  echo "disks: $(lsblk -dn -o NAME,SIZE,TYPE | tr -s ' ' | tr '\n' ';')"
+  setsid runuser -u "$U" -- env HOME="/home/$U" USER="$U" LOGNAME="$U" \
+    PATH=/usr/local/bin:/usr/bin:/bin DISPLAY="${X:-:0}" \
+    WAYLAND_DISPLAY="${W:-wayland-0}" XDG_RUNTIME_DIR="$RT" \
+    personal-os-install </dev/null >/tmp/install.log 2>&1 &
+  LOG=/root/.cache/calamares/session.log
+  seen=0
+  t=0
+  started=0
+  while [ "$t" -lt 3000 ]; do
+    sleep 5
+    t=$((t + 5))
+    if pgrep -x calamares >/dev/null; then
+      started=1
+    elif [ "$started" = 1 ] || [ "$t" -ge 120 ]; then
+      break
+    fi
+    if [ -r "$LOG" ]; then
+      n=$(wc -l <"$LOG")
+      if [ "$n" -gt "$seen" ]; then
+        sed -n "$((seen + 1)),${n}p" "$LOG" | grep -E 'Starting job|ERROR|FATAL|[Ff]ailed' | head -n 30 | cut -c 1-300 | sed 's/^/installer log: /'
+        seen=$n
+      fi
+    fi
+  done
+  echo "installer ended after $t seconds; still running: $(pgrep -c -x calamares)"
+  head -n 5 /tmp/install.log | sed 's/^/installer says: /'
+  tail -n 15 "$LOG" 2>/dev/null | cut -c 1-300 | sed 's/^/installer log end: /'
+  echo PERSONAL-OS-INSTALL-END
+  exit 0
+fi
+echo PERSONAL-OS-TEST-BEGIN
+echo "kernel: $(uname -r)  firmware: $([ -d /sys/firmware/efi ] && echo uefi || echo bios)"
+echo "command line: $(cat /proc/cmdline)"
+echo "started from: $(findmnt -no SOURCE,FSTYPE / | tr -s ' ')  live words on the command line: $(grep -c 'boot=live' /proc/cmdline)"
+sb=$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ')
+case $sb in 1) sbt=on ;; 0) sbt=off ;; *) sbt="not known" ;; esac
+echo "secure boot: $sbt  lockdown: $(cat /sys/kernel/security/lockdown 2>&1)"
+echo "user: $(id "$U" 2>&1)"
+echo "live user: $(id user 2>&1 | head -c 100)"
+echo "administrator account: $(passwd -S root 2>&1 | cut -d' ' -f1-2)"
+echo "sudo without a password: $(asuser sudo -n true 2>&1 | head -n 1)"
+for p in live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares calamares-settings-debian; do
+  echo "package $p: $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || echo not-installed)"
+done
+echo "first-start hardening: $(systemctl show -p Result --value personal-os-firstboot 2>&1) $(systemctl is-active personal-os-firstboot 2>&1); marker: $(cat /var/lib/personal-os/firstboot-done 2>&1 | head -c 40)"
+journalctl -b -u personal-os-firstboot --no-pager -o cat 2>&1 | tail -n 14 | cut -c 1-220 | sed 's/^/first start: /'
+# there FILE-OR-FOLDER...: the ones that exist, on one line
+there() {
+  for f in "$@"; do
+    if [ -e "$f" ]; then printf '%s ' "$f"; fi
+  done
+}
+echo "automatic login left over: $(there /etc/systemd/system/getty@*.d /etc/systemd/system/serial-getty@*.d /run/systemd/generator/getty@*.d)"
+echo "sudo rules: $(find /etc/sudoers.d -mindepth 1 -maxdepth 1 -printf '%f ' 2>&1)"
+echo "polkit rules: $(find /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null)"
+echo "installer left over: $(there /usr/local/bin/personal-os-install /usr/bin/calamares /etc/calamares /usr/share/applications/personal-os-install.desktop)"
+echo "installer in the menus: $(cat "/home/$U/.config/labwc/menu.xml" /etc/skel/.config/labwc/menu.xml 2>/dev/null | grep -c 'personal-os-install')"
+echo "--- package sources"
+cat /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c 1-160
+echo "--- disks"
+lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT 2>&1 | cut -c 1-100
+grep -v '^#' /etc/fstab | grep -v '^$' | tr -s ' ' | cut -c 1-160 | sed 's/^/fstab: /'
+echo "boot entries named debian: $(efibootmgr 2>/dev/null | grep -c -i debian); on the disk: $(find /boot/efi/EFI -mindepth 1 -maxdepth 2 -printf '%P ' 2>/dev/null)"
+echo "host name: $(hostname)  machine id set: $([ -s /etc/machine-id ] && echo yes || echo no)"
+for p in labwc waybar swaybg swayidle lxpolkit Xwayland foot pipewire wireplumber; do
+  echo "running $p: $(pgrep -c -x "$p")"
+done
+echo "desktop belongs to: $(ps -o user= -o tty= -C labwc | tr -s ' ' | head -n 1)  display: ${X:-none}"
+echo "system state: $(systemctl is-system-running 2>&1)"
+systemctl --failed --no-legend --plain 2>&1 | head -n 8 | sed 's/^/failed unit: /'
+echo "start-up: $(systemd-analyze 2>&1 | head -n 1)"
+free -m | sed -n 2,3p | sed 's/^/memory (MB) /'
+swapon --show --noheadings 2>&1 | head -n 2 | sed 's/^/swap: /'
+echo "services: firewall=$(systemctl is-active nftables 2>&1) apparmor=$(systemctl is-active apparmor 2>&1) updates=$(systemctl is-enabled unattended-upgrades 2>&1) timers=$(systemctl is-active apt-daily.timer apt-daily-upgrade.timer 2>&1 | tr '\n' ' ')"
+echo "network: $(nmcli -t -f STATE general 2>&1)"
+echo "keyboard: $(grep XKBLAYOUT /etc/default/keyboard 2>&1)  locale: $(head -n 1 /etc/default/locale 2>&1)  time zone: $(cat /etc/timezone 2>/dev/null)"
+echo "packages: $(dpkg-query -W 2>/dev/null | wc -l)  root file system: $(df -h / | tail -n 1 | tr -s ' ')"
+echo "--- errors in the system journal (at most 12)"
+journalctl -b -p 3 --no-pager -o cat 2>&1 | head -n 12 | cut -c 1-220
+echo "--- audit (everything that is not a PASS)"
+personal-os-audit 2>&1 | grep -v '^PASS'
+echo "--- update servers"
+n=0
+while :; do
+  n=$((n + 1))
+  timeout 180 apt-get update >/tmp/apt.log 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ] || [ "$n" -ge 3 ]; then break; fi
+  sleep 10
+done
+echo "apt-get update: exit status $rc after $n tries"
+grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
+echo "--- browser"
+echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
+echo "--- app sandbox"
+# shellcheck disable=SC2016  # $HOME is for the shell inside the sandbox
+echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e "$HOME/.config" ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
+echo "screen locked: $(pgrep -c -x swaylock)"
+echo PERSONAL-OS-TEST-END
+exit 0
+"""
+
+KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "tab"}
 
 
 def guest_script(with_chrome):
@@ -157,11 +301,19 @@ def esc(path):
 
 
 class Machine:
-    """One running virtual PC. mode: "uefi", "bios", or a (kernel, initrd, words) tuple."""
+    """One running virtual PC. mode: "uefi", "bios", or a (kernel, initrd, words) tuple.
 
-    def __init__(self, name, iso, out, mode, script=""):
+    The checks script reaches the system as a small read-only disk, /dev/vda
+    there. With target (an empty disk image to install on) the PC also gets
+    that disk, as an ordinary SATA disk (/dev/sda) that is first in the boot
+    order, and a pointer the test can click with.
+    """
+
+    def __init__(self, name, iso, out, mode, script="", target=None):
         self.name, self.out = name, out
         self.mon_path = os.path.join(out, name + ".monitor")
+        self.qmp_path = os.path.join(out, name + ".qmp.monitor")
+        self.qmp_sock, self.qmp_buffer = None, b""
         self.serial = os.path.join(out, name + "-serial.txt")
         disk = os.path.join(out, name + "-checks.img")
         with open(disk, "wb") as fh:
@@ -171,11 +323,18 @@ class Machine:
         cmd = ["qemu-system-x86_64", "-name", name, "-m", "4096", "-smp", "2", "-cpu", "max",
                "-display", "none", "-vga", "std", "-nic", "user,model=virtio-net-pci",
                "-drive", "if=none,id=cd,media=cdrom,readonly=on,format=raw,file=" + esc(iso),
-               # With -kernel, QEMU itself takes the first place in the boot order.
-               "-device", "ide-cd,drive=cd" + (",bootindex=0" if mode in ("uefi", "bios") else ""),
                "-drive", "if=virtio,format=raw,readonly=on,file=" + esc(disk),
                "-serial", "file:" + esc(self.serial),
                "-monitor", "unix:%s,server=on,wait=off" % esc(self.mon_path)]
+        if target:
+            cmd += ["-drive", "if=none,id=hd,format=raw,file=" + esc(target),
+                    "-device", "ide-hd,drive=hd,bus=ide.0,bootindex=0",
+                    "-device", "ide-cd,drive=cd,bus=ide.1,bootindex=1",
+                    "-device", "qemu-xhci", "-device", "usb-tablet",
+                    "-qmp", "unix:%s,server=on,wait=off" % esc(self.qmp_path)]
+        else:
+            # With -kernel, QEMU itself takes the first place in the boot order.
+            cmd += ["-device", "ide-cd,drive=cd" + (",bootindex=0" if mode in ("uefi", "bios") else "")]
         if mode == "uefi":
             vars_copy = os.path.join(out, name + "-vars.fd")
             shutil.copy(os.path.join(OVMF, "OVMF_VARS_4M.ms.fd"), vars_copy)
@@ -228,9 +387,50 @@ class Machine:
         for ch in text:
             self.key(keyname(ch))
 
+    def _qmp_read(self):
+        """-> the next answer on the second control line (events are passed over)"""
+        try:
+            while True:
+                while b"\n" not in self.qmp_buffer:
+                    chunk = self.qmp_sock.recv(4096)
+                    if not chunk:
+                        return {}
+                    self.qmp_buffer += chunk
+                line, self.qmp_buffer = self.qmp_buffer.split(b"\n", 1)
+                answer = json.loads(line)
+                if "event" not in answer:
+                    return answer
+        except (socket.timeout, ValueError):
+            return {}
+
+    def qmp(self, execute, **arguments):
+        if self.qmp_sock is None:
+            self.qmp_sock = socket.socket(socket.AF_UNIX)
+            self.qmp_sock.settimeout(15)
+            self.qmp_sock.connect(self.qmp_path)
+            self._qmp_read()                    # the greeting
+            self.qmp("qmp_capabilities")
+        message = {"execute": execute}
+        if arguments:
+            message["arguments"] = arguments
+        self.qmp_sock.sendall(json.dumps(message).encode() + b"\n")
+        return self._qmp_read()
+
+    def click(self, x, y, width, height):
+        """Move the pointer to a spot of the screen (in its own pixels) and click."""
+        def spot(value, size):
+            return max(0, min(32767, int(value * 32767 / max(1, size - 1))))
+        self.qmp("input-send-event", events=[
+            {"type": "abs", "data": {"axis": "x", "value": spot(x, width)}},
+            {"type": "abs", "data": {"axis": "y", "value": spot(y, height)}}])
+        time.sleep(0.4)
+        for down in (True, False):
+            self.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            time.sleep(0.15)
+
     def screen(self, label):
-        """-> (width, height, pixels) of the screen now; also saved as a picture"""
-        ppm = os.path.join(self.out, "%s-%s.ppm" % (self.name, label))
+        """-> (width, height, pixels) of the screen now; with a label also saved as a picture"""
+        ppm = os.path.join(self.out, "%s-%s.ppm" % (self.name, label or "look"))
         if os.path.exists(ppm):
             os.remove(ppm)
         self.command("screendump " + ppm)
@@ -247,7 +447,8 @@ class Machine:
         width, height, pixels = read_ppm(raw)
         if not width:
             return 0, 0, b""
-        save_png(os.path.join(self.out, "%s-%s.png" % (self.name, label)), width, height, pixels)
+        if label:
+            save_png(os.path.join(self.out, "%s-%s.png" % (self.name, label)), width, height, pixels)
         return width, height, pixels
 
     def serial_text(self):
@@ -288,7 +489,7 @@ def save_png(path, width, height, pixels):
     rows = b"".join(b"\0" + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
     with open(path, "wb") as fh:
         fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-                 + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+                 + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
 
 
 def near(pixel, colour, slack=14):
@@ -332,6 +533,79 @@ def changed(before, after):
             i = (y * width + x) * 3
             differ += before[2][i:i + 3] != after[2][i:i + 3]
     return differ / total
+
+
+INVERT = bytes(255 - i for i in range(256))
+
+
+def read_screen(width, height, pixels, folder=None, scale=2):
+    """-> the words on a screen picture, read with tesseract:
+    [(text, x, y, width, height, line id), ...] in the screen's own pixels"""
+    if not width:
+        return []
+    grey = pixels[1::3]                       # the green part is grey enough
+    sample = grey[::97]
+    if sum(sample) / len(sample) < 110:
+        grey = grey.translate(INVERT)         # light text on dark: make it dark on light
+    rows = []
+    for y in range(height):
+        row = grey[y * width:(y + 1) * width]
+        wide = bytes(itertools.chain.from_iterable(zip(*([row] * scale))))
+        rows.extend([wide] * scale)
+    handle, name = tempfile.mkstemp(suffix=".pgm", dir=folder)
+    with os.fdopen(handle, "wb") as fh:
+        fh.write(b"P5\n%d %d\n255\n" % (width * scale, height * scale) + b"".join(rows))
+    try:
+        done = subprocess.run(["tesseract", name, "stdout", "--psm", "11", "tsv"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    finally:
+        os.remove(name)
+    return read_words(done.stdout.decode(errors="replace"), scale)
+
+
+def read_words(table, scale=1):
+    """-> the words of tesseract's table output"""
+    words = []
+    for line in table.splitlines()[1:]:
+        part = line.split("\t")
+        if len(part) < 12 or part[0] != "5" or not part[11].strip():
+            continue
+        x, y, w, h = (int(part[i]) // scale for i in (6, 7, 8, 9))
+        words.append((part[11].strip(), x, y, w, h, (part[2], part[3], part[4])))
+    return words
+
+
+def plain(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def find_text(words, phrase):
+    """-> the middle (x, y) of every place where the words of a phrase stand side by side"""
+    want = [plain(p) for p in phrase.split()]
+    found = []
+    for i in range(len(words) - len(want) + 1):
+        run = words[i:i + len(want)]
+        if [plain(w[0]) for w in run] == want and len({w[5] for w in run}) == 1:
+            x0, x1 = min(w[1] for w in run), max(w[1] + w[3] for w in run)
+            y0, y1 = min(w[2] for w in run), max(w[2] + w[4] for w in run)
+            found.append(((x0 + x1) // 2, (y0 + y1) // 2))
+    return found
+
+
+def as_lines(words):
+    """-> the words of a screen as lines of text, top to bottom"""
+    lines = {}
+    for word in words:
+        lines.setdefault(word[5], []).append(word)
+    ordered = sorted(lines.values(), key=lambda ws: (min(w[2] for w in ws), min(w[1] for w in ws)))
+    return [" ".join(w[0] for w in sorted(ws, key=lambda w: w[1])) for ws in ordered]
+
+
+def show_text(title, words, most=28):
+    print("%s (as read from the screen):" % title)
+    for line in as_lines(words)[:most]:
+        print("    " + line[:120])
+    sys.stdout.flush()
 
 
 def sketch(width, height, pixels, columns=100, rows=32):
@@ -407,6 +681,60 @@ def judge(report, uefi, with_chrome, finished):
     return problems
 
 
+def wait_for_desktop(machine, limit, enter_for=0, label="starting"):
+    """-> (the last picture, the seconds it took, or None if the desktop never came)"""
+    start = time.time()
+    shot = (0, 0, b"")
+    while time.time() - start < limit:
+        time.sleep(5)
+        if time.time() - start < enter_for:
+            machine.key("ret")              # choose the first entry of the boot menu
+        shot = machine.screen(label)
+        if desktop_is_up(*shot):
+            return shot, time.time() - start
+    return shot, None
+
+
+def start_checks(machine, slow, password=None):
+    """Open a terminal with the desktop's own shortcut and start the checks script
+    in it. -> (the picture of the desktop before that, a problem or None)"""
+    time.sleep(6 * slow)
+    desktop = machine.screen("desktop")
+    show("the desktop", desktop)
+    opened = False
+    for _ in range(2):
+        machine.key("meta_l-ret")           # the desktop's shortcut for a terminal
+        waited = 0
+        while waited < 40 * slow and not opened:
+            time.sleep(2)
+            waited += 2
+            opened = changed(desktop, machine.screen("terminal")) > 0.05
+        if opened:
+            break
+    if not opened:
+        show("the screen at the end", machine.screen("terminal"))
+        return desktop, "no terminal opened with the Windows key + Enter shortcut"
+    time.sleep(3 * slow)
+    machine.type("sudo sh /dev/vda\n")
+    if password:                            # an installed system asks for it
+        time.sleep(4 * slow)
+        machine.type(password + "\n")
+    return desktop, None
+
+
+def wait_for_serial(machine, word, limit):
+    """-> everything the system has sent so far, once it holds word or the time is up"""
+    text = ""
+    waited = 0
+    while waited < limit:
+        time.sleep(5)
+        waited += 5
+        text = machine.serial_text()
+        if word in text:
+            break
+    return text
+
+
 def run(name, iso, out, with_chrome):
     """-> (problems, reached_desktop)"""
     uefi = name == "uefi"
@@ -419,49 +747,17 @@ def run(name, iso, out, with_chrome):
         slow = 1 if machine.kvm else 4
         print("hardware help for the virtual PC (KVM): %s" % ("yes" if machine.kvm else "NO, so this is slow"))
         print("Google Chrome add-on tried in this start: %s" % ("yes" if with_chrome else "no"))
-        start = time.time()
-        up = False
-        shot = (0, 0, b"")
-        while time.time() - start < 300 * slow:
-            time.sleep(5)
-            if time.time() - start < 90 * slow:
-                machine.key("ret")          # choose the first entry of the boot menu
-            shot = machine.screen("starting")
-            if desktop_is_up(*shot):
-                up = True
-                break
-        print("desktop seen: %s after %d seconds" % ("yes" if up else "NO", time.time() - start), flush=True)
-        if not up:
+        shot, seconds = wait_for_desktop(machine, 300 * slow, 90 * slow)
+        print("desktop seen: %s" % ("yes after %d seconds" % seconds if seconds is not None else "NO"), flush=True)
+        if seconds is None:
             show("the screen at the end", shot)
             return ["the desktop did not appear"], False
-        time.sleep(6 * slow)
-        desktop = machine.screen("desktop")
-        show("the desktop", desktop)
+        desktop, problem = start_checks(machine, slow)
         plain = plain_background(*desktop)      # the mouse pointer may cover one spot
         print("desktop background: %d of 9 spots have the plain colour" % plain, flush=True)
-        opened = False
-        for _ in range(2):
-            machine.key("meta_l-ret")       # the desktop's shortcut for a terminal
-            waited = 0
-            while waited < 40 * slow and not opened:
-                time.sleep(2)
-                waited += 2
-                opened = changed(desktop, machine.screen("terminal")) > 0.05
-            if opened:
-                break
-        if not opened:
-            show("the screen at the end", machine.screen("terminal"))
-            return ["no terminal opened with the Windows key + Enter shortcut"], True
-        time.sleep(3 * slow)
-        machine.type("sudo sh /dev/vda\n")
-        text = ""
-        waited = 0
-        while waited < (420 + (900 if with_chrome else 0)) * slow:
-            time.sleep(5)
-            waited += 5
-            text = machine.serial_text()
-            if "PERSONAL-OS-TEST-END" in text:
-                break
+        if problem:
+            return [problem], True
+        text = wait_for_serial(machine, "PERSONAL-OS-TEST-END", (420 + (900 if with_chrome else 0)) * slow)
         time.sleep(3)
         shot = machine.screen("end")
         show("the screen at the end", shot)
@@ -476,6 +772,232 @@ def run(name, iso, out, with_chrome):
         return problems, True
     finally:
         machine.stop()
+
+
+# What tells the installer's pages apart, in the order the pages come.
+PAGE_MARKS = ("Welcome to", "Region", "Type here to test", "storage device", "Erase disk",
+              "What is your name", "overview of what will happen", "Install now", "All done",
+              "Installation Failed")
+
+
+def operate_installer(machine, slow):
+    """Work through the installer's pages the way a person would: read the screen,
+    click the buttons, type the account. Nothing is changed in the installer's
+    settings, so this is the installation a user gets with the default answers
+    and "Erase disk". -> (problems, the seconds the copying took or None)"""
+    erase = account = False
+    installing = finished = None
+    next_button = None                      # where "Next" was: "Install" and "Done" take its place
+    summary = PAGE_MARKS.index("overview of what will happen")
+    last_marks, last_change, looks = None, time.time(), 0
+    words = []
+    while True:
+        time.sleep(3)
+        now = time.time()
+        shot = machine.screen("")
+        words = read_screen(*shot, folder=machine.out)
+        marks = tuple(bool(find_text(words, mark)) for mark in PAGE_MARKS)
+        if marks != last_marks:
+            looks += 1
+            last_marks, last_change = marks, now
+            if looks <= 16:
+                machine.screen("installer-%02d" % looks)
+                show_text("installer, look %d" % looks, words)
+        if find_text(words, "Installation Failed"):
+            return ["the installer says: Installation Failed (its messages are in the report below)"], None
+        if find_text(words, "All done"):
+            finished = finished or now
+            if now - finished > 90 * slow:
+                print("the Done button could not be clicked; the virtual PC is restarted instead", flush=True)
+                machine.command("system_reset")
+                return [], (finished - installing if installing else None)
+            # "Done" is also a word of the page's heading; the button is the lowest.
+            buttons = sorted(find_text(words, "Done") + ([next_button] if next_button else []),
+                             key=lambda spot: spot[1])
+            if buttons:
+                machine.click(*buttons[-1], *shot[:2])
+            continue
+        if finished:                                        # the window is gone: restarting
+            return [], (finished - installing if installing else None)
+        if find_text(words, "Install now"):
+            machine.click(*find_text(words, "Install now")[-1], *shot[:2])
+            installing = installing or now
+            continue
+        if installing and marks[summary] and now - installing > 20:
+            installing = None                               # the click on "Install" did not take
+        if installing:
+            if now - installing > 2400 * slow:
+                show_text("the installer after %d minutes" % ((now - installing) / 60), words)
+                return ["the installation did not finish in %d minutes" % ((now - installing) / 60)], None
+            continue
+        if now - last_change > 240 * slow:
+            show_text("the installer's page that did not go on", words)
+            return ["the installer stayed on one page (its text is above)"], None
+        if find_text(words, "What is your name") and not account:
+            # The name box has the cursor when this page opens. Tab goes on to
+            # the login name and the computer's name (both filled in from the
+            # name), then to the password and its repeat.
+            machine.type(TEST_USER + "\t\t\t" + TEST_PASSWORD + "\t" + TEST_PASSWORD)
+            account = True
+            time.sleep(2)
+            show_text("the account page after typing", read_screen(*machine.screen("installer-account"),
+                                                                    folder=machine.out))
+            continue
+        if find_text(words, "Erase disk") and not erase:
+            machine.click(*find_text(words, "Erase disk")[0], *shot[:2])
+            erase = True
+            continue
+        cancel = find_text(words, "Cancel")
+        if not cancel:
+            continue
+        row = max(spot[1] for spot in cancel)               # the buttons stand in the lowest row
+        for label in ("Install", "Next"):
+            buttons = [spot for spot in find_text(words, label) if abs(spot[1] - row) <= 15]
+            if buttons:
+                machine.click(*buttons[-1], *shot[:2])
+                if label == "Install":
+                    installing = now
+                else:
+                    next_button = buttons[-1]
+                break
+        else:
+            # The button's word was not read: on the summary page it is "Install",
+            # standing where "Next" stood.
+            if marks[summary] and next_button and now - last_change > 15:
+                machine.click(*next_button, *shot[:2])
+                installing = now
+
+
+def judge_installed(report, finished):
+    """-> the list of things in the installed system's report that are not as expected"""
+    problems = []
+    if not finished:
+        problems.append("the checks inside the installed system did not finish")
+    for wanted in ("live words on the command line: 0", "secure boot: on", "uid=1000(%s)" % TEST_USER,
+                   "administrator account: root L", "first-start hardening: success",
+                   "running labwc: 1", "running waybar: 1", "running swayidle: 1",
+                   "desktop belongs to: %s tty1" % TEST_USER, "apt-get update: exit status 0",
+                   "sandbox: inside-ok", "screen locked: 0", "installer in the menus: 0",
+                   "firewall=active", "apparmor=active", "updates=enabled", "timers=active active"):
+        if wanted not in report:
+            problems.append("not seen: " + wanted)
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    if "no such user" not in line_of("live user:"):
+        problems.append("the live session's user is still there")
+    if "password is required" not in line_of("sudo without a password:"):
+        problems.append("sudo did not ask for a password")
+    for line in lines:
+        if line.startswith("package ") and line.rstrip().endswith(": installed"):
+            problems.append("still installed: " + line.split()[1].rstrip(":"))
+        if line.startswith("FAIL"):
+            problems.append("audit: " + " ".join(line.split()))
+        if line.startswith("failed unit:"):
+            problems.append(" ".join(line.split()[:3]))
+        if line.startswith(("deb ", "URIs:")) and "https://" not in line:
+            problems.append("a package source that is not https: " + line.strip())
+    for start, what in (("automatic login left over:", "automatic login"),
+                        ("installer left over:", "files of the installer")):
+        if line_of(start)[len(start):].strip():
+            problems.append("left over from the live session: " + what)
+    if re.search(r"\blive\b", line_of("sudo rules:")):
+        problems.append("left over from the live session: its sudo rule")
+    if "sudo_on_live" in line_of("polkit rules:"):
+        problems.append("left over from the live session: its polkit rule")
+    if not any(line.startswith("chromium page: ") and "<p>page-ok</p>" in line for line in lines):
+        problems.append("Chromium did not show a test page")
+    if "sees-" in report:
+        problems.append("the app sandbox showed files it should hide")
+    return problems
+
+
+def install(iso, out):
+    """Install the image on an empty virtual disk with its own installer (UEFI,
+    Secure Boot), restart from that disk, log in and check what is there.
+    -> problems"""
+    print("\n=== INSTALL TEST (UEFI with Secure Boot, empty 24 GB disk) ===", flush=True)
+    if not shutil.which("tesseract"):
+        return ["tesseract is not installed, and the test needs it to read the installer's window"]
+    disk = os.path.join(out, "install-disk.img")
+    with open(disk, "wb") as fh:
+        fh.truncate(24 * 1024 ** 3)
+    machine = Machine("install", iso, out, "uefi", INSTALL_SCRIPT, target=disk)
+    try:
+        slow = 1 if machine.kvm else 4
+        print("hardware help for the virtual PC (KVM): %s" % ("yes" if machine.kvm else "NO, so this is slow"))
+        shot, seconds = wait_for_desktop(machine, 300 * slow, 90 * slow)
+        if seconds is None:
+            show("the screen at the end", shot)
+            return ["the desktop of the live session did not appear"]
+        _, problem = start_checks(machine, slow)
+        if problem:
+            return [problem]
+        text = wait_for_serial(machine, "PERSONAL-OS-INSTALL-BEGIN", 60 * slow)
+        if "PERSONAL-OS-INSTALL-BEGIN" not in text:
+            return ["the installer could not be started (terminal or keyboard?)"]
+        problems, took = operate_installer(machine, slow)
+        text = wait_for_serial(machine, "PERSONAL-OS-INSTALL-END", 5 if not problems else 30)
+        print("--- what the live session reported while installing")
+        print(text.split("PERSONAL-OS-INSTALL-BEGIN", 1)[1].strip()[-6000:], flush=True)
+        if problems:
+            show("the screen at the end", machine.screen("install-failed"))
+            return problems
+        print("the installer finished%s" % (" (copying and setting up took %d seconds)" % took if took else ""),
+              flush=True)
+
+        # The installer restarts the PC by itself. The disk comes first in the
+        # boot order, so what starts now is the installed system.
+        start = time.time()
+        words, prompt = [], False
+        while time.time() - start < 300 * slow and not prompt:
+            time.sleep(4)
+            shot = machine.screen("restart")
+            words = read_screen(*shot, folder=machine.out)
+            # "login:" with its colon: the prompt, not a start-up message about logins
+            prompt = any(word[0].lower().endswith("login:") for word in words)
+            if not prompt and time.time() - start > 120 * slow and desktop_is_up(*shot):
+                return ["after the installation the PC started the live session again, not the installed system"]
+        if not prompt:
+            show_text("the screen after the restart", words)
+            show("the screen after the restart", shot)
+            return ["the installed system did not reach its login prompt"]
+        show_text("the installed system's first screen (%d seconds after the restart)" % (time.time() - start), words)
+        machine.type(TEST_USER + "\n")
+        time.sleep(3 * slow)
+        machine.type(TEST_PASSWORD + "\n")
+        shot, seconds = wait_for_desktop(machine, 180 * slow, label="installed-starting")
+        if seconds is None:
+            show_text("the screen after logging in", read_screen(*shot, folder=machine.out))
+            show("the screen after logging in", shot)
+            return ["no desktop after logging in to the installed system"]
+        print("desktop of the installed system seen %d seconds after logging in" % seconds, flush=True)
+        desktop, problem = start_checks(machine, slow, password=TEST_PASSWORD)
+        plain = plain_background(*desktop)
+        print("desktop background: %d of 9 spots have the plain colour" % plain, flush=True)
+        if problem:
+            return [problem]
+        text = wait_for_serial(machine, "PERSONAL-OS-TEST-END", 600 * slow)
+        time.sleep(3)
+        show("the screen at the end", machine.screen("installed-end"))
+        if "PERSONAL-OS-TEST-BEGIN" not in text:
+            show_text("the screen at the end", read_screen(*machine.screen(""), folder=machine.out))
+            return ["the checks inside the installed system did not start (did sudo accept the password?)"]
+        report = text.split("PERSONAL-OS-TEST-BEGIN", 1)[1].split("PERSONAL-OS-TEST-END", 1)[0].strip()
+        print("--- report from inside the installed system")
+        print(report, flush=True)
+        problems = judge_installed(report, "PERSONAL-OS-TEST-END" in text)
+        if plain < 8:
+            problems.append("the desktop background is not one plain colour")
+        return problems
+    finally:
+        machine.stop()
+        try:
+            os.remove(disk)
+        except OSError:
+            pass
 
 
 def look_closer(iso, out):
@@ -538,25 +1060,41 @@ def main():
         return 2
     iso, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     os.makedirs(out, exist_ok=True)
+    # BOOT_TESTS names the parts to run (default: all three).
+    wanted = os.environ.get("BOOT_TESTS", "").split() or ["uefi", "bios", "install"]
     failed = 0
     never_up = False
+    results = []
     for name, with_chrome in (("uefi", False), ("bios", True)):
+        if name not in wanted:
+            continue
         try:
             problems, up = run(name, iso, out, with_chrome)
         except Exception as error:            # report and go on with the other start
             problems, up = ["the test itself broke: %r" % (error,)], True
         never_up = never_up or not up
-        for problem in problems:
-            print("PROBLEM (%s): %s" % (name, problem), flush=True)
-        print("RESULT %s: %s" % (name, "ok" if not problems else "%d problem(s)" % len(problems)), flush=True)
-        failed += bool(problems)
+        results.append((name, problems))
     if never_up:
         try:
             look_closer(iso, out)
         except Exception as error:
             print("the closer look itself broke: %r" % (error,))
+    if "install" in wanted:
+        if never_up:
+            results.append(("install", ["not tried: the image did not even reach its desktop"]))
+        else:
+            try:
+                results.append(("install", install(iso, out)))
+            except Exception as error:
+                results.append(("install", ["the test itself broke: %r" % (error,)]))
+    print("\n=== RESULTS ===")
+    for name, problems in results:
+        for problem in problems:
+            print("PROBLEM (%s): %s" % (name, problem), flush=True)
+        print("RESULT %s: %s" % (name, "ok" if not problems else "%d problem(s)" % len(problems)), flush=True)
+        failed += bool(problems)
     for leftover in os.listdir(out):
-        if leftover.endswith((".monitor", ".fd", ".img")):
+        if leftover.endswith((".monitor", ".fd", ".img", ".pgm", ".ppm")):
             os.remove(os.path.join(out, leftover))
     return 1 if failed else 0
 

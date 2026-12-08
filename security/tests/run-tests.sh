@@ -550,6 +550,9 @@ ln -s /dev/null "$IMG/etc/systemd/system/ctrl-alt-del.target"
 printf 'Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n%%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > "$IMG/etc/sudoers"
 chmod 0440 "$IMG/etc/sudoers"
 mkdir -p "$IMG/usr/share/polkit-1/rules.d" "$IMG/etc/polkit-1/rules.d"
+# the word list of the installer's password check (comes with cracklib-runtime)
+mkdir -p "$IMG/var/cache/cracklib"
+echo words > "$IMG/var/cache/cracklib/cracklib_dict.pwd"
 # a rule as Debian ships them: "yes" only for named actions
 printf 'polkit.addRule(function(action, subject) {\n  if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.isInGroup("netdev")) {\n    return polkit.Result.YES;\n  }\n});\n' > "$IMG/usr/share/polkit-1/rules.d/org.freedesktop.NetworkManager.rules"
 
@@ -559,6 +562,28 @@ check_has image-summary "$OUT" '^summary: [0-9]+ passed, 0 failed, 0 warnings'
 check_has image-checks-packages "$OUT" '^PASS +PACKAGES +every package the security design relies on'
 check_has image-checks-accounts "$OUT" '^PASS +ACCOUNTS +the root account has no usable password'
 check_has image-checks-services "$OUT" '^PASS +SERVICES +nftables.service is enabled'
+
+# the installer's account page
+check_has image-installer-strong-passwords "$OUT" '^PASS +INSTALLER +the installer refuses weak passwords'
+check_has image-installer-word-list "$OUT" '^PASS +INSTALLER +the word list the installer checks passwords against is present'
+m_no_wordlist()    { rm -rf "$M/var/cache/cracklib"; }
+m_empty_wordlist() { : > "$M/var/cache/cracklib/cracklib_dict.pwd"; }
+m_weak_allowed()   { sed -i 's/^allowWeakPasswords:.*/allowWeakPasswords: true/' "$M/etc/calamares/modules/users.conf"; }
+m_weak_default()   { sed -i 's/^allowWeakPasswordsDefault:.*/allowWeakPasswordsDefault: true/' "$M/etc/calamares/modules/users.conf"; }
+m_no_dictcheck()   { sed -i 's/^\( *\)- minclass=0/\1- minclass=0\n\1- dictcheck=0/' "$M/etc/calamares/modules/users.conf"; }
+m_no_installer()   { rm -rf "$M/etc/calamares"; }
+mutated installer-no-word-list    INSTALLER 'would refuse every password' m_no_wordlist image
+mutated installer-empty-word-list INSTALLER 'would refuse every password' m_empty_wordlist image
+mutated installer-weak-allowed    INSTALLER 'accepts weak passwords' m_weak_allowed image
+mutated installer-weak-by-default INSTALLER 'accepts weak passwords' m_weak_default image
+warned  installer-no-dictcheck    INSTALLER 'does not compare new passwords with a word list' m_no_dictcheck image
+rm -rf "$T/m"; cp -R "$IMG" "$T/m"; chmod -R u+rwX "$T/m"; M=$T/m; m_no_installer
+run_audit --profile image --root "$T/m"
+check_has installer-absent-skips "$OUT" '^SKIP +INSTALLER +no installer settings here'
+check installer-absent-exit 0 "$RC"
+run_audit --profile overlay --root "$OV"
+check_has installer-overlay-skips-word-list "$OUT" '^SKIP +INSTALLER +the installer.s word list is not checked in the overlay profile'
+check_has installer-overlay-strong-passwords "$OUT" '^PASS +INSTALLER +the installer refuses weak passwords'
 
 # accounts
 m_root_unlocked() { sed -i 's/^root:!:/root:$6$abc$def:/' "$M/etc/shadow"; }
@@ -1786,6 +1811,7 @@ for what, report, uefi, with_chrome, finished in (
     print(what + ":", "; ".join(bt.judge(report, uefi, with_chrome, finished)))
 for name, with_chrome in (("guest-no", False), ("guest-yes", True)):
     open("%s.%s.sh" % (sys.argv[2], name), "w").write(bt.guest_script(with_chrome))
+open(sys.argv[2] + ".install.sh", "w").write(bt.INSTALL_SCRIPT)
 print("@" in bt.guest_script(True).replace("@CHROME@", "").split("WITH_CHROME=")[1].split("\n")[0],
       "WITH_CHROME=yes\n" in bt.guest_script(True), "WITH_CHROME=no\n" in bt.guest_script(False))
 EOF
@@ -1817,12 +1843,175 @@ locked: the live session locked its screen, and its password is public
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
 chrome failed: not seen: add-chrome: exit status 0
 False True True" "$got"
-  for g in guest-no guest-yes; do
+  for g in guest-no guest-yes install; do
     check "boot-test-$g-syntax" "" "$(sh -n "$T/bt.$g.sh" 2>&1)"
     if command -v shellcheck >/dev/null 2>&1; then
       check "boot-test-$g-shellcheck" "" "$(shellcheck -s sh "$T/bt.$g.sh" 2>&1 | head -n 8)"
     fi
   done
+
+  # The install test: reading the screen's words, and working through the
+  # installer's pages, tried against a made-up installer.
+  got=$(python3 -I - "$BT" <<'EOF' 2>&1
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
+table = "level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext\n" \
+        "4\t1\t1\t1\t1\t0\t20\t40\t300\t30\t-1\t\n" \
+        "5\t1\t1\t1\t1\t1\t20\t40\t100\t30\t96\tErase\n" \
+        "5\t1\t1\t1\t1\t2\t130\t40\t80\t30\t95\tdisk.\n" \
+        "5\t1\t1\t1\t2\t1\t20\t90\t100\t30\t91\tErase\n" \
+        "5\t1\t2\t1\t1\t1\t400\t90\t80\t30\t91\tdisk\n" \
+        "5\t1\t3\t1\t1\t1\t20\t400\t60\t30\t90\t \n" \
+        "5\t1\t3\t1\t1\t2\t20\t400\t90\t30\t90\tlogin:\n"
+words = bt.read_words(table, 2)
+print(len(words), words[0][:5], bt.find_text(words, "erase DISK"), bt.find_text(words, "disk"), bt.find_text(words, "erase login"))
+print(bt.as_lines(words))
+
+def line(text, x, y, name):
+    return [(t, x + 70 * i, y, 60, 14, name) for i, t in enumerate(text.split())]
+
+SIDE = sum((line(t, 300, 200 + 30 * i, "s%d" % i) for i, t in enumerate(
+    "Welcome Location Keyboard Partitions Users Summary Install Finish".split())), [])
+NEXT, ERASE = (830, 647), (375, 367)
+
+class Installer:
+    """a made-up installer: the pages in order, and what a click or typing does"""
+    def __init__(self, read_button=True, fail=False, deaf=False):
+        self.page, self.erase, self.typed, self.clicks, self.looks = "welcome", False, "", [], 0
+        self.read_button, self.fail, self.deaf, self.out = read_button, fail, deaf, None
+    def screen(self, label):
+        return (1280, 800, b"")
+    def command(self, text):
+        self.clicks.append(text)
+    def type(self, text):
+        self.typed += text
+    def click(self, x, y, width, height):
+        near = lambda spot: abs(x - spot[0]) < 40 and abs(y - spot[1]) < 12
+        self.clicks.append("next" if near(NEXT) else "erase" if near(ERASE) else "other")
+        if self.deaf:
+            return
+        if near(ERASE) and self.page == "partition":
+            self.erase = True
+        elif near(NEXT):
+            order = ["welcome", "locale", "keyboard", "partition", "users", "summary", "copying"]
+            if self.page == "partition" and not self.erase or self.page == "users" and not self.typed:
+                return
+            if self.page in order[:-1]:
+                self.page = order[order.index(self.page) + 1]
+            elif self.page == "done":
+                self.page = "gone"
+    def words(self):
+        self.looks += 1
+        if self.page == "copying" and self.looks > 30:
+            self.page = "failed" if self.fail else "done"
+        if self.page == "gone":
+            return line("user@personal-os:~$", 100, 100, "t")
+        body = {"welcome": "Welcome to the Debian GNU/Linux installer", "locale": "Region: America Zone: New York",
+                "keyboard": "Type here to test your keyboard", "partition": "Select storage device: Erase disk",
+                "users": "What is your name?", "summary": "This is an overview of what will happen once you start",
+                "copying": "Installing Debian", "done": "All done.", "failed": "Installation Failed"}[self.page]
+        button = {"summary": "Install", "done": "Done", "copying": "", "failed": ""}.get(self.page, "Next")
+        row = line("Back", 760, 640, "b")
+        if button and (self.read_button or button == "Next"):
+            row += line(button, 800, 640, "b")
+        if self.page != "done":
+            row += line("Cancel", 900, 640, "b")
+        where = 360 if self.page == "partition" else 300
+        return SIDE + line(body, 100, where, "m") + row
+
+clock = [0.0]
+bt.time.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+bt.time.time = lambda: clock[0]
+bt.show_text = lambda *a, **k: None
+for name, options in (("plain", {}), ("button word not read", {"read_button": False}),
+                      ("fails", {"fail": True}), ("clicks do nothing", {"deaf": True})):
+    installer = Installer(**options)
+    bt.read_screen = lambda *a, **k: installer.words()
+    clock[0] = 0.0
+    problems, took = bt.operate_installer(installer, 1)
+    print("%s: %s | copying took %s | typed %r | %s" % (
+        name, problems or "ok", took and int(took), installer.typed == "tester\t\t\t%s\t%s" % ((bt.TEST_PASSWORD,) * 2),
+        " ".join("%s x%d" % (c, installer.clicks.count(c)) for c in dict.fromkeys(installer.clicks))))
+
+good = """started from: /dev/vda2 ext4  live words on the command line: 0
+secure boot: on  lockdown: none [integrity] confidentiality
+user: uid=1000(tester) gid=1000(tester) groups=1000(tester),27(sudo)
+live user: id: 'user': no such user
+administrator account: root L
+sudo without a password: sudo: a password is required
+package live-boot: not-installed
+package live-config: config-files
+package calamares: not-installed
+first-start hardening: success active; marker: 2026-12-08T19:00:00Z
+automatic login left over: 
+sudo rules: 10-personal-os README 
+polkit rules: 49-polkit-pkla-compat.rules org.freedesktop.NetworkManager.rules 
+installer left over: 
+installer in the menus: 0
+deb https://deb.debian.org/debian/ trixie main non-free-firmware
+running labwc: 1
+running waybar: 1
+running swayidle: 1
+desktop belongs to: tester tty1  display: :0
+services: firewall=active apparmor=active updates=enabled timers=active active 
+WARN  DISK  the system disk is not encrypted
+apt-get update: exit status 0 after 1 tries
+chromium page: <html><head></head><body><p>page-ok</p></body></html>
+sandbox: inside-ok 
+screen locked: 0"""
+print("installed, good:", bt.judge_installed(good, True))
+for what, old, new in (
+        ("still live", "command line: 0", "command line: 1"),
+        ("no secure boot", "secure boot: on", "secure boot: off"),
+        ("live user kept", "id: 'user': no such user", "uid=1001(user) gid=1001(user)"),
+        ("root open", "root L", "root P"),
+        ("free sudo", "sudo: a password is required", ""),
+        ("live tools kept", "package live-boot: not-installed", "package live-boot: installed"),
+        ("installer kept", "package calamares: not-installed", "package calamares: installed"),
+        ("hardening failed", "hardening: success", "hardening: exit-code"),
+        ("auto login", "automatic login left over: ", "automatic login left over: /etc/systemd/system/getty@tty1.service.d "),
+        ("live sudo rule", "10-personal-os README", "10-personal-os live README"),
+        ("live polkit rule", "49-polkit", "sudo_on_live.rules 49-polkit"),
+        ("installer files", "installer left over: ", "installer left over: /usr/bin/calamares "),
+        ("installer in menu", "menus: 0", "menus: 2"),
+        ("plain http", "deb https://deb.debian.org", "deb http://deb.debian.org"),
+        ("no lock watcher", "running swayidle: 1", "running swayidle: 0"),
+        ("locked", "screen locked: 0", "screen locked: 1"),
+        ("firewall off", "firewall=active", "firewall=inactive"),
+        ("no updates", "updates=enabled", "updates=disabled"),
+        ("audit", "WARN  DISK", "FAIL  DISK")):
+    assert old in good, old
+    print(what + ":", "; ".join(bt.judge_installed(good.replace(old, new), True))[:110])
+print("unfinished:", "; ".join(bt.judge_installed(good, False)))
+EOF
+)
+  check boot-test-install-parts "5 ('Erase', 10, 20, 50, 15) [(57, 27)] [(85, 27), (220, 52)] []
+['Erase disk.', 'Erase', 'disk', 'login:']
+plain: ok | copying took 66 | typed True | next x7 erase x1
+button word not read: ok | copying took 48 | typed True | next x7 erase x1
+fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | next x6 erase x1
+clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | next x81
+installed, good: []
+still live: not seen: live words on the command line: 0
+no secure boot: not seen: secure boot: on
+live user kept: the live session's user is still there
+root open: not seen: administrator account: root L
+free sudo: sudo did not ask for a password
+live tools kept: still installed: live-boot
+installer kept: still installed: calamares
+hardening failed: not seen: first-start hardening: success
+auto login: left over from the live session: automatic login
+live sudo rule: left over from the live session: its sudo rule
+live polkit rule: left over from the live session: its polkit rule
+installer files: left over from the live session: files of the installer
+installer in menu: not seen: installer in the menus: 0
+plain http: a package source that is not https: deb http://deb.debian.org/debian/ trixie main non-free-firmware
+no lock watcher: not seen: running swayidle: 1
+locked: not seen: screen locked: 0
+firewall off: not seen: firewall=active
+no updates: not seen: updates=enabled
+audit: audit: FAIL DISK the system disk is not encrypted
+unfinished: the checks inside the installed system did not finish" "$got"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
