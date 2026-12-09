@@ -52,6 +52,8 @@ fresh() { # start over: an empty system with the layers Personal OS comes with
   # The Windows layer's extra files have tests of their own (section 3b); the
   # tests around them are about its packages.
   sed -i -e '/^ADDON/d' -e '/^COMES_FROM=/d' "$T/root/usr/share/personal-os/modules/windows.module"
+  mkdir -p "$T/root/etc/ssl/certs"
+  echo "certificates" > "$T/root/etc/ssl/certs/ca-certificates.crt"
   : > "$T/calls"
   : > "$T/foreign"
   cat > "$T/bin/apt-get" <<EOF
@@ -67,7 +69,12 @@ case " \$* " in
       *" bigthing "*)   printf '#!/bin/sh\nexit 0\n' > "$T/bin/bigthing"; chmod +x "$T/bin/bigthing" ;;
     esac
     case " \$* " in
-      *" wget "*)       cp "$T/wget.template" "$T/bin/wget"; chmod +x "$T/bin/wget" ;;
+      *" wget "*)
+        [ ! -e "$T/fail/wget" ] || exit 100
+        cp "$T/wget.template" "$T/bin/wget"; chmod +x "$T/bin/wget" ;;
+    esac
+    case " \$* " in
+      *" ca-certificates "*)  mkdir -p "$T/root/etc/ssl/certs"; echo "certificates" > "$T/root/etc/ssl/certs/ca-certificates.crt" ;;
     esac ;;
   *" purge "*)
     [ ! -e "$T/fail/purge" ] || exit 100
@@ -124,6 +131,13 @@ realtool() { # the program itself, not a wrapper some computers put in front of 
     if [ -x "$_d/$1" ]; then printf '%s\n' "$_d/$1"; return; fi
   done
   command -v "$1"
+}
+
+make_tools() { # a folder with the ordinary tools and no wget, for a PATH that has nothing else in it
+  mkdir -p "$T/tools"
+  for c in sed head grep awk sort cut cat tr mkdir mv rm id sha256sum chmod rmdir cp find; do
+    ln -sf "$(realtool "$c")" "$T/tools/$c"
+  done
 }
 
 mem() { # TOTAL-MB FREE-MB
@@ -340,7 +354,7 @@ fresh; addon_layer; printf 'TAMPERED' > "$T/web/beta-x86.msi"
 run on addtest -y
 check addons-tampered-exit "0 on" "$RC $(state_of addtest)"
 check addons-tampered-kept-out "yes no" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
-check_has addons-tampered-says "$OUT" 'beta-x86\.msi could not be fetched, or it was not the file it should be'
+check_has addons-tampered-says "$OUT" 'beta-x86\.msi was not the file it should be \(its fingerprint is different\); it was thrown away'
 check_has addons-tampered-sums-up "$OUT" '^Not installed: beta-x86\.msi$'
 check_has addons-tampered-how-to-retry "$OUT" 'To try again: sudo personal-os-module on addtest'
 check addons-tampered-no-leftovers "" "$(leftovers)"
@@ -362,11 +376,12 @@ check addons-damaged-fetched-again "wget $ALPHA_URL|ALPHA-CONTENT" "$(fetches)|$
 fresh; addon_layer; rm -f "$T/web/alpha.msi"
 run on addtest -y
 check addons-not-found "0 on" "$RC $(state_of addtest)"
-check_has addons-not-found-says "$OUT" 'alpha\.msi could not be fetched'
+check_has addons-not-found-says "$OUT" 'alpha\.msi could not be fetched \(the download program ended with status 8\)'
 check addons-not-found-the-other-came "no yes" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
 fresh; addon_layer; : > "$T/fail/fetch"
 run on addtest -y
 check addons-no-network "0 on" "$RC $(state_of addtest)"
+check_has addons-no-network-says-status "$OUT" 'beta-x86\.msi could not be fetched \(the download program ended with status 4\)'
 check_has addons-no-network-says-both "$OUT" '^Not installed: alpha\.msi beta-x86\.msi$'
 check_has addons-no-network-still-works "$OUT" 'Test apps work without them'
 # switched off and on again: that is when a file that was left out gets its other try
@@ -392,13 +407,25 @@ run off addtest -y --remove
 check addons-remove-keeps-others "no yes" "$(there mono/alpha.msi) $(there mono/mine.txt)"
 
 # no download program on the computer: a small one is installed for the job and taken away after
-fresh; addon_layer; rm -f "$T/bin/wget"; mkdir -p "$T/tools"
-for c in sed head grep awk sort cut cat tr mkdir mv rm id sha256sum chmod rmdir cp find; do ln -sf "$(realtool "$c")" "$T/tools/$c"; done
+fresh; addon_layer; rm -f "$T/bin/wget"; make_tools
 OUT=$(printf 'y\n' | PATH="$T/bin:$T/tools" PERSONAL_OS_ROOT="$T/root" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_MEMINFO="$T/meminfo" PERSONAL_OS_CMDLINE="$T/cmdline" /bin/sh "$MOD" on addtest -y 2>&1); RC=$?
 check addons-no-fetcher-exit 0 "$RC"
-check addons-no-fetcher-calls "apt-get update;apt-get install -y --no-install-recommends bigthing;apt-get clean;apt-get install -y --no-install-recommends wget;wget $ALPHA_URL;wget $BETA_URL;apt-get purge -y wget" "$(calls)"
+check addons-no-fetcher-calls "apt-get update;apt-get install -y --no-install-recommends bigthing;apt-get clean;apt-get install -y --no-install-recommends wget ca-certificates;wget $ALPHA_URL;wget $BETA_URL;apt-get purge -y wget" "$(calls)"
 check addons-no-fetcher-installed "yes yes" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
 check addons-no-fetcher-taken-away "no" "$([ -e "$T/bin/wget" ] && echo yes || echo no)"
+
+# no download program and none can be installed: said, nothing fetched, the layer stays on
+fresh; addon_layer; rm -f "$T/bin/wget"; make_tools; : > "$T/fail/wget"
+OUT=$(printf 'y\n' | PATH="$T/bin:$T/tools" PERSONAL_OS_ROOT="$T/root" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_MEMINFO="$T/meminfo" PERSONAL_OS_CMDLINE="$T/cmdline" /bin/sh "$MOD" on addtest -y 2>&1); RC=$?
+check addons-no-fetcher-possible-exit "0 on" "$RC $(state_of addtest)"
+check_has addons-no-fetcher-possible-says "$OUT" 'no download program could be installed, so the extra files were not fetched'
+check_has addons-no-fetcher-possible-lists "$OUT" '^Not installed: alpha\.msi beta-x86\.msi$'
+check addons-no-fetcher-possible-nothing-fetched "" "$(fetches)"
+# the list of certificate makers is missing: it is installed first, and kept
+fresh; addon_layer; rm -f "$T/root/etc/ssl/certs/ca-certificates.crt"
+run on addtest -y
+check addons-no-certificates-calls "apt-get update;apt-get install -y --no-install-recommends bigthing;apt-get clean;apt-get install -y --no-install-recommends ca-certificates;wget $ALPHA_URL;wget $BETA_URL" "$(calls)"
+check addons-no-certificates-done "0 yes yes" "$RC $(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
 
 # what a layer file may ask for: only https, only dl.winehq.org, only these folders, only a fingerprint
 n=0

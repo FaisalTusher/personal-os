@@ -380,21 +380,44 @@ install_addons() {
   [ -n "$_atodo" ] || return 0
   if ! have_fetcher; then
     step "Getting a small download program"
-    if apt_run install -y --no-install-recommends wget >/dev/null 2>&1; then _afetcher=1; fi
+    # (with the list of certificate makers that https is checked against)
+    if apt_run install -y --no-install-recommends wget ca-certificates >/dev/null 2>&1; then _afetcher=1; fi
+  elif [ ! -s "$ROOT/etc/ssl/certs/ca-certificates.crt" ]; then
+    apt_run install -y --no-install-recommends ca-certificates >/dev/null 2>&1 || true
+  fi
+  if ! have_fetcher; then
+    for _ax in $_atodo; do
+      ADDON_FAILED="$ADDON_FAILED $(addon_get "$_ax" 3 | sed 's|.*/||')"
+    done
+    say "note: no download program could be installed, so the extra files were not fetched"
+    ADDON_FAILED=${ADDON_FAILED# }
+    return 0
   fi
   for _ax in $_atodo; do
     _aplace=$(addon_get "$_ax" 3)
     _adest=$ROOT/usr/share/$_aplace
     step "Downloading ${_aplace##*/}"
     _atmp=$_adest.new.$$
-    if mkdir -p "${_adest%/*}" && fetch "$(addon_get "$_ax" 1)" "$_atmp" &&
-       [ "$(sha256_of "$_atmp")" = "$(addon_get "$_ax" 2)" ] &&
-       chmod 644 "$_atmp" && mv -f "$_atmp" "$_adest"; then
+    _astatus=0
+    if mkdir -p "${_adest%/*}"; then
+      fetch "$(addon_get "$_ax" 1)" "$_atmp" || _astatus=$?
+    else
+      _astatus=1
+    fi
+    if [ "$_astatus" -ne 0 ]; then
+      rm -f "$_atmp"
+      ADDON_FAILED="$ADDON_FAILED ${_aplace##*/}"
+      say "note: ${_aplace##*/} could not be fetched (the download program ended with status $_astatus); it was not installed"
+    elif [ "$(sha256_of "$_atmp")" != "$(addon_get "$_ax" 2)" ]; then
+      rm -f "$_atmp"
+      ADDON_FAILED="$ADDON_FAILED ${_aplace##*/}"
+      say "note: ${_aplace##*/} was not the file it should be (its fingerprint is different); it was thrown away"
+    elif chmod 644 "$_atmp" && mv -f "$_atmp" "$_adest"; then
       :
     else
       rm -f "$_atmp"
       ADDON_FAILED="$ADDON_FAILED ${_aplace##*/}"
-      say "note: ${_aplace##*/} could not be fetched, or it was not the file it should be; it was not installed"
+      say "note: ${_aplace##*/} could not be put in place; it was not installed"
     fi
   done
   if [ "$_afetcher" = 1 ]; then apt_run purge -y wget >/dev/null 2>&1 || true; fi
