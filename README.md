@@ -101,7 +101,7 @@ in a compartment of its own (`personal-os-run`):
 - when the kernel has to end a process of an app for its memory, the rest of
   the app goes on: a web browser loses one page, not all of them;
 - apps share the processor evenly, and the desktop itself (windows, the rail,
-  the launcher) is served before any of them;
+  the launcher) has a share of its own that the apps cannot take;
 - if memory runs out all the same, the biggest program is ended before the PC
   stops answering, and never the desktop.
 
