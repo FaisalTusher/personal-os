@@ -1250,9 +1250,28 @@ if [ "$UP" != none ]; then
   echo "PERSONAL-OS-TEXT vmpc-2-disc-starts"
   sleep 8
   # the page of Settings for virtual PCs, while this one runs and the other one is stopped
-  asuser personal-os-settings pcs >/dev/null 2>&1 &
-  sleep 8
+  # (what it says goes into a file, and the window list is looked at early and late: if its window is not
+  # there, this says why)
+  _t0=$(date +%s%N)
+  asuser personal-os-module show windows-pc >/dev/null 2>&1
+  _t1=$(date +%s%N)
+  vm list >/dev/null 2>&1
+  _t2=$(date +%s%N)
+  echo "Settings, page Virtual PCs: what the page asks for takes: module show $(((_t1 - _t0) / 1000000)) ms, vm list $(((_t2 - _t1) / 1000000)) ms"
+  _t=$(date +%s)
+  asuser sh -c 'exec personal-os-settings pcs >/tmp/settings-pcs.out 2>&1' &
+  sleep 3
+  echo "Settings, page Virtual PCs, after $(($(date +%s) - _t)) seconds: process: $(for _p in $(pgrep -u "$U" -f 'bin/personal-os-settings'); do ps -o pid=,stat=,etime=,pcpu=,args= -p "$_p" 2>/dev/null | cut -c 1-140; done | head -n 2 | tr '\n' ';'); windows: $(asuser personal-os-tasks --windows 2>&1 | cut -d'|' -f1,2,3 | tr '\n' ';' | cut -c 1-300)"
+  shot vmpc-3a-settings-page-early
+  # (on a computer this busy the window may take a while: wait for it, up to a minute, before the picture)
+  _n=0
+  while [ "$_n" -lt 30 ] && ! asuser personal-os-tasks --windows 2>/dev/null | grep -q 'Settings'; do
+    sleep 2
+    _n=$((_n + 1))
+  done
+  sleep 2
   echo "Settings, page Virtual PCs: window open: $(pgrep -c -f bin/personal-os-settings); the list it shows: $(vm list 2>&1 | tr '\n' ';' | cut -c 1-300)"
+  echo "Settings, page Virtual PCs, after $(($(date +%s) - _t)) seconds: its window is $([ "$_n" -lt 30 ] && echo in || echo NOT in) the desktop's list; windows: $(asuser personal-os-tasks --windows 2>&1 | cut -d'|' -f1,2,3 | tr '\n' ';' | cut -c 1-300); said: $(tail -n 5 /tmp/settings-pcs.out 2>/dev/null | tr '\n' ' ' | cut -c 1-300)"
   shot vmpc-3-settings-page
   pkill -f bin/personal-os-settings
   sleep 2
@@ -1270,6 +1289,16 @@ if [ "$SEC_UP" = none ] || [ "$PLAIN_UP" = none ]; then
     pcend basetest
   fi
   vm delete basetest --yes >/dev/null 2>&1
+fi
+# a disc image opened like a double-click, on this computer with 4 GB of memory: the virtual PC that would
+# be made for it (4 GB, as the layer's own answer to "too small a computer" is, below) does not fit; that has
+# to be said, and nothing may be made
+if [ -n "$DISC" ]; then
+  asuser env PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_FREE_MB=200000 timeout 60 open-app "$DISC" >/tmp/pc-dblclick.log 2>&1
+  rc=$?
+  echo "a disc image opened like a double-click, on this computer: exit status $rc; it said: $(tr -d '\r' </tmp/pc-dblclick.log | tail -n 2 | tr '\n' ' ' | cut -c 1-300); the virtual PC made by it: $([ -e "$PV/windows" ] && echo YES || echo none)"
+else
+  echo "a disc image opened like a double-click, on this computer: not tried (no test disc)"
 fi
 # 3. taking them away, and then the layer
 out=$(vm delete sectest --yes 2>&1); rc=$?
@@ -2578,6 +2607,14 @@ def judge_vmpc(report, finished):
         problems.append("the Settings page for virtual PCs did not open while a virtual PC ran")
     if "[basetest] it started: yes" in report:
         problems.append("a virtual PC started without the safety cage but not in it, so the cage is the reason (see what the start said)")
+    double = line_of("a disc image opened like a double-click, on this computer:")
+    if "not tried" in double:
+        pass
+    elif "exit status 5" not in double or "too little for a virtual PC" not in double:
+        problems.append("a disc image opened like a double-click on a computer with 4 GB did not say that the virtual PC is too big for it (%s)"
+                        % (double[:160] or "no line"))
+    elif "the virtual PC made by it: none" not in double:
+        problems.append("a disc image opened like a double-click on a computer with 4 GB made a virtual PC that does not fit")
     deleted = line_of("deleting the first:")
     if "exit status 0" not in deleted or "its folder is gone" not in deleted or "its menu entry is gone" not in deleted:
         problems.append("deleting a virtual PC left something of it")
