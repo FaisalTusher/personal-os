@@ -11,11 +11,11 @@
 #
 #   MEMORY_SLOW_AT  per cent of the computer's memory. An app that grows past
 #                   this is squeezed and slowed down itself; everything else
-#                   keeps running. (60)
+#                   keeps running. (55)
 #   MEMORY_STOP_AT  per cent. An app that still grows past this is stopped.
-#                   Only that app: the desktop and the other apps stay. (80)
+#                   Only that app: the desktop and the other apps stay. (65)
 #   SWAP_AT_MOST    per cent of the memory that one app may park in the
-#                   compressed store. (30)
+#                   compressed store. (15)
 #   CPU_SHARE       its weight when programs compete for the processor: 100
 #                   is a fair share among the apps. (100)
 #
@@ -25,6 +25,17 @@
 # started through this program: it is not counted among the apps, it gets
 # its turn at the processor whatever they do, and when memory runs out an app
 # is closed before any part of it.
+#
+# The two memory marks and the store belong together: what an app parks in
+# the compressed store still takes memory, as much as it would outside when
+# it cannot be squeezed (pictures, video, anything packed already). So an
+# app can take STOP + SWAP per cent at the very most, 80 with the numbers
+# above; the rest stays for the desktop and the other apps. (Measured with
+# 80 and 30: a program that filled its memory with what cannot be squeezed
+# left 40 MB of 3884 free before the kernel's last resort ended it.)
+#
+# When the kernel ends a process of an app for going past its mark, the rest
+# of the app goes on: a web browser loses one page, not all of them.
 #
 # If the compartment cannot be made (no session manager is running), the
 # program is started all the same, without it.
@@ -65,9 +76,9 @@ setting() {
   fi
 }
 
-SLOW=$(setting MEMORY_SLOW_AT 60 10 100)
-STOP=$(setting MEMORY_STOP_AT 80 10 100)
-SWAP=$(setting SWAP_AT_MOST 30 0 100)
+SLOW=$(setting MEMORY_SLOW_AT 55 10 100)
+STOP=$(setting MEMORY_STOP_AT 65 10 100)
+SWAP=$(setting SWAP_AT_MOST 15 0 100)
 SHARE=$(setting CPU_SHARE 100 1 10000)
 [ "$STOP" -ge "$SLOW" ] || STOP=$SLOW
 
@@ -92,8 +103,11 @@ UNIT="app-personalos-${NAME:-app}-$$.scope"
 
 # Every word of these options is a number checked above or a cleaned name, so
 # they can travel as one line of words.
-OPTS="--user --scope --quiet --collect --slice=app.slice --unit=$UNIT"
-OPTS="$OPTS -p MemoryHigh=$(part "$SLOW") -p MemoryMax=$(part "$STOP") -p MemorySwapMax=$(part "$SWAP") -p CPUWeight=$SHARE"
+PLAIN="--user --scope --quiet --collect --slice=app.slice --unit=$UNIT"
+PLAIN="$PLAIN -p MemoryHigh=$(part "$SLOW") -p MemoryMax=$(part "$STOP") -p MemorySwapMax=$(part "$SWAP") -p CPUWeight=$SHARE"
+# (a session manager older than version 253 does not know the last word; the
+# compartment is then made without it, see below)
+OPTS="$PLAIN -p OOMPolicy=continue"
 
 if [ "$SHOW" = 1 ]; then
   printf 'systemd-run %s --' "$OPTS"
@@ -114,12 +128,14 @@ MARK=$RT/personal-os-run.$$
 rm -f "$MARK"
 # In the compartment, before the program itself: the mark, and a note to the
 # kernel that an app is to be closed before the desktop when memory runs out.
-# shellcheck disable=SC2016,SC2086  # the quoted text is a small program for the inner shell; OPTS is a list of words
-systemd-run $OPTS -- /bin/sh -c ': > "$0"; echo 200 > /proc/self/oom_score_adj; exec "$@"' "$MARK" "$@" 2>/dev/null
-_rc=$?
-if [ -e "$MARK" ]; then
-  rm -f "$MARK"
-  exit "$_rc"
-fi
+for _opts in "$OPTS" "$PLAIN"; do
+  # shellcheck disable=SC2016,SC2086  # the quoted text is a small program for the inner shell; _opts is a list of words
+  systemd-run $_opts -- /bin/sh -c ': > "$0"; echo 200 > /proc/self/oom_score_adj; exec "$@"' "$MARK" "$@" 2>/dev/null
+  _rc=$?
+  if [ -e "$MARK" ]; then
+    rm -f "$MARK"
+    exit "$_rc"
+  fi
+done
 # No compartment could be made: the program all the same.
 exec "$@"

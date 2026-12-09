@@ -464,13 +464,21 @@ case "\$1 \${2-}" in
   "app install")
     [ -e "\$S/install-fails" ] && exit 1
     : > "\$S/installed" ;;
+  "prop get")
+    [ -e "\$S/started" ] || exit 1
+    cat "\$S/own-windows" 2>/dev/null; echo ;;
+  "prop set")
+    [ -e "\$S/started" ] && [ ! -e "\$S/prop-fails" ] || exit 1
+    # like the real one: Android can list its apps again only a few looks after the next start
+    printf '%s' "\$4" > "\$S/own-windows"; rm -f "\$S/looks" ;;
 esac
 exit 0
 EOF
 chmod +x "$AND/waydroid"
 WITHAND="$AND:/usr/bin:/bin"
-android_fresh() { rm -rf "$AS"; mkdir -p "$AS"; printf 'Name: Game\npackageName: org.example.game\n' > "$AS/new-apps"; }
-android_calls() { grep -v -e '^status' -e '^app list' "$AS/calls" 2>/dev/null | tr '\n' ';'; }
+# (a person who has used Android apps before: the choice about windows is made)
+android_fresh() { rm -rf "$AS"; mkdir -p "$AS"; printf 'Name: Game\npackageName: org.example.game\n' > "$AS/new-apps"; printf true > "$AS/own-windows"; }
+android_calls() { grep -v -e '^status' -e '^app list' -e '^prop get' "$AS/calls" 2>/dev/null | tr '\n' ';'; }
 aopen() { env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$@" "$OA" "$T/game.apk"; }
 
 android_fresh
@@ -484,6 +492,19 @@ check_has android-open-says-starting "$out" 'starting the Android system'
 out=$(aopen 2>&1)
 check android-open-again-steps "app install $T/game.apk;app launch org.example.game;" "$(android_calls)"
 check android-open-again-quiet "" "$out"
+# the very first time for this person: each app gets a window of its own from
+# now on, which counts from Android's next start, so it is started once more
+android_fresh; rm -f "$AS/own-windows"
+out=$(aopen 2>&1); rc=$?
+check android-first-time "0|session start;prop set persist.waydroid.multi_windows true;session stop;session start;app install $T/game.apk;app launch org.example.game;|true" "$rc|$(android_calls)|$(cat "$AS/own-windows")"
+# a person who chose the one big Android screen keeps it
+android_fresh; printf false > "$AS/own-windows"
+aopen >/dev/null 2>&1
+check android-own-choice-kept "session start;app install $T/game.apk;app launch org.example.game;|false" "$(android_calls)|$(cat "$AS/own-windows")"
+# the choice cannot be made (Android refuses): Android is not stopped for it, the app opens all the same
+android_fresh; rm -f "$AS/own-windows"; : > "$AS/prop-fails"
+aopen >/dev/null 2>&1
+check android-choice-refused "session start;prop set persist.waydroid.multi_windows true;app install $T/game.apk;app launch org.example.game;" "$(android_calls)"
 # it never comes up
 android_fresh; : > "$AS/never-starts"
 out=$(aopen PERSONAL_OS_ANDROID_WAIT=6 2>&1); rc=$?

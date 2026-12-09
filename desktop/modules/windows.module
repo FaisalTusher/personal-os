@@ -3,23 +3,27 @@
 # offers; there is no Windows on the disk. It comes from Debian's archive and
 # is updated with the rest of the system. Many Windows programs and most
 # installers are still 32-bit, so the 32-bit side is installed as well, with
-# the 3D drivers that 32-bit programs need (the cloud test found none) and
-# the Vulkan drivers that newer games draw through.
+# the 3D drivers and libraries that 32-bit programs need and the Vulkan
+# drivers that newer games draw through. (Seen in the cloud test: with them,
+# 13 32-bit 3D drivers and 7 Vulkan drivers where there had been none. The
+# 32-bit OpenGL and Vulkan libraries themselves were still missing then; they
+# are the last three names in the list, not yet seen in a test.)
 # Programs are started inside the Personal OS sandbox (see open-app).
 ORDER="10"
 TITLE="Windows apps"
 SUMMARY="Runs many programs made for Windows (.exe and .msi files) through Wine. Not every program works: some games and the newest office suites do not."
 STATE="ready"
 ARCHITECTURES="i386"
-PACKAGES="wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386"
+PACKAGES="wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1:i386 libvulkan1 libvulkan1:i386"
 PROBE="wine"
 WEIGHT="light"
 # Wine itself needs little; this is what a small Windows program adds
-# (measured: 221 MB with Notepad open).
+# (measured: 221 to 261 MB with Notepad open).
 RAM_NEED_MB="300"
 RAM_FLOOR_MB="0"
-# apt's own numbers on the installed system, 9 December 2026 (248 packages),
-# and the size of one person's freshly made Windows drive.
-DOWNLOAD_MB="325"
-DISK_MB="1750"
+# apt's own numbers on the installed system, 9 December 2026 (269 packages,
+# before the last three names were added), and the size of one person's
+# freshly made Windows drive.
+DOWNLOAD_MB="405"
+DISK_MB="2150"
 PER_USER_MB="1400"

@@ -494,8 +494,8 @@ EOF
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
 sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
 layers: [('windows', 'off', 'light'), ('android', 'off', 'heavy'), ('mac', 'planned', 'light'), ('windows-pc', 'planned', 'heavy'), ('iphone', 'impossible', 'light')]
-windows: Windows apps 325 ok {}
-light: ('Turn Windows apps on?', \"This downloads about 325 MB and takes about 1.7 GB of disk space. Everything comes from Debian's package sources and is kept up to date with the rest of the system.\\n\\nEach person who uses them needs about 1.4 GB more, in a folder of their own.\", 'Turn on', False)
+windows: Windows apps 405 ok {}
+light: ('Turn Windows apps on?', \"This downloads about 405 MB and takes about 2.1 GB of disk space. Everything comes from Debian's package sources and is kept up to date with the rest of the system.\\n\\nEach person who uses them needs about 1.4 GB more, in a folder of their own.\", 'Turn on', False)
 again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)
 live: True ('Turn on', False)
 heavy: Turn Android apps on? | Turn on anyway True | True
@@ -638,12 +638,28 @@ run_it() { # PATH-DIR ARGS...
     PERSONAL_OS_MEMINFO="$R/meminfo" sh "$RUN" "$@" 2>&1
 }
 out=$(run_it "$R/with" --show chromium --new-window)
-check run-show "systemd-run --user --scope --quiet --collect --slice=app.slice --unit=app-personalos-chromium-NNN.scope -p MemoryHigh=2400000K -p MemoryMax=3200000K -p MemorySwapMax=1200000K -p CPUWeight=100 -- chromium --new-window" \
+check run-show "systemd-run --user --scope --quiet --collect --slice=app.slice --unit=app-personalos-chromium-NNN.scope -p MemoryHigh=2200000K -p MemoryMax=2600000K -p MemorySwapMax=600000K -p CPUWeight=100 -p OOMPolicy=continue -- chromium --new-window" \
   "$(printf '%s\n' "$out" | sed 's/chromium-[0-9]*\.scope/chromium-NNN.scope/')"
 out=$(run_it "$R/with" "$R/prog" one 'two words'); rc=$?
 check run-in-a-compartment "7|ran: one two words | oom=200" "$rc|$out"
-check_has run-asks-for-limits "$(cat "$R/asked")" '^--user --scope --quiet --collect --slice=app\.slice --unit=app-personalos-prog-[0-9]+\.scope -p MemoryHigh=2400000K -p MemoryMax=3200000K -p MemorySwapMax=1200000K -p CPUWeight=100 -- /bin/sh -c '
+check_has run-asks-for-limits "$(cat "$R/asked")" '^--user --scope --quiet --collect --slice=app\.slice --unit=app-personalos-prog-[0-9]+\.scope -p MemoryHigh=2200000K -p MemoryMax=2600000K -p MemorySwapMax=600000K -p CPUWeight=100 -p OOMPolicy=continue -- /bin/sh -c '
 check run-leaves-no-mark 0 "$(find "$R/rt" -mindepth 1 | wc -l | tr -d ' ')"
+# a session manager that does not know the word about ending one process
+# only: the compartment is made without that word, with all the limits
+mkdir -p "$R/older"
+cat > "$R/older/systemd-run" <<EOF
+#!/bin/sh
+case " \$* " in *OOMPolicy*) echo "Unknown assignment: OOMPolicy=continue" >&2; exit 1 ;; esac
+echo "\$*" > "$R/asked"
+while [ "\$1" != -- ]; do shift; done
+shift
+exec "\$@"
+EOF
+chmod +x "$R/older/systemd-run"
+: > "$R/asked"
+out=$(run_it "$R/older" "$R/prog" one); rc=$?
+check run-older-session-manager "7|ran: one | oom=200" "$rc|$out"
+check_has run-older-session-manager-keeps-the-limits "$(cat "$R/asked")" '^--user --scope .* -p MemoryHigh=2200000K -p MemoryMax=2600000K -p MemorySwapMax=600000K -p CPUWeight=100 -- /bin/sh -c '
 # no compartment can be made: the program runs all the same, as it would have
 out=$(run_it "$R/broken" "$R/prog" a b); rc=$?
 check_has run-without-a-session-manager "$rc|$out" '^7\|ran: a b \| oom='
@@ -658,13 +674,13 @@ check run-odd-name "7|ran: a;b | oom=200" "$rc|$out"
 check_has run-odd-name-unit "$(cat "$R/asked")" ' --unit=app-personalos-run_me_rm__rf_x-[0-9]+\.scope '
 # your own numbers win over the computer's; numbers that make no sense are not used
 printf 'MEMORY_SLOW_AT=40\nSWAP_AT_MOST="10"\nCPU_SHARE=50\n' > "$R/home/.config/personal-os/apps.conf"
-check_has run-own-settings "$(run_it "$R/with" --show x)" 'MemoryHigh=1600000K -p MemoryMax=3200000K -p MemorySwapMax=400000K -p CPUWeight=50 '
+check_has run-own-settings "$(run_it "$R/with" --show x)" 'MemoryHigh=1600000K -p MemoryMax=2600000K -p MemorySwapMax=400000K -p CPUWeight=50 '
 printf 'MEMORY_SLOW_AT=100\nMEMORY_STOP_AT=100\nSWAP_AT_MOST=100\n' > "$R/home/.config/personal-os/apps.conf"
 check_has run-no-limits "$(run_it "$R/with" --show x)" 'MemoryHigh=infinity -p MemoryMax=infinity -p MemorySwapMax=infinity -p CPUWeight=100 '
 printf 'MEMORY_SLOW_AT=90\nMEMORY_STOP_AT=50\n' > "$R/home/.config/personal-os/apps.conf"
 check_has run-stop-never-below-slow "$(run_it "$R/with" --show x)" 'MemoryHigh=3600000K -p MemoryMax=3600000K '
 printf 'MEMORY_SLOW_AT=5\nMEMORY_STOP_AT=$(reboot)\nSWAP_AT_MOST=-3\nCPU_SHARE=0\nMEMORY_SLOW_AT = 2x\n' > "$R/home/.config/personal-os/apps.conf"
-check_has run-senseless-settings-ignored "$(run_it "$R/with" --show x)" 'MemoryHigh=2400000K -p MemoryMax=3200000K -p MemorySwapMax=1200000K -p CPUWeight=100 '
+check_has run-senseless-settings-ignored "$(run_it "$R/with" --show x)" 'MemoryHigh=2200000K -p MemoryMax=2600000K -p MemorySwapMax=600000K -p CPUWeight=100 '
 rm -f "$R/home/.config/personal-os/apps.conf"
 printf 'nothing useful\n' > "$R/meminfo.bad"
 check_has run-unknown-memory-size "$(env -i PATH="$R/with:/usr/bin:/bin" HOME="$R/home" XDG_RUNTIME_DIR="$R/rt" PERSONAL_OS_ROOT="$R/root" PERSONAL_OS_MEMINFO="$R/meminfo.bad" sh "$RUN" --show x)" 'MemoryHigh=infinity -p MemoryMax=infinity '
@@ -672,7 +688,7 @@ check run-nothing-to-start 2 "$(run_it "$R/with" >/dev/null 2>&1; echo $?)"
 check run-unknown-option 2 "$(run_it "$R/with" --sideways x >/dev/null 2>&1; echo $?)"
 # the settings file that comes with the system: plain numbers, in range
 check apps-conf-lines "" "$(grep -v '^#' "$REPO/desktop/data/apps.conf" | grep -v '^$' | grep -Ev '^(MEMORY_SLOW_AT|MEMORY_STOP_AT|SWAP_AT_MOST|CPU_SHARE)=[0-9]+$')"
-check apps-conf-values "60 80 30 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
+check apps-conf-values "55 65 15 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
 # the desktop starts its apps through it, and is not itself among them
 check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$INC/etc/skel/.config/fuzzel/fuzzel.ini")"
 check rail-uses-the-runner 7 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$INC/etc/skel/.config/waybar/config")"
@@ -809,7 +825,7 @@ EOF
 out=$(tasks --sleep app-personalos-chromium-2101.scope); rc=$?
 check tasks-sleep "0|asleep; about 0 MB of memory freed" "$rc|$out"
 check tasks-sleep-puts-the-window-away-first "set_minimized chromium-browser;stopped app-personalos-chromium-2101.scope;" "$(asked)"
-check tasks-sleep-order "systemctl --user is-active --quiet personal-os-tasks-watch.service;systemd-run --user --quiet --collect --unit=personal-os-tasks-watch.service --property=Restart=on-failure PYTHON $TASKS --watch;systemctl --user freeze app-personalos-chromium-2101.scope;" "$(tcalls)"
+check tasks-sleep-order "systemctl --user is-active --quiet personal-os-tasks-watch.service;systemd-run --user --quiet --collect --unit=personal-os-tasks-watch.service --property=Restart=on-failure PYTHON $TASKS --watch;systemctl --user freeze app-personalos-chromium-2101.scope;systemctl --user set-property --runtime app-personalos-chromium-2101.scope MemorySwapMax=infinity;" "$(tcalls)"
 check_has tasks-watcher-knows-the-desktop "$(cat "$S/calls")" "^systemd-run .* --setenv=WAYLAND_DISPLAY=$DESK --setenv=XDG_RUNTIME_DIR=$K/run --setenv=PATH="
 check tasks-sleep-asks-the-kernel-for-all-of-it "$((1412 * 1048576)) swappiness=200" "$(cat "$S/cg/app-personalos-chromium-2101.scope/memory.reclaim")"
 check_has tasks-sleeping-in-the-list "$(tasks --list)" '^app-personalos-chromium-2101\.scope\|Web browser\|1412\|96\|sleeping$'
@@ -818,13 +834,13 @@ check tasks-sleep-twice "asleep already" "$(tasks --sleep app-personalos-chromiu
 # wake: let it go on, and call its windows back to the front
 : > "$S/calls"; : > "$K/desk.log"
 out=$(tasks --wake app-personalos-chromium-2101.scope)
-check tasks-wake "awake|systemctl --user thaw app-personalos-chromium-2101.scope;|unset_minimized chromium-browser;activate chromium-browser;" "$out|$(tcalls)|$(asked)"
+check tasks-wake "awake|systemctl --user thaw app-personalos-chromium-2101.scope;systemctl --user set-property --runtime app-personalos-chromium-2101.scope MemorySwapMax=600000K;|unset_minimized chromium-browser;activate chromium-browser;" "$out|$(tcalls)|$(asked)"
 check_has tasks-woken-window-is-in-front "$(tasks --windows)" '^chromium-browser\|New_Tab\|front\|'
 check tasks-wake-awake "awake already" "$(tasks --wake app-personalos-chromium-2101.scope)"
 # a second sleep finds the watcher running and does not start another
 touch "$S/watcher-runs"; : > "$S/calls"
 tasks --sleep app-personalos-foot-2333.scope >/dev/null
-check tasks-one-watcher "systemctl --user is-active --quiet personal-os-tasks-watch.service;systemctl --user freeze app-personalos-foot-2333.scope;" "$(tcalls)"
+check tasks-one-watcher "systemctl --user is-active --quiet personal-os-tasks-watch.service;systemctl --user freeze app-personalos-foot-2333.scope;systemctl --user set-property --runtime app-personalos-foot-2333.scope MemorySwapMax=infinity;" "$(tcalls)"
 
 # an app is NOT stopped while a window of it stays on the screen: a window
 # that will not be put away, no desktop to ask, a desktop that is not there
@@ -894,7 +910,7 @@ EOF
 _n=0
 while [ ! -s "$S/calls" ] && [ $_n -lt 50 ]; do sleep 0.1; _n=$((_n + 1)); done
 sleep 0.3
-check tasks-watcher-wakes "systemctl --user thaw app-personalos-pcmanfm-2502.scope;|0|still watching" \
+check tasks-watcher-wakes "systemctl --user thaw app-personalos-pcmanfm-2502.scope;systemctl --user set-property --runtime app-personalos-pcmanfm-2502.scope MemorySwapMax=600000K;|0|still watching" \
   "$(tcalls)|$(frozen pcmanfm-2502)|$(kill -0 "$WATCHPID" 2>/dev/null && echo 'still watching')"
 kill "$WATCHPID" 2>/dev/null; wait "$WATCHPID" 2>/dev/null; WATCHPID=
 check tasks-watch-needs-a-desktop 3 "$(DESK='' tasks --watch >/dev/null 2>&1; echo $?)"
@@ -908,10 +924,10 @@ out=$(tasks --fast app-personalos-foot-2333.scope)
 check tasks-fast "fast|systemctl --user set-property --runtime app-personalos-foot-2333.scope CPUWeight=800 MemoryHigh=infinity;" "$out|$(tcalls)"
 : > "$S/calls"
 out=$(tasks --normal app-personalos-personal_os_sandbox-2410.scope)
-check tasks-normal "an ordinary share again|systemctl --user set-property --runtime app-personalos-personal_os_sandbox-2410.scope CPUWeight=100 MemoryHigh=2400000K;" "$out|$(tcalls)"
+check tasks-normal "an ordinary share again|systemctl --user set-property --runtime app-personalos-personal_os_sandbox-2410.scope CPUWeight=100 MemoryHigh=2200000K;" "$out|$(tcalls)"
 : > "$S/calls"
 out=$(tasks --fast app-personalos-pcmanfm-2502.scope)       # a sleeping app is woken to be made fast
-check tasks-fast-wakes "fast|systemctl --user thaw app-personalos-pcmanfm-2502.scope;systemctl --user set-property --runtime app-personalos-pcmanfm-2502.scope CPUWeight=800 MemoryHigh=infinity;" "$out|$(tcalls)"
+check tasks-fast-wakes "fast|systemctl --user thaw app-personalos-pcmanfm-2502.scope;systemctl --user set-property --runtime app-personalos-pcmanfm-2502.scope MemorySwapMax=600000K;systemctl --user set-property --runtime app-personalos-pcmanfm-2502.scope CPUWeight=800 MemoryHigh=infinity;" "$out|$(tcalls)"
 newapps
 touch "$S/watcher-runs"
 # shellcheck disable=SC2086
@@ -935,10 +951,30 @@ tasks --fast app-personalos-foot-2333.scope >/dev/null
 check tasks-fast-follows-the-settings "systemctl --user set-property --runtime app-personalos-foot-2333.scope CPUWeight=1600 MemoryHigh=infinity;" "$(tcalls)"
 echo "$R/root" > "$K/root"
 
+# while the Android system runs it has a line of its own, sorted in with the
+# apps; it can be stopped, and none of the other words touch it
+newapps
+mkdir -p "$K/android"
+echo $((1024 * 1048576)) > "$K/android/memory.current"; echo $((80 * 1048576)) > "$K/android/memory.swap.current"
+printf 'usage_usec 900\n' > "$K/android/cpu.stat"
+printf '#!/bin/sh\necho "android $*" >> "%s/current-calls"\n' "$K" > "$K/bin/android"; chmod +x "$K/bin/android"
+out=$(env PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_APPLICATIONS="$K/apps" PERSONAL_OS_ANDROID_CGROUP="$K/android" python3 "$TASKS" --list)
+check tasks-android-line "app-personalos-chromium-2101.scope|Web browser|1412|96|running
+android|Android (the system and all its apps)|1024|80|running
+app-personalos-personal_os_sandbox-2410.scope|7zFM.exe (Windows)|318|12|fast" "$(printf '%s\n' "$out" | head -n 3)"
+check tasks-no-android-line 0 "$(tasks --list | grep -c '^android|')"
+out=$(env PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_ANDROID_CGROUP="$K/android" python3 "$TASKS" --stop-android; echo "rc=$?")
+check tasks-stop-android "Android is stopped
+rc=0|android --stop" "$out|$(cat "$K/current-calls")"
+for word in --sleep --close --fast; do
+  check "tasks-android-is-no-app$word" 1 "$(env PATH="$K/bin:/usr/bin:/bin" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_ANDROID_CGROUP="$K/android" python3 "$TASKS" "$word" android >/dev/null 2>&1; echo $?)"
+done
+check tasks-android-untouched "" "$(tcalls)"
+
 # close: a sleeping app is woken first (asleep it could not end), or ended without asking
 newapps
 tasks --close app-personalos-pcmanfm-2502.scope >/dev/null
-check tasks-close-sleeping "systemctl --user thaw app-personalos-pcmanfm-2502.scope;systemctl --user kill --signal=TERM app-personalos-pcmanfm-2502.scope;" "$(tcalls)"
+check tasks-close-sleeping "systemctl --user thaw app-personalos-pcmanfm-2502.scope;systemctl --user set-property --runtime app-personalos-pcmanfm-2502.scope MemorySwapMax=600000K;systemctl --user kill --signal=TERM app-personalos-pcmanfm-2502.scope;" "$(tcalls)"
 newapps
 tasks --close-now app-personalos-pcmanfm-2502.scope >/dev/null
 check tasks-close-now "systemctl --user kill --signal=KILL app-personalos-pcmanfm-2502.scope;" "$(tcalls)"

@@ -342,6 +342,17 @@ android_ready() {
   android_running && [ -n "$(android_packages)" ]
 }
 
+# android_wait SECONDS: wait until Android is up and can list its apps
+android_wait() {
+  i=0
+  while [ "$i" -lt "$1" ]; do
+    if android_ready; then return 0; fi
+    sleep "${PERSONAL_OS_ANDROID_STEP:-2}"
+    i=$((i + 2))
+  done
+  return 1
+}
+
 ensure_android() {
   if android_ready; then return 0; fi
   _wait=${PERSONAL_OS_ANDROID_WAIT:-180}
@@ -357,16 +368,25 @@ ensure_android() {
   if ! android_running; then
     waydroid session start >/dev/null 2>&1 &
   fi
-  i=0
   _up=0
-  while [ "$i" -lt "$_wait" ]; do
-    if android_ready; then
-      _up=1
-      break
-    fi
-    sleep "${PERSONAL_OS_ANDROID_STEP:-2}"
-    i=$((i + 2))
-  done
+  if android_wait "$_wait"; then _up=1; fi
+  # Each Android app in a window of its own, among the other windows, and not
+  # one big Android screen. Android keeps that choice for each person; it is
+  # made here once, when this person has never made it, and it counts from
+  # Android's next start: so the very first time Android is started twice.
+  # (For the one big screen: waydroid prop set persist.waydroid.multi_windows false)
+  if [ "$_up" -eq 1 ] && [ -z "$(waydroid prop get persist.waydroid.multi_windows 2>/dev/null | tr -d '[:space:]')" ] &&
+     waydroid prop set persist.waydroid.multi_windows true >/dev/null 2>&1; then
+    waydroid session stop >/dev/null 2>&1
+    i=0
+    while android_running && [ "$i" -lt 30 ]; do
+      sleep "${PERSONAL_OS_ANDROID_STEP:-2}"
+      i=$((i + 2))
+    done
+    waydroid session start >/dev/null 2>&1 &
+    _up=0
+    if android_wait "$_wait"; then _up=1; fi
+  fi
   [ -z "$_busy" ] || kill "$_busy" 2>/dev/null
   if [ "$_up" -ne 1 ]; then
     say "the Android system did not start in $_wait seconds. Is its service running? (systemctl status waydroid-container)"

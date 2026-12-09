@@ -10,6 +10,7 @@ Usage: personal-os-tasks                 the window "Apps and memory"
        personal-os-tasks --sleep-others APP   put every other app to sleep
        personal-os-tasks --all-for APP   make it fast and put every other app to sleep
        personal-os-tasks --close APP     close it (--close-now: without asking it)
+       personal-os-tasks --stop-android  stop the Android system and all its apps
        personal-os-tasks --windows       the windows on the screen and whose they are
        personal-os-tasks --watch         wake a sleeping app when its window is called back
 
@@ -18,7 +19,8 @@ left of every window's title. It lists every app that was started from the
 launcher, the rail, the desktop's menu or by opening a file (each is a
 compartment of its own, see personal-os-run), with the memory and the share
 of the processor it takes. APP is the compartment's name as --list prints
-it first on each line.
+it first on each line. While the Android system runs it has a line of its
+own (all Android apps together): it can be stopped, not put to sleep.
 
 Sleep: the app's windows are put away, the app stops where it is, and its
 memory is squeezed into the compressed store, which gives most of it back
@@ -41,9 +43,9 @@ Everything here is done with your own rights, on your own apps.
 Exit codes: 0 done, 1 no such app or it did not work, 2 bad usage, 3 the
 window toolkit is missing or there is no screen.
 
-For the tests: PERSONAL_OS_CGROUP, PERSONAL_OS_MEMINFO and PERSONAL_OS_PROC
-point at made-up copies of the kernel's files, PERSONAL_OS_APPLICATIONS at
-folders of menu entries.
+For the tests: PERSONAL_OS_CGROUP, PERSONAL_OS_ANDROID_CGROUP,
+PERSONAL_OS_MEMINFO and PERSONAL_OS_PROC point at made-up copies of the
+kernel's files, PERSONAL_OS_APPLICATIONS at folders of menu entries.
 """
 
 import glob
@@ -62,6 +64,8 @@ SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
 MEMINFO = os.environ.get("PERSONAL_OS_MEMINFO", "/proc/meminfo")
 PROC = os.environ.get("PERSONAL_OS_PROC", "/proc")
 WATCHER = "personal-os-tasks-watch.service"
+# Where the kernel counts the Android system (Waydroid's container) while it runs.
+ANDROID = os.environ.get("PERSONAL_OS_ANDROID_CGROUP", "/sys/fs/cgroup/lxc.payload.waydroid")
 
 # Names people know for the programs the desktop itself starts.
 TITLES = {"chromium": "Web browser", "google_chrome": "Google Chrome", "foot": "Terminal", "pcmanfm": "Files",
@@ -235,19 +239,21 @@ def title_of(name, lines):
 
 
 def ordinary_share(known=[]):           # pylint: disable=dangerous-default-value
-    """-> (CPUWeight, MemoryHigh) as personal-os-run gives them to a new app
-    (asked once: the list keeps the answer)"""
+    """-> (CPUWeight, MemoryHigh, MemorySwapMax) as personal-os-run gives
+    them to a new app (asked once: the list keeps the answer)"""
     if not known:
         runner = shutil.which("personal-os-run")
-        weight, high = 100, "infinity"
+        weight, high, store = 100, "infinity", "infinity"
         if runner:
             status, text = run([runner, "--show", "true"])
             if status == 0:
                 found = re.search(r"-p MemoryHigh=(\S+)", text)
                 high = found.group(1) if found else high
+                found = re.search(r"-p MemorySwapMax=(\S+)", text)
+                store = found.group(1) if found else store
                 found = re.search(r"-p CPUWeight=(\d+)", text)
                 weight = int(found.group(1)) if found else weight
-        known.append((weight, high))
+        known.append((weight, high, store))
     return known[0]
 
 
@@ -297,6 +303,28 @@ def apps():
 
 def find(unit):
     return next((app for app in apps() if app["unit"] == unit), None)
+
+
+def android():
+    """-> what the Android system takes while it runs, as one more line for
+    the list ({"unit": "android", ...}, memory and stored in MB), or None"""
+    current = read_number(os.path.join(ANDROID, "memory.current"))
+    if not current:
+        return None
+    return {"unit": "android", "name": "android", "title": "Android (the system and all its apps)",
+            "memory": megabytes(current), "stored": megabytes(read_number(os.path.join(ANDROID, "memory.swap.current"))),
+            "cpu_usec": stat_value(os.path.join(ANDROID, "cpu.stat"), "usage_usec"),
+            "sleeping": False, "resting": False, "fast": False, "own": False, "pids": []}
+
+
+def stop_android():
+    """Stop the Android system for this person: every Android app closes, and
+    its memory is free again. The next Android app starts it again."""
+    for command in (["android", "--stop"], ["waydroid", "session", "stop"]):
+        if shutil.which(command[0]):
+            status, text = run(command, timeout=90)
+            return status == 0, text.splitlines()[-1] if status != 0 and text else "Android is stopped"
+    return False, "Android apps are not on"
 
 
 def state_word(app):
@@ -607,6 +635,10 @@ def sleep(unit, desk=None):
             except (OSError, struct.error):
                 pass
             return False, text or "the session manager could not stop it"
+        # An app that runs may park only a share of its memory in the
+        # compressed store (see personal-os-run). One that is stopped cannot
+        # grow, so it may park everything there until it wakes.
+        manager("set-property", "--runtime", unit, "MemorySwapMax=infinity")
         squeeze(unit)
         return True, "asleep; " + freed_words(free_before)
     # Its windows stay on the screen, or nothing would wake it when they are
@@ -632,6 +664,7 @@ def wake(unit, desk=None, windows=True):
         status, text = manager("thaw", unit)
         if status != 0:
             return False, text or "the session manager could not wake it"
+        manager("set-property", "--runtime", unit, "MemorySwapMax=" + ordinary_share()[2])
     elif app["resting"]:
         status, text = manager("set-property", "--runtime", unit, "CPUWeight=%d" % ordinary_share()[0])
         if status != 0:
@@ -725,9 +758,19 @@ def watch():
         return 1
 
 
+def everything():
+    """-> the apps and, while it runs, the Android system: the biggest first"""
+    lines = apps()
+    robot = android()
+    if robot:
+        lines.append(robot)
+        lines.sort(key=lambda app: (-app["memory"], app["unit"]))
+    return lines
+
+
 def list_text():
     return "\n".join("%s|%s|%d|%d|%s" % (app["unit"], app["title"], app["memory"], app["stored"], state_word(app))
-                     for app in apps())
+                     for app in everything())
 
 
 def windows_text():
@@ -835,6 +878,7 @@ class Tasks:
         outer.pack_start(self.note, False, False, 0)
         self.window.add(outer)
         self.window.show_all()
+        self.say("Not in this list: the desktop itself and the system's own services.")
         self.refresh()
         self.GLib.timeout_add_seconds(2, self.refresh)
         if self.desk is not None:
@@ -884,7 +928,8 @@ class Tasks:
         box.pack_start(words, True, True, 0)
         sleeper = self.button("Sleep", self.on_sleep, app["unit"])
         faster = self.button("Make fast", self.on_fast, app["unit"])
-        closer = self.button("Close", self.on_close, app["unit"])
+        closer = self.button("Stop", self.on_stop_android, app["unit"]) if app["unit"] == "android" else \
+            self.button("Close", self.on_close, app["unit"])
         for widget in (sleeper, faster, closer):
             widget.set_valign(Gtk.Align.CENTER)
             box.pack_start(widget, False, False, 0)
@@ -908,7 +953,7 @@ class Tasks:
         now = time.monotonic()
         busy = self.working is not None
         seen = set()
-        for place, app in enumerate(everyone):
+        for place, app in enumerate(everything()):
             unit = app["unit"]
             seen.add(unit)
             row = self.rows.get(unit)
@@ -931,11 +976,13 @@ class Tasks:
                 detail.set_text("%s%s of memory, %d %% of the processor%s" % (
                     "Resting: " if app["resting"] else "", size_words(app["memory"]), share, ", fast" if app["fast"] else ""))
             sleeper.set_label("Wake" if asleep else "Sleep")
-            sleeper.set_sensitive(not app["own"] and not busy)
             faster.set_label("Ordinary speed" if app["fast"] else "Make fast")
-            faster.set_sensitive(not app["own"] and not busy)
-            closer.set_label("Close now" if unit in self.asked and now - self.asked[unit] > 6 else "Close")
-            closer.set_sensitive(not app["own"] and not busy)
+            if unit != "android":
+                closer.set_label("Close now" if unit in self.asked and now - self.asked[unit] > 6 else "Close")
+            for widget in (sleeper, faster, closer):
+                # this window itself: nothing to press; Android: it can only be stopped
+                widget.set_visible(not app["own"] and (unit != "android" or widget is closer))
+                widget.set_sensitive(not busy)
             if row.get_index() != place:
                 self.list.remove(row)
                 self.list.insert(row, place)
@@ -1018,6 +1065,11 @@ class Tasks:
         if self.front is not None:
             self.start(["--all-for", self.front["unit"]], "Giving everything to %s ..." % self.front["title"])
 
+    def on_stop_android(self, _button, _unit):
+        if self.ask("Stop Android?", "Every Android app closes, and what was not saved in them is lost. "
+                                     "The next Android app starts Android again.", "Stop"):
+            self.start(["--stop-android"], "Stopping Android ...")
+
     def on_close(self, _button, unit):
         app = find(unit)
         if not app:
@@ -1066,9 +1118,13 @@ def main(arguments):
     if word in ("-h", "--help"):
         print(__doc__.strip())
         return 0
-    if len(arguments) == 1 and word in ("--list", "--windows", "--watch", "--wake-all"):
+    if len(arguments) == 1 and word in ("--list", "--windows", "--watch", "--wake-all", "--stop-android"):
         if word == "--watch":
             return watch()
+        if word == "--stop-android":
+            worked, words = stop_android()
+            print(words)
+            return 0 if worked else 1
         if word == "--wake-all":
             print(wake_all()[1])
             return 0

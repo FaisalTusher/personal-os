@@ -477,7 +477,9 @@ echo "what a program in the sandbox may ask of the desktop: $(asuser timeout 30 
 asuser pcmanfm >/dev/null 2>&1 &
 asuser personal-os-settings about >/dev/null 2>&1 &
 asuser setsid sh -c 'pkexec true >/dev/null 2>&1; exit 0' &
-asuser chromium --no-first-run about:blank >/dev/null 2>&1 &
+# (started with what the desktop tells its own programs about the session;
+# the browser goes by it when it chooses between X11 and Wayland)
+asuser env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots chromium --no-first-run about:blank >/dev/null 2>&1 &
 sleep 16
 echo "open now: $(pgrep -c -x pcmanfm) file manager, $(pgrep -c -f bin/personal-os-settings) Settings, $(pgrep -c -x pkexec) password window, $(pgrep -c -x chromium) browser processes"
 echo "windows shown through X11 right now: $(asuser xwininfo -root -tree 2>/dev/null | sed -n 's/^ *0x[0-9a-f]* "[^"]*": ("\([^"]*\)" "\([^"]*\)").*/\2/p' | sort -u | tr '\n' ' ')"
@@ -659,16 +661,22 @@ if command -v waydroid >/dev/null 2>&1 && asuser timeout 240 wget -q -O "$A" htt
   grep -n -i -E 'iptables|nft|dnsmasq|net[.]sh' /var/lib/waydroid/waydroid.log 2>/dev/null | tail -n 6 | cut -c 1-220 | sed 's/^/waydroid log, network: /'
   echo "audit with Android apps on: $(personal-os-audit 2>&1 | tail -n 1)"
   personal-os-audit 2>&1 | grep -E '^(FAIL|WARN)' | cut -c 1-220 | sed 's/^/audit: /'
-  # a second look, not judged: every Android app in a window of its own
-  asuser timeout 30 waydroid prop set persist.waydroid.multi_windows true >/dev/null 2>&1
-  asuser timeout 60 waydroid session stop >/dev/null 2>&1
-  sleep 5
-  asuser open-app "$A" >/tmp/android-open2.log 2>&1 &
-  i=0
-  while [ "$i" -lt 240 ] && [ "$(ash getprop sys.boot_completed | tail -n 1)" != 1 ]; do sleep 5; i=$((i + 5)); done
-  sleep 50
-  echo "with a window for each app: Android started again: $(asuser timeout 30 waydroid status 2>/dev/null | grep -c -E '^Session:[[:space:]]*RUNNING'); open-app said: $(tail -n 1 /tmp/android-open2.log | cut -c 1-160)"
-  shot android-4-own-window
+  # not judged: each Android app in a window of its own (open-app chose that the
+  # first time), and where the kernel counts what Android takes
+  echo "a window for each Android app: this person's setting is '$(asuser timeout 20 waydroid prop get persist.waydroid.multi_windows 2>/dev/null | tail -n 1)'"
+  echo "windows now: $(asuser personal-os-tasks --windows 2>&1 | cut -c 1-110 | tr '\n' ';')"
+  echo "apps now: $(asuser personal-os-tasks --list 2>&1 | cut -c 1-110 | tr '\n' ';')"
+  for d in $(find /sys/fs/cgroup -maxdepth 4 -type d -name '*waydroid*' 2>/dev/null | head -n 6); do
+    echo "the kernel's count for Android: ${d#/sys/fs/cgroup} $(awk '{printf "%d MB", $1 / 1048576}' "$d/memory.current" 2>/dev/null), $(wc -l < "$d/cgroup.procs" 2>/dev/null) processes directly in it"
+  done
+  # Apps and memory while Android runs: its line, and stopping it from there
+  asuser env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots personal-os-run personal-os-tasks >/dev/null 2>&1 &
+  sleep 9
+  shot android-4-apps-and-memory
+  echo "the Android line in Apps and memory: $(asuser personal-os-tasks --list 2>&1 | grep '^android|' | cut -c 1-100)"
+  PANEL=$(asuser personal-os-tasks --list 2>/dev/null | grep '|Apps and memory|' | head -n 1 | cut -d'|' -f1)
+  [ -z "$PANEL" ] || asuser personal-os-tasks --close "$PANEL" >/dev/null 2>&1
+  echo "stopped from there: $(asuser personal-os-tasks --stop-android 2>&1 | tail -n 1); Android running afterwards: $(asuser timeout 30 waydroid status 2>/dev/null | grep -c -E '^Session:[[:space:]]*RUNNING')"
 else
   echo "an app from outside, F-Droid: not tried (Android apps are not on, or the file could not be downloaded)"
 fi
@@ -698,33 +706,71 @@ for release in json.load(open(sys.argv[1])):
     files = [a for a in release.get("assets", [])]
     print("release: %s, published %s, %d files: %s" % (release.get("tag_name"), (release.get("published_at") or "")[:10], len(files),
           " ".join("%s=%dMB" % (a["name"], a["size"] // 1048576) for a in files)[:600]), file=sys.stderr)
-    debs = [a for a in files if a["name"].endswith(".deb")]
-    if debs and not shown:
+    # package files, or (the newer releases) one zip file that holds them
+    wanted = [a for a in files if a["name"].endswith(".deb") or ("deb" in a["name"].lower() and a["name"].endswith(".zip"))]
+    if wanted and not shown:
         shown = True
-        for a in debs:
+        for a in wanted:
             print(a["browser_download_url"])
 EOF
-  echo "package files in the newest release that has any: $(wc -l < "$M/assets.txt")"
+  echo "files to fetch from the newest release that has packages: $(wc -l < "$M/assets.txt")"
 else
   echo "the list of Darling's releases could not be read"
   : > "$M/assets.txt"
 fi 2>&1 | cut -c 1-700
 if [ -s "$M/assets.txt" ]; then
-  mkdir -p "$M/debs"
+  mkdir -p "$M/fetched" "$M/debs"
   n=0
   while read -r url; do
     case $url in
       https://github.com/darlinghq/darling/releases/download/*) ;;
       *) continue ;;
     esac
-    timeout 600 wget -q -T 60 -P "$M/debs" "$url" && n=$((n + 1))
+    timeout 600 wget -q -T 60 -P "$M/fetched" "$url" && n=$((n + 1))
   done < "$M/assets.txt"
-  echo "downloaded: $n files, $(du -sm "$M/debs" | cut -f1) MB"
+  echo "downloaded: $n files, $(du -sm "$M/fetched" | cut -f1) MB"
+  # Unpack zip files (their names are read first, nothing is run), and take
+  # the packages made for the system closest to this one.
+  python3 - "$M/fetched" "$M/debs" <<'EOF'
+import os, re, shutil, sys, zipfile
+fetched, debs = sys.argv[1], sys.argv[2]
+found = []
+for name in sorted(os.listdir(fetched)):
+    path = os.path.join(fetched, name)
+    if name.endswith(".deb"):
+        found.append((name, path, None))
+    elif name.endswith(".zip"):
+        try:
+            box = zipfile.ZipFile(path)
+        except zipfile.BadZipFile:
+            print("zip file that cannot be read: %s" % name)
+            continue
+        inside = [i for i in box.infolist() if not i.is_dir()]
+        print("in %s: %d files: %s" % (name, len(inside), " ".join(i.filename for i in inside)[:900]))
+        found += [(os.path.basename(i.filename), box, i) for i in inside if i.filename.endswith(".deb")]
+order = ["trixie", "debian13", "debian-13", "bookworm", "debian12", "debian-12", "noble", "24.04", "jammy", "22.04"]
+tags = {}
+for name, source, item in found:
+    tag = next((t for t in order if t in name.lower() or (item is not None and t in item.filename.lower())), "")
+    tags.setdefault(tag, []).append((name, source, item))
+best = next((t for t in order if t in tags), "")
+print("packages for: %s; taking those for: %s" % (", ".join("%s (%d)" % (t or "no system named", len(v)) for t, v in tags.items()), best or "no system named"))
+for name, source, item in tags.get(best, []):
+    if "dbgsym" in name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+._~-]*\.deb", name):
+        continue
+    target = os.path.join(debs, name)
+    if item is None:
+        shutil.copy(source, target)
+    else:
+        with source.open(item) as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+EOF
+  echo "package files to try: $(find "$M/debs" -name '*.deb' | wc -l), $(du -sm "$M/debs" | cut -f1) MB"
   for f in "$M"/debs/*.deb; do
     [ -f "$f" ] || continue
     echo "package file: ${f##*/}: $(dpkg-deb -f "$f" Package Version Architecture Installed-Size 2>/dev/null | tr '\n' ' ' | cut -c 1-160)"
-    echo "  needs: $(dpkg-deb -f "$f" Depends Pre-Depends 2>/dev/null | tr '\n' ' ' | cut -c 1-420)"
-  done
+    echo "  needs: $(dpkg-deb -f "$f" Depends Pre-Depends 2>/dev/null | tr '\n' ' ' | cut -c 1-300)"
+  done 2>&1 | head -n 40
   apt-get install --simulate --no-install-recommends "$M"/debs/*.deb >"$M/simulate.log" 2>&1
   echo "would they install on this system: exit status $?"
   grep -E '^E:|Depends:|but it is not|unmet|newly installed' "$M/simulate.log" | head -n 14 | cut -c 1-220 | sed 's/^/apt says: /'
@@ -750,8 +796,8 @@ else
 fi
 echo "the Mac part took $(($(date +%s) - mbegan)) seconds"
 echo PERSONAL-OS-MAC-END
-# One greedy app must not take the whole computer. Measured here, not judged
-# yet: programs that try to take all the memory, then all the processor, are
+# One greedy app must not take the whole computer. Programs that try to take
+# all the memory, then all the processor, are
 # started the way the launcher starts an app (personal-os-run), and while
 # they rage a clock in another app and the start of a small window program
 # show how long everything else had to wait.
@@ -778,7 +824,7 @@ loader.exec_module(tasks)
 desk = tasks.screen()
 if desk is None:
     sys.exit("no desktop to ask")
-mine = [w for w in desk.windows.values() if w["app_id"].lower().startswith(sys.argv[2].lower())]
+mine = [w for w in desk.windows.values() if sys.argv[2].lower() in w["app_id"].lower()]
 if sys.argv[1] == "callback":
     for window in mine:
         desk.call_back(window)
@@ -833,9 +879,10 @@ sleep 2
 # left of this terminal's title, and one of its buttons is pressed.
 tasks() { asuser personal-os-tasks "$@" 2>&1; }
 frozen() { grep -c '^frozen 1' "$cg/$1/cgroup.events" 2>/dev/null; }
-asuser personal-os-run chromium --no-first-run about:blank >/dev/null 2>&1 &
-asuser personal-os-run pcmanfm >/dev/null 2>&1 &
-sleep 14
+# (a browser with four real pages, so that the numbers are a browser's)
+asuser env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots personal-os-run chromium --no-first-run https://www.debian.org/ https://en.wikipedia.org/wiki/Linux https://f-droid.org/ https://www.kernel.org/ >/dev/null 2>&1 &
+asuser env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots personal-os-run pcmanfm >/dev/null 2>&1 &
+sleep 40
 echo "apps, as the program lists them:"
 tasks --list | cut -c 1-160 | sed 's/^/  /'
 echo "windows, and whose they are:"
@@ -850,7 +897,8 @@ if [ -n "$B" ]; then
   echo "put to sleep: $(tasks --sleep "$B") (that took $(( ($(date +%s%N) - t0) / 1000000 )) ms)"
   sleep 3
   echo "the browser asleep: $(($(cat "$cg/$B/memory.current") / 1048576)) MB in memory, $(($(cat "$cg/$B/memory.swap.current") / 1048576)) MB in the compressed store; stopped: $(frozen "$B"); free memory went from $before to $(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo) MB"
-  echo "the list says: $(tasks --list | grep "^$B" | cut -d'|' -f2-); its window: $(tasks --windows | grep -i '^chromium' | cut -d'|' -f1,3 | tr '\n' ' ')"
+  echo "the list says: $(tasks --list | grep "^$B" | cut -d'|' -f2-); its window: $(tasks --windows | grep -i 'chromium' | cut -d'|' -f1,3 | tr '\n' ' ')"
+  echo "windows shown through X11 right now: $(asuser xwininfo -root -tree 2>/dev/null | sed -n 's/^ *0x[0-9a-f]* "[^"]*": ("\([^"]*\)" "\([^"]*\)").*/\2/p' | sort -u | tr '\n' ' ')"
   echo "the watcher that wakes it when its window is called back: $(asuser systemctl --user is-active personal-os-tasks-watch.service 2>&1)"
   u0=$(awk '/^usage_usec/ {print $2}' "$cg/$B/cpu.stat"); sleep 4
   echo "processor time it took while asleep: $(( $(awk '/^usage_usec/ {print $2}' "$cg/$B/cpu.stat") - u0 )) millionths of a second in 4 seconds"
@@ -969,6 +1017,11 @@ pkill -u "$U" -f 'date [+]%s%N' 2>/dev/null
 sleep 2
 echo "the smoothness part took $(($(date +%s) - sbegan)) seconds"
 echo PERSONAL-OS-SMOOTH-END
+# (the last words have to leave through the serial port before this ends: in
+# one run the end of the line above never arrived, and the test waited)
+sleep 4
+echo
+sleep 1
 exit 0
 """
 
@@ -1894,15 +1947,52 @@ def mac_facts(machine, slow):
     return finished
 
 
-def smoothness_facts(machine, slow):
-    """One greedy app against the rest of the computer, on the installed
-    system: measured and printed, not judged yet."""
+def judge_smooth(report, finished):
+    """-> the plain promises about greedy apps and sleeping apps that were not
+    kept. The times and sizes in the report are printed, not judged."""
+    problems = []
+    if not finished:
+        problems.append("the part about greedy apps and sleeping apps did not finish")
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    if "app-personalos-foot-" not in line_of("the terminal this runs in"):
+        problems.append("a program started with the desktop's shortcut did not get a compartment of its own")
+    if not re.search(r"in the desktop program [1-9]\d* times, in the rail 0, in this terminal 0",
+                     line_of("the desktop's library for slow programs:")):
+        problems.append("the library that makes the desktop patient is not in the desktop program, or is in others too")
+    after = line_of("afterwards: its process is there:")
+    if after and "its window is there: 1, connections the desktop ended: 0" not in after:
+        problems.append("a program that did not answer lost its connection to the desktop when the pointer moved over its window")
+    asleep = line_of("the browser asleep:")
+    if asleep:
+        if "stopped: 1" not in asleep:
+            problems.append("the browser was put to sleep but was not stopped")
+        if "stopped: 0" not in line_of("after its window was called back:"):
+            problems.append("a sleeping app did not wake when its window was called back")
+        if not re.search(r"still there: [1-9]", line_of("the browser awake again:")):
+            problems.append("the browser was gone after sleeping and waking")
+    else:
+        problems.append("sleep and wake were not tried: the browser did not show up as an app of its own")
+    if "1 window" not in line_of("a click on the dial at the left of a window's title opened Apps and memory:"):
+        problems.append("a click on the dial of a window's title did not open Apps and memory")
+    for what in ("greedy for memory, as an app", "greedy for memory, limits taken away"):
+        if "%s: desktop still the same: yes" % what not in report:
+            problems.append("the desktop did not come through a program that takes all the memory (%s)" % what)
+    return problems
+
+
+def smoothness_test(machine, slow):
+    """One greedy app against the rest of the computer, and sleeping apps, on
+    the installed system. -> problems"""
     report, finished = follow(machine, "PERSONAL-OS-SMOOTH-BEGIN", "PERSONAL-OS-SMOOTH-END", 1200 * slow, slow)
-    print("--- one greedy app and everything else (measured on the installed system; nothing here is judged)")
+    print("--- greedy apps and sleeping apps (report from inside the installed system)")
     print(report, flush=True)
     if not finished:
-        print("(the smoothness part did not finish in its time)", flush=True)
         print_picture("smooth-not-finished", *machine.screen("smooth"), colour=True)
+    return judge_smooth(report, finished)
 
 
 def android_test(machine, slow):
@@ -2385,7 +2475,7 @@ def install(iso, out):
                 problems += about_android
                 if not any("did not finish" in problem for problem in about_android):
                     if mac_facts(machine, slow):
-                        smoothness_facts(machine, slow)
+                        problems += smoothness_test(machine, slow)
         return problems
     finally:
         machine.stop()
