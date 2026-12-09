@@ -316,7 +316,7 @@ def apps():
             "sleeping": sleeping,
             "resting": not sleeping and weight == rest_weight() != ordinary_share()[0],
             "fast": weight == fast_weight() != ordinary_share()[0],
-            "own": os.getpid() in pids or os.getppid() in pids, "pids": pids})
+            "own": os.getpid() in pids, "pids": pids})
     found.sort(key=lambda app: (-app["memory"], app["unit"]))
     return found
 
