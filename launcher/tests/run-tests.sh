@@ -660,5 +660,90 @@ check runner-cmd \
   "personal-os-sandbox --wineprefix $HOME/.local/share/personal-os/wine/default --keep-terminal --share $T/proj -- wine cmd /c dir" \
   "$(cat "$T/runner.log" 2>/dev/null)"
 
+# ---- .NET programs: Wine Mono is put into the Windows drive, once -----------------------
+# $2 below is always a literal escape sequence written in this file, so it is safe as a format
+# shellcheck disable=SC2059
+dotnet_pe() { # BITS CLR-ENTRY FILE: a made-up Windows program header with the .NET entry as given
+  case $1 in
+    32) { printf 'MZ'; pad 58; printf '\100\000\000\000'; printf 'PE\000\000'; pad 20; printf '\013\001'; pad 206; printf "$2"; pad 64; } > "$3" ;;
+    64) { printf 'MZ'; pad 58; printf '\100\000\000\000'; printf 'PE\000\000'; pad 20; printf '\013\002'; pad 222; printf "$2"; pad 64; } > "$3" ;;
+  esac
+}
+isnet() { "$OA" --detect-dotnet "$1"; }
+dotnet_pe 32 '\010\040\000\000' "$T/net32.exe"
+dotnet_pe 64 '\010\040\000\000' "$T/net64.exe"
+dotnet_pe 32 '\000\000\000\000' "$T/native32.exe"
+dotnet_pe 64 '\000\000\000\000' "$T/native64.exe"
+{ printf 'MZ'; pad 58; printf '\377\377\377\177'; pad 400; } > "$T/lie.exe"
+{ printf 'MZ'; pad 58; printf '\100\000\000\000'; printf 'PE\000\000'; pad 20; printf '\013\003'; pad 400; } > "$T/rom.exe"
+check dotnet-32-bit-header   dotnet "$(isnet "$T/net32.exe")"
+check dotnet-64-bit-header   dotnet "$(isnet "$T/net64.exe")"
+check dotnet-native-32       native "$(isnet "$T/native32.exe")"
+check dotnet-native-64       native "$(isnet "$T/native64.exe")"
+check dotnet-header-too-short native "$(isnet "$T/app.exe")"
+check dotnet-not-a-program   native "$(isnet "$T/fake.exe")"
+check dotnet-pointer-far-off native "$(isnet "$T/lie.exe")"
+check dotnet-unknown-header  native "$(isnet "$T/rom.exe")"
+check dotnet-elf             native "$(isnet "$T/prog")"
+check dotnet-text            native "$(isnet "$T/notes.txt")"
+check dotnet-kind-unchanged  win-exe "$(kind "$T/net64.exe")"
+
+# the fake Wine here keeps every call, and puts "Wine Mono" into the drive when asked to install it
+FAKE_DN=$T/fake-dotnet
+mkdir -p "$FAKE_DN" "$T/rootdn/usr/share/wine/mono" "$T/rootnone"
+cp "$FAKE/personal-os-sandbox" "$FAKE/wineboot" "$FAKE_DN/"
+cat > "$FAKE_DN/wine" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/winecalls.log"
+case \$1 in
+  msiexec) [ -e "$T/msi-fails" ] || mkdir -p "\$WINEPREFIX/drive_c/windows/mono/mono-2.0" ;;
+esac
+EOF
+chmod +x "$FAKE_DN/wine"
+: > "$T/rootdn/usr/share/wine/mono/wine-mono-9.4.0-x86.msi"
+MSI="$T/rootdn/usr/share/wine/mono/wine-mono-9.4.0-x86.msi"
+DRIVES=$HOME/.local/share/personal-os/wine
+net() { # ROOT FILE [OPTIONS]: open a program, say what it did on stderr
+  _root=$1; _file=$2; shift 2
+  : > "$T/winecalls.log"
+  PATH="$FAKE_DN:/usr/bin:/bin" PERSONAL_OS_ROOT=$_root PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$@" "$_file" 2>&1
+}
+calls() { tr '\n' ';' < "$T/winecalls.log"; }
+
+rm -rf "${DRIVES:?}"
+OUT=$(net "$T/rootdn" "$T/net64.exe")
+check dotnet-first-run-says "open-app: setting up .NET in your Windows drive (once, a few seconds)" "$(printf '%s\n' "$OUT" | grep 'setting up .NET')"
+check dotnet-first-run-calls "msiexec /i $MSI /qn;$T/net64.exe;" "$(calls)"
+check dotnet-first-run-in-drive yes "$([ -d "$DRIVES/default/drive_c/windows/mono/mono-2.0" ] && echo yes || echo no)"
+OUT=$(net "$T/rootdn" "$T/net64.exe")
+check dotnet-second-run-quiet "" "$(printf '%s\n' "$OUT" | grep 'setting up .NET')"
+check dotnet-second-run-calls "$T/net64.exe;" "$(calls)"
+rm -rf "${DRIVES:?}"
+OUT=$(net "$T/rootdn" "$T/net32.exe")
+check dotnet-32-bit-program-too "msiexec /i $MSI /qn;$T/net32.exe;" "$(calls)"
+rm -rf "${DRIVES:?}"
+OUT=$(net "$T/rootdn" "$T/native64.exe")
+check dotnet-native-program-no-mono "$T/native64.exe;" "$(calls)"
+check dotnet-native-program-quiet "" "$(printf '%s\n' "$OUT" | grep 'setting up .NET')"
+rm -rf "${DRIVES:?}"
+OUT=$(net "$T/rootnone" "$T/net64.exe")
+check dotnet-no-installer-says "yes" "$(printf '%s\n' "$OUT" | grep -q 'the .NET runtime (Wine Mono) is not on this computer' && echo yes || echo no)"
+check dotnet-no-installer-still-starts "$T/net64.exe;" "$(calls)"
+rm -rf "${DRIVES:?}"
+: > "$T/msi-fails"
+OUT=$(net "$T/rootdn" "$T/net64.exe")
+rm -f "$T/msi-fails"
+check dotnet-install-fails-says "yes" "$(printf '%s\n' "$OUT" | grep -q 'could not be put into your Windows drive' && echo yes || echo no)"
+check dotnet-install-fails-still-starts "msiexec /i $MSI /qn;$T/net64.exe;" "$(calls)"
+rm -rf "${DRIVES:?}"
+OUT=$(net "$T/rootdn" "$T/net64.exe" --no-sandbox)
+check dotnet-no-sandbox-leaves-it "$T/net64.exe;" "$(calls)"
+# what is only shown
+rm -rf "${DRIVES:?}"
+check dotnet-dry-run-says "yes" "$(PATH="$FAKE_DN:/usr/bin:/bin" PERSONAL_OS_ROOT="$T/rootdn" "$OA" --dry-run "$T/net64.exe" 2>&1 | grep -q '^# a .NET program: Wine Mono is put into the Windows drive first' && echo yes || echo no)"
+check dotnet-dry-run-native-silent "no" "$(PATH="$FAKE_DN:/usr/bin:/bin" PERSONAL_OS_ROOT="$T/rootdn" "$OA" --dry-run "$T/native64.exe" 2>&1 | grep -q 'Wine Mono' && echo yes || echo no)"
+check dotnet-dry-run-touches-nothing "no" "$([ -d "$DRIVES/default" ] && echo yes || echo no)"
+rm -rf "${DRIVES:?}"
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

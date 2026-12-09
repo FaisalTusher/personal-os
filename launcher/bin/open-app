@@ -32,6 +32,7 @@ PROG=open-app
 DRY=0
 FORCE=0
 DETECT_ONLY=0
+DOTNET_ONLY=0
 NOTE=
 LAYER=none
 LAYERNAME=
@@ -53,6 +54,8 @@ Opens FILE with the right layer: Linux (native), Windows (Wine),
 Mac (Darling) or Android (Waydroid).
 
   --detect       print the detected file type and stop
+  --detect-dotnet
+                 say whether FILE is a .NET program ("dotnet") or not ("native") and stop
   --dry-run      print what would run, without running it
   --force        skip the free-memory check
   --share DIR    let a Windows program read and change the folder DIR
@@ -271,9 +274,13 @@ has_window() {
 
 # The Windows drive: where it is, and setting it up. Wine fills a new drive
 # with its own copy of a Windows folder tree, which takes about a minute.
-# While it does, it would offer to download two add-ons (for .NET programs
-# and for built-in web pages) in a window of its own; that offer is switched
-# off for this one step, so that nothing waits for an answer.
+# Wine's own set-up may offer to download two add-ons (for .NET programs and
+# for built-in web pages) in a window of its own; that offer is switched off
+# for this one step, so that nothing waits for an answer. The files of both
+# add-ons come with the Windows layer (personal-os-module on windows): the web
+# page engine is set up by Wine from them when a program first asks for it, and
+# Wine Mono (.NET) is set up below, by this program, when a .NET program is
+# opened.
 wine_drive() {
   printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/personal-os/wine/default"
 }
@@ -288,6 +295,57 @@ prepare_windows() {
   if [ ! -f "$_drive/system.reg" ]; then
     say "the Windows drive could not be set up (wineboot ended with status $_rc)."
     return 1
+  fi
+  return 0
+}
+
+# .NET programs need Wine Mono (the .NET runtime) in the person's Windows
+# drive. Debian's Wine does not fetch or install it by itself: a .NET program
+# would stop at once, without a word. The Windows layer keeps Wine Mono's
+# installer file in /usr/share/wine/mono; the first time a .NET program is
+# opened, that file is run in the person's Windows drive (about 300 MB, a few
+# seconds).
+
+# needs_dotnet FILE -> true when FILE is a Windows program written for .NET:
+# its header has an entry for the .NET runtime (entry 14 of the table of data
+# directories, the "CLR header"). Only the header is read, never run.
+needs_dotnet() {
+  _nd_off=$(od -An -tu4 -j 60 -N 4 "$1" 2>/dev/null | tr -d ' ')
+  case $_nd_off in ''|*[!0-9]*) return 1 ;; esac
+  [ "$_nd_off" -ge 64 ] && [ "$_nd_off" -le 4096 ] || return 1
+  [ "$(od -An -tx1 -j "$_nd_off" -N 4 "$1" 2>/dev/null | tr -d ' ')" = 50450000 ] || return 1
+  case $(od -An -tx2 -j $((_nd_off + 24)) -N 2 "$1" 2>/dev/null | tr -d ' ') in
+    010b) _nd_at=$((_nd_off + 232)) ;;      # 32-bit header: the table starts 96 bytes into it
+    020b) _nd_at=$((_nd_off + 248)) ;;      # 64-bit header: 112 bytes
+    *)    return 1 ;;
+  esac
+  _nd_clr=$(od -An -tu4 -j "$_nd_at" -N 4 "$1" 2>/dev/null | tr -d ' ')
+  case $_nd_clr in ''|*[!0-9]*) return 1 ;; esac
+  [ "$_nd_clr" -gt 0 ]
+}
+
+mono_in_drive() { [ -d "$(wine_drive)/drive_c/windows/mono/mono-2.0" ]; }
+
+# mono_installer -> prints the installer file of Wine Mono that the Windows layer put on the disk
+mono_installer() {
+  for _mi in "${PERSONAL_OS_ROOT:-}"/usr/share/wine/mono/wine-mono-*.msi; do
+    if [ -f "$_mi" ]; then printf '%s\n' "$_mi"; return 0; fi
+  done
+  return 1
+}
+
+# ensure_mono: put Wine Mono into the Windows drive if it is not there. A
+# program that cannot be helped still gets started (it says what it lacks).
+ensure_mono() {
+  mono_in_drive && return 0
+  if ! _msi=$(mono_installer); then
+    say "this program needs .NET, and the .NET runtime (Wine Mono) is not on this computer, so it may not start. Turning Windows apps off and on again in Settings, under Apps, fetches it."
+    return 0
+  fi
+  say "setting up .NET in your Windows drive (once, a few seconds)"
+  WINEDEBUG=${WINEDEBUG:--all} "$SBX" --wineprefix "$(wine_drive)" -- wine msiexec /i "$_msi" /qn
+  if ! mono_in_drive; then
+    say "the .NET runtime could not be put into your Windows drive; the program may not start."
   fi
   return 0
 }
@@ -525,6 +583,7 @@ while [ $# -gt 0 ]; do
     --prepare-windows) PREPARE=1 ;;
     --dry-run)    DRY=1 ;;
     --detect)     DETECT_ONLY=1 ;;
+    --detect-dotnet) DOTNET_ONLY=1 ;;
     --force)      FORCE=1 ;;
     --no-sandbox) NOSANDBOX=1 ;;
     --share)
@@ -576,6 +635,11 @@ KIND=$(detect "$ABS")
 
 if [ "$DETECT_ONLY" -eq 1 ]; then
   echo "$KIND"
+  exit 0
+fi
+
+if [ "$DOTNET_ONLY" -eq 1 ]; then
+  if needs_dotnet "$ABS"; then echo dotnet; else echo native; fi
   exit 0
 fi
 
@@ -634,6 +698,9 @@ fi
 
 if [ "$DRY" -eq 1 ]; then
   [ -z "$PREPSTR" ] || printf '%s\n' "$PREPSTR"
+  if [ "$LAYER" = wine ] && [ "$NOSANDBOX" -eq 0 ] && needs_dotnet "$ABS" && ! mono_in_drive; then
+    printf '%s\n' '# a .NET program: Wine Mono is put into the Windows drive first, once'
+  fi
   printf '%s\n' "$CMDSTR"
   exit 0
 fi
@@ -658,6 +725,7 @@ if [ "$LAYER" = wine ]; then
   export WINEDEBUG
   if [ "$NOSANDBOX" -eq 0 ]; then
     prepare_windows || exit 5
+    if needs_dotnet "$ABS"; then ensure_mono; fi
   fi
 fi
 

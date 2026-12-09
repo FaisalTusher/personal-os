@@ -10,6 +10,11 @@
 //   probe.exe --net         only the .NET check
 //   probe.exe --tone MS     only the sound check, with a quiet tone of MS milliseconds
 //   probe.exe --window SEC  a window of .NET's own windowing library, closed after SEC seconds
+//   probe.exe --web         a web page inside a window of .NET's own windowing library
+//
+// A program opened with a double-click gets no arguments, so the file's own
+// name can choose as well: probe-net.exe, probe-tone.exe, probe-window.exe and
+// probe-web.exe do what --net, --tone, --window and --web do.
 //
 // The test builds it with the C# compiler of the test computer (not shipped):
 //   mcs -target:exe -out:probe.exe -r:System.Windows.Forms.dll -r:System.Drawing.dll windows-probe.cs
@@ -190,6 +195,49 @@ static class Probe
 
     // ---- a window of .NET's own windowing library ----------------------------------
 
+    // ---- the web page engine: a web page inside a .NET window -----------------------
+    //
+    // The way many Windows programs show a built-in web page (help, a start
+    // page, a licence text): .NET's web browser control, which uses the web
+    // page engine of Windows. In the Windows layer that is Wine's own web page
+    // engine, from the files that the layer puts on the disk.
+
+    static void CheckWeb()
+    {
+        string text = "";
+        string problem = "";
+        try
+        {
+            Form form = new Form();
+            form.ClientSize = new Size(320, 120);
+            form.StartPosition = FormStartPosition.CenterScreen;
+            WebBrowser browser = new WebBrowser();
+            browser.Dock = DockStyle.Fill;
+            bool done = false;
+            browser.DocumentCompleted += delegate { done = true; };
+            form.Controls.Add(browser);
+            form.Show();
+            browser.DocumentText = "<html><body><p id=x>web page engine ok</p></body></html>";
+            DateTime stop = DateTime.UtcNow.AddSeconds(90);
+            while (!done && DateTime.UtcNow < stop)
+            {
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(50);
+            }
+            if (!done) problem = "the page was not finished in 90 seconds";
+            else if (browser.Document == null) problem = "no page document";
+            else
+            {
+                HtmlElement element = browser.Document.GetElementById("x");
+                if (element == null) problem = "the paragraph was not found";
+                else text = element.InnerText;
+            }
+            form.Close();
+        }
+        catch (Exception e) { problem = Short(e); }
+        Say("HTML", text.Length > 0 ? "ok text=" + text : "failed " + problem);
+    }
+
     static void ShowWindow(int seconds)
     {
         try
@@ -215,15 +263,36 @@ static class Probe
         catch (Exception e) { Say("WINDOW", "failed " + Short(e)); }
     }
 
+    // A program opened with a double-click cannot be given arguments, so the
+    // test also lets the file's own name choose: "...-window.exe", "...-tone.exe"
+    // or "...-net.exe" does what "--window", "--tone" or "--net" does.
+    static string ModeFromName()
+    {
+        try
+        {
+            string path = Environment.GetCommandLineArgs()[0];
+            string name = System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+            if (name.EndsWith("-window")) return "--window";
+            if (name.EndsWith("-tone")) return "--tone";
+            if (name.EndsWith("-net")) return "--net";
+            if (name.EndsWith("-web")) return "--web";
+        }
+        catch (Exception) { }
+        return "";
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
-        string mode = args.Length > 0 ? args[0] : "";
+        string mode = args.Length > 0 ? args[0] : ModeFromName();
         int number = 0;
         if (args.Length > 1) int.TryParse(args[1], out number);
+        if (args.Length == 0 && mode == "--window") number = 16;
+        if (args.Length == 0 && mode == "--tone") number = 8000;
         if (mode == "--window") { ShowWindow(number > 0 ? number : 20); return 0; }
         if (mode == "--tone") { CheckSound(number > 0 ? number : 600); return 0; }
         if (mode == "--net") { CheckNet(); return 0; }
+        if (mode == "--web") { CheckWeb(); return 0; }
         CheckNet();
         CheckSound(600);
         CheckDirect3D();
