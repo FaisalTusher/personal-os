@@ -312,6 +312,15 @@ echo "services: firewall=$(systemctl is-active nftables 2>&1) apparmor=$(systemc
 echo "network: $(nmcli -t -f STATE general 2>&1)"
 echo "keyboard: $(grep XKBLAYOUT /etc/default/keyboard 2>&1)  locale: $(head -n 1 /etc/default/locale 2>&1)  time zone: $(cat /etc/timezone 2>/dev/null)"
 echo "packages: $(dpkg-query -W 2>/dev/null | wc -l)  root file system: $(df -h / | tail -n 1 | tr -s ' ')"
+echo "--- weight of the system (looked at, not judged)"
+echo "installed size of all packages (MB): $(dpkg-query -W -f='${Installed-Size}\n' 2>/dev/null | awk '{s += $1} END {print int(s / 1024)}')"
+echo "biggest packages (MB): $(dpkg-query -W -f='${Installed-Size}\t${Package}\n' 2>/dev/null | sort -rn | head -n 50 | awk '{printf "%d %s; ", $1 / 1024, $2}')"
+echo "folders (MB): $(for d in /usr/lib /usr/share /usr/bin /usr/libexec /var /boot /opt /lib/firmware /lib/modules /usr/lib/x86_64-linux-gnu /usr/share/fonts /usr/share/icons /usr/share/locale /usr/lib/chromium /usr/share/zoneinfo /usr/share/i18n /var/lib/apt /var/lib/dpkg /var/cache; do [ -d "$d" ] && du -smx "$d" 2>/dev/null; done | awk '{printf "%s %d; ", $2, $1}')"
+echo "services running: $(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
+echo "timers: $(systemctl list-timers --no-legend --plain 2>/dev/null | awk '{print $(NF-1)}' | tr '\n' ' ')"
+echo "processes: $(ps -e --no-headers | wc -l); biggest by memory of their own (MB, PSS): $(for p in /proc/[0-9]*; do [ -r "$p/smaps_rollup" ] || continue; printf '%s %s\n' "$(awk '/^Pss:/ {print $2}' "$p/smaps_rollup" 2>/dev/null)" "$(cat "$p/comm" 2>/dev/null)"; done | sort -rn | head -n 30 | awk '{printf "%d %s; ", $1 / 1024, $2}')"
+echo "all processes together by name (MB, PSS): $(for p in /proc/[0-9]*; do [ -r "$p/smaps_rollup" ] || continue; printf '%s %s\n' "$(awk '/^Pss:/ {print $2}' "$p/smaps_rollup" 2>/dev/null)" "$(cat "$p/comm" 2>/dev/null)"; done | awk '{m[$2] += $1} END {for (k in m) printf "%d %s\n", m[k] / 1024, k}' | sort -rn | head -n 20 | tr '\n' ';')"
+echo "kernel and start-up files (MB): $(du -smx /boot 2>/dev/null | cut -f1); $(find /boot -maxdepth 1 -type f -printf '%f %s\n' 2>/dev/null | awk '{printf "%s %d; ", $1, $2 / 1048576}')"
 echo "--- errors in the system journal (at most 12)"
 journalctl -b -p 3 --no-pager -o cat 2>&1 | head -n 12 | cut -c 1-220
 echo "--- audit (everything that is not a PASS)"
@@ -849,7 +858,7 @@ sleep 2
 tasks() { asuser personal-os-tasks "$@" 2>&1; }
 frozen() { grep -c '^frozen 1' "$cg/$1/cgroup.events" 2>/dev/null; }
 # (a browser with four real pages, so that the numbers are a browser's)
-asuser env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots personal-os-run chromium --no-first-run https://www.debian.org/ https://en.wikipedia.org/wiki/Linux https://f-droid.org/ https://www.kernel.org/ >/dev/null 2>&1 &
+asuser env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots personal-os-run chromium --no-first-run https://en.wikipedia.org/wiki/Moon https://en.wikipedia.org/wiki/Mount_Everest https://www.openstreetmap.org/ https://www.nasa.gov/ >/dev/null 2>&1 &
 asuser env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots personal-os-run pcmanfm >/dev/null 2>&1 &
 sleep 40
 echo "apps, as the program lists them:"
