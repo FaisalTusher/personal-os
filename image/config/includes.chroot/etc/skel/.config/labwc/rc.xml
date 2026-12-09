@@ -17,8 +17,9 @@
     <cornerRadius>14</cornerRadius>
     <dropShadows>yes</dropShadows>
     <titlebar>
-      <!-- nothing on the left; on the right: put away, full size, close -->
-      <layout>:iconify,max,close</layout>
+      <!-- on the left: the dial that shows what is using the computer;
+           on the right: put away, full size, close -->
+      <layout>menu:iconify,max,close</layout>
     </titlebar>
     <font place="ActiveWindow"><name>Inter Variable</name><size>10</size><weight>bold</weight></font>
     <font place="InactiveWindow"><name>Inter Variable</name><size>10</size></font>
@@ -33,6 +34,20 @@
       <action name="AutoPlace" policy="cascade" />
     </windowRule>
   </windowRules>
+  <mouse>
+    <default />
+    <!-- The dial at the left of every window's title opens "Apps and memory":
+         what each app takes, with a way to give this window's app everything
+         and put the others to sleep. (A right click on a title still brings
+         the window's own menu.) -->
+    <context name="WindowMenu">
+      <mousebind button="Left" action="Click">
+        <action name="Focus" />
+        <action name="Raise" />
+        <action name="Execute"><command>personal-os-run personal-os-tasks</command></action>
+      </mousebind>
+    </context>
+  </mouse>
   <keyboard>
     <default />
     <keybind key="W-Return">

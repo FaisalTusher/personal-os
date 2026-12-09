@@ -233,12 +233,15 @@ stage() {
   # The Settings window: how it looks, its entry in the list of programs, and
   # what the password window says when it asks for the administrator.
   cp "$REPO/desktop/data/settings.css" "$inc/usr/share/personal-os/settings.css"
-  cp "$REPO/desktop/data/personal-os-settings.desktop" "$inc/usr/share/applications/"
+  cp "$REPO/desktop/data/personal-os-settings.desktop" "$REPO/desktop/data/personal-os-tasks.desktop" \
+    "$inc/usr/share/applications/"
   mkdir -p "$inc/usr/share/polkit-1/actions"
   cp "$REPO/desktop/data/org.personal-os.policy" "$inc/usr/share/polkit-1/actions/org.personal-os.policy"
   mkdir -p "$inc/etc/personal-os"
   # How much of the computer one app may take (see personal-os-run).
   cp "$REPO/desktop/data/apps.conf" "$inc/etc/personal-os/apps.conf"
+  mkdir -p "$inc/usr/src/personal-os"
+  cp "$REPO/desktop/src/patient-desktop.c" "$inc/usr/src/personal-os/patient-desktop.c"
   cp "$REPO/desktop/data/greeter.css" "$inc/usr/share/personal-os/greeter.css"
   cp "$REPO/desktop/data/greeter.conf" "$inc/etc/personal-os/greeter.conf"
   if [ "$WITH_LOGIN_SCREEN" != 1 ]; then

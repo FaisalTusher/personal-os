@@ -9,8 +9,17 @@
 # entries and icons, and then becomes the desktop: when the desktop ends, the
 # session ends.
 #
+# The desktop program is started with one small library of this system's own
+# loaded into it, patient-desktop.so: it lets the desktop keep more for a
+# program that is slow to answer, where it would otherwise end that program's
+# connection (see /usr/src/personal-os/patient-desktop.c). Without the
+# library the desktop starts all the same.
+#
 # Exit codes: 3 the desktop program (labwc) is not installed, 6 refused to
 # run as the administrator; otherwise the desktop's own.
+#
+# The variable PERSONAL_OS_ROOT exists for the tests; it only moves the place
+# where the library is looked for.
 
 PROG=personal-os-desktop
 
@@ -40,13 +49,24 @@ export XDG_SESSION_TYPE=wayland
 export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export XDG_CURRENT_DESKTOP=labwc:wlroots
 
+# The library goes to the desktop program alone ("env" hands it to that one
+# program, and the library takes its own name out of the environment again,
+# so nothing the desktop starts inherits it).
+PATIENT=${PERSONAL_OS_ROOT:-}/usr/lib/personal-os/patient-desktop.so
+if [ -r "$PATIENT" ]; then
+  set -- env "LD_PRELOAD=$PATIENT" labwc
+else
+  set -- labwc
+fi
+
 if [ "${PERSONAL_OS_DRY_RUN:-0}" = 1 ]; then
   printf 'layout=%s variant=%s data=%s\n' "${XKB_DEFAULT_LAYOUT:-}" "${XKB_DEFAULT_VARIANT:-}" "$XDG_DATA_DIRS"
+  printf 'starts: %s\n' "$*"
   exit 0
 fi
 
 # Messages from the desktop go to the system journal (journalctl -t labwc).
 if command -v systemd-cat >/dev/null 2>&1; then
-  exec systemd-cat -t labwc labwc
+  exec systemd-cat -t labwc "$@"
 fi
-exec labwc
+exec "$@"

@@ -43,7 +43,7 @@ check_has() { # name text regex
 # ---- 1. starting the desktop -------------------------------------------------
 
 mkdir -p "$T/bin"
-printf '#!/bin/sh\necho "labwc started layout=${XKB_DEFAULT_LAYOUT:-} variant=${XKB_DEFAULT_VARIANT:-} type=$XDG_SESSION_TYPE data=$XDG_DATA_DIRS"\n' > "$T/bin/labwc"
+printf '#!/bin/sh\necho "labwc started layout=${XKB_DEFAULT_LAYOUT:-} variant=${XKB_DEFAULT_VARIANT:-} type=$XDG_SESSION_TYPE data=$XDG_DATA_DIRS${LD_PRELOAD:+ with=$LD_PRELOAD}"\n' > "$T/bin/labwc"
 chmod +x "$T/bin/labwc"
 # the real one sends the desktop's messages to the journal, which a test machine may not have
 printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$T/bin/systemd-cat"
@@ -55,12 +55,50 @@ check desktop-refuses-root 6 "$?"
 check_has desktop-refuses-root-says "$out" 'refusing to start a desktop for the administrator'
 out=$(PERSONAL_OS_TEST_UID=1000 PATH="$T/empty" /bin/sh "$BIN/personal-os-desktop" 2>&1)
 check desktop-without-labwc 3 "$?"
-out=$(PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_KEYBOARD_FILE="$T/keyboard" PERSONAL_OS_DRY_RUN=1 XDG_DATA_DIRS='' PATH="$T/bin:/usr/bin:/bin" sh "$BIN/personal-os-desktop" 2>&1)
-check desktop-dry-run "0 layout=de variant=nodeadkeys data=/usr/local/share:/usr/share" "$? $out"
-out=$(PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_KEYBOARD_FILE="$T/keyboard" XDG_DATA_DIRS=/flatpak:/usr/share PATH="$T/bin:/bin" sh "$BIN/personal-os-desktop" 2>&1)
+# (PERSONAL_OS_ROOT: a place without the desktop's library, whatever this machine has)
+out=$(PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_ROOT="$T/noroot" PERSONAL_OS_KEYBOARD_FILE="$T/keyboard" PERSONAL_OS_DRY_RUN=1 XDG_DATA_DIRS='' PATH="$T/bin:/usr/bin:/bin" sh "$BIN/personal-os-desktop" 2>&1)
+check desktop-dry-run "0 layout=de variant=nodeadkeys data=/usr/local/share:/usr/share
+starts: labwc" "$? $out"
+out=$(PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_ROOT="$T/noroot" PERSONAL_OS_KEYBOARD_FILE="$T/keyboard" XDG_DATA_DIRS=/flatpak:/usr/share PATH="$T/bin:/bin" sh "$BIN/personal-os-desktop" 2>&1)
 check desktop-becomes-labwc "labwc started layout=de variant=nodeadkeys type=wayland data=/flatpak:/usr/share" "$out"
-out=$(PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_KEYBOARD_FILE="$T/none" XDG_DATA_DIRS='' PATH="$T/bin:/bin" sh "$BIN/personal-os-desktop" 2>&1)
+out=$(PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_ROOT="$T/noroot" PERSONAL_OS_KEYBOARD_FILE="$T/none" XDG_DATA_DIRS='' PATH="$T/bin:/bin" sh "$BIN/personal-os-desktop" 2>&1)
 check desktop-without-keyboard-file "labwc started layout= variant= type=wayland data=/usr/local/share:/usr/share" "$out"
+# The desktop program gets this system's small library that makes it patient
+# with slow programs - when the library is there, and only the desktop program.
+mkdir -p "$T/proot/usr/lib/personal-os" "$T/patient"
+: > "$T/proot/usr/lib/personal-os/patient-desktop.so"
+out=$(PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_ROOT="$T/proot" PERSONAL_OS_KEYBOARD_FILE="$T/none" PERSONAL_OS_DRY_RUN=1 XDG_DATA_DIRS='' PATH="$T/bin:/usr/bin:/bin" sh "$BIN/personal-os-desktop" 2>&1)
+check_has desktop-library-for-labwc-only "$out" "^starts: env LD_PRELOAD=$T/proot/usr/lib/personal-os/patient-desktop.so labwc\$"
+# (this stand-in for the library is an empty file: the system's loader says so and goes on)
+out=$(PERSONAL_OS_TEST_UID=1000 PERSONAL_OS_ROOT="$T/proot" PERSONAL_OS_KEYBOARD_FILE="$T/none" XDG_DATA_DIRS='' PATH="$T/bin:/usr/bin:/bin" sh "$BIN/personal-os-desktop" 2>&1)
+check_has desktop-starts-with-the-library "$out" "^labwc started layout= variant= type=wayland data=/usr/local/share:/usr/share with=$T/proot/usr/lib/personal-os/patient-desktop.so\$"
+# The library itself, built here when there is a compiler, against stand-ins
+# for the Wayland library: a new one that can be asked for more room, and an
+# old one that cannot.
+if command -v gcc >/dev/null 2>&1; then
+  P=$T/patient
+  printf '#include <stddef.h>\n#include <stdio.h>\nstruct wl_display { int x; };\nstatic struct wl_display one;\nstruct wl_display *wl_display_create(void) { puts("made"); return &one; }\n' > "$P/old.c"
+  { cat "$P/old.c"; printf 'void wl_display_set_default_max_buffer_size(struct wl_display *d, size_t n) { printf("room %%zu %%s\\n", n, d == &one ? "for it" : "for another"); }\n'; } > "$P/new.c"
+  printf '#include <stdio.h>\n#include <stdlib.h>\nstruct wl_display;\nstruct wl_display *wl_display_create(void);\nint main(void) { const char *p = getenv("LD_PRELOAD"); printf("%%s preload=%%s\\n", wl_display_create() ? "display" : "none", p ? p : "-"); fflush(stdout); return system("echo child preload=${LD_PRELOAD:--}"); }\n' > "$P/prog.c"
+  built=yes
+  gcc -shared -fPIC -O2 -Wall -Wextra -Werror -Wpedantic -o "$P/patient-desktop.so" "$REPO/desktop/src/patient-desktop.c" -ldl 2> "$P/errors" || built="no: $(head -n 3 "$P/errors")"
+  check patient-library-builds-without-a-warning yes "$built"
+  for kind in old new; do
+    mkdir -p "$P/$kind"
+    gcc -shared -fPIC -o "$P/$kind/libwayland-server.so.0" "$P/$kind.c" 2>/dev/null
+    gcc -o "$P/$kind/prog" "$P/prog.c" "$P/$kind/libwayland-server.so.0" -Wl,-rpath,"$P/$kind" 2>/dev/null
+  done
+  check patient-library-asks-for-room "made
+room 1048576 for it
+display preload=-
+child preload=-" "$(LD_PRELOAD="$P/patient-desktop.so" "$P/new/prog" 2>&1)"
+  check patient-library-with-an-old-wayland "made
+display preload=-
+child preload=-" "$(LD_PRELOAD="$P/patient-desktop.so" "$P/old/prog" 2>&1)"
+  check patient-library-not-loaded-changes-nothing "made
+display preload=-
+child preload=-" "$("$P/new/prog" 2>&1)"
+fi
 # the text login on the first console uses the same program
 check_has session-script-uses-it "$(cat "$INC/etc/profile.d/personal-os-session.sh")" '^  exec personal-os-desktop$'
 check_has session-script-first-console-only "$(cat "$INC/etc/profile.d/personal-os-session.sh")" '= /dev/tty1 \]'
@@ -637,8 +675,8 @@ check apps-conf-lines "" "$(grep -v '^#' "$REPO/desktop/data/apps.conf" | grep -
 check apps-conf-values "60 80 30 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
 # the desktop starts its apps through it, and is not itself among them
 check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$INC/etc/skel/.config/fuzzel/fuzzel.ini")"
-check rail-uses-the-runner 6 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$INC/etc/skel/.config/waybar/config")"
-check menu-uses-the-runner 3 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
+check rail-uses-the-runner 7 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$INC/etc/skel/.config/waybar/config")"
+check menu-uses-the-runner 4 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
 check desktop-itself-not-an-app 0 "$(grep -c 'personal-os-run' "$INC/etc/skel/.config/labwc/autostart" "$BIN/personal-os-desktop" | awk -F: '{s += $2} END {print s}')"
 check session-manager-may-share-out-the-processor 1 "$(grep -c '^Delegate=pids memory cpu$' "$INC/etc/systemd/system/user@.service.d/10-personal-os-apps.conf")"
 check desktop-memory-kept 1 "$(grep -c '^MemoryLow=300M$' "$INC/etc/systemd/system/session-.scope.d/10-personal-os-desktop.conf")"
@@ -646,6 +684,287 @@ check thrash-guard 1 "$(grep -c '^w- /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1
 for p in labwc waybar Xwayland swaylock greetd pipewire NetworkManager; do
   check "never-closed-for-memory-$p" 1 "$(grep -c "[(|]${p}[|)]" "$INC/etc/default/earlyoom")"
 done
+
+# ---- 8c. "Apps and memory": what each app takes; sleep, wake, fast, close ---------
+
+TASKS=$BIN/personal-os-tasks
+K=$T/tasks
+mkdir -p "$K/bin" "$K/apps" "$K/run" "$K/root2/etc/personal-os"
+DESKPID=
+DESK=
+DESKS=0
+WATCHPID=
+SETS=0
+trap 'kill "${DESKPID:-}" "${WATCHPID:-}" 2>/dev/null; rm -rf "$T"' EXIT
+mkapp() { # NAME PID MEMORY-MB STORED-MB FROZEN WEIGHT [COMMAND LINE, its words parted by |]
+  d=$S/cg/app-personalos-$1-$2.scope
+  mkdir -p "$d" "$S/proc/$2"
+  echo "$2" > "$d/cgroup.procs"
+  echo $(($3 * 1048576)) > "$d/memory.current"
+  echo $(($4 * 1048576)) > "$d/memory.swap.current"
+  printf 'usage_usec 5000000\nuser_usec 1\n' > "$d/cpu.stat"
+  printf 'populated 1\nfrozen %s\n' "$5" > "$d/cgroup.events"
+  echo "$6" > "$d/cpu.weight"
+  : > "$d/memory.reclaim"
+  printf '%s' "${7:-$1}" | tr '|' '\0' > "$S/proc/$2/cmdline"
+  printf '%s\n' "${7:-$1}" | sed 's/|.*//; s|.*/||' | cut -c 1-15 > "$S/proc/$2/comm"
+}
+newapps() { # a fresh set of the same made-up apps, with nothing asked of the session manager yet
+  SETS=$((SETS + 1))
+  S=$K/set$SETS
+  mkdir -p "$S/cg" "$S/proc"
+  echo "$S" > "$K/current"
+  : > "$S/calls"
+  mkapp chromium 2101 1412 96 0 100 '/usr/lib/chromium/chromium|--no-first-run'
+  mkapp foot 2333 38 0 0 100
+  mkapp personal_os_sandbox 2410 318 12 0 800 'bwrap|--unshare-all|wine|C:\Program Files\7-Zip\7zFM.exe'
+  mkapp pcmanfm 2502 22 61 1 100
+  mkapp gnome_calculator 2600 51 0 0 10 '/usr/bin/gnome-calculator'
+  mkdir -p "$S/cg/app-personalos-gone-2999.scope"; : > "$S/cg/app-personalos-gone-2999.scope/cgroup.procs"   # ended a moment ago
+  mkdir -p "$S/cg/some-other.service" "$S/cg/app-flatpak-x-1.scope"                                          # not started by the desktop
+}
+printf '[Desktop Entry]\nType=Application\nName=Calculator\nExec=env LANG=C gnome-calculator --new %%U\n' > "$K/apps/org.gnome.Calculator.desktop"
+# a made-up session manager: it notes what it was asked, and plays stopping,
+# waking and the share of the processor on the made-up files
+cat > "$K/bin/systemctl" <<EOF
+#!/bin/sh
+S=\$(cat "$K/current")
+echo "systemctl \$*" >> "\$S/calls"
+case "\$2" in
+  is-active) [ -e "\$S/watcher-runs" ]; exit \$? ;;
+  freeze) [ ! -e "\$S/fail-freeze" ] || { echo "Failed to freeze (made up)"; exit 1; }
+          echo "client 0: stopped \$3" >> "$K/desk.log"        # in the same list as the windows, to see the order
+          sed -i 's/^frozen .*/frozen 1/' "\$S/cg/\$3/cgroup.events" ;;
+  thaw)   sed -i 's/^frozen .*/frozen 0/' "\$S/cg/\$3/cgroup.events" ;;
+  set-property) for word in "\$@"; do case \$word in CPUWeight=*) echo "\${word#CPUWeight=}" > "\$S/cg/\$4/cpu.weight" ;; esac; done ;;
+esac
+exit 0
+EOF
+cat > "$K/bin/systemd-run" <<EOF
+#!/bin/sh
+S=\$(cat "$K/current")
+echo "systemd-run \$*" >> "\$S/calls"
+[ ! -e "\$S/no-watcher" ]
+EOF
+printf '#!/bin/sh\nPERSONAL_OS_MEMINFO="%s/meminfo" PERSONAL_OS_ROOT="$(cat "%s/root")" exec sh "%s" "$@"\n' "$R" "$K" "$RUN" > "$K/bin/personal-os-run"
+chmod +x "$K/bin/systemctl" "$K/bin/systemd-run" "$K/bin/personal-os-run"
+echo "$R/root" > "$K/root"
+desk() { # WINDOW...   a made-up desktop with these windows (see fake-desktop.py)
+  nodesk
+  DESKS=$((DESKS + 1))
+  : > "$K/desk.log"
+  python3 "$HERE/fake-desktop.py" "$K/run/desk$DESKS" "$K/desk.log" "$@" &
+  DESKPID=$!
+  _n=0
+  while [ ! -S "$K/run/desk$DESKS" ] && [ $_n -lt 80 ]; do sleep 0.1; _n=$((_n + 1)); done
+  DESK=desk$DESKS
+}
+nodesk() {
+  [ -z "$DESKPID" ] || { kill "$DESKPID" 2>/dev/null; wait "$DESKPID" 2>/dev/null; }
+  DESKPID=
+  DESK=
+}
+# shellcheck disable=SC2086  # the two settings for the desktop are two words on purpose
+tasks() { env -i PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" \
+  PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_APPLICATIONS="$K/apps" \
+  ${DESK:+XDG_RUNTIME_DIR=$K/run WAYLAND_DISPLAY=$DESK} python3 "$TASKS" "$@" 2>&1; }
+tcalls() { sed 's/ --description=.*--setenv=PATH=[^ ]*//; s| [^ ]*python3[^ ]* | PYTHON |' "$S/calls" | tr '\n' ';'; }
+asked() { sed 's/^client [0-9]*: //' "$K/desk.log" | tr '\n' ';'; }           # what the desktop was asked about windows
+frozen() { sed -n 's/^frozen //p' "$S/cg/app-personalos-$1.scope/cgroup.events"; }
+THE_WINDOWS='chromium-browser:New_Tab:front foot:Terminal:shown 7zFM.exe:7-Zip:shown pcmanfm:Files:away org.gnome.Calculator:Calculator:shown'
+
+# the list: names people know, the biggest first, and what each is doing
+newapps
+check tasks-list "app-personalos-chromium-2101.scope|Web browser|1412|96|running
+app-personalos-personal_os_sandbox-2410.scope|7zFM.exe (Windows)|318|12|fast
+app-personalos-gnome_calculator-2600.scope|Calculator|51|0|resting
+app-personalos-foot-2333.scope|Terminal|38|0|running
+app-personalos-pcmanfm-2502.scope|Files|22|61|sleeping" "$(tasks --list)"
+check tasks-no-apps "0|" "$(env -i PATH=/usr/bin:/bin PERSONAL_OS_CGROUP="$K/none" python3 "$TASKS" --list; echo "$?|")"
+check tasks-windows-need-a-desktop 3 "$(tasks --windows >/dev/null 2>&1; echo $?)"
+
+# whose the windows are: by the program's name, by the menu entry a window
+# names, by the Windows program inside a compartment; and one that is nobody's
+# shellcheck disable=SC2086
+desk $THE_WINDOWS 'xdg-desktop-portal-gtk:Open File:shown'
+check tasks-windows "chromium-browser|New_Tab|front|app-personalos-chromium-2101.scope
+foot|Terminal|shown|app-personalos-foot-2333.scope
+7zFM.exe|7-Zip|shown|app-personalos-personal_os_sandbox-2410.scope
+pcmanfm|Files|away|app-personalos-pcmanfm-2502.scope
+org.gnome.Calculator|Calculator|shown|app-personalos-gnome_calculator-2600.scope
+xdg-desktop-portal-gtk|Open File|shown|-" "$(tasks --windows)"
+check tasks-same-program "True False True True False False" "$(python3 - "$TASKS" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("tasks", sys.argv[1])
+tasks = importlib.util.module_from_spec(importlib.util.spec_from_loader("tasks", loader))
+loader.exec_module(tasks)
+print(*(tasks.same_program(one, other) for one, other in (
+    ("libreoffice", "libreoffice_writer"), ("foot", "footclient"), ("chromium", "chromium"),
+    ("gimp_2.10", "gimp"), ("organizer", "org"), ("calculator", "gnome_calculator"))))
+EOF
+)"
+
+# sleep: the windows are put away first, the watcher is started, then the app
+# is stopped and the kernel asked for all of its memory
+out=$(tasks --sleep app-personalos-chromium-2101.scope); rc=$?
+check tasks-sleep "0|asleep; about 0 MB of memory freed" "$rc|$out"
+check tasks-sleep-puts-the-window-away-first "set_minimized chromium-browser;stopped app-personalos-chromium-2101.scope;" "$(asked)"
+check tasks-sleep-order "systemctl --user is-active --quiet personal-os-tasks-watch.service;systemd-run --user --quiet --collect --unit=personal-os-tasks-watch.service --property=Restart=on-failure PYTHON $TASKS --watch;systemctl --user freeze app-personalos-chromium-2101.scope;" "$(tcalls)"
+check_has tasks-watcher-knows-the-desktop "$(cat "$S/calls")" "^systemd-run .* --setenv=WAYLAND_DISPLAY=$DESK --setenv=XDG_RUNTIME_DIR=$K/run --setenv=PATH="
+check tasks-sleep-asks-the-kernel-for-all-of-it "$((1412 * 1048576)) swappiness=200" "$(cat "$S/cg/app-personalos-chromium-2101.scope/memory.reclaim")"
+check_has tasks-sleeping-in-the-list "$(tasks --list)" '^app-personalos-chromium-2101\.scope\|Web browser\|1412\|96\|sleeping$'
+check_has tasks-sleeping-window-is-away "$(tasks --windows)" '^chromium-browser\|New_Tab\|away\|'
+check tasks-sleep-twice "asleep already" "$(tasks --sleep app-personalos-chromium-2101.scope)"
+# wake: let it go on, and call its windows back to the front
+: > "$S/calls"; : > "$K/desk.log"
+out=$(tasks --wake app-personalos-chromium-2101.scope)
+check tasks-wake "awake|systemctl --user thaw app-personalos-chromium-2101.scope;|unset_minimized chromium-browser;activate chromium-browser;" "$out|$(tcalls)|$(asked)"
+check_has tasks-woken-window-is-in-front "$(tasks --windows)" '^chromium-browser\|New_Tab\|front\|'
+check tasks-wake-awake "awake already" "$(tasks --wake app-personalos-chromium-2101.scope)"
+# a second sleep finds the watcher running and does not start another
+touch "$S/watcher-runs"; : > "$S/calls"
+tasks --sleep app-personalos-foot-2333.scope >/dev/null
+check tasks-one-watcher "systemctl --user is-active --quiet personal-os-tasks-watch.service;systemctl --user freeze app-personalos-foot-2333.scope;" "$(tcalls)"
+
+# an app is NOT stopped while a window of it stays on the screen: a window
+# that will not be put away, no desktop to ask, a desktop that is not there
+newapps
+desk 'chromium:New_Tab:shown' 'foot:Terminal:front:stubborn'
+out=$(tasks --sleep app-personalos-foot-2333.scope); rc=$?
+check tasks-stubborn-window-rests "0|resting (its windows could not be put away, so it is not stopped); about 0 MB of memory freed" "$rc|$out"
+check tasks-stubborn-window-not-stopped "0|systemctl --user set-property --runtime app-personalos-foot-2333.scope CPUWeight=10;" "$(frozen foot-2333)|$(tcalls)"
+check tasks-stubborn-window-squeezed "$((38 * 1048576)) swappiness=200" "$(cat "$S/cg/app-personalos-foot-2333.scope/memory.reclaim")"
+check_has tasks-resting-in-the-list "$(tasks --list)" '\|Terminal\|38\|0\|resting$'
+: > "$S/calls"
+check tasks-resting-wakes "awake|systemctl --user set-property --runtime app-personalos-foot-2333.scope CPUWeight=100;" "$(tasks --wake app-personalos-foot-2333.scope)|$(tcalls)"
+nodesk
+newapps
+out=$(tasks --sleep app-personalos-chromium-2101.scope)
+check_has tasks-no-desktop-rests "$out" '^resting \('
+check tasks-no-desktop-not-stopped "0|systemctl --user set-property --runtime app-personalos-chromium-2101.scope CPUWeight=10;" "$(frozen chromium-2101)|$(tcalls)"
+newapps
+: > "$K/run/nothing"
+out=$(env -i PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" \
+  XDG_RUNTIME_DIR="$K/run" WAYLAND_DISPLAY=nothing python3 "$TASKS" --sleep app-personalos-chromium-2101.scope 2>&1)
+check_has tasks-broken-desktop-rests "$out" '^resting \('
+# ... nor when nothing would wake it: the watcher cannot be started. Its window comes back.
+newapps
+touch "$S/no-watcher"
+desk 'chromium:New_Tab:front' 'foot:Terminal:shown'
+out=$(tasks --sleep app-personalos-chromium-2101.scope)
+check_has tasks-no-watcher-rests "$out" '^resting \('
+check tasks-no-watcher-not-stopped "0|set_minimized chromium;unset_minimized chromium;activate chromium;" "$(frozen chromium-2101)|$(asked)"
+# ... and when the session manager cannot stop it, it says so and the window comes back
+newapps
+touch "$S/fail-freeze"; : > "$K/desk.log"
+out=$(tasks --sleep app-personalos-chromium-2101.scope); rc=$?
+check tasks-sleep-fails "1|Failed to freeze (made up)|set_minimized chromium;unset_minimized chromium;activate chromium;" "$rc|$out|$(asked)"
+check tasks-sleep-fails-squeezes-nothing "" "$(cat "$S/cg/app-personalos-chromium-2101.scope/memory.reclaim")"
+# an app without a window is stopped when every window on the screen is
+# somebody else's, and rests when one could be its own
+newapps
+out=$(tasks --sleep app-personalos-personal_os_sandbox-2410.scope)
+check tasks-no-window-sleeps "asleep; about 0 MB of memory freed|1" "$out|$(frozen personal_os_sandbox-2410)"
+newapps
+desk 'chromium:New_Tab:front' 'mystery:Whose is this:shown'
+out=$(tasks --sleep app-personalos-personal_os_sandbox-2410.scope)
+check_has tasks-unknown-window-rests "$out" '^resting \('
+check tasks-unknown-window-not-stopped 0 "$(frozen personal_os_sandbox-2410)"
+
+# the watcher: a sleeping app goes on when its window is called back (as the
+# rail does on a click), and not before
+newapps
+# shellcheck disable=SC2086
+desk $THE_WINDOWS
+tasks --watch > "$K/watch.out" 2>&1 &
+WATCHPID=$!
+sleep 1.5
+check tasks-watcher-waits "" "$(tcalls)"
+env -i XDG_RUNTIME_DIR="$K/run" WAYLAND_DISPLAY="$DESK" python3 - "$TASKS" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("tasks", sys.argv[1])
+tasks = importlib.util.module_from_spec(importlib.util.spec_from_loader("tasks", loader))
+loader.exec_module(tasks)
+desk = tasks.screen()
+for window in desk.windows.values():
+    if window["app_id"] == "pcmanfm":
+        desk.call_back(window)
+desk.sync()
+EOF
+_n=0
+while [ ! -s "$S/calls" ] && [ $_n -lt 50 ]; do sleep 0.1; _n=$((_n + 1)); done
+sleep 0.3
+check tasks-watcher-wakes "systemctl --user thaw app-personalos-pcmanfm-2502.scope;|0|still watching" \
+  "$(tcalls)|$(frozen pcmanfm-2502)|$(kill -0 "$WATCHPID" 2>/dev/null && echo 'still watching')"
+kill "$WATCHPID" 2>/dev/null; wait "$WATCHPID" 2>/dev/null; WATCHPID=
+check tasks-watch-needs-a-desktop 3 "$(DESK='' tasks --watch >/dev/null 2>&1; echo $?)"
+
+# fast and ordinary; everything for one app; all awake again
+newapps
+touch "$S/watcher-runs"
+# shellcheck disable=SC2086
+desk $THE_WINDOWS
+out=$(tasks --fast app-personalos-foot-2333.scope)
+check tasks-fast "fast|systemctl --user set-property --runtime app-personalos-foot-2333.scope CPUWeight=800 MemoryHigh=infinity;" "$out|$(tcalls)"
+: > "$S/calls"
+out=$(tasks --normal app-personalos-personal_os_sandbox-2410.scope)
+check tasks-normal "an ordinary share again|systemctl --user set-property --runtime app-personalos-personal_os_sandbox-2410.scope CPUWeight=100 MemoryHigh=2400000K;" "$out|$(tcalls)"
+: > "$S/calls"
+out=$(tasks --fast app-personalos-pcmanfm-2502.scope)       # a sleeping app is woken to be made fast
+check tasks-fast-wakes "fast|systemctl --user thaw app-personalos-pcmanfm-2502.scope;systemctl --user set-property --runtime app-personalos-pcmanfm-2502.scope CPUWeight=800 MemoryHigh=infinity;" "$out|$(tcalls)"
+newapps
+touch "$S/watcher-runs"
+# shellcheck disable=SC2086
+desk $THE_WINDOWS
+out=$(tasks --sleep-others app-personalos-chromium-2101.scope)   # not the app itself, not what sleeps or rests already
+check tasks-sleep-others "2 other apps asleep, about 0 MB of memory freed|1 1 0|set_minimized 7zFM.exe;stopped app-personalos-personal_os_sandbox-2410.scope;set_minimized foot;stopped app-personalos-foot-2333.scope;" \
+  "$out|$(frozen personal_os_sandbox-2410) $(frozen foot-2333) $(frozen chromium-2101)|$(asked)"
+newapps
+touch "$S/watcher-runs"
+# shellcheck disable=SC2086
+desk $THE_WINDOWS
+out=$(tasks --all-for app-personalos-foot-2333.scope)
+check tasks-all-for "fast; 2 other apps asleep, about 0 MB of memory freed|800|1 1 0" \
+  "$out|$(cat "$S/cg/app-personalos-foot-2333.scope/cpu.weight")|$(frozen chromium-2101) $(frozen personal_os_sandbox-2410) $(frozen foot-2333)"
+check tasks-wake-all "4 apps woken|0 0 0 100" "$(tasks --wake-all)|$(frozen chromium-2101) $(frozen personal_os_sandbox-2410) $(frozen pcmanfm-2502) $(cat "$S/cg/app-personalos-gnome_calculator-2600.scope/cpu.weight")"
+# the shares follow what the person set for all apps (apps.conf)
+newapps
+printf 'CPU_SHARE=200\n' > "$K/root2/etc/personal-os/apps.conf"
+echo "$K/root2" > "$K/root"
+tasks --fast app-personalos-foot-2333.scope >/dev/null
+check tasks-fast-follows-the-settings "systemctl --user set-property --runtime app-personalos-foot-2333.scope CPUWeight=1600 MemoryHigh=infinity;" "$(tcalls)"
+echo "$R/root" > "$K/root"
+
+# close: a sleeping app is woken first (asleep it could not end), or ended without asking
+newapps
+tasks --close app-personalos-pcmanfm-2502.scope >/dev/null
+check tasks-close-sleeping "systemctl --user thaw app-personalos-pcmanfm-2502.scope;systemctl --user kill --signal=TERM app-personalos-pcmanfm-2502.scope;" "$(tcalls)"
+newapps
+tasks --close-now app-personalos-pcmanfm-2502.scope >/dev/null
+check tasks-close-now "systemctl --user kill --signal=KILL app-personalos-pcmanfm-2502.scope;" "$(tcalls)"
+# names that are not an app's: nothing is done
+newapps
+for bad in app-personalos-nothing-1.scope ../../etc some-other.service app-personalos-gone-2999.scope 'app-personalos-x-1.scope; reboot'; do
+  out=$(tasks --close "$bad"); rc=$?
+  check "tasks-no-such-app-$bad" "1|" "$rc|$(tcalls)"
+done
+check tasks-needs-a-name 2 "$(tasks --sleep >/dev/null 2>&1; echo $?)"
+check tasks-unknown-option 2 "$(tasks --sideways >/dev/null 2>&1; echo $?)"
+check_has tasks-help "$(tasks --help)" 'only stopped when its windows could be put away first'
+nodesk
+
+# it is reachable: the rail's dial, the dial on every window's title, the desktop's menu, the launcher
+check rail-has-the-dial 1 "$(grep -c '"on-click": "personal-os-run personal-os-tasks"' "$INC/etc/skel/.config/waybar/config")"
+check_has rail-dial-changes-colour "$(cat "$INC/etc/skel/.config/waybar/style.css")" '^#memory\.full \{ background-image: url\("/usr/share/personal-os/shell/dial-full\.png"\); \}$'
+check window-titles-have-the-dial 1 "$(grep -c '<layout>menu:iconify,max,close</layout>' "$INC/etc/skel/.config/labwc/rc.xml")"
+check_has window-dial-opens-it "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<context name="WindowMenu"> *<mousebind button="Left" action="Click"> *<action name="Focus" /> *<action name="Raise" /> *<action name="Execute"><command>personal-os-run personal-os-tasks</command>'
+missing=
+for f in shell/dial.png shell/dial-tight.png shell/dial-full.png; do [ -s "$INC/usr/share/personal-os/$f" ] || missing="$missing $f"; done
+for f in menu-active.png menu-inactive.png menu_hover-active.png menu_hover-inactive.png; do [ -s "$INC/usr/share/themes/PersonalOS/labwc/$f" ] || missing="$missing $f"; done
+check dial-pictures "" "$missing"
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  check tasks-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-tasks.desktop" 2>&1)"
+fi
 
 # ---- 9. everything is well-formed ------------------------------------------------
 
@@ -657,7 +976,7 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
 fi

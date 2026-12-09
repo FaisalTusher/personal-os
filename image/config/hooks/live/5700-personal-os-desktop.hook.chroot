@@ -9,11 +9,11 @@ stop() {
 }
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
-         personal-os-add-android android personal-os-run; do
+         personal-os-add-android android personal-os-run personal-os-tasks; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
-         /etc/personal-os/apps.conf \
+         /etc/personal-os/apps.conf /usr/lib/personal-os/patient-desktop.so \
          /usr/share/applications/personal-os-settings.desktop /usr/share/personal-os/mark.png; do
   [ -s "$f" ] || stop "$f is not in the image."
 done
@@ -27,6 +27,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango' ||
   stop "Python cannot load the GTK toolkit (packages python3-gi and gir1.2-gtk-3.0)."
 python3 /usr/local/bin/personal-os-settings --help >/dev/null || stop "the Settings program does not run."
+python3 /usr/local/bin/personal-os-tasks --help >/dev/null || stop "the Apps and memory program does not run."
 
 # The kinds of apps: the list can be read, and nothing is on that was not asked for.
 layers=$(personal-os-module list) || stop "personal-os-module cannot list the kinds of apps."

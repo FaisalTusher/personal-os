@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Apps and memory
+Comment=What is using this computer; put apps to sleep, make one fast
+Exec=personal-os-tasks
+Icon=personal-os-tasks
+Terminal=false
+Categories=System;Monitor;
+Keywords=memory;ram;processor;cpu;slow;fast;sleep;close;kill;task;
+StartupWMClass=personal-os-tasks

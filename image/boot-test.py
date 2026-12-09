@@ -767,6 +767,136 @@ for sid in $(loginctl show-user "$U" -p Sessions --value 2>/dev/null); do
   echo "the desktop's own session $sid: $(systemctl show "session-$sid.scope" -p MemoryLow -p CPUWeight 2>&1 | tr '\n' ' ')"
 done
 echo "the terminal this runs in (opened with the desktop's shortcut) is an app of its own: $(sed -n 's|.*/||p' "/proc/$(pgrep -x foot | head -n 1)/cgroup" 2>/dev/null | head -n 1)"
+# A helper for the two things the desktop is asked here from outside: calling
+# a window back the way the rail does on a click, and moving the pointer over
+# a window many times. It borrows the few words of Wayland from Apps and memory.
+cat > /tmp/hand.py <<'EOF'
+import importlib.machinery, importlib.util, struct, sys, time
+loader = importlib.machinery.SourceFileLoader("tasks", "/usr/local/bin/personal-os-tasks")
+tasks = importlib.util.module_from_spec(importlib.util.spec_from_loader("tasks", loader))
+loader.exec_module(tasks)
+desk = tasks.screen()
+if desk is None:
+    sys.exit("no desktop to ask")
+mine = [w for w in desk.windows.values() if w["app_id"].lower().startswith(sys.argv[2].lower())]
+if sys.argv[1] == "callback":
+    for window in mine:
+        desk.call_back(window)
+    desk.sync()
+    print("%d window(s) called back" % len(mine))
+elif sys.argv[1] == "flood":
+    if "zwlr_virtual_pointer_manager_v1" not in desk.offered:
+        sys.exit("the desktop offers no pointer that a program can move")
+    maker = desk.bind("zwlr_virtual_pointer_manager_v1", 1, "other")
+    hand = desk.new("other")
+    desk.send(maker, 0, struct.pack("<II", desk.seat, hand))
+    for window in mine:
+        desk.send(window["id"], 0)              # full size, so that the pointer is over it for sure
+        desk.call_back(window)
+    desk.sync()
+    time.sleep(1)
+    for step in range(int(sys.argv[3])):
+        now = int(time.monotonic() * 1000) & 0xffffffff
+        desk.send(hand, 1, struct.pack("<IIIII", now, 3000 + step % 4000, 3000 + (step // 7) % 4000, 10000, 10000))
+        desk.send(hand, 4)
+        time.sleep(0.001)
+        if step % 200 == 0:
+            desk.wait(0)
+    desk.sync()
+    print("the pointer moved %s times over %d window(s)" % (sys.argv[3], len(mine)))
+EOF
+# The desktop is patient with a program that does not answer: its small
+# library is loaded into the desktop program and into nothing else, and a
+# terminal that is stopped on purpose, with its window on the screen, still
+# has its connection after twelve seconds of pointer movement over it.
+# (Without the library this desktop program ends such a connection after
+# about a second and a half.)
+L=$(pgrep -x labwc | head -n 1)
+echo "the desktop's library for slow programs: in the desktop program $(grep -c patient-desktop "/proc/$L/maps" 2>/dev/null) times, in the rail $(grep -c patient-desktop "/proc/$(pgrep -x waybar | head -n 1)/maps" 2>/dev/null), in this terminal $(grep -c patient-desktop "/proc/$(pgrep -x foot | head -n 1)/maps" 2>/dev/null)"
+asuser foot --app-id=flood-test -e sleep 600 >/dev/null 2>&1 &
+sleep 3
+FP=$(pgrep -u "$U" -f 'foot --app-id=flood-test' | head -n 1)
+if [ -n "$FP" ]; then
+  kill -STOP "$FP"
+  echo "a stopped terminal: $(asuser python3 /tmp/hand.py flood flood-test 12000 2>&1 | tail -n 1)"
+  kill -CONT "$FP"
+  sleep 3
+  echo "afterwards: its process is there: $(pgrep -u "$U" -f 'foot --app-id=flood-test' | grep -c .), its window is there: $(asuser personal-os-tasks --windows 2>&1 | grep -c '^flood-test|'), connections the desktop ended: $(journalctl -b -t labwc --since '-2 min' --no-pager 2>/dev/null | grep -c 'error in client communication')"
+  pkill -u "$U" -f 'foot --app-id=flood-test'
+else
+  echo "the terminal for the pointer test did not start"
+fi
+sleep 2
+# "Apps and memory": what each app takes, sleep and wake, fast, close. Real
+# apps are started the way the rail starts them, and the program is worked
+# from here by its words; its window is opened by a click on the dial at the
+# left of this terminal's title, and one of its buttons is pressed.
+tasks() { asuser personal-os-tasks "$@" 2>&1; }
+frozen() { grep -c '^frozen 1' "$cg/$1/cgroup.events" 2>/dev/null; }
+asuser personal-os-run chromium --no-first-run about:blank >/dev/null 2>&1 &
+asuser personal-os-run pcmanfm >/dev/null 2>&1 &
+sleep 14
+echo "apps, as the program lists them:"
+tasks --list | cut -c 1-160 | sed 's/^/  /'
+echo "windows, and whose they are:"
+tasks --windows | cut -c 1-160 | sed 's/^/  /'
+B=$(tasks --list | grep '|Web browser|' | head -n 1 | cut -d'|' -f1)
+F=$(tasks --list | grep '|Files|' | head -n 1 | cut -d'|' -f1)
+cg="/sys/fs/cgroup/user.slice/user-$(id -u "$U").slice/user@$(id -u "$U").service/app.slice"
+if [ -n "$B" ]; then
+  before=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
+  echo "the browser before: $(($(cat "$cg/$B/memory.current") / 1048576)) MB in memory, $(($(cat "$cg/$B/memory.swap.current") / 1048576)) MB in the compressed store, $(wc -l < "$cg/$B/cgroup.procs") processes"
+  t0=$(date +%s%N)
+  echo "put to sleep: $(tasks --sleep "$B") (that took $(( ($(date +%s%N) - t0) / 1000000 )) ms)"
+  sleep 3
+  echo "the browser asleep: $(($(cat "$cg/$B/memory.current") / 1048576)) MB in memory, $(($(cat "$cg/$B/memory.swap.current") / 1048576)) MB in the compressed store; stopped: $(frozen "$B"); free memory went from $before to $(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo) MB"
+  echo "the list says: $(tasks --list | grep "^$B" | cut -d'|' -f2-); its window: $(tasks --windows | grep -i '^chromium' | cut -d'|' -f1,3 | tr '\n' ' ')"
+  echo "the watcher that wakes it when its window is called back: $(asuser systemctl --user is-active personal-os-tasks-watch.service 2>&1)"
+  u0=$(awk '/^usage_usec/ {print $2}' "$cg/$B/cpu.stat"); sleep 4
+  echo "processor time it took while asleep: $(( $(awk '/^usage_usec/ {print $2}' "$cg/$B/cpu.stat") - u0 )) millionths of a second in 4 seconds"
+  shot smooth-1-browser-asleep
+  # its window is called back the way the rail does on a click: by a second program, which wakes nothing itself
+  t0=$(date +%s%N)
+  echo "from outside: $(asuser python3 /tmp/hand.py callback chromium 2>&1 | tail -n 1)"
+  n=0
+  while [ "$(frozen "$B")" = 1 ] && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
+  echo "after its window was called back: stopped: $(frozen "$B"), about $(( ($(date +%s%N) - t0) / 1000000 )) ms after the call"
+  sleep 4
+  echo "the browser awake again: $(($(cat "$cg/$B/memory.current") / 1048576)) MB in memory, $(wc -l < "$cg/$B/cgroup.procs") processes, still there: $(pgrep -c -x chromium); its window: $(tasks --windows | grep -i '^chromium' | cut -d'|' -f1,3 | tr '\n' ' ')"
+  echo "asleep once more: $(tasks --sleep "$B"); woken from the program: $(tasks --wake "$B"); stopped: $(frozen "$B"); its window: $(tasks --windows | grep -i '^chromium' | cut -d'|' -f1,3 | tr '\n' ' ')"
+  echo "made fast: $(tasks --fast "$B"); its weight at the processor: $(cat "$cg/$B/cpu.weight"), slowed down above: $(cat "$cg/$B/memory.high")"
+  echo "everything for the browser: $(tasks --all-for "$B")"
+  echo "the list says: $(tasks --list | cut -d'|' -f2,5 | tr '\n' ';')"
+  echo "all woken: $(tasks --wake-all)"
+  echo "ordinary again: $(tasks --normal "$B"); weight $(cat "$cg/$B/cpu.weight"), slowed down above: $(cat "$cg/$B/memory.high")"
+else
+  echo "the browser did not show up as an app of its own, so sleep and wake were not tried"
+fi
+# the window itself: this terminal to the front, a click on the dial of its title
+asuser python3 /tmp/hand.py callback foot >/dev/null 2>&1
+sleep 2
+echo "PERSONAL-OS-DIAL Terminal"
+sleep 14
+echo "a click on the dial at the left of a window's title opened Apps and memory: $(tasks --windows | grep -c '^personal-os-tasks|') window"
+shot smooth-2-apps-and-memory
+# ... and one of its buttons: Sleep, in the row of the file manager
+if [ -n "$F" ]; then
+  echo "PERSONAL-OS-PRESS Sleep|Files"
+  sleep 14
+  echo "after the button Sleep in the row Files: stopped: $(frozen "$F"); its window: $(tasks --windows | grep '^pcmanfm' | cut -d'|' -f1,3 | tr '\n' ' ')"
+  shot smooth-3-files-asleep
+  echo "from outside: $(asuser python3 /tmp/hand.py callback pcmanfm 2>&1 | tail -n 1)"
+  sleep 3
+  echo "after its window was called back: stopped: $(frozen "$F")"
+fi
+[ -z "$B" ] || echo "closed from the list: $(tasks --close "$B")"
+sleep 5
+echo "the browser after that: $(pgrep -c -x chromium) processes"
+PANEL=$(tasks --list | grep '|Apps and memory|' | head -n 1 | cut -d'|' -f1)
+[ -z "$PANEL" ] || tasks --close "$PANEL" >/dev/null
+pkill -x pcmanfm
+pkill -x chromium
+sleep 2
 cat > /tmp/hog.py <<'EOF'
 import os, sys, time
 chunks, size, start = [], 0, time.time()
@@ -1554,6 +1684,46 @@ def click_switch(machine, title, password, slow, warning=False):
         title, "read the warning about memory and chose to go on" if warning else "answered the question with Enter")
 
 
+def click_dial(machine, title, slow):
+    """Click the small dial at the left end of the title bar of the window
+    with this title. It is found by its colour, left of the title's words on
+    the same line. -> what happened, in words"""
+    shot = machine.screen("dial")
+    words = read_twice(*shot, folder=machine.out)
+    want = [plain(part) for part in title.split()]
+    runs = [words[i:i + len(want)] for i in range(len(words) - len(want) + 1)]
+    runs = [run for run in runs if [plain(w[0]) for w in run] == want and len({w[5] for w in run}) == 1]
+    if not runs:
+        show_text("the screen", words)
+        return "no window with the title '%s' was found" % title
+    width, height, pixels = shot
+    top = min(runs, key=lambda run: min(w[2] for w in run))        # a title stands above what is in the window
+    left = min(w[1] for w in top)
+    title_y = (min(w[2] for w in top) + max(w[2] + w[4] for w in top)) // 2
+    # Going left from the title's first letter, the first thing in the grey
+    # of the window buttons (#9097ab) is the dial: nothing else stands there.
+    for x in range(left - 12, max(0, left - 900), -1):
+        for y in range(max(0, title_y - 5), min(height, title_y + 6)):
+            red, green, blue = pixel(width, pixels, x, y)
+            if abs(red - 0x90) < 26 and abs(green - 0x97) < 26 and abs(blue - 0xab) < 26:
+                machine.click(x - 7, title_y, width, height)
+                return "clicked the dial of the window '%s' at %d, %d" % (title, x - 7, title_y)
+    return "no dial was found left of the title '%s'" % title
+
+
+def press_button(machine, label, near):
+    """Click the button with this word that stands in the row of some other
+    words. -> what happened, in words"""
+    shot = machine.screen("press")
+    words = read_twice(*shot, folder=machine.out)
+    spot = nearest_button(words, label, near)
+    if spot is None:
+        show_text("the screen", words)
+        return "no button '%s' was found in a row with '%s'" % (label, near)
+    machine.click(spot[0], spot[1], shot[0], shot[1])
+    return "clicked '%s' in the row of '%s' at %d, %d" % (label, near, spot[0], spot[1])
+
+
 def follow(machine, begin, end, limit, slow):
     """Follow a part of the checks that asks the test for things, line by line:
       PERSONAL-OS-PICTURE name                a colour picture of the screen
@@ -1562,6 +1732,8 @@ def follow(machine, begin, end, limit, slow):
                                               warning about memory, if one is expected) and
                                               give the password
       PERSONAL-OS-WIFI-CONNECT name|password  in Settings, connect to a network
+      PERSONAL-OS-DIAL title                  click the dial on a window's title bar
+      PERSONAL-OS-PRESS label|near            click the button with this word in the row of other words
     Each line is obeyed once, in the order they come. A key that does nothing
     is pressed now and then, so that the screen does not lock while nobody
     types. -> (the text between begin and end, whether end was seen)"""
@@ -1574,7 +1746,7 @@ def follow(machine, begin, end, limit, slow):
         text = machine.serial_text()
         part = text.split(begin, 1)[1] if begin in text else ""
         whole = part[:part.rfind("\n") + 1]             # a line still arriving waits for its end
-        orders = re.findall(r"^PERSONAL-OS-(PICTURE|KEY|SWITCH|WIFI-CONNECT) ([^\r\n]+)", whole, re.M)
+        orders = re.findall(r"^PERSONAL-OS-(PICTURE|KEY|SWITCH|WIFI-CONNECT|DIAL|PRESS) ([^\r\n]+)", whole, re.M)
         for kind, what in orders[obeyed:]:
             obeyed += 1
             what = what.strip()
@@ -1587,6 +1759,11 @@ def follow(machine, begin, end, limit, slow):
                 title, _, extra = what.partition("|")
                 said = click_switch(machine, title, TEST_PASSWORD, slow, warning=extra == "warning")
                 print("the test, on the Apps page: %s" % said, flush=True)
+            elif kind == "DIAL":
+                print("the test, on a window's title: %s" % click_dial(machine, what, slow), flush=True)
+            elif kind == "PRESS" and "|" in what:
+                label, near = what.split("|", 1)
+                print("the test, in a window: %s" % press_button(machine, label, near), flush=True)
             elif kind == "WIFI-CONNECT" and "|" in what:
                 name, password = what.split("|", 1)
                 print("the test, on the Network page: %s" % connect_wifi(machine, name, password, slow), flush=True)

@@ -326,6 +326,9 @@ m_policy_perm()   { chmod 0646 "$M/usr/share/polkit-1/actions/org.personal-os.po
 mutated layer-file-writable             PERMS 'windows.module can be changed' m_layer_perm
 mutated layer-own-file-writable         PERMS 'extra.module can be changed' m_layer_own
 mutated policy-writable                 PERMS 'org.personal-os.policy can be changed' m_policy_perm
+# what is loaded into the desktop program itself
+m_patient_perm() { mkdir -p "$M/usr/lib/personal-os"; : > "$M/usr/lib/personal-os/patient-desktop.so"; chmod 664 "$M/usr/lib/personal-os/patient-desktop.so"; }
+mutated desktop-library-writable        PERMS 'patient-desktop.so can be changed' m_patient_perm
 run_audit --profile overlay --root "$OV"
 check_has login-good-no-auto "$OUT" '^PASS +LOGIN +nobody is logged in automatically'
 check_has login-good-account "$OUT" '^PASS +LOGIN +the login screen runs as the account _greetd'
@@ -971,7 +974,7 @@ PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$T/first-kept" >/dev/null 2>&1
 check first-installer-settings-kept-with-installer "yes yes" "$([ -e "$T/first-kept/etc/calamares/modules/users.conf" ] && echo yes || echo no) $([ -e "$T/first-kept/usr/share/calamares/helpers/calamares-sources-final" ] && echo yes || echo no)"
 for m in "$F/etc/skel/.config/labwc/menu.xml" "$F/home/alice/.config/labwc/menu.xml"; do
   check "first-menu-installer-gone-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" 0 "$(grep -c 'Install Personal OS\|personal-os-install' "$m")"
-  check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "8 1" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
+  check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "9 1" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
   if command -v xmllint >/dev/null 2>&1; then
     check "first-menu-still-xml-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "" "$(xmllint --noout "$m" 2>&1 | head -n 2)"
   fi
@@ -1828,7 +1831,7 @@ EOF
 
 # the window theme: named in the desktop's settings, with all its button pictures
 THEME=$OV/usr/share/themes/PersonalOS/labwc
-check_has look-theme-chosen "$(tr -d ' \n' < "$OV/etc/skel/.config/labwc/rc.xml")" '<theme>.*<name>PersonalOS</name>.*<layout>:iconify,max,close</layout>.*</theme>'
+check_has look-theme-chosen "$(tr -d ' \n' < "$OV/etc/skel/.config/labwc/rc.xml")" '<theme>.*<name>PersonalOS</name>.*<layout>menu:iconify,max,close</layout>.*</theme>'
 missing=
 for b in close close_hover max max_hover max_toggled max_toggled_hover iconify iconify_hover; do
   for st in active inactive; do

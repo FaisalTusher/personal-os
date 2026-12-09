@@ -579,13 +579,14 @@ check_perms() {
     perm_one "$f"
   done
   # Package sources, their keys and the rules about them: whoever can change
-  # those decides what an update installs. The last two: whoever can change
-  # what a kind of app is made of decides what the administrator installs
-  # when it is turned on.
+  # those decides what an update installs. The two before the last: whoever
+  # can change what a kind of app is made of decides what the administrator
+  # installs when it is turned on. The last: what is loaded into the desktop
+  # program itself.
   for d in /etc/sudoers.d /usr/local/bin /usr/local/sbin /etc/apt/apt.conf.d /etc/sysctl.d \
            /etc/modprobe.d /etc/polkit-1/rules.d /etc/profile.d \
            /etc/apt/sources.list.d /etc/apt/preferences.d /usr/share/keyrings \
-           /usr/share/personal-os/modules /etc/personal-os/modules; do
+           /usr/share/personal-os/modules /etc/personal-os/modules /usr/lib/personal-os; do
     for f in "$(p "$d")"/*; do
       [ -e "$f" ] || continue
       perm_one "$d/${f##*/}"

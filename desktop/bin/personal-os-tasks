@@ -1,0 +1,1104 @@
+#!/usr/bin/env python3
+"""personal-os-tasks - what is using this computer, and how to give it to the app you need.
+
+Usage: personal-os-tasks                 the window "Apps and memory"
+       personal-os-tasks --list          the same list as text
+       personal-os-tasks --sleep APP     put an app to sleep
+       personal-os-tasks --wake APP      wake it (--wake-all: every sleeping app)
+       personal-os-tasks --fast APP      give it first call on the processor and memory
+       personal-os-tasks --normal APP    back to an ordinary share
+       personal-os-tasks --sleep-others APP   put every other app to sleep
+       personal-os-tasks --all-for APP   make it fast and put every other app to sleep
+       personal-os-tasks --close APP     close it (--close-now: without asking it)
+       personal-os-tasks --windows       the windows on the screen and whose they are
+       personal-os-tasks --watch         wake a sleeping app when its window is called back
+
+The window opens from the dial on the rail and from the small dial at the
+left of every window's title. It lists every app that was started from the
+launcher, the rail, the desktop's menu or by opening a file (each is a
+compartment of its own, see personal-os-run), with the memory and the share
+of the processor it takes. APP is the compartment's name as --list prints
+it first on each line.
+
+Sleep: the app's windows are put away, the app stops where it is, and its
+memory is squeezed into the compressed store, which gives most of it back
+to the apps you are using. Calling its window back (from the rail, or with
+Wake here) lets it go on as it was. A sleeping app is still in the
+computer's memory: it is gone if the computer is switched off or restarted.
+
+An app is only stopped when its windows could be put away first: a stopped
+app does not answer the desktop, and the desktop ends the connection of a
+program that does not answer while the pointer moves over its window. When
+this program cannot tell which windows are an app's, the app rests instead:
+it keeps running, gets the processor only when little else wants it, and
+its memory is squeezed once.
+
+Fast: the app gets eight times its usual weight when programs compete for
+the processor, and is no longer slowed down before its memory ceiling.
+
+Everything here is done with your own rights, on your own apps.
+
+Exit codes: 0 done, 1 no such app or it did not work, 2 bad usage, 3 the
+window toolkit is missing or there is no screen.
+
+For the tests: PERSONAL_OS_CGROUP, PERSONAL_OS_MEMINFO and PERSONAL_OS_PROC
+point at made-up copies of the kernel's files, PERSONAL_OS_APPLICATIONS at
+folders of menu entries.
+"""
+
+import glob
+import os
+import re
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+PROG = "personal-os-tasks"
+SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
+MEMINFO = os.environ.get("PERSONAL_OS_MEMINFO", "/proc/meminfo")
+PROC = os.environ.get("PERSONAL_OS_PROC", "/proc")
+WATCHER = "personal-os-tasks-watch.service"
+
+# Names people know for the programs the desktop itself starts.
+TITLES = {"chromium": "Web browser", "google_chrome": "Google Chrome", "foot": "Terminal", "pcmanfm": "Files",
+          "personal_os_settings": "Settings", "personal_os_tasks": "Apps and memory",
+          "personal_os_install": "Install Personal OS", "waydroid": "Android window"}
+# Parts of Wine itself, which are not the Windows program a person started.
+WINE_PARTS = ("wineserver.exe", "services.exe", "explorer.exe", "winedevice.exe", "plugplay.exe", "svchost.exe",
+              "rpcss.exe", "start.exe", "conhost.exe", "wineboot.exe", "winemenubuilder.exe")
+# Programs that only run other programs: their names say nothing about whose a window is.
+CARRIERS = ("sh", "bash", "dash", "env", "sudo", "python", "python3", "perl", "java", "bwrap", "flatpak",
+            "wine", "wine64", "xdg_open", "gtk_launch", "systemd_run", "personal_os_run", "open_app")
+
+
+# ---- the kernel's and the session manager's side: what each app takes ---------------
+
+def cgroup_root():
+    """-> the folder that holds one folder for each app of this person"""
+    given = os.environ.get("PERSONAL_OS_CGROUP")
+    if given:
+        return given
+    uid = os.getuid()
+    return "/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice" % (uid, uid)
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def read_number(path):
+    """-> the whole number in a file (0 when there is none; "max" counts as none)"""
+    text = read_text(path).strip()
+    return int(text) if text.isdigit() else 0
+
+
+def stat_value(path, key):
+    """-> the number after KEY in a file of "key number" lines"""
+    for line in read_text(path).splitlines():
+        part = line.split()
+        if len(part) == 2 and part[0] == key and part[1].isdigit():
+            return int(part[1])
+    return 0
+
+
+def megabytes(count):
+    return int(count / 1048576 + 0.5)
+
+
+def size_words(megs):
+    """412 -> "412 MB", 1900 -> "1.9 GB" """
+    return "%d MB" % megs if megs < 1000 else "%.1f GB" % (megs / 1024.0)
+
+
+def meminfo():
+    """-> (total, available, in the compressed store), in MB"""
+    values = {}
+    for line in read_text(MEMINFO).splitlines():
+        part = line.split()
+        if len(part) >= 2 and part[1].isdigit():
+            values[part[0].rstrip(":")] = int(part[1]) // 1024
+    return values.get("MemTotal", 0), values.get("MemAvailable", 0), values.get("SwapTotal", 0) - values.get("SwapFree", 0)
+
+
+def clean(name):
+    """-> a program's name the way personal-os-run writes it into the name of
+    an app's compartment, in small letters"""
+    return re.sub(r"[^A-Za-z0-9_.]", "_", os.path.basename(name))[:40].lower()
+
+
+def command_lines(pids, most=60):
+    """-> the words each of these processes was started with"""
+    lines = []
+    for pid in pids[:most]:
+        words = [word for word in read_text(os.path.join(PROC, str(pid), "cmdline")).split("\0") if word]
+        if words:
+            lines.append(words)
+    return lines
+
+
+def windows_programs(lines):
+    """-> the Windows programs among these command lines ("notepad.exe"), Wine's own parts left out"""
+    found = []
+    for words in lines:
+        for word in words:
+            name = word.replace("\\", "/").rsplit("/", 1)[-1]
+            if name.lower().endswith(".exe") and name.lower() not in WINE_PARTS and name not in found:
+                found.append(name)
+    return found
+
+
+class Entries:
+    """The menu entries (.desktop files) on this system: which program an
+    entry starts and what people call it. Read once, when first asked."""
+
+    def __init__(self):
+        self.by_id = None       # entry name, small letters -> program
+        self.by_class = {}      # the window class an entry names -> program
+        self.by_program = {}    # program -> what people call it
+
+    @staticmethod
+    def folders():
+        given = os.environ.get("PERSONAL_OS_APPLICATIONS")
+        if given is not None:
+            return [folder for folder in given.split(":") if folder]
+        home = os.path.expanduser("~")
+        return [os.path.join(home, ".local/share/applications"), "/usr/local/share/applications",
+                "/usr/share/applications", "/var/lib/flatpak/exports/share/applications",
+                os.path.join(home, ".local/share/flatpak/exports/share/applications")]
+
+    def load(self):
+        self.by_id = {}
+        for folder in self.folders():
+            for path in sorted(glob.glob(os.path.join(folder, "*.desktop")))[:2000]:
+                title = program = window_class = section = ""
+                for line in read_text(path).splitlines()[:400]:
+                    line = line.strip()
+                    if line.startswith("["):
+                        section = line
+                    elif section == "[Desktop Entry]" and "=" in line:
+                        key, value = (part.strip() for part in line.split("=", 1))
+                        if key == "Name" and not title:
+                            title = value
+                        elif key == "Exec" and not program:
+                            words = [clean(word) for word in value.replace('"', " ").split() if "=" not in word]
+                            words = [word for word in words if word not in CARRIERS and not word.startswith("_")]
+                            program = words[0] if words else ""
+                        elif key == "StartupWMClass":
+                            window_class = value.lower()
+                if not program:
+                    continue
+                self.by_id.setdefault(os.path.basename(path)[:-len(".desktop")].lower(), program)
+                if window_class:
+                    self.by_class.setdefault(window_class, program)
+                if title:
+                    self.by_program.setdefault(program, title)
+
+    def programs_of(self, app_id):
+        """-> the programs a window with this name may come from"""
+        if self.by_id is None:
+            self.load()
+        key = app_id.lower()
+        return [found for found in (self.by_id.get(key), self.by_class.get(key)) if found]
+
+    def title_of(self, program):
+        if self.by_id is None:
+            self.load()
+        return self.by_program.get(program, "")
+
+
+ENTRIES = Entries()
+
+
+def title_of(name, lines):
+    """-> what to call an app in the list"""
+    if name in ("personal_os_sandbox", "open_app") or name.startswith("wine"):
+        programs = windows_programs(lines)
+        return "%s (Windows)" % programs[0] if programs else "Windows program"
+    if name in TITLES:
+        return TITLES[name]
+    known = ENTRIES.title_of(name)
+    if known:
+        return known
+    for words in lines:                 # the name as it was typed, with its own dashes
+        for word in words[:2]:
+            if clean(word) == name:
+                return os.path.basename(word)
+    return name
+
+
+def ordinary_share(known=[]):           # pylint: disable=dangerous-default-value
+    """-> (CPUWeight, MemoryHigh) as personal-os-run gives them to a new app
+    (asked once: the list keeps the answer)"""
+    if not known:
+        runner = shutil.which("personal-os-run")
+        weight, high = 100, "infinity"
+        if runner:
+            status, text = run([runner, "--show", "true"])
+            if status == 0:
+                found = re.search(r"-p MemoryHigh=(\S+)", text)
+                high = found.group(1) if found else high
+                found = re.search(r"-p CPUWeight=(\d+)", text)
+                weight = int(found.group(1)) if found else weight
+        known.append((weight, high))
+    return known[0]
+
+
+def fast_weight():
+    """The share of the processor of an app that was made fast ..."""
+    return min(10000, ordinary_share()[0] * 8)
+
+
+def rest_weight():
+    """... and of one that rests."""
+    return max(1, ordinary_share()[0] // 10)
+
+
+def apps():
+    """-> every app compartment of this person, the biggest first:
+    [{"unit", "name", "title", "memory", "stored", "cpu_usec", "sleeping", "resting", "fast", "own", "pids"}, ...]
+    (memory and stored in MB; sleeping: stopped where it is; resting: the light sleep)"""
+    root = cgroup_root()
+    found = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        names = []
+    for unit in names:
+        match = re.fullmatch(r"app-personalos-([A-Za-z0-9_.]+)-(\d+)\.scope", unit)
+        folder = os.path.join(root, unit)
+        if not match or not os.path.isdir(folder):
+            continue
+        pids = [int(word) for word in read_text(os.path.join(folder, "cgroup.procs")).split() if word.isdigit()]
+        if not pids:
+            continue                    # the app has ended; its folder is about to go
+        name = match.group(1).lower()
+        weight = read_number(os.path.join(folder, "cpu.weight"))
+        sleeping = stat_value(os.path.join(folder, "cgroup.events"), "frozen") == 1
+        found.append({
+            "unit": unit, "name": name, "title": title_of(name, command_lines(pids, 12)),
+            "memory": megabytes(read_number(os.path.join(folder, "memory.current"))),
+            "stored": megabytes(read_number(os.path.join(folder, "memory.swap.current"))),
+            "cpu_usec": stat_value(os.path.join(folder, "cpu.stat"), "usage_usec"),
+            "sleeping": sleeping,
+            "resting": not sleeping and weight == rest_weight() != ordinary_share()[0],
+            "fast": weight == fast_weight() != ordinary_share()[0],
+            "own": os.getpid() in pids or os.getppid() in pids, "pids": pids})
+    found.sort(key=lambda app: (-app["memory"], app["unit"]))
+    return found
+
+
+def find(unit):
+    return next((app for app in apps() if app["unit"] == unit), None)
+
+
+def state_word(app):
+    return "sleeping" if app["sleeping"] else "resting" if app["resting"] else "fast" if app["fast"] else "running"
+
+
+def run(command, timeout=20):
+    """-> (exit status, what it printed)"""
+    try:
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              timeout=timeout, check=False)
+        return done.returncode, done.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as problem:
+        return 127, str(problem)
+
+
+def manager(*words):
+    return run(["systemctl", "--user"] + list(words))
+
+
+def squeeze(unit):
+    """Ask the kernel to move an app's memory into the compressed store (and
+    to let go of what it only keeps copies of). The kernel takes what it can
+    and reports a failure when that was less than everything, which is the
+    usual case and no mistake."""
+    folder = os.path.join(cgroup_root(), unit)
+    everything = read_number(os.path.join(folder, "memory.current"))
+    # "swappiness=200": the app's own memory first. A kernel before 6.9 does
+    # not know that word and refuses the line, so it is asked again without.
+    for request in ("%d swappiness=200" % everything, "%d" % everything):
+        try:
+            with open(os.path.join(folder, "memory.reclaim"), "w", encoding="ascii") as handle:
+                handle.write(request)
+        except OSError as problem:
+            if problem.errno == 22:     # the line was not understood
+                continue
+        break
+
+
+# ---- the desktop's side: which windows are whose, putting them away, calling them back --
+
+class Screen:
+    """A second, small connection to the desktop beside the window toolkit's
+    own. It speaks the few words of Wayland that are needed to list the
+    windows of every app, put them away and call them back: the same
+    protocol the rail's list of open windows uses (wlr foreign toplevel
+    management). Nothing here needs more than this person's own rights."""
+
+    MANAGER = "zwlr_foreign_toplevel_manager_v1"
+
+    def __init__(self, path, patience=3.0):
+        self.patience = patience
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(patience)
+        self.sock.connect(path)
+        self.data = b""
+        self.kind = {1: "display"}      # object number -> what it is
+        self.last = 1                   # the highest number this side has given out
+        self.spare = []                 # numbers the desktop has given back
+        self.offered = {}               # interface -> (name, version)
+        self.windows = {}               # object number -> {"id", "app_id", "title", "minimized", "active"}
+        self.answered = set()
+        self.changed = False
+        self.registry = self.new("registry")
+        self.send(1, 1, struct.pack("<I", self.registry))               # wl_display.get_registry
+        self.sync()
+        if self.MANAGER not in self.offered:
+            raise OSError("the desktop does not offer its list of windows")
+        self.manager = self.bind(self.MANAGER, 3, "manager")
+        self.seat = self.bind("wl_seat", 1, "seat") if "wl_seat" in self.offered else 0
+        self.sync()
+
+    def fileno(self):
+        return self.sock.fileno()
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def new(self, kind):
+        if self.spare:
+            number = self.spare.pop(0)
+        else:
+            self.last += 1
+            number = self.last
+        self.kind[number] = kind
+        return number
+
+    def send(self, target, opcode, body=b""):
+        self.sock.sendall(struct.pack("<IHH", target, opcode, 8 + len(body)) + body)
+
+    @staticmethod
+    def pack_text(text):
+        raw = text.encode() + b"\0"
+        return struct.pack("<I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
+
+    @staticmethod
+    def text_at(body, offset):
+        """-> (the text at this place, where the next value starts)"""
+        (length,) = struct.unpack_from("<I", body, offset)
+        raw = body[offset + 4:offset + 4 + max(0, length - 1)]
+        return raw.decode("utf-8", "replace"), offset + 4 + ((length + 3) & ~3)
+
+    def bind(self, interface, newest, kind):
+        name, version = self.offered[interface]
+        number = self.new(kind)
+        self.send(self.registry, 0, struct.pack("<I", name) + self.pack_text(interface)
+                  + struct.pack("<II", min(version, newest), number))
+        return number
+
+    def read(self):
+        """Take in what the desktop has sent (waits for it, as long as the patience lasts)."""
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise OSError("the desktop closed the connection")
+        self.data += chunk
+        while len(self.data) >= 8:
+            target, opcode, size = struct.unpack_from("<IHH", self.data)
+            if size < 8:
+                raise OSError("the desktop sent a message that cannot be read")
+            if len(self.data) < size:
+                break
+            body, self.data = self.data[8:size], self.data[size:]
+            self.event(target, opcode, body)
+
+    def event(self, target, opcode, body):
+        kind = self.kind.get(target)
+        if kind == "display":
+            if opcode == 0:             # error
+                raise OSError("the desktop refused a request: %s" % self.text_at(body, 8)[0])
+            if opcode == 1:             # delete_id: this number is free again
+                (number,) = struct.unpack_from("<I", body)
+                if self.kind.pop(number, None) is not None:
+                    self.spare.append(number)
+        elif kind == "registry" and opcode == 0:
+            (name,) = struct.unpack_from("<I", body)
+            interface, after = self.text_at(body, 4)
+            self.offered[interface] = (name, struct.unpack_from("<I", body, after)[0])
+        elif kind == "callback" and opcode == 0:
+            self.answered.add(target)
+        elif kind == "manager" and opcode == 0:
+            (number,) = struct.unpack_from("<I", body)
+            self.kind[number] = "window"
+            self.windows[number] = {"id": number, "app_id": "", "title": "", "minimized": False, "active": False}
+        elif kind == "window":
+            window = self.windows.get(target)
+            if window is None:
+                return
+            if opcode == 0:
+                window["title"] = self.text_at(body, 0)[0]
+            elif opcode == 1:
+                window["app_id"] = self.text_at(body, 0)[0]
+            elif opcode == 4:           # state: a list of numbers, 1 = put away, 2 = the one in use
+                (length,) = struct.unpack_from("<I", body)
+                states = struct.unpack_from("<%dI" % (length // 4), body, 4)
+                window["minimized"], window["active"] = 1 in states, 2 in states
+            elif opcode == 5:           # done: everything about this window has been said
+                self.changed = True
+            elif opcode == 6:           # closed
+                self.send(target, 7)    # destroy
+                del self.windows[target]
+                del self.kind[target]
+                self.changed = True
+
+    def sync(self):
+        """Wait until the desktop has dealt with everything sent so far."""
+        callback = self.new("callback")
+        self.send(1, 0, struct.pack("<I", callback))                    # wl_display.sync
+        limit = time.monotonic() + self.patience
+        while callback not in self.answered:
+            if time.monotonic() > limit:
+                raise OSError("the desktop did not answer")
+            self.read()
+        self.answered.discard(callback)
+
+    def wait(self, seconds):
+        """Wait up to this long for news; -> whether anything about a window changed."""
+        self.changed = False
+        if select.select([self.sock], [], [], seconds)[0]:
+            self.read()
+        return self.changed
+
+    def put_away(self, window):
+        self.send(window["id"], 2)                                      # set_minimized
+
+    def call_back(self, window):
+        """Show a window again and put it in front."""
+        self.send(window["id"], 3)                                      # unset_minimized
+        if self.seat:
+            self.send(window["id"], 4, struct.pack("<I", self.seat))    # activate
+
+    @staticmethod
+    def names_of(window):
+        """-> the program names this window may belong to"""
+        name = window["app_id"]
+        names = {clean(name), clean(name.rsplit(".", 1)[-1])} | set(ENTRIES.programs_of(name))
+        return {name for name in names if len(name) >= 3 and name not in CARRIERS}
+
+
+def screen():
+    """-> a connection to the desktop's list of windows, or None when there
+    is no desktop here or it does not offer one"""
+    name = os.environ.get("WAYLAND_DISPLAY")
+    if not name:
+        return None
+    path = name if name.startswith("/") else os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), name)
+    try:
+        return Screen(path)
+    except (OSError, struct.error, ValueError, KeyError):
+        return None
+
+
+def app_names(app):
+    """-> the program names that are part of an app: the name of its
+    compartment and of everything running in it"""
+    names = {app["name"]}
+    lines = command_lines(app["pids"])
+    for words in lines:
+        names.update(clean(word) for word in words[:2] if not word.startswith("-"))
+    for pid in app["pids"][:60]:
+        names.add(clean(read_text(os.path.join(PROC, str(pid), "comm")).strip()))
+    names.update(clean(program) for program in windows_programs(lines))
+    return {name for name in names if len(name) >= 3 and name not in CARRIERS}
+
+
+def same_program(one, other):
+    """"libreoffice" and "libreoffice_writer" are one program, "foot" and "footclient" are not"""
+    short, long = sorted((one, other), key=len)
+    return short == long or (long.startswith(short) and long[len(short)] in "_.")
+
+
+def is_of(window, names):
+    return any(same_program(mine, theirs) for mine in names for theirs in Screen.names_of(window))
+
+
+def windows_of(desk, app, names=None):
+    """-> the windows on the screen that are this app's, as far as names can tell"""
+    if desk is None:
+        return []
+    names = app_names(app) if names is None else names
+    return [window for window in desk.windows.values() if is_of(window, names)]
+
+
+def strangers(desk, everyone):
+    """-> the windows that belong to none of these apps, as far as names can tell"""
+    names = set()
+    for app in everyone:
+        names |= app_names(app)
+    return [window for window in desk.windows.values() if not is_of(window, names)]
+
+
+def start_watcher():
+    """While an app sleeps, something has to wake it when its window is
+    called back from the rail: this program again, as a small service of
+    the session. It starts with the first sleep and stays until log-out.
+    -> whether it runs"""
+    if manager("is-active", "--quiet", WATCHER)[0] == 0:
+        return True
+    if not shutil.which("systemd-run"):
+        return False
+    command = ["systemd-run", "--user", "--quiet", "--collect", "--unit=" + WATCHER, "--property=Restart=on-failure",
+               "--description=Wakes sleeping apps when their window is called back"]
+    for name in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PATH"):
+        if os.environ.get(name):
+            command.append("--setenv=%s=%s" % (name, os.environ[name]))
+    return run(command + [sys.executable, os.path.abspath(sys.argv[0]), "--watch"])[0] == 0
+
+
+# ---- what can be done to an app ---------------------------------------------------
+
+def freed_words(free_before):
+    return "about %s of memory freed" % size_words(max(0, meminfo()[1] - free_before))
+
+
+def sleep(unit, desk=None):
+    """Put an app to sleep. -> (worked, words)"""
+    app = find(unit)
+    if not app:
+        return False, "it is not running any more"
+    if app["sleeping"] or app["resting"]:
+        return True, "asleep already"
+    desk = desk or screen()
+    free_before = meminfo()[1]
+    mine = windows_of(desk, app)
+    away = False
+    if desk is not None:
+        try:
+            for window in mine:
+                desk.put_away(window)
+            limit = time.monotonic() + 2
+            desk.sync()
+            while not all(window["minimized"] for window in mine) and time.monotonic() < limit:
+                desk.wait(0.2)
+            # every window of its own is put away; or it has none, and no
+            # window on the screen is one that could be its
+            away = all(window["minimized"] for window in mine) and (bool(mine) or not strangers(desk, apps()))
+        except (OSError, struct.error):
+            away = False
+    if away and start_watcher():
+        status, text = manager("freeze", unit)
+        if status != 0:
+            try:
+                for window in mine:
+                    desk.call_back(window)
+                desk.sync()
+            except (OSError, struct.error):
+                pass
+            return False, text or "the session manager could not stop it"
+        squeeze(unit)
+        return True, "asleep; " + freed_words(free_before)
+    # Its windows stay on the screen, or nothing would wake it when they are
+    # called back: so it may not be stopped (see the top of this file).
+    try:
+        for window in mine:
+            desk.call_back(window)
+    except (OSError, struct.error):
+        pass
+    status, text = manager("set-property", "--runtime", unit, "CPUWeight=%d" % rest_weight())
+    if status != 0:
+        return False, text or "the session manager could not slow it down"
+    squeeze(unit)
+    return True, "resting (its windows could not be put away, so it is not stopped); " + freed_words(free_before)
+
+
+def wake(unit, desk=None, windows=True):
+    """Wake an app, and show its windows again. -> (worked, words)"""
+    app = find(unit)
+    if not app:
+        return False, "it is not running any more"
+    if app["sleeping"]:
+        status, text = manager("thaw", unit)
+        if status != 0:
+            return False, text or "the session manager could not wake it"
+    elif app["resting"]:
+        status, text = manager("set-property", "--runtime", unit, "CPUWeight=%d" % ordinary_share()[0])
+        if status != 0:
+            return False, text or "the session manager could not wake it"
+    else:
+        return True, "awake already"
+    if windows:
+        desk = desk or screen()
+        try:
+            for window in windows_of(desk, app):
+                if window["minimized"]:
+                    desk.call_back(window)
+            if desk is not None:
+                desk.sync()
+        except (OSError, struct.error):
+            pass
+    return True, "awake"
+
+
+def fast(unit, on=True):
+    app = find(unit)
+    if not app:
+        return False, "it is not running any more"
+    if on:
+        if app["sleeping"] or app["resting"]:
+            worked, words = wake(unit)
+            if not worked:
+                return False, words
+        status, text = manager("set-property", "--runtime", unit, "CPUWeight=%d" % fast_weight(), "MemoryHigh=infinity")
+    else:
+        status, text = manager("set-property", "--runtime", unit, "CPUWeight=%d" % ordinary_share()[0],
+                               "MemoryHigh=" + ordinary_share()[1])
+    return status == 0, text if status != 0 else ("fast" if on else "an ordinary share again")
+
+
+def sleep_others(unit):
+    """Every app but this one, and but this program itself.
+    -> (how many were put to sleep, MB freed)"""
+    desk = screen()
+    free_before = meminfo()[1]
+    count = 0
+    for app in apps():
+        if app["unit"] == unit or app["own"] or app["sleeping"] or app["resting"]:
+            continue
+        if sleep(app["unit"], desk)[0]:
+            count += 1
+    return count, max(0, meminfo()[1] - free_before)
+
+
+def all_for(unit):
+    worked, words = fast(unit)
+    if not worked:
+        return False, words
+    count, freed = sleep_others(unit)
+    return True, "fast; %d other app%s asleep, about %s of memory freed" % (count, "" if count == 1 else "s", size_words(freed))
+
+
+def wake_all():
+    desk = screen()
+    count = sum(1 for app in apps() if (app["sleeping"] or app["resting"]) and wake(app["unit"], desk)[0])
+    return True, "%d app%s woken" % (count, "" if count == 1 else "s")
+
+
+def close(unit, now=False):
+    """Ask the app to end (a sleeping one is woken first, or it could not);
+    with now, end it without asking."""
+    app = find(unit)
+    if app and app["sleeping"] and not now:
+        wake(unit, windows=False)
+    status, text = manager("kill", "--signal=%s" % ("KILL" if now else "TERM"), unit)
+    return status == 0, text if status != 0 else "closing"
+
+
+def watch():
+    """Runs from the first sleep until log-out: when a window of a sleeping
+    app is shown again (from the rail's list of windows, or the window
+    switcher), let the app go on."""
+    desk = screen()
+    if desk is None:
+        print("%s: there is no desktop here to watch" % PROG, file=sys.stderr)
+        return 3
+    desk.sock.settimeout(None)
+    try:
+        while True:
+            for app in apps():
+                if app["sleeping"] and any(not window["minimized"] for window in windows_of(desk, app)):
+                    wake(app["unit"], windows=False)
+            desk.wait(60)
+    except (OSError, struct.error) as problem:
+        print("%s: lost the desktop: %s" % (PROG, problem), file=sys.stderr)
+        return 1
+
+
+def list_text():
+    return "\n".join("%s|%s|%d|%d|%s" % (app["unit"], app["title"], app["memory"], app["stored"], state_word(app))
+                     for app in apps())
+
+
+def windows_text():
+    desk = screen()
+    if desk is None:
+        return None
+    everyone = [(app, app_names(app)) for app in apps()]
+    lines = []
+    for window in desk.windows.values():
+        owners = [app["unit"] for app, names in everyone if is_of(window, names)]
+        state = "+".join(word for word, on in (("away", window["minimized"]), ("front", window["active"])) if on) or "shown"
+        lines.append("%s|%s|%s|%s" % (window["app_id"], window["title"][:60], state, ",".join(owners) or "-"))
+    return "\n".join(lines)
+
+
+# ---- the window ---------------------------------------------------------------
+
+EXTRA_STYLE = """
+.front { background-color: #262a3d; border-radius: 14px; padding: 12px 14px; }
+button.go { background-image: none; background-color: @ACCENT@; color: #171a24; border: none; font-weight: 600; }
+button.go:disabled { opacity: 0.5; }
+"""
+
+
+def css_text():
+    """-> the style sheet Settings uses, in the colour chosen on its Look page"""
+    colour = "#ffc23d"
+    look = shutil.which("personal-os-look")
+    if look:
+        status, text = run([look, "show"], timeout=10)
+        found = re.search(r"^accent=(#[0-9a-f]{6})$", text, re.M) if status == 0 else None
+        colour = found.group(1) if found else colour
+    return (read_text(os.path.join(SHARE, "settings.css")) + EXTRA_STYLE).replace("@ACCENT@", colour)
+
+
+class Tasks:
+    def __init__(self, gi_modules, desk):
+        self.Gtk, self.GLib, self.Gdk = gi_modules
+        Gtk = self.Gtk
+        self.desk = desk
+        self.front_window = None        # the window that was in use before this one
+        self.front = None               # ... and the app it belongs to
+        self.rows = {}
+        self.before = {}                # unit -> (cpu_usec, when) of the last look
+        self.working = None             # this program again, doing what a button asked for
+        self.asked = {}                 # unit -> when it was asked to close
+        self.cores = os.cpu_count() or 1
+        self.note_front()
+        provider = Gtk.CssProvider()
+        try:
+            provider.load_from_data(css_text().encode())
+            Gtk.StyleContext.add_provider_for_screen(self.Gdk.Screen.get_default(), provider,
+                                                     Gtk.STYLE_PROVIDER_PRIORITY_USER + 5)
+        except self.GLib.Error:
+            pass
+        self.window = Gtk.Window(title="Apps and memory")
+        self.window.set_name("settings")
+        self.window.set_icon_name("personal-os-tasks")
+        self.window.set_default_size(760, 600)
+        self.window.connect("destroy", Gtk.main_quit)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer.set_border_width(22)
+        heading = Gtk.Label(label="Apps and memory", xalign=0)
+        heading.get_style_context().add_class("title")
+        outer.pack_start(heading, False, False, 0)
+        about = Gtk.Label(xalign=0, label="What is using this computer. An app that sleeps is put away and gives most "
+                                          "of its memory to the apps you are using; call its window back to go on.")
+        about.set_line_wrap(True)
+        about.get_style_context().add_class("muted")
+        outer.pack_start(about, False, False, 0)
+        self.level = Gtk.LevelBar.new_for_interval(0, 100)
+        self.level.set_size_request(-1, 10)
+        outer.pack_start(self.level, False, False, 4)
+        self.summary = Gtk.Label(xalign=0)
+        self.summary.get_style_context().add_class("small")
+        outer.pack_start(self.summary, False, False, 0)
+
+        self.front_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.front_box.get_style_context().add_class("front")
+        self.front_words = Gtk.Label(xalign=0)
+        self.front_words.set_line_wrap(True)
+        self.front_box.pack_start(self.front_words, True, True, 0)
+        self.wake_all_button = Gtk.Button(label="Wake all")
+        self.wake_all_button.set_valign(Gtk.Align.CENTER)
+        self.wake_all_button.connect("clicked", lambda _button: self.start(["--wake-all"], "Waking the sleeping apps ..."))
+        self.front_box.pack_start(self.wake_all_button, False, False, 0)
+        self.all_button = Gtk.Button(label="Give it everything")
+        self.all_button.set_valign(Gtk.Align.CENTER)
+        self.all_button.get_style_context().add_class("go")
+        self.all_button.connect("clicked", self.on_all)
+        self.front_box.pack_start(self.all_button, False, False, 0)
+        self.front_box.set_no_show_all(True)
+        outer.pack_start(self.front_box, False, False, 4)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.list = Gtk.ListBox()
+        self.list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.list.get_style_context().add_class("card")
+        scroller.add(self.list)
+        outer.pack_start(scroller, True, True, 6)
+        self.note = Gtk.Label(xalign=0)
+        self.note.set_line_wrap(True)
+        self.note.get_style_context().add_class("small")
+        outer.pack_start(self.note, False, False, 0)
+        self.window.add(outer)
+        self.window.show_all()
+        self.refresh()
+        self.GLib.timeout_add_seconds(2, self.refresh)
+        if self.desk is not None:
+            self.GLib.io_add_watch(self.desk.fileno(), self.GLib.PRIORITY_DEFAULT,
+                                   self.GLib.IO_IN | self.GLib.IO_HUP, self.on_desk)
+
+    # -- which app was in use before this window ---------------------------------
+
+    def note_front(self):
+        if self.desk is None:
+            return
+        for window in self.desk.windows.values():
+            if window["active"] and clean(window["app_id"]) != clean(PROG):
+                self.front_window = dict(window)
+
+    def on_desk(self, _source, _condition):
+        try:
+            self.desk.read()
+        except (OSError, struct.error):
+            self.desk = None
+            return False
+        self.note_front()
+        return True
+
+    # -- the list ----------------------------------------------------------------
+
+    def say(self, words):
+        self.note.set_text(words)
+
+    def button(self, label, handler, unit):
+        button = self.Gtk.Button(label=label)
+        button.connect("clicked", handler, unit)
+        return button
+
+    def make_row(self, app):
+        Gtk = self.Gtk
+        row = Gtk.ListBoxRow()
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.set_border_width(12)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        name = Gtk.Label(xalign=0)
+        name.get_style_context().add_class("name")
+        detail = Gtk.Label(xalign=0)
+        detail.get_style_context().add_class("muted")
+        words.pack_start(name, False, False, 0)
+        words.pack_start(detail, False, False, 0)
+        box.pack_start(words, True, True, 0)
+        sleeper = self.button("Sleep", self.on_sleep, app["unit"])
+        faster = self.button("Make fast", self.on_fast, app["unit"])
+        closer = self.button("Close", self.on_close, app["unit"])
+        for widget in (sleeper, faster, closer):
+            widget.set_valign(Gtk.Align.CENTER)
+            box.pack_start(widget, False, False, 0)
+        row.add(box)
+        row.parts = (name, detail, sleeper, faster, closer)
+        row.show_all()
+        return row
+
+    def refresh(self):
+        total, free, stored = meminfo()
+        used = max(0, total - free)
+        self.level.set_value(100.0 * used / total if total else 0)
+        self.summary.set_text("%s of %s of memory in use%s" % (
+            size_words(used), size_words(total),
+            ", and %s squeezed into the compressed store" % size_words(stored) if stored > 0 else ""))
+        everyone = apps()
+        self.front = None
+        if self.front_window is not None:
+            self.front = next((app for app in everyone
+                               if not app["own"] and is_of(self.front_window, app_names(app))), None)
+        now = time.monotonic()
+        busy = self.working is not None
+        seen = set()
+        for place, app in enumerate(everyone):
+            unit = app["unit"]
+            seen.add(unit)
+            row = self.rows.get(unit)
+            if row is None:
+                row = self.rows[unit] = self.make_row(app)
+                self.list.add(row)
+            name, detail, sleeper, faster, closer = row.parts
+            old = self.before.get(unit)
+            share = 0
+            if old and now > old[1]:
+                share = max(0, min(100, int((app["cpu_usec"] - old[0]) / ((now - old[1]) * 10000.0 * self.cores))))
+            self.before[unit] = (app["cpu_usec"], now)
+            front = self.front is not None and self.front["unit"] == unit
+            name.set_text(app["title"] + ("  (this window)" if app["own"] else "  (in front)" if front else ""))
+            asleep = app["sleeping"] or app["resting"]
+            if app["sleeping"]:
+                detail.set_text("Sleeping: %s still in memory, %s in the compressed store" % (
+                    size_words(app["memory"]), size_words(app["stored"])))
+            else:
+                detail.set_text("%s%s of memory, %d %% of the processor%s" % (
+                    "Resting: " if app["resting"] else "", size_words(app["memory"]), share, ", fast" if app["fast"] else ""))
+            sleeper.set_label("Wake" if asleep else "Sleep")
+            sleeper.set_sensitive(not app["own"] and not busy)
+            faster.set_label("Ordinary speed" if app["fast"] else "Make fast")
+            faster.set_sensitive(not app["own"] and not busy)
+            closer.set_label("Close now" if unit in self.asked and now - self.asked[unit] > 6 else "Close")
+            closer.set_sensitive(not app["own"] and not busy)
+            if row.get_index() != place:
+                self.list.remove(row)
+                self.list.insert(row, place)
+        for unit in [unit for unit in self.rows if unit not in seen]:
+            self.list.remove(self.rows.pop(unit))
+            self.before.pop(unit, None)
+            self.asked.pop(unit, None)
+        asleep = sum(1 for app in everyone if app["sleeping"] or app["resting"])
+        others = sum(1 for app in everyone if not app["own"] and not (self.front and app["unit"] == self.front["unit"])
+                     and not app["sleeping"] and not app["resting"])
+        if self.front is not None:
+            self.front_words.set_text("%s is the app in front.%s" % (
+                self.front["title"], " Give it everything: it is made fast, and the %d other app%s put to sleep." % (
+                    others, " is" if others == 1 else "s are") if others else ""))
+        elif asleep:
+            self.front_words.set_text("%d app%s asleep." % (asleep, " is" if asleep == 1 else "s are"))
+        self.front_words.show()
+        self.all_button.set_visible(self.front is not None and others > 0)
+        self.all_button.set_sensitive(not busy)
+        self.wake_all_button.set_visible(asleep > 0)
+        self.wake_all_button.set_sensitive(not busy)
+        self.front_box.set_visible(self.front is not None or asleep > 0)
+        if not seen:
+            self.say("No apps are open. Programs started from a terminal count as part of that terminal.")
+        return True
+
+    # -- doing what a button asks: this program again, so that the window stays alive
+    #    while the kernel squeezes an app's memory, which can take seconds -------------
+
+    def start(self, words, saying):
+        if self.working is not None:
+            return
+        try:
+            self.working = subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0])] + words,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        except OSError as problem:
+            self.say("That did not work: %s" % problem)
+            return
+        self.say(saying)
+        self.refresh()
+        self.GLib.timeout_add(200, self.look_at_work, saying.split(" ...")[0])
+
+    def look_at_work(self, what):
+        if self.working.poll() is None:
+            return True
+        words = (self.working.stdout.read() or "").strip().splitlines()
+        status, self.working = self.working.returncode, None
+        last = words[-1] if words else ""
+        self.say("%s: %s." % (what, last) if status == 0 and last else
+                 "That did not work: %s" % (last or "no reason was given"))
+        self.refresh()
+        return False
+
+    def ask(self, title, text, yes):
+        Gtk = self.Gtk
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.QUESTION, text=title)
+        dialog.format_secondary_text(text)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button(yes, Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        answer = dialog.run()
+        dialog.destroy()
+        return answer == Gtk.ResponseType.OK
+
+    def on_sleep(self, _button, unit):
+        app = find(unit)
+        if not app:
+            return
+        if app["sleeping"] or app["resting"]:
+            self.start(["--wake", unit], "Waking %s ..." % app["title"])
+        else:
+            self.start(["--sleep", unit], "Putting %s to sleep ..." % app["title"])
+
+    def on_fast(self, _button, unit):
+        app = find(unit)
+        if app:
+            self.start(["--normal" if app["fast"] else "--fast", unit], "%s ..." % app["title"])
+
+    def on_all(self, _button):
+        if self.front is not None:
+            self.start(["--all-for", self.front["unit"]], "Giving everything to %s ..." % self.front["title"])
+
+    def on_close(self, _button, unit):
+        app = find(unit)
+        if not app:
+            return
+        now = unit in self.asked and time.monotonic() - self.asked[unit] > 6
+        if self.ask("Close %s%s?" % (app["title"], " without asking it" if now else ""),
+                    "What was not saved in it is lost.", "Close"):
+            self.asked.setdefault(unit, time.monotonic())
+            self.start(["--close-now" if now else "--close", unit], "Closing %s ..." % app["title"])
+
+
+def show_window():
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, GLib, Gtk
+    except (ImportError, ValueError) as problem:
+        print("%s: the window toolkit is missing: %s" % (PROG, problem), file=sys.stderr)
+        return 3
+    GLib.set_prgname(PROG)
+    # Before this window exists: which window is in use now, and is there
+    # one of these already? (Then that one is called to the front.)
+    desk = screen()
+    if desk is not None:
+        try:
+            mine = [window for window in desk.windows.values() if clean(window["app_id"]) == clean(PROG)]
+            if mine:
+                desk.call_back(mine[0])
+                desk.sync()
+                return 0
+        except (OSError, struct.error):
+            desk = None
+    if not Gtk.init_check(None)[0]:
+        print("%s: no screen to show a window on" % PROG, file=sys.stderr)
+        return 3
+    Tasks((Gtk, GLib, Gdk), desk)
+    Gtk.main()
+    return 0
+
+
+def main(arguments):
+    if not arguments:
+        return show_window()
+    word = arguments[0]
+    if word in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if len(arguments) == 1 and word in ("--list", "--windows", "--watch", "--wake-all"):
+        if word == "--watch":
+            return watch()
+        if word == "--wake-all":
+            print(wake_all()[1])
+            return 0
+        text = list_text() if word == "--list" else windows_text()
+        if text is None:
+            print("%s: there is no desktop here to ask for its windows" % PROG, file=sys.stderr)
+            return 3
+        if text:
+            print(text)
+        return 0
+    actions = {"--sleep": sleep, "--wake": wake, "--fast": fast, "--normal": lambda unit: fast(unit, False),
+               "--close": close, "--close-now": lambda unit: close(unit, True), "--all-for": all_for}
+    if word in actions or word == "--sleep-others":
+        if len(arguments) != 2:
+            print("%s: %s needs the name of one app (see --list)" % (PROG, word), file=sys.stderr)
+            return 2
+        unit = arguments[1]
+        if not re.fullmatch(r"app-personalos-[A-Za-z0-9_.]+-\d+\.scope", unit) or not find(unit):
+            print("%s: there is no app called '%s' (see --list)" % (PROG, unit), file=sys.stderr)
+            return 1
+        if word == "--sleep-others":
+            count, freed = sleep_others(unit)
+            print("%d other app%s asleep, about %s of memory freed" % (count, "" if count == 1 else "s", size_words(freed)))
+            return 0
+        worked, words = actions[word](unit)
+        print(words)
+        return 0 if worked else 1
+    print("%s: unknown option: %s" % (PROG, word), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

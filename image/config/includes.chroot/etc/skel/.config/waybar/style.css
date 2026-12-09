@@ -14,7 +14,7 @@ window#waybar { background: transparent; }
   padding: 9px 0;
 }
 #custom-orb, #custom-files, #custom-web, #custom-terminal, #custom-power, #custom-settings,
-#network, #pulseaudio, #battery {
+#network, #pulseaudio, #battery, #memory {
   min-width: 42px;
   min-height: 42px;
   margin: 2px 8px;
@@ -32,7 +32,7 @@ window#waybar { background: transparent; }
 #custom-power { background-image: url("/usr/share/personal-os/shell/power.png"); }
 #custom-settings { background-image: url("/usr/share/personal-os/shell/settings.png"); background-size: 22px; min-height: 36px; }
 #custom-files:hover, #custom-web:hover, #custom-terminal:hover, #custom-power:hover, #custom-settings:hover,
-#network:hover, #pulseaudio:hover, #battery:hover { background-color: #262a3d; }
+#network:hover, #pulseaudio:hover, #battery:hover, #memory:hover { background-color: #262a3d; }
 #taskbar { margin: 8px 0 0 0; padding: 8px 0 0 0; border-top: 1px solid #2e3348; }
 #taskbar button { min-width: 42px; min-height: 42px; margin: 2px 8px; padding: 0; border-radius: 21px; background: transparent; box-shadow: none; }
 #taskbar button:hover { background: #262a3d; }
@@ -42,6 +42,10 @@ window#waybar { background: transparent; }
 #network.disconnected, #network.disabled { background-image: url("/usr/share/personal-os/shell/net-off.png"); }
 #pulseaudio { background-size: 22px; min-height: 36px; background-image: url("/usr/share/personal-os/shell/vol.png"); }
 #pulseaudio.muted { background-image: url("/usr/share/personal-os/shell/vol-muted.png"); }
+/* the dial: what is using the computer. It turns yellow when memory gets short and red when it is nearly gone. */
+#memory { background-size: 22px; min-height: 36px; background-image: url("/usr/share/personal-os/shell/dial.png"); }
+#memory.tight { background-image: url("/usr/share/personal-os/shell/dial-tight.png"); }
+#memory.full { background-image: url("/usr/share/personal-os/shell/dial-full.png"); }
 #battery { background-size: 24px; min-height: 36px; background-image: url("/usr/share/personal-os/shell/battery.png"); }
 #battery.charging, #battery.plugged { background-image: url("/usr/share/personal-os/shell/battery-charging.png"); }
 #battery.warning:not(.charging), #battery.critical:not(.charging) { background-image: url("/usr/share/personal-os/shell/battery-low.png"); }

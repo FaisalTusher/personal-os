@@ -49,6 +49,8 @@ def tile(a, b, glyph):
 
 
 BATTERY = '<rect x="3" y="8" width="16" height="8" rx="2.2"/><path d="M21 10.8v2.4"/>'
+# A dial: what is using the computer (the rail's button and the one at the left of every window's title)
+DIAL = '<path d="M4.6 16.4a8.4 8.4 0 1 1 14.8 0"/><path d="M12 14.2l3.6-4.4"/><circle cx="12" cy="14.6" r="1.1" fill="%s"/>'
 WAVES = '<path d="M3.5 9.5a12.5 12.5 0 0 1 17 0M6.6 12.9a8 8 0 0 1 10.8 0M9.6 16.2a3.6 3.6 0 0 1 4.8 0'
 SPEAKER = '<path d="M4 10v4h3.2l4.3 3.6V6.4L7.2 10z'
 
@@ -74,6 +76,10 @@ SHELL = {
     "power": line('<path d="M12 3.5v8M7 6.2a8 8 0 1 0 10 0"/>'),
     "settings": line('<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/>'
                      '<circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>'),
+    # what is using the computer: calm, memory getting short, memory nearly gone
+    "dial": line(DIAL % TEXT),
+    "dial-tight": line(DIAL % SUN_B, SUN_B),
+    "dial-full": line(DIAL % BAD, BAD),
     # the pages of Settings
     "apps": line('<rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/>'
                  '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/>'),
@@ -94,6 +100,9 @@ BUTTONS = {
     "iconify": svg('<rect x="6.2" y="10.7" width="11.6" height="2.6" rx="1.3" fill="%s"/>' % MUTED),
     "iconify_hover": svg('<rect x="6.2" y="10.7" width="11.6" height="2.6" rx="1.3" fill="%s"/>' % TEXT),
 }
+# and, at the left of the title, the dial that opens "Apps and memory"
+BUTTONS["menu"] = line(DIAL % MUTED, MUTED)
+BUTTONS["menu_hover"] = line(DIAL % SUN_B, SUN_B)
 BUTTONS["max_toggled"] = BUTTONS["max"]
 BUTTONS["max_toggled_hover"] = BUTTONS["max_hover"]
 
@@ -112,6 +121,10 @@ APPS = {
                             '<circle cx="64" cy="64" r="30" fill="none" stroke="#fff" stroke-width="6"/><path d="M34 64h60M64 34'
                             'c11 9 11 51 0 60M64 34c-11 9-11 51 0 60" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>'),
     "personal-os-settings": tile("#8f96ad", "#5b6178", SLIDERS),
+    "personal-os-tasks": tile("#3ccf91", "#1f8f6b",
+                              '<path d="M34 84a34 34 0 1 1 60 0" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
+                              '<path d="M64 76l15-19" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
+                              '<circle cx="64" cy="78" r="7" fill="#fff"/>'),
 }
 # Names other programs ask for; the general icon theme has no picture for them.
 ALIASES = {"system-file-manager": "personal-os-files", "utilities-terminal": "personal-os-terminal",

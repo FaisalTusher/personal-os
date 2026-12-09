@@ -5,7 +5,7 @@
   "margin-left": 10,
   "spacing": 0,
   "modules-left": [],
-  "modules-center": ["custom/orb", "custom/files", "custom/web", "custom/terminal", "wlr/taskbar", "network", "pulseaudio", "battery", "custom/settings", "clock#hour", "clock#minute", "custom/power"],
+  "modules-center": ["custom/orb", "custom/files", "custom/web", "custom/terminal", "wlr/taskbar", "network", "pulseaudio", "battery", "memory", "custom/settings", "clock#hour", "clock#minute", "custom/power"],
   "modules-right": [],
   "custom/orb": {
     "format": " ",
@@ -63,6 +63,13 @@
     "format-charging": " ",
     "tooltip-format": "Battery {capacity}%",
     "states": { "warning": 20, "critical": 10 }
+  },
+  "memory": {
+    "interval": 5,
+    "format": " ",
+    "states": { "tight": 80, "full": 92 },
+    "tooltip-format": "Apps and memory: {used:0.1f} of {total:0.1f} GB in use",
+    "on-click": "personal-os-run personal-os-tasks"
   },
   "custom/settings": {
     "format": " ",

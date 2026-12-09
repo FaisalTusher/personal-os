@@ -1,0 +1,53 @@
+#!/bin/sh
+# Personal OS build hook: build the small library that makes the desktop
+# patient with programs that are slow to answer. Why it is needed stands at
+# the top of its source, /usr/src/personal-os/patient-desktop.c.
+#
+# The compiler is installed for this one file and taken out again, exactly
+# the packages that came with it and no others.
+set -eu
+
+stop() {
+  echo "personal-os: $*" >&2
+  exit 1
+}
+
+SRC=/usr/src/personal-os/patient-desktop.c
+OUT=/usr/lib/personal-os/patient-desktop.so
+[ -s "$SRC" ] || stop "$SRC is not in the image."
+
+export DEBIAN_FRONTEND=noninteractive
+# installed: the names of the packages that are installed now, one a line
+installed() { dpkg-query -W -f='${db:Status-Status} ${binary:Package}\n' | sed -n 's/^installed //p' | sort; }
+before=/tmp/personal-os-packages-before
+after=/tmp/personal-os-packages-after
+installed > "$before"
+apt-get install -y --no-install-recommends gcc libc6-dev ||
+  stop "the compiler for patient-desktop.so could not be installed."
+mkdir -p /usr/lib/personal-os
+gcc -shared -fPIC -O2 -Wall -Wextra -Werror -Wpedantic -Wl,-z,relro,-z,now -Wl,-z,noexecstack \
+  -o "$OUT" "$SRC" -ldl || stop "patient-desktop.so could not be built."
+chown root:root "$OUT" /usr/lib/personal-os
+chmod 0644 "$OUT"
+chmod 0755 /usr/lib/personal-os
+installed > "$after"
+extra=$(comm -13 "$before" "$after" | tr '\n' ' ')
+if [ -n "$extra" ]; then
+  # shellcheck disable=SC2086  # a list of package names
+  apt-get purge -y $extra || stop "the compiler could not be taken out again."
+fi
+installed > "$after"
+left=$(comm -3 "$before" "$after" | tr -d '\t' | tr '\n' ' ')
+[ -z "$left" ] || stop "building patient-desktop.so changed the packages in the image: $left"
+rm -f /tmp/personal-os-packages-before /tmp/personal-os-packages-after
+
+# It loads, and this system's own library has both things it calls; without
+# the second it would do nothing at all, and the build should say so.
+python3 - "$OUT" <<'PY' || stop "patient-desktop.so does not fit this system's Wayland library."
+import ctypes, sys
+ctypes.CDLL(sys.argv[1])
+wayland = ctypes.CDLL("libwayland-server.so.0")
+wayland.wl_display_create
+wayland.wl_display_set_default_max_buffer_size
+PY
+echo "personal-os: patient-desktop.so built ($(wc -c < "$OUT") bytes); the compiler is out of the image again."
