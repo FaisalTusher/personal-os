@@ -16,13 +16,14 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 | Screen lock and password window | Run by the test on the installed system: the lock comes with its shortcut, stays shut for a wrong password and opens for the right one; a request for administrator rights made without a terminal waits for the password window. The lock after 5 minutes without input and the lock before sleep have not been waited for. |
 | Kinds of apps (the switch) and Settings | 615 checks (one of them a test that opens the real Settings window on a virtual screen and clicks through its pages) with stand-ins for apt, dpkg, the network and sound tools, the session manager and the desktop's list of windows. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again; the test clicked the switches for Windows apps and for Android apps in Settings, each to the end: the question, the password window, the set-up. A Wi-Fi network with a password was joined through Settings (the network was made with the kernel's test radios). |
 | Android set-up (`personal-os-add-android`) | 167 checks with stand-ins for apt, the download, systemd and Waydroid and a real gpg; thirteen deliberate breaks of its safeguards are each caught by them (three only after the tests were made stricter). On the installed system in the virtual PC the program did the set-up for real, started from the switch in Settings (twice, in two cloud runs): its own check passed (9 of 9), apt offered nothing from Waydroid's source beyond the four named packages, Android started and an app from outside opened, and the audit reported no failure with Android on. |
-| Settings, scripts, the audit tool and the build steps around live-build | 817 checks on made-up file trees and with stand-ins. |
+| Settings, scripts, the audit tool, the build steps around live-build and the two cloud recipes | 872 checks on made-up file trees and with stand-ins. |
 | Limits for apps, Apps and memory, the desktop's library | Part of the 615 checks above; 21 deliberate breaks of Apps and memory were each noticed by them. On the installed system in the virtual PC: a program started with the desktop's shortcut had a compartment of its own; a program that took all the memory it could get was held at its mark and the desktop came through; sleeping apps were stopped and went on when their window was called back; the library was in the desktop program and in nothing the desktop starts. |
 | Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. On the image (Debian 13's apt), in the live session, it installed Chrome from Google's server and its own check passed. |
 | Windows-program sandbox | 168 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. On the installed system, with Wine itself, a Windows program could not read a file in the home folder that it had not been given, and a program in the sandbox that asked the desktop what it offers got no answer at all (the desktop's own connection is not handed in), while Notepad, an installer and the installed program ran and showed their windows. |
 | Launcher (`open-app`, `cmd`) | 238 checks, including hostile file names and the .NET set-up. The Windows and Android routes are also run for real by the cloud test; the command that starts Darling was run only against a stand-in. |
 | Virtual PCs (`personal-os-vm`) | 444 checks with stand-ins for QEMU and the TPM emulator and the real safety cage (bubblewrap); twenty deliberate breaks of the program were each caught (three only after the tests were made stricter). On the installed system in the virtual PC (cloud, 9 December 2026): the layer was refused with 4 GB and turned on with 8 GB (40 packages, 38 MB, 186 MB on the disk); two virtual PCs were made and started on a small test disc of ours. With Secure Boot the firmware refused the unsigned disc; without it the disc started. The hardware help was in use, the TPM card was there with one TPM program, and no port listened. From outside, QEMU's cage had no powers, no way to get any, its own namespaces for files, programs and the rest (it shares the network, because the PC has a network card), and it did not show QEMU the real home folder (files made for the test were not seen), the settings, the TPM's files or the graphics card. Stopping by force (also by killing the cage's first program) left nothing running and no file; deleting left no file; taking the layer away removed QEMU. **Not tried:** a Windows installed in it, sound and 3D of a guest, real hardware. |
 | Cloud-build recipe (GitHub Actions) | In use. The tests check its safety rules, and 11 deliberate breaks of those rules are caught. |
+| Release recipe (GitHub Actions) | Written and tested with a stand-in for GitHub's `gh` program; **never run for real**. Its rules are checked, 16 deliberate breaks of them are caught, and its script was run against a green build, a failed one, one of another recipe, bad names (also hostile ones), a name that is taken, a changed image, two images and none. |
 
 What a virtual PC cannot show: real Wi-Fi, sound and graphics hardware, a real
 firmware's Secure Boot, sleep and wake-up. None of that has been seen.
@@ -86,6 +87,7 @@ second column below.
 | Download and build | Packages come from Debian over signed apt. Each image gets SHA-256 checksums and, if the builder sets `SIGNING_KEY`, a GnuPG signature. The build runs only on Debian 13. `verify-iso.sh` checks the result. | `verify-iso.sh` | `image/build.sh`, `image/verify-iso.sh` |
 | Extra packages | `EXTRA_PACKAGES` accepts plain package names only (lower-case letters, digits, `+`, `-`, `.`), and the build checks each one against Debian's package list before it starts. The packages themselves are **not reviewed**; `verify-iso.sh` still fails an image that contains one of the forbidden network services above. | PACKAGES, SERVICES | `image/build.sh`, `image/check-packages.sh` |
 | Cloud build | The recipe can only be started by a person, can only read the repository, uses no secrets and only GitHub's own actions, and hands what you type to the build as environment variables, never inside a script. It runs inside a Debian 13 container, so the build still happens on Debian 13. | tests | `.github/workflows/build-iso.yml`, `security/tests/check-workflow.py` |
+| Publishing a release | A second recipe, started only by the button, is the one place that may write to the repository (to make a release): its permissions are exactly "contents: write" and "actions: read", it uses no actions of others and no secret but the run's own token, and what you type (the build's number and the release's name) reaches its script only as environment variables, checked before anything is done. It publishes only the image of a build of the build recipe that went green all the way, only after the image matches its `SHA256SUMS`, and always as a pre-release. It was **not run for real** yet. | tests | `.github/workflows/publish-release.yml`, `security/tests/check-publish-workflow.py` |
 
 ### The sandbox
 
@@ -144,15 +146,16 @@ Limits of the cage: item 2f below.
 
 ```sh
 # On the build computer (no ISO needed). Each ends with "N passed, 0 failed".
-sh security/tests/run-tests.sh        # 817 checks (a few less for a normal user: the firewall-syntax check needs administrator rights)
+sh security/tests/run-tests.sh        # 872 checks (a few less for a normal user: the firewall-syntax check needs administrator rights)
 sh launcher/tests/run-tests.sh        # 238 checks
 sh launcher/tests/sandbox-tests.sh    # 168 checks, needs bubblewrap
 sh launcher/tests/vm-tests.sh         # 444 checks (a few less without bubblewrap)
 sh launcher/tests/chrome-tests.sh     # 203 checks, needs gpg
 sh launcher/tests/android-tests.sh    # 167 checks, needs gpg
-sh desktop/tests/run-tests.sh         # 286 checks (a few less without a C compiler)
-sh desktop/tests/module-tests.sh      # 285 checks
+sh desktop/tests/run-tests.sh         # 323 checks (a few less without a C compiler)
+sh desktop/tests/module-tests.sh      # 292 checks
 python3 -I security/tests/check-workflow.py .github/workflows/build-iso.yml   # prints nothing when the cloud recipe's rules hold (needs PyYAML)
+python3 -I security/tests/check-publish-workflow.py .github/workflows/publish-release.yml   # the same for the recipe that publishes a release
 
 # The finished ISO (build.sh does this by itself unless you pass --no-verify):
 sudo sh image/verify-iso.sh dist/personal-os-YYYYMMDD-amd64.iso

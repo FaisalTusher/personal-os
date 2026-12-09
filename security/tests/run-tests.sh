@@ -1545,6 +1545,134 @@ else
   echo "SKIP workflow checks: python3 with PyYAML is not available"
 fi
 
+# ---- 13b. the recipe that publishes the image as a release --------------------------
+# The only recipe that may write to the repository. Its rules (check-publish-workflow.py), and what its
+# script does, with a stand-in for the gh program that answers like GitHub would.
+
+PWF=$REPO/.github/workflows/publish-release.yml
+check publish-workflow-exists yes "$([ -f "$PWF" ] && echo yes || echo no)"
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null && command -v bash >/dev/null 2>&1; then
+  PCHK=$HERE/check-publish-workflow.py
+  check publish-workflow-rules-hold "" "$(python3 -I "$PCHK" "$PWF" 2>&1)"
+  pbreak() { # NAME SED-EXPRESSION REGEX-FOR-THE-COMPLAINT
+    sed "$2" "$PWF" > "$T/pwf-$1.yml"
+    check_has "publish-workflow-checker-catches-$1" "$(python3 -I "$PCHK" "$T/pwf-$1.yml" 2>&1)" "$3"
+  }
+  pbreak on-push 's/^  workflow_dispatch:$/  push:\n  workflow_dispatch:/' 'something other than the button'
+  pbreak on-schedule 's/^  workflow_dispatch:$/  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:/' 'something other than the button'
+  pbreak more-actions 's/^  actions: read.*$/  actions: write/' 'permissions must be exactly'
+  pbreak more-packages 's/^  contents: write.*$/  contents: write\n  packages: write/' 'permissions must be exactly'
+  pbreak read-only 's/^  contents: write.*$/  contents: read/' 'permissions must be exactly'
+  pbreak a-secret 's#github.token#secrets.PERSONAL_TOKEN#' 'a secret other than the token'
+  pbreak third-party 's#^    steps:$#    steps:\n      - uses: someone/else@v1#' 'not published by GitHub'
+  pbreak unversioned 's#^    steps:$#    steps:\n      - uses: actions/checkout#' 'without a version'
+  pbreak injection 's#^          set -eu$#          echo ${{ inputs.tag }}#' 'expression inside a script'
+  pbreak tag-typed-in-text 's#TAG: ${{ inputs.tag }}#TAG: v1#' 'TAG must come from'
+  pbreak no-prerelease 's/ --prerelease//' 'pre-release'
+  pbreak no-checksum 's#^          sha256sum -c SHA256SUMS$#          true#' 'SHA256SUMS before'
+  pbreak any-workflow 's#build-iso.yml#other.yml#g' 'build recipe may be published'
+  pbreak any-conclusion 's#\[ "\$conclusion" = success \]#true#' 'went green'
+  pbreak no-timeout '/timeout-minutes/d' 'needs a timeout'
+  pbreak third-box 's#^      tag:$#      sneaky:\n        required: false\n        type: string\n      tag:#' 'exactly run_id and tag'
+
+  # what the script does: its text is taken out of the recipe and run with a stand-in for gh
+  python3 -I - "$PWF" "$T/pub-step.sh" <<'EOF'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+open(sys.argv[2], "w", encoding="utf-8").write(doc["jobs"]["publish"]["steps"][0]["run"])
+EOF
+  PB=$T/pubbin
+  mkdir -p "$PB"
+  cat > "$PB/gh" <<'EOF'
+#!/bin/sh
+echo "gh $*" >> "$FAKE_LOG"
+case "$1 $2" in
+  "api repos/x/y/actions/runs/123") printf 'completed\tsuccess\t.github/workflows/build-iso.yml\tabc123\n' ;;
+  "api repos/x/y/actions/runs/124") printf 'completed\tfailure\t.github/workflows/build-iso.yml\tabc123\n' ;;
+  "api repos/x/y/actions/runs/125") printf 'completed\tsuccess\t.github/workflows/other.yml\tabc123\n' ;;
+  "api repos/x/y/actions/runs/126") printf 'in_progress\t\t.github/workflows/build-iso.yml\tabc123\n' ;;
+  "release view") [ "$3" = v9.9.9 ] ;;
+  "run download")
+    while [ "$#" -gt 0 ]; do [ "$1" = --dir ] && d=$2; shift; done
+    if [ "${FAKE_DOWNLOAD:-good}" != none ]; then
+      echo "the image" > "$d/personal-os-1-amd64.iso"
+      (cd "$d" && sha256sum personal-os-1-amd64.iso > SHA256SUMS)
+    fi
+    [ "${FAKE_DOWNLOAD:-good}" != corrupt ] || echo "changed" > "$d/personal-os-1-amd64.iso"
+    [ "${FAKE_DOWNLOAD:-good}" != two ] || echo "more" > "$d/personal-os-2-amd64.iso"
+    exit 0 ;;
+  "release create") echo "created" ;;
+  *) echo "stand-in gh: not expected: $*" >&2; exit 9 ;;
+esac
+EOF
+  chmod +x "$PB/gh"
+  pubrun() { # RUN_ID TAG [HOW THE DOWNLOAD GOES] -> $OUT, $RC, $PLOG (what the stand-in was asked), $PDIR
+    PDIR=$(mktemp -d "$T/pubrun.XXXXXX")
+    PLOG=$PDIR/gh.log
+    : > "$PLOG"
+    OUT=$(cd "$PDIR" && env PATH="$PB:$PATH" GH_TOKEN=x GITHUB_REPOSITORY=x/y RUN_ID="$1" TAG="$2" \
+      FAKE_DOWNLOAD="${3:-good}" FAKE_LOG="$PLOG" bash -e "$T/pub-step.sh" 2>&1); RC=$?
+  }
+  made() { grep -c '^gh release create' "$PLOG"; }
+
+  pubrun 123 v0.1.0
+  check publish-good-exit 0 "$RC"
+  check_has publish-good-says "$OUT" '^Published: v0\.1\.0$'
+  check publish-good-made-one 1 "$(made)"
+  check_has publish-good-pre-release "$(grep '^gh release create' "$PLOG")" \
+    '^gh release create v0\.1\.0 personal-os-1-amd64\.iso SHA256SUMS --target abc123 --prerelease --title Personal OS v0\.1\.0 --notes-file notes\.md$'
+  check_has publish-notes-say-what-was-not-tried "$(cat "$PDIR/image/notes.md")" 'Not tested:\*\* real computers'
+  check_has publish-notes-give-the-sum "$(cat "$PDIR/image/notes.md")" 'SHA-256 of the image file: `[0-9a-f]{64}`'
+  pubrun 124 v0.1.0
+  check publish-failed-build-exit 1 "$RC"
+  check_has publish-failed-build-says "$OUT" 'did not go green'
+  check publish-failed-build-nothing-made 0 "$(made)"
+  pubrun 126 v0.1.0
+  check publish-running-build-exit 1 "$RC"
+  check publish-running-build-nothing-made 0 "$(made)"
+  pubrun 125 v0.1.0
+  check publish-other-recipe-exit 1 "$RC"
+  check_has publish-other-recipe-says "$OUT" 'not a build of the image'
+  check publish-other-recipe-nothing-made 0 "$(made)"
+  pubrun 12a v0.1.0
+  check publish-letters-in-number-exit 1 "$RC"
+  check publish-letters-in-number-asked-nothing 0 "$(wc -l < "$PLOG" | tr -d ' ')"
+  pubrun '' v0.1.0
+  check publish-no-number-exit 1 "$RC"
+  pubrun 123 ''
+  check publish-no-name-exit 1 "$RC"
+  pubrun 123 -v1
+  check publish-name-with-dash-first-exit 1 "$RC"
+  pubrun 123 'v1;touch pwned'
+  check publish-name-with-semicolon-exit 1 "$RC"
+  check publish-name-with-semicolon-ran-nothing no "$([ -e "$PDIR/pwned" ] && echo yes || echo no)"
+  pubrun 123 'v1$(touch pwned)'
+  check publish-name-with-substitution-exit 1 "$RC"
+  check publish-name-with-substitution-ran-nothing no "$([ -e "$PDIR/pwned" ] && echo yes || echo no)"
+  pubrun 123 'v1 two'
+  check publish-name-with-space-exit 1 "$RC"
+  pubrun 123 "$(printf 'x%.0s' $(seq 1 41))"
+  check publish-long-name-exit 1 "$RC"
+  check_has publish-long-name-says "$OUT" 'too long'
+  pubrun 123 v9.9.9
+  check publish-taken-name-exit 1 "$RC"
+  check_has publish-taken-name-says "$OUT" 'exists already'
+  check publish-taken-name-nothing-made 0 "$(made)"
+  pubrun 123 v0.1.0 corrupt
+  check publish-changed-image-exit 1 "$RC"
+  check_has publish-changed-image-says "$OUT" 'FAILED'
+  check publish-changed-image-nothing-made 0 "$(made)"
+  pubrun 123 v0.1.0 two
+  check publish-two-images-exit 1 "$RC"
+  check_has publish-two-images-says "$OUT" 'exactly one image'
+  check publish-two-images-nothing-made 0 "$(made)"
+  pubrun 123 v0.1.0 none
+  check publish-no-image-exit 1 "$RC"
+  check publish-no-image-nothing-made 0 "$(made)"
+else
+  echo "SKIP publish workflow checks: python3 with PyYAML, or bash, is not available"
+fi
+
 # ---- 14. starting the installer --------------------------------------------------
 # personal-os-install with stand-ins for sudo, xhost, pkexec and calamares.
 

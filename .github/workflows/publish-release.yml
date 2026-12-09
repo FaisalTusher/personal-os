@@ -1,0 +1,88 @@
+# Publish a finished image as a GitHub Release, so that anybody can download it
+# without a GitHub login and it does not disappear after 14 days, as the file of
+# a build does. Run it by hand: Actions tab, "Publish the image as a Release",
+# Run workflow. Nothing starts it by itself.
+#
+# It publishes the image of ONE build that has passed (the number is the last
+# part of that build's address), byte for byte, after checking it against its
+# SHA256SUMS. It builds nothing and uses no secrets: only the token that every
+# run gets, which here may make releases and read the builds of this repository.
+# The release is marked as a pre-release, because the image is tested in a
+# virtual PC, not yet on real computers.
+#
+# Only someone who may change the repository can run it. The two boxes reach the
+# script through environment variables, never through its text, and are checked
+# before anything is done.
+
+name: Publish the image as a Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Number of the build whose image to publish (the last part of the build's address)"
+        required: true
+        type: string
+      tag:
+        description: "Name of the release, for example v0.1.0 (letters, digits, dots, dashes, underscores)"
+        required: true
+        type: string
+
+permissions:
+  contents: write   # to make the release and its tag
+  actions: read     # to fetch the image of the build
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check the build and publish its image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -eu
+          case $RUN_ID in ''|*[!0-9]*) echo "The number of the build must be digits only."; exit 1 ;; esac
+          case $TAG in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) echo "The name of the release may use letters, digits, dots, dashes and underscores, and must start with a letter or a digit."; exit 1 ;; esac
+          [ "${#TAG}" -le 40 ] || { echo "The name of the release is too long (40 at most)."; exit 1; }
+
+          # Only the image of a build of this project's own build workflow that went green all the way,
+          # including its test in a virtual PC.
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.status, .conclusion, .path, .head_sha] | @tsv')
+          status=$(printf '%s' "$info" | cut -f1)
+          conclusion=$(printf '%s' "$info" | cut -f2)
+          path=$(printf '%s' "$info" | cut -f3)
+          sha=$(printf '%s' "$info" | cut -f4)
+          echo "build $RUN_ID: $status, $conclusion, $path, commit $sha"
+          [ "$path" = ".github/workflows/build-iso.yml" ] || { echo "That is not a build of the image."; exit 1; }
+          [ "$status" = completed ] && [ "$conclusion" = success ] || { echo "That build did not go green. Only the image of a build that passed all its checks is published."; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "A release called $TAG exists already."; exit 1; fi
+
+          mkdir image
+          gh run download "$RUN_ID" --name personal-os-iso --dir image
+          cd image
+          ls -l
+          set -- ./*.iso
+          { [ "$#" -eq 1 ] && [ -f "$1" ]; } || { echo "Expected exactly one image file."; exit 1; }
+          iso=${1#./}
+          sha256sum -c SHA256SUMS
+          sum=$(sha256sum -- "$iso" | cut -d' ' -f1)
+
+          {
+            echo "Personal OS, image of build number $RUN_ID (commit $sha)."
+            echo
+            echo "SHA-256 of the image file: \`$sum\`"
+            echo "Check your download: \`sha256sum -c SHA256SUMS\` (Windows PowerShell: \`Get-FileHash $iso\`)."
+            echo
+            echo "**Tested** in a virtual PC in the cloud: it starts with UEFI Secure Boot and the old BIOS way, installs itself on an empty disk with its own installer, restarts from that disk, and its own checks (the security audit, the apps that can be switched on, the virtual PC for a whole other system) pass."
+            echo
+            echo "**Not tested:** real computers (graphics, Wi-Fi and sound hardware), a real Windows installed in the virtual PC, sound and 3D in a virtual PC, large Windows and Android programs. Mac programs with windows and iPhone apps cannot be run (see README.md)."
+            echo
+            echo "This is a pre-release. Write it to a USB stick only if you can try it on a computer that holds nothing you cannot lose."
+          } > notes.md
+
+          gh release create "$TAG" "$iso" SHA256SUMS --target "$sha" --prerelease --title "Personal OS $TAG" --notes-file notes.md
+          echo "Published: $TAG"
