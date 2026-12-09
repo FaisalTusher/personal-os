@@ -8,6 +8,18 @@
 #   --share DIR        a folder the program may read and change (repeat for more)
 #   --ro PATH          a file or folder the program may read but not change
 #   --no-network       cut the program off from the network
+#   --rw FILE          one file of Personal OS's own data (a virtual PC's disk,
+#                      say) that the program may read and change. Only a plain
+#                      file under ~/.local/share/personal-os is taken.
+#   --run-dir NAME     a folder personal-os-xxx/NAME inside your session folder
+#                      (/run/user/...), for the sockets a program makes there
+#                      (a virtual PC's control socket, say); nothing else of the
+#                      session folder is shown
+#   --kvm              hand over /dev/kvm (hardware help for virtual PCs)
+#   --no-gpu           do not hand over the graphics card (/dev/dri)
+#   --info-file FILE   write what bubblewrap says about the sandbox (in JSON,
+#                      with "child-pid": the program's number on the outside)
+#                      into FILE. The program does not get the file.
 #   --wayland          show the program's windows through the desktop's own
 #                      Wayland connection instead of X11 (see "The screen")
 #   --keep-terminal    let the program keep your terminal, so that Ctrl-C reaches
@@ -82,14 +94,25 @@ DRY=0
 NONET=0
 KEEPTTY=0
 WAYLAND=0
+KVM=0
+NOGPU=0
 PREFIX=
 SHARES=
 ROS=
+RWS=
+RUNDIRS=
+INFO=
 
 HOMEC=
 if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then HOMEC=$(canon_dir "$HOME"); fi
 RTC=
 if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then RTC=$(canon_dir "$XDG_RUNTIME_DIR"); fi
+# the place of Personal OS's own data: the only place --rw takes files from
+OWNROOT=
+if [ -n "$HOMEC" ]; then
+  OWNROOT=${XDG_DATA_HOME:-$HOMEC/.local/share}/personal-os
+  if [ -d "$OWNROOT" ]; then OWNROOT=$(canon_dir "$OWNROOT"); else OWNROOT=; fi
+fi
 
 # refuse_wide PATH -> stop if PATH is a folder that would defeat the sandbox
 refuse_wide() {
@@ -153,6 +176,38 @@ while [ $# -gt 0 ]; do
       fi
       ROS="$ROS $(quote "$c")"
       shift ;;
+    --rw)
+      [ $# -ge 2 ] || { say "--rw needs a file"; exit 2; }
+      if [ -L "$2" ] || [ ! -f "$2" ]; then
+        say "--rw takes a plain file (not a link, not a folder): $2"; exit 2
+      fi
+      d=$(canon_dir "$(dirname -- "$2")") || { say "cannot open: $2"; exit 2; }
+      c=$d/$(basename -- "$2")
+      if [ -z "$OWNROOT" ]; then
+        say "refusing to let a program change $2: --rw is only for the files of Personal OS's own data folder, and there is none."; exit 2
+      fi
+      case $c in
+        "$OWNROOT"/*) ;;
+        *) say "refusing to let a program change $2: --rw is only for the files of Personal OS's own data folder ($OWNROOT)."; exit 2 ;;
+      esac
+      RWS="$RWS $(quote "$c")"
+      shift ;;
+    --run-dir)
+      [ $# -ge 2 ] || { say "--run-dir needs a name like personal-os-vm/NAME"; exit 2; }
+      if ! printf '%s\n' "$2" | grep -q -E '^personal-os-[a-z]+/[A-Za-z0-9][A-Za-z0-9._-]*$'; then
+        say "--run-dir takes a name like personal-os-vm/NAME, not: $2"; exit 2
+      fi
+      if [ -z "$RTC" ] || [ "$(canon_dir "$RTC/$2")" != "$RTC/$2" ]; then
+        say "there is no folder $2 (and no link in its place) in your session folder"; exit 2
+      fi
+      RUNDIRS="$RUNDIRS $(quote "$2")"
+      shift ;;
+    --info-file)
+      [ $# -ge 2 ] || { say "--info-file needs a file name"; exit 2; }
+      INFO=$2
+      shift ;;
+    --kvm)        KVM=1 ;;
+    --no-gpu)     NOGPU=1 ;;
     --no-network) NONET=1 ;;
     --wayland)    WAYLAND=1 ;;
     --keep-terminal) KEEPTTY=1 ;;
@@ -216,7 +271,9 @@ for d in bin sbin lib lib32 lib64 libx32; do
 done
 
 add --proc /proc --dev /dev --tmpfs /tmp
-add --dev-bind-try /dev/dri /dev/dri
+[ "$NOGPU" -eq 1 ] || add --dev-bind-try /dev/dri /dev/dri
+# (PERSONAL_OS_KVM_NODE: for the tests, which have no /dev/kvm)
+[ "$KVM" -eq 0 ] || add --dev-bind-try "${PERSONAL_OS_KVM_NODE:-/dev/kvm}" /dev/kvm
 add --ro-bind-try /sys /sys
 
 # The few system files programs need to run, find fonts, trust websites and
@@ -241,8 +298,14 @@ add_binds() {
   eval "set -- $2"
   for _d in "$@"; do add "$_flag" "$_d" "$_d"; done
 }
+# add_rundirs LIST -> each folder of the session folder in LIST, at the place the program expects it
+add_rundirs() {
+  eval "set -- $1"
+  for _d in "$@"; do add --bind "$RTC/$_d" "$RT/$_d"; done
+}
 add_binds --bind "$SHARES"
 add_binds --ro-bind "$ROS"
+add_binds --bind "$RWS"
 
 # The screen: one way to it, not both. X11 where there is one (its socket),
 # the desktop's own Wayland connection only when asked for, or when there is
@@ -281,6 +344,7 @@ if [ -n "$RT" ] && [ -d "$RT" ]; then
   if [ "$SCREEN" = wayland ]; then add --ro-bind "$wl" "$wl"; fi
   if [ -S "$RT/pulse/native" ]; then add --ro-bind "$RT/pulse/native" "$RT/pulse/native"; fi
   if [ -S "$RT/pipewire-0" ]; then add --ro-bind "$RT/pipewire-0" "$RT/pipewire-0"; fi
+  add_rundirs "$RUNDIRS"
 fi
 XA=
 if [ "$SCREEN" = x11 ]; then
@@ -311,6 +375,19 @@ done
 
 # ---- go -------------------------------------------------------------------
 
+# What bubblewrap says about the sandbox goes into the file the caller named,
+# through file descriptor 8, which bubblewrap closes before it starts the program.
+REDIR=
+if [ -n "$INFO" ]; then
+  if ! ( : > "$INFO" ) 2>/dev/null; then
+    say "cannot write $INFO, so the sandbox cannot report its number there"
+    exit 2
+  fi
+  add --info-fd 8
+  # shellcheck disable=SC2016  # the text is for eval, which expands $INFO
+  REDIR=' 8>"$INFO"'
+fi
+
 if [ -n "$PREFIX" ]; then
   # Wait for the whole Windows side, not only the first program (see the top
   # of this file). "wineserver -w" returns when Wine's background service has
@@ -325,6 +402,7 @@ fi
 if [ "$DRY" -eq 1 ]; then
   printf 'bwrap%s --' "$BW"
   for a in "$@"; do printf ' %s' "$(quote "$a")"; done
+  if [ -n "$INFO" ]; then printf ' 8>%s' "$(quote "$INFO")"; fi
   printf '\n'
   exit 0
 fi
@@ -344,4 +422,4 @@ if [ -n "$PREFIX" ] && command -v flock >/dev/null 2>&1; then
   fi
 fi
 
-eval "exec bwrap $BW -- \"\$@\""
+eval "exec bwrap $BW -- \"\$@\"$REDIR"

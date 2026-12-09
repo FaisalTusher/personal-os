@@ -6,14 +6,17 @@
 # Usage:
 #   personal-os-vm create NAME [DISC] [--disk GB] [--ram MB] [--cpus N]
 #                                     [--no-secure-boot] [--no-network]
-#   personal-os-vm open DISC [--name NAME]    set up (once) and start from a disc
+#   personal-os-vm open DISC [--name NAME] [--no-sandbox]
+#                                     set up (once) and start from a disc
 #   personal-os-vm start NAME [--disc FILE|none] [--drivers FILE|none]
+#                                     [--no-sandbox]
 #   personal-os-vm stop NAME [--force]
 #   personal-os-vm list
 #   personal-os-vm delete NAME --yes
 #
 #   --dry-run   print what would run, without running it
 #   --force     skip the checks of free memory and free room (start, create)
+#   --no-sandbox  start without the safety cage described below (not advised)
 #
 # What it makes: a PC with a firmware (UEFI) that has Secure Boot, a TPM 2.0
 # chip (both are what Windows 11 asks for; --no-secure-boot leaves Secure Boot
@@ -39,11 +42,19 @@
 # personal-os-vm stop.
 #
 # What this does NOT do:
-#   - Keep the system in it away from you completely. It is a program running
-#     as you; QEMU, the program that plays the computer, is large, and a flaw
-#     in the hardware it plays could let a system in it out. Treat what runs in
-#     it as you would treat a program from outside. It has no sandbox of its
-#     own yet.
+#   - Keep the system in it away from you completely. QEMU, the program that
+#     plays the computer, is large, and a flaw in the hardware it plays could
+#     let a system in it out of the virtual PC. That is why QEMU runs in a
+#     safety cage (personal-os-sandbox): an empty home folder, none of your
+#     other programs, no files but the disk and the firmware settings of this
+#     one PC, its discs (read only) and its control sockets, no powers of an
+#     administrator, and a network only if the PC has a card. A break-out then
+#     finds very little, but not nothing: the cage shares this computer's
+#     kernel; the window is shown through the same X11 connection that
+#     Windows programs use, which does not keep the programs that share it
+#     apart; and a PC with a network card reaches what this computer offers to
+#     itself. If the cage cannot be built, nothing is started, unless
+#     --no-sandbox says otherwise.
 #   - Share anything but a network connection: no shared folders, no shared
 #     clipboard, no USB devices. The network is behind a translation of its own:
 #     the PC cannot be reached from the network. It reaches the internet
@@ -62,9 +73,11 @@
 # root.
 #
 # The variables PERSONAL_OS_ROOT, PERSONAL_OS_MEMINFO, PERSONAL_OS_FREE_MB,
-# PERSONAL_OS_KVM, PERSONAL_OS_OVMF_DIR, PERSONAL_OS_TEST_UID and
-# PERSONAL_OS_NO_RUNNER exist for the tests; they move files, fake sizes and
-# switch the compartment off.
+# PERSONAL_OS_KVM, PERSONAL_OS_OVMF_DIR, PERSONAL_OS_TEST_UID,
+# PERSONAL_OS_STOP_WAIT, PERSONAL_OS_FORCE_WAIT, PERSONAL_OS_NO_WINDOW and
+# PERSONAL_OS_NO_RUNNER exist
+# for the tests; they move files, fake sizes, shorten waits and switch the
+# window and the compartment off.
 
 set -u
 umask 077
@@ -76,6 +89,7 @@ OVMF_DIR=${PERSONAL_OS_OVMF_DIR:-/usr/share/OVMF}
 MEMINFO=${PERSONAL_OS_MEMINFO:-/proc/meminfo}
 DRY=0
 FORCE=0
+SANDBOX=yes
 
 say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 fail() {
@@ -121,6 +135,15 @@ APPDIR=$DATA/applications
 # where a running virtual PC keeps its sockets: the folder of this login, and nowhere else
 # (a shared folder such as /tmp would let another person put something in its place)
 RUNROOT=${XDG_RUNTIME_DIR:-/nonexistent-no-runtime-folder}/personal-os-vm
+
+# canon_dir DIR -> the folder with every link in its way followed
+canon_dir() { ( cd -- "$1" 2>/dev/null && pwd -P ); }
+# canon_file FILE -> the file at its real place: the links in the way of its folder followed
+# (the file itself is taken as it is, which is how the safety cage takes it too)
+canon_file() {
+  _cf=$(canon_dir "$(dirname -- "$1")") || return 1
+  printf '%s/%s\n' "$_cf" "$(basename -- "$1")"
+}
 
 total_mb() { awk '/^MemTotal:/ { print int($2 / 1024); exit }' "$MEMINFO" 2>/dev/null; }
 avail_mb() { awk '/^MemAvailable:/ { print int($2 / 1024); exit }' "$MEMINFO" 2>/dev/null; }
@@ -198,7 +221,9 @@ has_window() {
 # needs_layer -> true when everything the virtual PC needs is there; says so when not
 needs_layer() {
   _missing=
-  for _t in qemu-system-x86_64 qemu-img swtpm swtpm_setup; do
+  _tools="qemu-system-x86_64 qemu-img swtpm swtpm_setup"
+  [ "$SANDBOX" = no ] || _tools="$_tools personal-os-sandbox bwrap"
+  for _t in $_tools; do
     command -v "$_t" >/dev/null 2>&1 || _missing="$_missing $_t"
   done
   for _f in OVMF_CODE_4M.secboot.fd OVMF_VARS_4M.ms.fd OVMF_CODE_4M.fd OVMF_VARS_4M.fd; do
@@ -247,12 +272,26 @@ check_resources() { # RAM_MB
 
 # ---- starting it -----------------------------------------------------------------
 
+# The folder of one running virtual PC: the one place the safety cage shows to it (its control
+# socket and the socket of its TPM). What this program has to trust (the numbers of programs)
+# is kept apart, in a folder the cage does not show; no name of a virtual PC can start with a dot.
 run_dir() { printf '%s/%s\n' "$RUNROOT" "$NAME"; }
+own_dir() { printf '%s/.private\n' "$RUNROOT"; }
+tpm_pidfile() { printf '%s/%s.swtpm.pid\n' "$(own_dir)" "$NAME"; }
+cage_file() { printf '%s/%s.cage.json\n' "$(own_dir)" "$NAME"; }
 
-is_running() { # NAME's qemu is alive
-  _pf=$(run_dir)/qemu.pid
-  [ -f "$_pf" ] || return 1
-  _pid=$(cat "$_pf" 2>/dev/null)
+# vm_pid -> the number of the program of the running virtual PC: the cage around QEMU (what
+# bubblewrap wrote down about it), or QEMU itself when it runs without a cage
+vm_pid() {
+  if [ -f "$(cage_file)" ]; then
+    sed -n 's/^[[:space:]]*"child-pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$(cage_file)" 2>/dev/null | head -n 1
+  else
+    cat "$(run_dir)/qemu.pid" 2>/dev/null
+  fi
+}
+
+is_running() { # NAME's virtual PC is alive
+  _pid=$(vm_pid)
   is_number "$_pid" || return 1
   kill -0 "$_pid" 2>/dev/null || return 1
   if [ -r "/proc/$_pid/cmdline" ]; then
@@ -261,9 +300,21 @@ is_running() { # NAME's qemu is alive
   return 0
 }
 
-# build_command -> sets TPMCMD and QCMD (words, every value quoted)
+# build_command -> sets TPMCMD, CAGE_OPTS, CAGE and QCMD (words, every value quoted)
 build_command() {
   _rd=$(run_dir)
+  # The files of this virtual PC, by the names QEMU is given. In the cage they stand at their
+  # real places (no link in the way), because that is where the cage puts them.
+  F_DISK=$VM/disk.qcow2
+  F_VARS=$VM/OVMF_VARS.fd
+  F_DISC=$C_DISC
+  F_DRIVERS=$C_DRIVERS
+  if [ "$SANDBOX" = yes ]; then
+    F_DISK=$(canon_file "$F_DISK") || F_DISK=$VM/disk.qcow2
+    F_VARS=$(canon_file "$F_VARS") || F_VARS=$VM/OVMF_VARS.fd
+    if [ -n "$F_DISC" ]; then F_DISC=$(canon_file "$C_DISC") || F_DISC=$C_DISC; fi
+    if [ -n "$F_DRIVERS" ]; then F_DRIVERS=$(canon_file "$C_DRIVERS") || F_DRIVERS=$C_DRIVERS; fi
+  fi
   if kvm_ok; then
     ACCEL=kvm
     CPU="host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time"
@@ -276,22 +327,24 @@ build_command() {
   else
     CODE=$OVMF_DIR/OVMF_CODE_4M.fd
   fi
-  TPMCMD="swtpm socket --tpm2 --tpmstate dir=$(quote "$VM/tpm") --ctrl type=unixio,path=$(quote "$_rd/tpm.sock") --pid file=$(quote "$_rd/swtpm.pid") --daemon --terminate"
-  QCMD="qemu-system-x86_64 -name $(quote "$NAME") -pidfile $(quote "$_rd/qemu.pid")"
+  TPMCMD="swtpm socket --tpm2 --tpmstate dir=$(quote "$VM/tpm") --ctrl type=unixio,path=$(quote "$_rd/tpm.sock") --pid file=$(quote "$(tpm_pidfile)") --daemon --terminate"
+  QCMD="qemu-system-x86_64 -name $(quote "$NAME")"
+  # in the cage the number of the program is written down by the cage, not by QEMU
+  if [ "$SANDBOX" = no ]; then QCMD="$QCMD -pidfile $(quote "$_rd/qemu.pid")"; fi
   QCMD="$QCMD -machine q35,smm=on,accel=$ACCEL -cpu $CPU -smp $C_CPUS -m $C_RAM"
   if [ "$C_SB" = yes ]; then
     QCMD="$QCMD -global driver=cfi.pflash01,property=secure,value=on"
   fi
   QCMD="$QCMD -drive if=pflash,format=raw,unit=0,readonly=on,file=$(quote "$CODE")"
-  QCMD="$QCMD -drive if=pflash,format=raw,unit=1,file=$(quote "$VM/OVMF_VARS.fd")"
+  QCMD="$QCMD -drive if=pflash,format=raw,unit=1,file=$(quote "$F_VARS")"
   QCMD="$QCMD -chardev socket,id=chrtpm,path=$(quote "$_rd/tpm.sock") -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-crb,tpmdev=tpm0"
-  QCMD="$QCMD -drive id=disk0,if=none,format=qcow2,discard=unmap,detect-zeroes=unmap,file=$(quote "$VM/disk.qcow2") -device nvme,serial=personalos0,drive=disk0,bootindex=2"
+  QCMD="$QCMD -drive id=disk0,if=none,format=qcow2,discard=unmap,detect-zeroes=unmap,file=$(quote "$F_DISK") -device nvme,serial=personalos0,drive=disk0,bootindex=2"
   # the discs sit on the two first ports of the PC's own disc controller
   if [ -n "$C_DISC" ]; then
-    QCMD="$QCMD -drive id=cd0,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$C_DISC") -device ide-cd,bus=ide.0,drive=cd0,bootindex=1"
+    QCMD="$QCMD -drive id=cd0,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$F_DISC") -device ide-cd,bus=ide.0,drive=cd0,bootindex=1"
   fi
   if [ -n "$C_DRIVERS" ]; then
-    QCMD="$QCMD -drive id=cd1,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$C_DRIVERS") -device ide-cd,bus=ide.1,drive=cd1"
+    QCMD="$QCMD -drive id=cd1,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$F_DRIVERS") -device ide-cd,bus=ide.1,drive=cd1"
   fi
   if [ "$C_NET" = yes ]; then
     QCMD="$QCMD -nic user,model=e1000e"
@@ -303,6 +356,19 @@ build_command() {
   QCMD="$QCMD -audiodev $(audio_backend),id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0"
   QCMD="$QCMD -rtc base=localtime -display gtk,window-close=off"
   QCMD="$QCMD -qmp unix:$(quote "$_rd/qmp.sock"),server=on,wait=off"
+  # The safety cage: no graphics card, only the files of this one PC (its disk and firmware
+  # settings to change, its discs to read), the folder of its sockets, the hardware help if it
+  # is there, and a network only if the PC has a card.
+  CAGE_OPTS=
+  CAGE=
+  if [ "$SANDBOX" = yes ]; then
+    CAGE_OPTS="--no-gpu --run-dir $(quote "personal-os-vm/$NAME") --rw $(quote "$F_DISK") --rw $(quote "$F_VARS")"
+    if kvm_ok; then CAGE_OPTS="$CAGE_OPTS --kvm"; fi
+    if [ -n "$F_DISC" ]; then CAGE_OPTS="$CAGE_OPTS --ro $(quote "$F_DISC")"; fi
+    if [ -n "$F_DRIVERS" ]; then CAGE_OPTS="$CAGE_OPTS --ro $(quote "$F_DRIVERS")"; fi
+    if [ "$C_NET" = no ]; then CAGE_OPTS="$CAGE_OPTS --no-network"; fi
+    CAGE="personal-os-sandbox $CAGE_OPTS --info-file $(quote "$(cage_file)") -- "
+  fi
 }
 
 # the programs that start the virtual PC through the app compartment (personal-os-run),
@@ -344,23 +410,36 @@ do_start() {
   if ! kvm_ok; then
     say "warning: this computer cannot give a virtual PC hardware help ($KVM cannot be used), so it will be very slow. Check that virtualisation is switched on in the firmware, and that you are in the group of that device."
   fi
+  if [ "$SANDBOX" = no ]; then
+    say "warning: started WITHOUT the safety cage (--no-sandbox). A flaw in the hardware that QEMU plays could let the system in this virtual PC reach everything you can reach: your files, your passwords, your other programs."
+  fi
   check_resources "$C_RAM" || exit 5
   build_command
   if [ "$DRY" -eq 1 ]; then
     printf '%s\n' "$TPMCMD"
-    printf '%s%s\n' "$(runner)" "$QCMD"
+    printf '%s%s%s\n' "$(runner)" "$CAGE" "$QCMD"
     exit 0
   fi
   refuse_root
   if [ -n "$NEW_DISC" ] || [ -n "$NEW_DRIVERS" ]; then cfg_write; fi
   _rd=$(run_dir)
   if ! mkdir -p "$_rd" || ! chmod 700 "$_rd"; then fail 5 "cannot make a folder for the running virtual PC ($_rd)."; fi
+  _od=$(own_dir)
+  if ! mkdir -p "$_od" || ! chmod 700 "$_od"; then fail 5 "cannot make a folder for the running virtual PC ($_od)."; fi
+  # the cage must be one that can be built, before anything is started
+  if [ "$SANDBOX" = yes ]; then
+    # shellcheck disable=SC2086  # CAGE_OPTS is a list of words, every value in it quoted
+    if ! _why=$(eval "personal-os-sandbox $CAGE_OPTS -- true" 2>&1); then
+      fail 5 "the safety cage for the virtual PC could not be built, so nothing was started: ${_why:-no reason given}. Starting without it is possible (--no-sandbox) but not advised: a flaw in the PC's hardware could then reach your files."
+    fi
+  fi
   # a TPM left over from a start that did not come to anything
-  if [ -f "$_rd/swtpm.pid" ]; then
-    _old=$(cat "$_rd/swtpm.pid" 2>/dev/null)
+  _tp=$(tpm_pidfile)
+  if [ -f "$_tp" ]; then
+    _old=$(cat "$_tp" 2>/dev/null)
     if is_number "$_old" && tr '\0' ' ' < "/proc/$_old/cmdline" 2>/dev/null | grep -q -F -- "$_rd/tpm.sock"; then kill "$_old" 2>/dev/null; fi
   fi
-  rm -f "$_rd/tpm.sock" "$_rd/qmp.sock" "$_rd/swtpm.pid" "$_rd/qemu.pid"
+  rm -f "$_rd/tpm.sock" "$_rd/qmp.sock" "$_rd/qemu.pid" "$_tp" "$(cage_file)"
   # the TPM first; it stops by itself when the virtual PC lets go of it
   eval "$TPMCMD" || fail 5 "the TPM of the virtual PC could not be started."
   _n=0
@@ -369,14 +448,28 @@ do_start() {
   say "starting the virtual PC $NAME ($C_RAM MB, $C_CPUS processors)"
   # The virtual PC runs as a child of this program, which stays until it has ended, and then ends the
   # TPM too (the TPM ends by itself when the virtual PC lets go of it; this is for one that never got
-  # that far). The virtual PC is in an app compartment of its own, named after its program, with its
-  # own amount of memory.
+  # that far). The virtual PC is in an app compartment of its own with its own amount of memory, and
+  # in its safety cage.
   TPM_SOCK=$_rd/tpm.sock
-  TPM_PID=$_rd/swtpm.pid
-  trap end_tpm EXIT
+  TPM_PID=$_tp
+  CAGE_INFO=$(cage_file)
+  trap finish EXIT
   trap 'exit 143' HUP INT TERM
-  eval "$(runner)$QCMD"
-  exit $?
+  eval "$(runner)$CAGE$QCMD"
+  _rc=$?
+  case $_rc in
+    # the end of a virtual PC that was shut down, or stopped on purpose
+    0|129|130|137|143) ;;
+    *) fail "$_rc" "the virtual PC $NAME ended with an error (status $_rc). Start it from a terminal to see why: $PROG start $NAME" ;;
+  esac
+  exit "$_rc"
+}
+
+# finish: what is left to do when the virtual PC has ended, or never got going
+finish() {
+  end_tpm
+  if [ -n "${CAGE_INFO:-}" ]; then rm -f -- "$CAGE_INFO"; fi
+  return 0
 }
 
 # end_tpm: ends the TPM of this virtual PC, if it still is that one
@@ -463,12 +556,12 @@ s.settimeout(10)
 try:
     s.connect(path)
     f = s.makefile("rw")
-    f.readline()
+    f.readline(1 << 20)
     for command in ["qmp_capabilities"] + sys.argv[2:]:
         f.write(json.dumps({"execute": command}) + "\n")
         f.flush()
         while True:
-            line = f.readline()
+            line = f.readline(1 << 20)
             if not line:
                 raise SystemExit(0)
             reply = json.loads(line)
@@ -479,6 +572,18 @@ except (OSError, ValueError):
 PYEND
 }
 
+# hard_kill PID -> ends the virtual PC's program. The first program of a cage is its init: it
+# takes no signal it has not asked for, except the one that cannot be refused, and when it ends
+# everything in the cage ends with it.
+hard_kill() {
+  if [ -f "$(cage_file)" ]; then
+    kill -KILL "$1" 2>/dev/null
+  else
+    kill "$1" 2>/dev/null
+  fi
+  return 0
+}
+
 do_stop() {
   NAME=$1
   VM=$VMROOT/$NAME
@@ -487,16 +592,17 @@ do_stop() {
     say "the virtual PC $NAME is not running."
     exit 0
   fi
-  _pid=$(cat "$(run_dir)/qemu.pid")
+  _pid=$(vm_pid)
   if [ "$DRY" -eq 1 ]; then
     printf '# would ask the virtual PC %s to shut down%s\n' "$NAME" "$(if [ "$FORCE" -eq 1 ]; then echo ', and stop it at once'; fi)"
     exit 0
   fi
   if [ "$FORCE" -eq 1 ]; then
-    qmp quit || kill "$_pid" 2>/dev/null
+    qmp quit || hard_kill "$_pid"
     _n=0
-    while is_running && [ "$_n" -lt 100 ]; do sleep 0.1; _n=$((_n + 1)); done
-    if is_running; then kill "$_pid" 2>/dev/null; fi
+    # (tenths of a second)
+    while is_running && [ "$_n" -lt "${PERSONAL_OS_FORCE_WAIT:-100}" ]; do sleep 0.1; _n=$((_n + 1)); done
+    if is_running; then hard_kill "$_pid"; fi
     say "the virtual PC $NAME was stopped; what was not saved in it is lost."
     exit 0
   fi
@@ -539,6 +645,7 @@ do_delete() {
     exit 2
   fi
   rm -rf -- "${VM:?}" "$(run_dir)"
+  rm -f -- "$(cage_file)" "$(tpm_pidfile)"
   rm -f -- "$APPDIR/personal-os-vm-$NAME.desktop"
   say "deleted the virtual PC $NAME."
 }
@@ -568,6 +675,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --dry-run) DRY=1 ;;
     --force) FORCE=1 ;;
+    --no-sandbox) SANDBOX=no ;;
     --yes) YES=1 ;;
     --no-secure-boot) C_SB=no ;;
     --no-network) C_NET=no ;;

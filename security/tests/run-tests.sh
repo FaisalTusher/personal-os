@@ -2746,14 +2746,17 @@ bt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bt)
 one = """[{n}] making it: exit status 0; made
 [{n}] it started: yes, control socket after 3 seconds; it said: starting the virtual PC
-[{n}] its compartment: app-personalos-qemu_system_x86_64-2345.scope; memory.high (MB) 1824, memory.max (MB) 2262, swap.max (MB) 600
+[{n}] its compartment: app-personalos-personal_os_sandbox-2345.scope; memory.high (MB) 1824, memory.max (MB) 2262, swap.max (MB) 600
 [{n}] its status: {{"return": {{"status": "running", "running": true}}}}
 [{n}] its TPM: {{"return": [{{"model": "tpm-crb", "id": "tpm0"}}]}}
 [{n}] TPM programs running: 1
 [{n}] doors to the network: listening TCP doors 0, UDP sockets 0
 [{n}] named in Apps and memory: {n} (virtual PC)|400|0|running;
+[{n}] its safety cage: powers 0000000000000000; no-new-privs 1; own namespaces: mnt pid ipc uts user cgroup; shared namespaces: net; files in its home: ./.local/share/personal-os/vm/{n}/OVMF_VARS.fd ./.local/share/personal-os/vm/{n}/disk.qcow2 ; session folder: personal-os-vm pipewire-0 ; virtual PC folders there: {n} ; settings visible: no; tpm folder visible: no; graphics card: no; /dev/kvm in it: no; other programs in it: 3
+[{n}] its cage's notes, outside: {n}.cage.json {n}.swtpm.pid 
 [{n}] stopping it by force: exit status 0; stopped
-[{n}] afterwards: QEMU left 0, TPM programs left 0, files in its runtime folder: 0, its start program left: 0"""
+[{n}] afterwards: QEMU left 0, TPM programs left 0, files in its runtime folder: 0, its notes left: 0, its start program left: 0
+[{n}] the list of virtual PCs after that: {n}|stopped|4096|2|12|;"""
 good = """this computer: processors with hardware help for virtual PCs: 0; /dev/kvm: stat: cannot statx '/dev/kvm': No such file or directory; this user may use it: no
 turned on at 4 GB: exit status 5; it said: personal-os-module: need at least 5.4 GB of memory
 QEMU there after that: no
@@ -2783,14 +2786,32 @@ for what, old, new in (
         ("not made", "[sectest] making it: exit status 0", "[sectest] making it: exit status 5"),
         ("did not start", "[plaintest] it started: yes", "[plaintest] it started: NO"),
         ("not running", '"status": "running"', '"status": "paused"'),
-        ("no compartment", "app-personalos-qemu_system_x86_64-2345.scope", "user@1000.service"),
+        ("no compartment", "app-personalos-personal_os_sandbox-2345.scope", "user@1000.service"),
         ("too little room", "memory.high (MB) 1824", "memory.high (MB) 900"),
         ("not named", "plaintest (virtual PC)", "qemu-system-x86_64"),
         ("no TPM", '"model": "tpm-crb"', '"model": "none"'),
         ("two TPM programs", "TPM programs running: 1", "TPM programs running: 2"),
         ("a door", "listening TCP doors 0", "listening TCP doors 1"),
+        ("cage with powers", "powers 0000000000000000;", "powers 000001ffffffffff;"),
+        ("cage shares the processes", "own namespaces: mnt pid ipc", "own namespaces: mnt ipc"),
+        ("cage shares the files", "own namespaces: mnt pid", "own namespaces: pid"),
+        ("cage without a network", "shared namespaces: net;", "shared namespaces:;"),
+        ("settings seen", "settings visible: no;", "settings visible: YES;"),
+        ("TPM folder seen", "tpm folder visible: no;", "tpm folder visible: YES;"),
+        ("graphics card given", "graphics card: no;", "graphics card: YES;"),
+        ("a key in the home folder", "disk.qcow2 ; session folder", "disk.qcow2 ./.ssh/id_ed25519 ; session folder"),
+        ("another disk in the home folder", "disk.qcow2 ; session folder", "disk.qcow2 ./.local/share/personal-os/vm/other/disk.qcow2 ; session folder"),
+        ("no folder for the sockets", "session folder: personal-os-vm pipewire-0 ;", "session folder: pipewire-0 ;"),
+        ("the session bus", "session folder: personal-os-vm pipewire-0 ;", "session folder: bus personal-os-vm pipewire-0 ;"),
+        ("the notes in the folder it sees", "virtual PC folders there: sectest ;", "virtual PC folders there: .private sectest ;"),
+        ("another virtual PC seen", "virtual PC folders there: sectest ;", "virtual PC folders there: other sectest ;"),
+        ("many programs seen", "other programs in it: 3", "other programs in it: 90"),
+        ("notes not kept apart", "sectest.cage.json sectest.swtpm.pid", "sectest.swtpm.pid"),
         ("not stopped", "stopping it by force: exit status 0", "stopping it by force: exit status 5"),
         ("something left", "QEMU left 0", "QEMU left 1"),
+        ("a note left", "its notes left: 0", "its notes left: 1"),
+        ("not listed as stopped", "sectest|stopped|", "sectest|running|"),
+        ("the cage is the reason", "the test disc: exit status 0,", "[basetest] it started: yes, control socket after 3 seconds; it said: x\nthe test disc: exit status 0,"),
         ("delete left files", "its folder is gone", "its folder is THERE"),
         ("files left", "files left of them: 0", "files left of them: 4"),
         ("layer not taken away", "QEMU there afterwards: no", "QEMU there afterwards: /usr/bin/qemu-system-x86_64"),
@@ -2814,14 +2835,32 @@ no test disc: the test disc could not be made, so the virtual PCs were not tried
 not made: a virtual PC could not be made (sectest)
 did not start: the virtual PC plaintest did not start
 not running: the virtual PC sectest was not running
-no compartment: the virtual PC sectest did not get an app compartment of its own
+no compartment: the virtual PC sectest did not get an app compartment of its own (named after its cage)
 too little room: the compartment of the virtual PC sectest does not have room for its memory and a little more
 not named: the virtual PC plaintest is not named in Apps and memory
 no TPM: the virtual PC sectest has no TPM
 two TPM programs: the virtual PC sectest does not have exactly one TPM program running
 a door: the virtual PC sectest listens on a port of this computer
+cage with powers: QEMU of the virtual PC sectest has powers of an administrator in its cage
+cage shares the processes: QEMU of the virtual PC sectest shares the pid namespace of this computer, so its cage is not shut
+cage shares the files: QEMU of the virtual PC sectest shares the mnt namespace of this computer, so its cage is not shut
+cage without a network: QEMU of the virtual PC sectest has a network of its own, so its network card leads nowhere
+settings seen: QEMU of the virtual PC sectest can see its settings from inside the cage
+TPM folder seen: QEMU of the virtual PC sectest can see its TPM folder from inside the cage
+graphics card given: QEMU of the virtual PC sectest can see its graphics card from inside the cage
+a key in the home folder: QEMU of the virtual PC sectest sees ./.ssh/id_ed25519 in its home folder
+another disk in the home folder: QEMU of the virtual PC sectest sees ./.local/share/personal-os/vm/other/disk.qcow2 in its home folder
+no folder for the sockets: the cage of the virtual PC sectest does not show the folder of its sockets
+the session bus: QEMU of the virtual PC sectest sees bus of the desktop session
+the notes in the folder it sees: QEMU of the virtual PC sectest sees .private of the desktop session; QEMU of the virtual PC sectest sees more of the fol
+another virtual PC seen: QEMU of the virtual PC sectest sees more of the folder of the virtual PCs than its own
+many programs seen: QEMU of the virtual PC sectest sees many programs of this computer from its cage
+notes not kept apart: the notes of the virtual PC sectest about its cage and its TPM were not kept outside the folder the cage shows
 not stopped: the virtual PC sectest could not be stopped by force
 something left: something of the virtual PC sectest was left after it was stopped
+a note left: something of the virtual PC sectest was left after it was stopped
+not listed as stopped: the virtual PC sectest was not listed as stopped after it was stopped
+the cage is the reason: a virtual PC started without the safety cage but not in it, so the cage is the reason (see what the start said)
 delete left files: deleting a virtual PC left something of it
 files left: files of the virtual PCs were left after they were deleted
 layer not taken away: the virtual PC layer could not be taken away

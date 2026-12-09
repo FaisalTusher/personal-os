@@ -142,21 +142,25 @@ for i, a in enumerate(args):
 if os.path.exists(os.path.join(log, "qemu-fails-at-start")):
     sys.stderr.write("qemu-system-x86_64: made-up failure\n")
     sys.exit(3)
-pidfile = opt("-pidfile")
+if os.path.exists(os.path.join(log, "qemu-killed-at-start")):
+    os.kill(os.getpid(), signal.SIGKILL)
+pidfile = opt("-pidfile")      # the real one is not given one in the cage
 sock_path = opt("-qmp").split(",")[0].split(":", 1)[1]
-with open(pidfile, "w") as f:
-    f.write("%d\n" % os.getpid())
+if pidfile:
+    with open(pidfile, "w") as f:
+        f.write("%d\n" % os.getpid())
 srv = socket.socket(socket.AF_UNIX)
 srv.bind(sock_path)
 srv.listen(4)
 def bye(*_):
     for p in (sock_path, pidfile):
         try:
-            os.unlink(p)
+            if p:
+                os.unlink(p)
         except OSError:
             pass
     sys.exit(0)
-signal.signal(signal.SIGTERM, bye)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if os.path.exists(os.path.join(log, "qemu-ignores-term")) else bye)
 quit_at = None
 srv.settimeout(0.2)
 while True:
@@ -181,11 +185,38 @@ while True:
             reply = {"return": {"status": "running", "running": True}}
         f.write(json.dumps(reply) + "\n")
         f.flush()
-        if cmd == "quit":
+        if cmd == "quit" and not os.path.exists(os.path.join(log, "qemu-ignores-quit")):
             bye()
         if cmd == "system_powerdown" and not os.path.exists(os.path.join(log, "qemu-ignores-powerdown")):
             quit_at = time.time() + 0.4
     conn.close()
+MADEUP
+cat > "$BINS/personal-os-sandbox" <<'MADEUP'
+#!/bin/sh
+# a made-up safety cage: writes down how it was asked, writes the information file the real one
+# writes (the number of the program in it), and runs the program in place, with no cage at all
+printf '%s\n' "$*" >> "$VM_TEST_LOG/sandbox.log"
+if [ -e "$VM_TEST_LOG/sandbox-fails" ]; then
+  echo "personal-os-sandbox: made-up failure: no permission to make a new namespace" >&2
+  exit 1
+fi
+info=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --info-file) info=$2; shift ;;
+    --rw|--ro|--run-dir) shift ;;
+    --) shift; break ;;
+  esac
+  shift
+done
+if [ -n "$info" ]; then
+  printf '{\n    "child-pid": %s,\n    "mnt-namespace": 4026532264\n}\n' "$$" > "$info"
+fi
+exec "$@"
+MADEUP
+cat > "$BINS/bwrap" <<'MADEUP'
+#!/bin/sh
+exit 0
 MADEUP
 cat > "$BINS/personal-os-run" <<'MADEUP'
 #!/bin/sh
@@ -256,9 +287,12 @@ reap() { # wait for the background start to end; its exit status goes to RC_REAP
   wait "$_w" 2>/dev/null
   return 0
 }
+pcpid() { # NAME -> the number the cage wrote down for that running virtual PC
+  sed -n 's/^[[:space:]]*"child-pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$RDIR/.private/$1.cage.json" 2>/dev/null | head -n 1
+}
 live() { # PID -> yes if that process runs (one that has ended but has not been collected yet does not)
   [ -r "/proc/$1/stat" ] || { echo no; return; }
-  case $(sed 's/^[^)]*) //' "/proc/$1/stat" | cut -c1) in Z|X) echo no ;; *) echo yes ;; esac
+  case $(sed 's/^[^)]*) //' "/proc/$1/stat" 2>/dev/null | cut -c1) in Z|X|'') echo no ;; *) echo yes ;; esac
 }
 alive() { # PIDFILE -> yes if the process in it runs
   if [ -f "$1" ]; then live "$(cat "$1")"; else echo no; fi
@@ -423,8 +457,21 @@ check start-dry-run-exit 0 "$rc"
 TPMLINE=$(printf '%s\n' "$out" | sed -n 1p)
 QLINE=$(printf '%s\n' "$out" | sed -n 2p)
 check start-dry-run-two-lines 2 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-check_has start-dry-run-tpm "$TPMLINE" "^swtpm socket --tpm2 --tpmstate dir='$VDIR/win/tpm' --ctrl type=unixio,path='$RDIR/win/tpm.sock' --pid file='$RDIR/win/swtpm.pid' --daemon --terminate\$"
-check_has start-dry-run-in-a-compartment "$QLINE" '^personal-os-run --memory-mb 4896 qemu-system-x86_64 '
+check_has start-dry-run-tpm "$TPMLINE" "^swtpm socket --tpm2 --tpmstate dir='$VDIR/win/tpm' --ctrl type=unixio,path='$RDIR/win/tpm.sock' --pid file='$RDIR/.private/win.swtpm.pid' --daemon --terminate\$"
+check_has start-dry-run-in-a-compartment "$QLINE" '^personal-os-run --memory-mb 4896 personal-os-sandbox '
+check_has start-dry-run-qemu-after-the-cage "$QLINE" " -- qemu-system-x86_64 -name 'win' -machine "
+check_not start-dry-run-no-pid-file-in-the-cage "$QLINE" '-pidfile'
+check_has start-dry-run-cage-no-graphics-card "$QLINE" '^personal-os-run --memory-mb 4896 personal-os-sandbox --no-gpu '
+check_has start-dry-run-cage-run-folder "$QLINE" " --run-dir 'personal-os-vm/win' "
+check_has start-dry-run-cage-disk-to-change "$QLINE" " --rw '$VDIR/win/disk.qcow2' "
+check_has start-dry-run-cage-variables-to-change "$QLINE" " --rw '$VDIR/win/OVMF_VARS.fd' "
+check_has start-dry-run-cage-hardware-help "$QLINE" ' --kvm '
+check_has start-dry-run-cage-disc-to-read "$QLINE" " --ro '$T/disc.iso' "
+check_has start-dry-run-cage-number-file-outside "$QLINE" " --info-file '$RDIR/.private/win.cage.json' -- qemu-system-x86_64 "
+check_not start-dry-run-cage-no-network-flag-with-a-card "$QLINE" '--no-network'
+check_not start-dry-run-cage-never-the-tpm-folder "$QLINE" "'$VDIR/win/tpm'"
+check_not start-dry-run-cage-never-the-settings "$QLINE" "$VDIR/win/config"
+check_not start-dry-run-cage-never-a-whole-folder "$QLINE" "(--rw|--ro|--share) '?$VDIR/win/?( |')"
 check_has start-dry-run-hardware-help "$QLINE" "-machine q35,smm=on,accel=kvm -cpu host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time -smp 2 -m 4096 "
 check_has start-dry-run-secure-boot "$QLINE" "-global driver=cfi.pflash01,property=secure,value=on -drive if=pflash,format=raw,unit=0,readonly=on,file='$T/ovmf/OVMF_CODE_4M.secboot.fd' "
 check_has start-dry-run-own-variables "$QLINE" "-drive if=pflash,format=raw,unit=1,file='$VDIR/win/OVMF_VARS.fd' "
@@ -445,7 +492,9 @@ check_not start-no-block-device-of-this-computer "$out" 'file=/dev/'
 out=$(V start Second --dry-run); rc=$?
 check start-options-dry-run-exit 0 "$rc"
 QLINE=$(printf '%s\n' "$out" | sed -n 2p)
-check_has start-options-memory "$QLINE" '^personal-os-run --memory-mb 8992 qemu-system-x86_64 .* -smp 4 -m 8192 '
+check_has start-options-memory "$QLINE" '^personal-os-run --memory-mb 8992 personal-os-sandbox .* -- qemu-system-x86_64 .* -smp 4 -m 8192 '
+check_has start-options-cage-no-network "$QLINE" ' --no-network --info-file '
+check_has start-options-cage-odd-disc-name-quoted "$QLINE" " --ro '$T/other disc'\\\\''s.iso' "
 check_has start-options-no-secure-boot "$QLINE" "-drive if=pflash,format=raw,unit=0,readonly=on,file='$T/ovmf/OVMF_CODE_4M.fd' "
 check_not start-options-no-secure-boot-flag "$QLINE" 'cfi.pflash01'
 check_has start-options-no-network "$QLINE" ' -nic none '
@@ -493,9 +542,9 @@ rm -f "$LOG/audio-drivers" "$T/run/pipewire-0"
 rm -rf "$T/run/pulse"
 # the compartment program is not there, or not wanted
 out=$(env PATH="$(without personal-os-run)" timeout 25 sh "$VM" start win --dry-run 2>&1)
-check_has start-no-runner "$(printf '%s\n' "$out" | tail -n 1)" '^qemu-system-x86_64 -name '
+check_has start-no-runner "$(printf '%s\n' "$out" | tail -n 1)" '^personal-os-sandbox --no-gpu '
 out=$(env PERSONAL_OS_NO_RUNNER=1 timeout 25 sh "$VM" start win --dry-run 2>&1)
-check_has start-runner-switched-off "$(printf '%s\n' "$out" | tail -n 1)" '^qemu-system-x86_64 -name '
+check_has start-runner-switched-off "$(printf '%s\n' "$out" | tail -n 1)" '^personal-os-sandbox --no-gpu '
 # a new disc is only shown, not kept
 out=$(V start win --disc "$T/other disc's.iso" --dry-run)
 check_has start-new-disc-shown "$(printf '%s\n' "$out" | tail -n 1)" "file='$T/other disc'\\\\''s.iso' "
@@ -587,10 +636,16 @@ rm -f "$LOG/swtpm.log" "$LOG/runner.log"
 start_bg win
 check start-real-control-socket yes "$([ -S "$RDIR/win/qmp.sock" ] && echo yes || echo no)"
 check start-real-tpm-first yes "$([ -S "$RDIR/win/tpm.sock" ] && echo yes || echo no)"
-check start-real-tpm-asked "socket --tpm2 --tpmstate dir=$VDIR/win/tpm --ctrl type=unixio,path=$RDIR/win/tpm.sock --pid file=$RDIR/win/swtpm.pid --daemon --terminate" "$(cat "$LOG/swtpm.log")"
-check_has start-real-in-a-compartment "$(head -n 1 "$LOG/runner.log")" '^--memory-mb 4896 qemu-system-x86_64 -name win -pidfile '
+check start-real-tpm-asked "socket --tpm2 --tpmstate dir=$VDIR/win/tpm --ctrl type=unixio,path=$RDIR/win/tpm.sock --pid file=$RDIR/.private/win.swtpm.pid --daemon --terminate" "$(cat "$LOG/swtpm.log")"
+check_has start-real-in-a-compartment "$(head -n 1 "$LOG/runner.log")" '^--memory-mb 4896 personal-os-sandbox --no-gpu --run-dir personal-os-vm/win --rw '
+check start-real-cage-tried-first "-- true" "$(sed -n 1p "$LOG/sandbox.log" | sed 's/.*\(-- true\)$/\1/')"
+check start-real-cage-asked "--no-gpu --run-dir personal-os-vm/win --rw $VDIR/win/disk.qcow2 --rw $VDIR/win/OVMF_VARS.fd --kvm --ro $T/disc.iso --info-file $RDIR/.private/win.cage.json -- qemu-system-x86_64 -name win" "$(sed -n 2p "$LOG/sandbox.log" | sed 's/ -machine .*//')"
 check start-real-name "win" "$(arg_after -name)"
-check start-real-pid-file "$RDIR/win/qemu.pid" "$(arg_after -pidfile)"
+check start-real-no-pid-file-asked-of-qemu "" "$(arg_after -pidfile)"
+check start-real-cage-number-written yes "$(case $(pcpid win) in ''|*[!0-9]*) echo no ;; *) echo yes ;; esac)"
+check start-real-cage-number-is-alive yes "$(live "$(pcpid win)")"
+check start-real-cage-notes-outside-the-pc-folder no "$([ -e "$RDIR/win/cage.json" ] || [ -e "$RDIR/win/swtpm.pid" ] && echo yes || echo no)"
+check start-real-private-folder-private "700" "$(stat -c %a "$RDIR/.private")"
 check start-real-memory "4096" "$(arg_after -m)"
 check start-real-processors "2" "$(arg_after -smp)"
 check start-real-machine "q35,smm=on,accel=kvm" "$(arg_after -machine)"
@@ -602,8 +657,9 @@ out=$(V start win); rc=$?
 check start-twice-exit 5 "$rc"
 check_has start-twice-says "$out" 'the virtual PC win is already running'
 check start-twice-one-tpm 1 "$(wc -l < "$LOG/swtpm.log" | tr -d ' ')"
-check start-real-tpm-running yes "$(alive "$RDIR/win/swtpm.pid")"
-TPMPID=$(cat "$RDIR/win/swtpm.pid")
+check start-real-tpm-running yes "$(alive "$RDIR/.private/win.swtpm.pid")"
+TPMPID=$(cat "$RDIR/.private/win.swtpm.pid")
+PCPID=$(pcpid win)
 out=$(V delete win --yes); rc=$?
 check delete-running-exit 5 "$rc"
 check_has delete-running-says "$out" 'the virtual PC win is running\. Stop it first'
@@ -618,6 +674,8 @@ system_powerdown" "$(cat "$LOG/qmp.log")"
 reap
 check start-real-ends-with-the-pc 0 "$RC_REAP"
 check stop-the-tpm-goes-with-it no "$(gone "$TPMPID")"
+check stop-the-cage-note-goes-with-it no "$([ -e "$RDIR/.private/win.cage.json" ] && echo yes || echo no)"
+check stop-the-pc-is-gone no "$(gone "$PCPID")"
 check stop-no-control-socket-left no "$([ -S "$RDIR/win/qmp.sock" ] && echo yes || echo no)"
 check stop-not-running-in-list "win|stopped|4096|2" "$(timeout 25 sh "$VM" list | sed -n 's/^\(win|stopped|4096|2\)|.*/\1/p')"
 out=$(V stop win); rc=$?
@@ -626,14 +684,15 @@ check_has stop-not-running-says "$out" 'the virtual PC win is not running'
 # a PC that does not listen to the power button: waiting ends, --force ends it
 : > "$LOG/qemu-ignores-powerdown"
 start_bg win
+PCPID=$(pcpid win)
 out=$(env PERSONAL_OS_STOP_WAIT=2 timeout 25 sh "$VM" stop win 2>&1); rc=$?
 check stop-stubborn-exit 5 "$rc"
 check_has stop-stubborn-says "$out" 'win is still running\. Look at its window; or use --force'
-check stop-stubborn-still-there yes "$(alive "$RDIR/win/qemu.pid")"
+check stop-stubborn-still-there yes "$(live "$PCPID")"
 out=$(V stop win --dry-run); rc=$?
 check stop-dry-run-exit 0 "$rc"
 check_has stop-dry-run-says "$out" '^# would ask the virtual PC win to shut down$'
-check stop-dry-run-still-there yes "$(alive "$RDIR/win/qemu.pid")"
+check stop-dry-run-still-there yes "$(live "$PCPID")"
 out=$(V stop win --force); rc=$?
 check stop-force-exit 0 "$rc"
 check_has stop-force-says "$out" 'the virtual PC win was stopped; what was not saved in it is lost'
@@ -644,8 +703,8 @@ quit" "$(cat "$LOG/qmp.log")"
 reap
 check start-real-ends-after-force 0 "$RC_REAP"
 rm -f "$LOG/qemu-ignores-powerdown"
-check stop-force-pc-gone no "$(gone_file "$RDIR/win/qemu.pid")"
-check stop-force-tpm-gone no "$(gone_file "$RDIR/win/swtpm.pid")"
+check stop-force-pc-gone no "$(gone "$PCPID")"
+check stop-force-tpm-gone no "$(gone_file "$RDIR/.private/win.swtpm.pid")"
 check stop-unknown 2 "$(timeout 25 sh "$VM" stop Nothing >/dev/null 2>&1; echo $?)"
 check stop-no-name 2 "$(timeout 25 sh "$VM" stop >/dev/null 2>&1; echo $?)"
 # a new disc asked for on a real start is kept for the next ones; --disc none lets go of it
@@ -668,7 +727,7 @@ out=$(V start win); rc=$?
 rm -f "$LOG/swtpm-no-socket"
 check start-tpm-no-socket-exit 5 "$rc"
 check_has start-tpm-no-socket-says "$out" 'the TPM of the virtual PC did not come up'
-check start-tpm-no-socket-no-pc no "$(alive "$RDIR/win/qemu.pid")"
+check start-tpm-no-socket-no-pc no "$([ -e "$RDIR/.private/win.cage.json" ] && echo yes || echo no)"
 : > "$LOG/swtpm-fails"
 out=$(V start win); rc=$?
 rm -f "$LOG/swtpm-fails"
@@ -682,23 +741,274 @@ reap
 check start-qemu-fails-status 3 "$RC_REAP"
 rm -f "$LOG/qemu-fails-at-start"
 check start-qemu-fails-says yes "$(grep -q 'made-up failure' "$T/start.out" && echo yes || echo no)"
-check start-qemu-fails-tpm-not-left no "$(gone_file "$RDIR/win/swtpm.pid")"
+check_has start-qemu-fails-says-the-status "$(cat "$T/start.out")" 'the virtual PC win ended with an error \(status 3\)\. Start it from a terminal to see why: personal-os-vm start win'
+check start-qemu-fails-tpm-not-left no "$(gone_file "$RDIR/.private/win.swtpm.pid")"
 # a TPM left over by a start that did not come to anything is ended before the next start
 rm -f "$LOG/swtpm.log"
 mkdir -p "$RDIR/win"
-OLD=$(env PERSONAL_OS_X=1 sh "$BINS/swtpm" socket --tpm2 --ctrl "type=unixio,path=$RDIR/win/tpm.sock" --pid "file=$RDIR/win/swtpm.pid" --daemon >/dev/null 2>&1; sleep 1; cat "$RDIR/win/swtpm.pid")
-check leftover-tpm-is-running yes "$(alive "$RDIR/win/swtpm.pid")"
+mkdir -p "$RDIR/.private"
+OLD=$(env PERSONAL_OS_X=1 sh "$BINS/swtpm" socket --tpm2 --ctrl "type=unixio,path=$RDIR/win/tpm.sock" --pid "file=$RDIR/.private/win.swtpm.pid" --daemon >/dev/null 2>&1; sleep 1; cat "$RDIR/.private/win.swtpm.pid")
+check leftover-tpm-is-running yes "$(alive "$RDIR/.private/win.swtpm.pid")"
 start_bg win
 check leftover-tpm-ended no "$(gone "$OLD")"
-check leftover-new-tpm yes "$(alive "$RDIR/win/swtpm.pid")"
+check leftover-new-tpm yes "$(alive "$RDIR/.private/win.swtpm.pid")"
 timeout 25 sh "$VM" stop win --force >/dev/null 2>&1
 reap
 # a process that only has the same number is not taken for the TPM
-echo "$$" > "$RDIR/win/swtpm.pid"
+echo "$$" > "$RDIR/.private/win.swtpm.pid"
 start_bg win
 check leftover-other-process-spared yes "$(kill -0 "$$" 2>/dev/null && echo yes || echo no)"
 timeout 25 sh "$VM" stop win --force >/dev/null 2>&1
 reap
+
+# ---- 7b. the safety cage ---------------------------------------------------------------------------------------------
+# the cage cannot be built: nothing is started, and it is said why
+: > "$LOG/sandbox-fails"
+rm -f "$LOG/swtpm.log" "$LOG/qemu.args" "$LOG/sandbox.log"
+out=$(V start win); rc=$?
+rm -f "$LOG/sandbox-fails"
+check start-cage-fails-exit 5 "$rc"
+check_has start-cage-fails-says "$out" 'the safety cage for the virtual PC could not be built, so nothing was started: .*no permission to make a new namespace'
+check_has start-cage-fails-way-out "$out" '\(--no-sandbox\) but not advised'
+check start-cage-fails-no-tpm no "$([ -e "$LOG/swtpm.log" ] && echo yes || echo no)"
+check start-cage-fails-no-qemu no "$([ -e "$LOG/qemu.args" ] && echo yes || echo no)"
+check start-cage-fails-only-the-try 1 "$(wc -l < "$LOG/sandbox.log" | tr -d ' ')"
+check start-cage-fails-nothing-left no "$(find "$RDIR/win" -mindepth 1 2>/dev/null | head -n 1 | grep -q . && echo yes || echo no)"
+# the cage is a part of the layer
+for gone in personal-os-sandbox bwrap; do
+  P=$(without "$gone")
+  out=$(env PATH="$P" timeout 25 sh "$VM" start win --dry-run 2>&1); rc=$?
+  check "start-without-$gone-exit" 3 "$rc"
+  check_has "start-without-$gone-says" "$out" "is not installed \\(missing: $gone\\)"
+  out=$(env PATH="$P" timeout 25 sh "$VM" start win --no-sandbox --dry-run 2>&1); rc=$?
+  check "start-without-$gone-no-sandbox-exit" 0 "$rc"
+done
+# without the cage, only when asked, and said loudly
+out=$(V start win --no-sandbox --dry-run)
+check_has start-no-sandbox-warns "$out" 'warning: started WITHOUT the safety cage \(--no-sandbox\)'
+NSLINE=$(printf '%s\n' "$out" | tail -n 1)
+check_has start-no-sandbox-plain-qemu "$NSLINE" "^personal-os-run --memory-mb 4896 qemu-system-x86_64 -name 'win' -pidfile '$RDIR/win/qemu.pid' "
+check_not start-no-sandbox-no-cage-in-the-line "$NSLINE" 'personal-os-sandbox'
+check_has start-no-sandbox-files-as-given "$NSLINE" "file='$VDIR/win/disk.qcow2' "
+check_not start-cage-says-nothing-of-no-sandbox "$(V start win --dry-run)" 'WITHOUT'
+rm -f "$LOG/sandbox.log"
+start_bg win --no-sandbox
+check start-no-sandbox-real-no-cage-asked no "$([ -e "$LOG/sandbox.log" ] && echo yes || echo no)"
+check start-no-sandbox-real-pid-file "$RDIR/win/qemu.pid" "$(arg_after -pidfile)"
+check start-no-sandbox-real-says yes "$(grep -q 'WITHOUT the safety cage' "$T/start.out" && echo yes || echo no)"
+check start-no-sandbox-real-listed "win|running|4096|2" "$(timeout 25 sh "$VM" list | sed -n 's/^\(win|running|4096|2\)|.*/\1/p')"
+out=$(V stop win); rc=$?
+check start-no-sandbox-real-stop-exit 0 "$rc"
+reap
+check start-no-sandbox-real-ended 0 "$RC_REAP"
+# stopped at once, without a cage: the polite signal does it; with a cage the one that cannot be refused
+: > "$LOG/qemu-ignores-quit"
+start_bg win --no-sandbox
+PCPID=$(cat "$RDIR/win/qemu.pid")
+out=$(env PERSONAL_OS_FORCE_WAIT=5 timeout 25 sh "$VM" stop win --force 2>&1); rc=$?
+check stop-force-no-cage-exit 0 "$rc"
+check stop-force-no-cage-pc-gone no "$(gone "$PCPID")"
+reap
+: > "$LOG/qemu-ignores-term"
+start_bg win
+PCPID=$(pcpid win)
+check stop-force-cage-pc-takes-no-polite-signal yes "$(kill "$PCPID" 2>/dev/null; sleep 0.5; live "$PCPID")"
+out=$(env PERSONAL_OS_FORCE_WAIT=5 timeout 25 sh "$VM" stop win --force 2>&1); rc=$?
+check stop-force-cage-exit 0 "$rc"
+check stop-force-cage-pc-gone no "$(gone "$PCPID")"
+reap
+check stop-force-cage-start-ends-killed 137 "$RC_REAP"
+rm -f "$LOG/qemu-ignores-quit" "$LOG/qemu-ignores-term"
+# a virtual PC that is killed is not an error to tell about; one that fails is
+: > "$LOG/qemu-killed-at-start"
+start_bg win
+reap
+rm -f "$LOG/qemu-killed-at-start"
+check start-killed-status 137 "$RC_REAP"
+check start-killed-says-nothing-more no "$(grep -q 'ended with an error' "$T/start.out" && echo yes || echo no)"
+: > "$LOG/qemu-fails-at-start"
+rm -f "$LOG/settings.log"
+out=$(env -u PERSONAL_OS_NO_WINDOW DISPLAY=:0 timeout 25 sh "$VM" start win 2>&1); rc=$?
+rm -f "$LOG/qemu-fails-at-start"
+check start-fails-from-the-menu-exit 3 "$rc"
+check_has start-fails-from-the-menu-says-in-a-window "$(cat "$LOG/settings.log" 2>/dev/null)" '^ask --title Virtual PC --text the virtual PC win ended with an error \(status 3\)'
+rm -f "$LOG/settings.log"
+# a note of a program that is gone, or of one that is not the virtual PC, is not believed
+mkdir -p "$RDIR/.private"
+printf '{\n    "child-pid": %s\n}\n' "$$" > "$RDIR/.private/win.cage.json"
+out=$(V stop win); rc=$?
+check stale-note-stop-exit 0 "$rc"
+check_has stale-note-not-running "$out" 'the virtual PC win is not running'
+check stale-note-list-stopped stopped "$(timeout 25 sh "$VM" list | sed -n 's/^win|\([a-z]*\)|.*/\1/p')"
+printf '{\n    "child-pid": 99999999\n}\n' > "$RDIR/.private/win.cage.json"
+check stale-note-gone-process-stopped stopped "$(timeout 25 sh "$VM" list | sed -n 's/^win|\([a-z]*\)|.*/\1/p')"
+start_bg win
+check stale-note-start-works yes "$([ -S "$RDIR/win/qmp.sock" ] && echo yes || echo no)"
+check stale-note-replaced yes "$([ "$(pcpid win)" != 99999999 ] && echo yes || echo no)"
+timeout 25 sh "$VM" stop win --force >/dev/null 2>&1
+reap
+# links in the way of the files: the cage is given the real places, and QEMU the same ones
+mkdir -p "$T/real-discs"
+printf 'linked disc\n' > "$T/real-discs/linked.iso"
+ln -s "$T/real-discs" "$T/discs"
+ln -s "$T/data" "$T/linked-data"
+out=$(env XDG_DATA_HOME="$T/linked-data" timeout 25 sh "$VM" start win --disc "$T/discs/linked.iso" --dry-run 2>&1)
+QL=$(printf '%s\n' "$out" | tail -n 1)
+check_has start-links-cage-disc-real-place "$QL" " --ro '$T/real-discs/linked.iso' "
+check_has start-links-qemu-disc-real-place "$QL" "file='$T/real-discs/linked.iso' -device ide-cd"
+check_has start-links-cage-disk-real-place "$QL" " --rw '$T/data/personal-os/vm/win/disk.qcow2' "
+check_has start-links-qemu-disk-real-place "$QL" "file='$T/data/personal-os/vm/win/disk.qcow2' -device nvme"
+check_has start-links-cage-variables-real-place "$QL" " --rw '$T/data/personal-os/vm/win/OVMF_VARS.fd' "
+check_not start-links-none-left "$QL" 'linked-data|/discs/'
+out=$(env XDG_DATA_HOME="$T/linked-data" timeout 25 sh "$VM" start win --disc "$T/discs/linked.iso" --no-sandbox --dry-run 2>&1)
+check_has start-links-no-sandbox-as-given "$(printf '%s\n' "$out" | tail -n 1)" "file='$T/discs/linked.iso' -device ide-cd"
+rm -f "$T/discs" "$T/linked-data"
+rm -rf "${T:?}/real-discs"
+# what this program has to trust is not in the folder the cage shows, and goes with the virtual PC
+V create Gone >/dev/null
+mkdir -p "$RDIR/.private" "$RDIR/Gone"
+: > "$RDIR/.private/Gone.cage.json"
+: > "$RDIR/.private/Gone.swtpm.pid"
+: > "$RDIR/.private/win.cage.json.keep"
+check delete-with-notes 0 "$(timeout 25 sh "$VM" delete Gone --yes >/dev/null 2>&1; echo $?)"
+check delete-takes-the-cage-note no "$([ -e "$RDIR/.private/Gone.cage.json" ] && echo yes || echo no)"
+check delete-takes-the-tpm-note no "$([ -e "$RDIR/.private/Gone.swtpm.pid" ] && echo yes || echo no)"
+check delete-takes-the-socket-folder no "$([ -e "$RDIR/Gone" ] && echo yes || echo no)"
+check delete-leaves-the-notes-of-others yes "$([ -e "$RDIR/.private/win.cage.json.keep" ] && echo yes || echo no)"
+rm -f "$RDIR/.private/win.cage.json.keep" "$RDIR/.private/win.cage.json"
+
+# ---- 7c. the real cage: the same words, the real bubblewrap, a probe in place of QEMU ---------------------------------
+REALSB=$HERE/../bin/personal-os-sandbox
+REALPATH=/usr/local/bin:/usr/bin:/bin
+if PATH=$REALPATH bwrap --unshare-user --ro-bind / / true >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  cat > "$T/probe.py" <<'PROBE'
+import os, socket, sys
+rd, vmdir, disc = sys.argv[1], sys.argv[2], sys.argv[3]
+def can(action):
+    try:
+        action()
+        return "yes"
+    except OSError:
+        return "no"
+def rewrite(path):
+    with open(path, "r+b") as f:
+        first = f.read(1)
+        f.seek(0)
+        f.write(first)
+rt = os.environ.get("XDG_RUNTIME_DIR", "")
+def listing(path):
+    try:
+        return ",".join(sorted(os.listdir(path))) or "(empty)"
+    except OSError:
+        return "(none)"
+report = []
+report.append("disk-changes: " + can(lambda: rewrite(vmdir + "/disk.qcow2")))
+report.append("variables-change: " + can(lambda: rewrite(vmdir + "/OVMF_VARS.fd")))
+report.append("settings-visible: " + ("yes" if os.path.exists(vmdir + "/config") else "no"))
+report.append("tpm-folder-visible: " + ("yes" if os.path.exists(vmdir + "/tpm") else "no"))
+report.append("disc-reads: " + can(lambda: open(disc, "rb").read(4)))
+report.append("disc-changes: " + can(lambda: rewrite(disc)))
+report.append("home: " + listing(os.environ.get("HOME", "/nonexistent")))
+report.append("session-folder: " + listing(rt))
+report.append("session-vm-folder: " + listing(rt + "/personal-os-vm"))
+report.append("run-folder: " + listing(rd))
+report.append("network: " + ",".join(sorted(n for _, n in socket.if_nameindex())))
+report.append("kvm-visible: " + ("yes" if os.path.exists("/dev/kvm") else "no"))
+report.append("graphics-card-visible: " + ("yes" if os.path.exists("/dev/dri") else "no"))
+report.append("other-programs: " + str(len([x for x in os.listdir("/proc") if x.isdigit()])))
+for line in open("/proc/self/status"):
+    if line.startswith("CapEff:"):
+        report.append("powers: " + line.split()[1])
+# the socket of the TPM, which was made outside, is reached
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(rd + "/tpm.sock")
+    s.sendall(b"ping")
+    report.append("tpm-socket: " + s.recv(4).decode())
+except OSError as problem:
+    report.append("tpm-socket: " + str(problem))
+# the control socket is made here, and reached from outside
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(rd + "/qmp.sock")
+srv.listen(1)
+open(rd + "/ready", "w").close()
+conn, _ = srv.accept()
+conn.sendall(b"hello from inside")
+conn.close()
+print("\n".join(report))
+PROBE
+  cat > "$T/tpmsrv.py" <<'TPMSRV'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.listen(1)
+c, _ = s.accept()
+c.recv(4)
+c.sendall(b"pong")
+c.close()
+TPMSRV
+  cat > "$T/qmpcli.py" <<'QMPCLI'
+import socket, sys
+c = socket.socket(socket.AF_UNIX)
+c.settimeout(10)
+c.connect(sys.argv[1])
+print(c.recv(40).decode())
+QMPCLI
+  real_cage() { # NAME DISC -> runs the probe in the cage that "start NAME --dry-run" asks for; the report in $T/probe.out, what the outside heard in $T/probe.heard
+    _n=$1
+    _dry=$(timeout 25 sh "$VM" start "$_n" --disc "$2" --dry-run 2>/dev/null | tail -n 1)
+    _opts=$(printf '%s\n' "$_dry" | sed -n 's/^personal-os-run --memory-mb [0-9]* personal-os-sandbox \(.*\) --info-file .*/\1/p')
+    rm -rf "${RDIR:?}/$_n"
+    mkdir -p "$RDIR/$_n"
+    chmod 700 "$RDIR/$_n"
+    rm -f "$T/probe.out" "$T/probe.heard"
+    PATH=$REALPATH python3 -I "$T/tpmsrv.py" "$RDIR/$_n/tpm.sock" > /dev/null 2>&1 &
+    _tpm=$!
+    _i=0
+    while [ ! -S "$RDIR/$_n/tpm.sock" ] && [ "$_i" -lt 50 ]; do sleep 0.1; _i=$((_i + 1)); done
+    # shellcheck disable=SC2086  # _opts is a list of words with their own quotes, for eval
+    eval "PATH=$REALPATH timeout 60 sh \"$REALSB\" $_opts --ro \"$T/probe.py\" -- python3 -I \"$T/probe.py\" \"$RDIR/$_n\" \"$VDIR/$_n\" \"$2\"" > "$T/probe.out" 2> "$T/probe.err" &
+    _probe=$!
+    _i=0
+    while [ ! -e "$RDIR/$_n/ready" ] && kill -0 "$_probe" 2>/dev/null && [ "$_i" -lt 150 ]; do sleep 0.1; _i=$((_i + 1)); done
+    PATH=$REALPATH timeout 20 python3 -I "$T/qmpcli.py" "$RDIR/$_n/qmp.sock" > "$T/probe.heard" 2>&1
+    wait "$_probe"
+    PROBE_RC=$?
+    kill "$_tpm" 2>/dev/null
+    wait "$_tpm" 2>/dev/null
+    rm -rf "${RDIR:?}/$_n"
+    return 0
+  }
+  probe_says() { sed -n "s/^$1: //p" "$T/probe.out"; }
+  real_cage win "$T/disc.iso"
+  check real-cage-ran 0 "$PROBE_RC"
+  check real-cage-disk-changes yes "$(probe_says disk-changes)"
+  check real-cage-variables-change yes "$(probe_says variables-change)"
+  check real-cage-settings-hidden no "$(probe_says settings-visible)"
+  check real-cage-tpm-folder-hidden no "$(probe_says tpm-folder-visible)"
+  check real-cage-disc-reads yes "$(probe_says disc-reads)"
+  check real-cage-disc-not-changed no "$(probe_says disc-changes)"
+  check real-cage-disc-really-untouched "disc" "$(cat "$T/disc.iso")"
+  check real-cage-home-empty "(empty)" "$(probe_says home)"
+  check real-cage-session-folder-only-the-vms "personal-os-vm" "$(probe_says session-folder)"
+  check real-cage-only-its-own-folder-of-the-vms "win" "$(probe_says session-vm-folder)"
+  check real-cage-private-notes-hidden "yes" "$(probe_says session-vm-folder | grep -q private && echo no || echo yes)"
+  check real-cage-no-powers "0000000000000000" "$(probe_says powers)"
+  check real-cage-tpm-reached pong "$(probe_says tpm-socket)"
+  check real-cage-control-socket-reached-from-outside "hello from inside" "$(cat "$T/probe.heard")"
+  check real-cage-graphics-card-not-given no "$(probe_says graphics-card-visible)"
+  check real-cage-has-a-network-with-a-card yes "$(probe_says network | grep -q . && echo yes || echo no)"
+  check real-cage-sees-few-programs yes "$([ "$(probe_says other-programs)" -le 4 ] && echo yes || echo no)"
+  check real-cage-kvm-as-the-computer-has-it "$([ -e /dev/kvm ] && echo yes || echo no)" "$(probe_says kvm-visible)"
+  real_cage Second "$T/other disc's.iso"
+  check real-cage-second-ran 0 "$PROBE_RC"
+  check real-cage-second-no-network "lo" "$(probe_says network)"
+  check real-cage-second-disk-changes yes "$(probe_says disk-changes)"
+  check real-cage-second-disc-reads yes "$(probe_says disc-reads)"
+  check real-cage-second-the-other-pc-not-seen "Second" "$(probe_says session-vm-folder)"
+else
+  echo "SKIP the real cage: bubblewrap cannot make a cage here, or python3 is missing"
+fi
 
 # ---- 8. several, and listing --------------------------------------------------------------------------------------------
 out=$(timeout 25 sh "$VM" list)

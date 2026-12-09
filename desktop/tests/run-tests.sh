@@ -860,6 +860,21 @@ print(tasks.title_of("qemu_system_x86_64", [["qemu-system-x86_64", "-name", "win
 EOF
 )"
 
+# ... also when it runs in its safety cage (the compartment is then the cage's), and the cage of a Windows program stays what it was
+check tasks-title-virtual-pc-in-the-cage "win11 (virtual PC)|My PC (virtual PC)|Virtual PC|notepad.exe (Windows)|Windows program" "$(python3 - "$TASKS" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("tasks", sys.argv[1])
+tasks = importlib.util.module_from_spec(importlib.util.spec_from_loader("tasks", loader))
+loader.exec_module(tasks)
+print(tasks.title_of("personal_os_sandbox", [["sh", "/usr/local/bin/personal-os-sandbox", "--no-gpu", "--", "qemu-system-x86_64", "-name", "win11", "-m", "4096"],
+                                              ["bwrap", "--unshare-all", "--", "qemu-system-x86_64", "-name", "win11", "-m", "4096"]]),
+      tasks.title_of("personal_os_sandbox", [["bwrap", "--unshare-all", "--", "/usr/bin/qemu-system-x86_64", "-name", "My PC", "-m", "4096"]]),
+      tasks.title_of("personal_os_sandbox", [["bwrap", "--", "qemu-system-x86_64", "-m", "4096"]]),
+      tasks.title_of("personal_os_sandbox", [["bwrap", "--", "wine", "C:\\\\windows\\\\notepad.exe"]]),
+      tasks.title_of("personal_os_sandbox", [["bwrap", "--", "wine", "-name"]]), sep="|")
+EOF
+)"
+
 # sleep: the windows are put away first, the watcher is started, then the app
 # is stopped and the kernel asked for all of its memory
 out=$(tasks --sleep app-personalos-chromium-2101.scope); rc=$?

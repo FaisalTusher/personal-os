@@ -352,5 +352,152 @@ esac
 # no wineserver in the sandbox (Wine not installed): the program still runs
 check wait-without-wineserver 3 "$(code "$SB" --wineprefix "$T/drive-wait" -- sh -c 'exit 3')"
 
+# ---- what a virtual PC is given: --rw, --run-dir, --kvm, --no-gpu, --info-file ----
+# the files of Personal OS's own data: only those, only plain files
+OWNDIR=$HOME/.local/share/personal-os/vm/win
+mkdir -p "$OWNDIR"
+echo "disk" > "$OWNDIR/disk.qcow2"
+echo "vars" > "$OWNDIR/OVMF_VARS.fd"
+echo "settings" > "$OWNDIR/config"
+mkdir -p "$OWNDIR/tpm"
+echo "tpm state" > "$OWNDIR/tpm/tpm2-00.permall"
+check rw-readable "disk" "$("$SB" --rw "$OWNDIR/disk.qcow2" -- cat "$OWNDIR/disk.qcow2")"
+"$SB" --rw "$OWNDIR/disk.qcow2" -- sh -c 'echo changed > "$1"' sh "$OWNDIR/disk.qcow2"
+check rw-writable "changed" "$(cat "$OWNDIR/disk.qcow2")"
+echo "disk" > "$OWNDIR/disk.qcow2"
+check rw-only-that-file "hidden hidden hidden" "$("$SB" --rw "$OWNDIR/disk.qcow2" -- sh -c \
+  'for f in "$1/config" "$1/tpm" "$1/OVMF_VARS.fd"; do [ -e "$f" ] && printf "visible " || printf "hidden "; done' sh "$OWNDIR" | sed 's/ $//')"
+check rw-two-files "disk vars" "$("$SB" --rw "$OWNDIR/disk.qcow2" --rw "$OWNDIR/OVMF_VARS.fd" -- sh -c 'printf "%s %s" "$(cat "$1/disk.qcow2")" "$(cat "$1/OVMF_VARS.fd")"' sh "$OWNDIR")"
+check rw-home-still-hidden "hidden" "$("$SB" --rw "$OWNDIR/disk.qcow2" -- sh -c '[ -e "$HOME/secret.txt" ] && echo visible || echo hidden')"
+check refuse-rw-outside-own-data 2 "$(code "$SB" --rw "$HOME/proj/file" -- true)"
+check refuse-rw-system-file 2 "$(code "$SB" --rw /etc/passwd -- true)"
+check refuse-rw-folder 2 "$(code "$SB" --rw "$OWNDIR" -- true)"
+check refuse-rw-missing 2 "$(code "$SB" --rw "$OWNDIR/nothing" -- true)"
+check refuse-rw-no-arg 2 "$(code "$SB" --rw)"
+ln -s "$OWNDIR/disk.qcow2" "$OWNDIR/link"
+check refuse-rw-link-to-own-file 2 "$(code "$SB" --rw "$OWNDIR/link" -- true)"
+rm -f "$OWNDIR/link"
+ln -s "$HOME/secret.txt" "$OWNDIR/link-out"
+check refuse-rw-link-out 2 "$(code "$SB" --rw "$OWNDIR/link-out" -- true)"
+rm -f "$OWNDIR/link-out"
+# a link in the way: the folder that holds the file points somewhere else
+mkdir -p "$T/elsewhere"
+echo "other" > "$T/elsewhere/disk.qcow2"
+ln -s "$T/elsewhere" "$HOME/.local/share/personal-os/vm/moved"
+check refuse-rw-through-folder-link 2 "$(code "$SB" --rw "$HOME/.local/share/personal-os/vm/moved/disk.qcow2" -- true)"
+rm -f "$HOME/.local/share/personal-os/vm/moved"
+case $("$SB" --rw "$HOME/proj/file" -- true 2>&1) in
+  *"own data folder"*) check refuse-rw-says-why yes yes ;;
+  *) check refuse-rw-says-why yes no ;;
+esac
+# the folder of the own data moves with XDG_DATA_HOME
+mkdir -p "$T/xdg/personal-os/vm/win"
+echo "moved disk" > "$T/xdg/personal-os/vm/win/disk.qcow2"
+check rw-follows-xdg-data-home "moved disk" "$(env XDG_DATA_HOME="$T/xdg" "$SB" --rw "$T/xdg/personal-os/vm/win/disk.qcow2" -- cat "$T/xdg/personal-os/vm/win/disk.qcow2")"
+check refuse-rw-old-place-when-moved 2 "$(code env XDG_DATA_HOME="$T/xdg" "$SB" --rw "$OWNDIR/disk.qcow2" -- true)"
+check refuse-rw-xdg-data-home-itself 2 "$(code env XDG_DATA_HOME="$T/xdg" "$SB" --rw "$T/xdg/stray" -- true)"
+echo "x" > "$T/xdg/stray"
+check refuse-rw-beside-own-data 2 "$(code env XDG_DATA_HOME="$T/xdg" "$SB" --rw "$T/xdg/stray" -- true)"
+# no folder of own data at all: nothing may be changed
+check refuse-rw-without-own-data 2 "$(code env HOME="$T/emptyhome" "$SB" --rw "$OWNDIR/disk.qcow2" -- true)"
+# a file whose name has spaces and quotes
+ODD=$HOME/.local/share/personal-os/vm/"odd name's disk"
+echo "odd" > "$ODD"
+check rw-odd-name "odd" "$("$SB" --rw "$ODD" -- cat "$ODD")"
+rm -f "$ODD"
+
+# a folder of sockets inside the session folder, and nothing else of it
+if command -v python3 >/dev/null 2>&1; then
+  RT2=$T/run-user2
+  mkdir -p "$RT2/personal-os-vm/win" "$RT2/personal-os-vm/other" "$RT2/personal-os-tpm/x" "$T/run-link-target"
+  chmod 700 "$RT2"
+  echo "mine" > "$RT2/personal-os-vm/win/pid"
+  echo "not yours" > "$RT2/personal-os-vm/other/pid"
+  echo "token" > "$RT2/token"
+  rd() { env XDG_RUNTIME_DIR="$RT2" "$SB" "$@"; }
+  check rundir-visible "mine" "$(rd --run-dir personal-os-vm/win -- cat "$RT2/personal-os-vm/win/pid")"
+  check rundir-other-pc-hidden "hidden" "$(rd --run-dir personal-os-vm/win -- sh -c '[ -e "$1/personal-os-vm/other" ] && echo visible || echo hidden' sh "$RT2")"
+  check rundir-session-hidden "hidden" "$(rd --run-dir personal-os-vm/win -- sh -c '[ -e "$1/token" ] && echo visible || echo hidden' sh "$RT2")"
+  rd --run-dir personal-os-vm/win -- sh -c 'echo from inside > "$1/personal-os-vm/win/made"' sh "$RT2"
+  check rundir-writable "from inside" "$(cat "$RT2/personal-os-vm/win/made" 2>/dev/null)"
+  # a socket made inside can be reached from outside, and the other way round
+  cat > "$T/rdsrv.py" <<'PY'
+import os, socket, sys
+path, ready = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_UNIX)
+s.bind(path)
+s.listen(1)
+open(ready, "w").close()
+c, _ = s.accept()
+c.sendall(b"made inside")
+c.close()
+PY
+  rm -f "$T/rdready"
+  rd --ro "$T/rdsrv.py" --run-dir personal-os-vm/win -- python3 "$T/rdsrv.py" "$RT2/personal-os-vm/win/q.sock" "$RT2/personal-os-vm/win/ready" &
+  rsrv=$!
+  i=0
+  while [ ! -e "$RT2/personal-os-vm/win/ready" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  check rundir-socket-from-outside "made inside" "$(python3 -c 'import socket,sys; c=socket.socket(socket.AF_UNIX); c.connect(sys.argv[1]); print(c.recv(20).decode())' "$RT2/personal-os-vm/win/q.sock" 2>&1)"
+  kill "$rsrv" 2>/dev/null
+  wait "$rsrv" 2>/dev/null
+  check rundir-env-passed "$RT2" "$(rd --run-dir personal-os-vm/win -- sh -c 'printf "%s" "$XDG_RUNTIME_DIR"')"
+  check rundir-two-folders "yes yes" "$(rd --run-dir personal-os-vm/win --run-dir personal-os-tpm/x -- sh -c \
+    '[ -d "$1/personal-os-vm/win" ] && printf "yes " || printf "no "; [ -d "$1/personal-os-tpm/x" ] && printf yes || printf no' sh "$RT2")"
+  for bad in '../x' 'personal-os-vm' 'personal-os-vm/' 'personal-os-vm/..' 'personal-os-vm/win/sub' 'foo/bar' '/personal-os-vm/win' \
+             'personal-os-vm/.hidden' 'personal-os-vm/a b' 'personal-os-vm/missing' 'personal-os-/win' 'Personal-os-vm/win' ''; do
+    check "refuse-rundir-[$bad]" 2 "$(code env XDG_RUNTIME_DIR="$RT2" "$SB" --run-dir "$bad" -- true)"
+  done
+  ln -s "$T/run-link-target" "$RT2/personal-os-vm/linked"
+  check refuse-rundir-link 2 "$(code env XDG_RUNTIME_DIR="$RT2" "$SB" --run-dir personal-os-vm/linked -- true)"
+  mv "$RT2/personal-os-vm" "$RT2/real-vm"
+  ln -s "$RT2/real-vm" "$RT2/personal-os-vm"
+  check refuse-rundir-parent-link 2 "$(code env XDG_RUNTIME_DIR="$RT2" "$SB" --run-dir personal-os-vm/win -- true)"
+  rm -f "$RT2/personal-os-vm"
+  mv "$RT2/real-vm" "$RT2/personal-os-vm"
+  check refuse-rundir-no-session-folder 2 "$(code env -u XDG_RUNTIME_DIR "$SB" --run-dir personal-os-vm/win -- true)"
+  check refuse-rundir-no-arg 2 "$(code "$SB" --run-dir)"
+else
+  echo "SKIP run folder tests: python3 is not installed"
+fi
+
+# hardware help, and the graphics card only where it is wanted
+check kvm-not-given-by-default "no" "$("$SB" -- sh -c '[ -e /dev/kvm ] && echo yes || echo no')"
+check kvm-given-when-asked "yes" "$(env PERSONAL_OS_KVM_NODE=/dev/full "$SB" --kvm -- sh -c '[ -c /dev/kvm ] && echo yes || echo no')"
+check kvm-is-that-device "$(stat -c '%t:%T' /dev/full)" "$(env PERSONAL_OS_KVM_NODE=/dev/full "$SB" --kvm -- stat -c '%t:%T' /dev/kvm)"
+check kvm-missing-is-fine 0 "$(code env PERSONAL_OS_KVM_NODE="$T/no-such-device" "$SB" --kvm -- true)"
+case $("$SB" --dry-run -- true) in
+  *"/dev/dri"*) check gpu-by-default ok ok ;;
+  *) check gpu-by-default "the graphics card" "none" ;;
+esac
+case $("$SB" --dry-run --no-gpu -- true) in
+  *"/dev/dri"*) check no-gpu-leaves-it-out "no /dev/dri" "has it" ;;
+  *) check no-gpu-leaves-it-out ok ok ;;
+esac
+check kvm-in-dry-run "yes" "$("$SB" --dry-run --kvm -- true | grep -q "'/dev/kvm'" && echo yes || echo no)"
+
+# what bubblewrap says about the sandbox goes into a file, which the program does not get
+"$SB" --info-file "$T/info.json" -- sleep 3 &
+ipid=$!
+i=0
+while ! grep -q child-pid "$T/info.json" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+cp=$(sed -n 's/.*"child-pid": *\([0-9][0-9]*\).*/\1/p' "$T/info.json" 2>/dev/null)
+check info-has-the-child-pid "yes" "$([ -n "$cp" ] && echo yes || echo no)"
+check info-pid-is-alive-on-the-outside "yes" "$([ -n "$cp" ] && kill -0 "$cp" 2>/dev/null && echo yes || echo no)"
+check info-pid-is-the-sandbox "yes" "$(if [ -r "/proc/$cp/cmdline" ] && tr '\0' ' ' < "/proc/$cp/cmdline" | grep -q 'bwrap'; then echo yes; else echo no; fi)"
+wait "$ipid"
+check info-not-handed-on "closed" "$("$SB" --info-file "$T/info2.json" -- sh -c '[ -e /proc/self/fd/8 ] && echo open || echo closed')"
+check info-file-hidden "hidden" "$("$SB" --info-file "$T/info3.json" -- sh -c '[ -e "$1" ] && echo visible || echo hidden' sh "$T/info3.json")"
+case $("$SB" --dry-run --info-file "$T/info4.json" -- true) in
+  *"'--info-fd' '8'"*"8>'$T/info4.json'"*) check info-in-dry-run ok ok ;;
+  *) check info-in-dry-run "--info-fd 8 and the file" "$("$SB" --dry-run --info-file "$T/info4.json" -- true)" ;;
+esac
+check info-none-by-default "no" "$("$SB" --dry-run -- true | grep -q 'info-fd' && echo yes || echo no)"
+check info-no-arg 2 "$(code "$SB" --info-file)"
+check info-unwritable-place 2 "$(code "$SB" --info-file "$T/no/such/folder/info" -- true)"
+case $("$SB" --info-file "$T/no/such/folder/info" -- true 2>&1) in
+  *"cannot write"*) check info-unwritable-says-why yes yes ;;
+  *) check info-unwritable-says-why yes no ;;
+esac
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -177,6 +177,21 @@ def windows_programs(lines):
     return found
 
 
+def virtual_pc(lines):
+    """-> the name a virtual PC was given, if these command lines run one ("" when it has none),
+    otherwise None. QEMU is the program itself, or, in its safety cage, the words after the
+    cage's own ("--")."""
+    for words in lines:
+        for index, word in enumerate(words):
+            if word.replace("\\", "/").rsplit("/", 1)[-1] != "qemu-system-x86_64":
+                continue
+            rest = words[index + 1:]
+            if "-name" in rest[:-1]:
+                return rest[rest.index("-name") + 1].split(",")[0]
+            return ""
+    return None
+
+
 class Entries:
     """The menu entries (.desktop files) on this system: which program an
     entry starts and what people call it. Read once, when first asked."""
@@ -241,16 +256,14 @@ ENTRIES = Entries()
 
 def title_of(name, lines):
     """-> what to call an app in the list"""
+    pc = virtual_pc(lines)              # a virtual PC (in its cage or not): called by the name it was given
+    if pc is not None:
+        return "%s (virtual PC)" % pc if pc else "Virtual PC"
+    if name == "qemu_system_x86_64":
+        return "Virtual PC"
     if name in ("personal_os_sandbox", "open_app") or name.startswith("wine"):
         programs = windows_programs(lines)
         return "%s (Windows)" % programs[0] if programs else "Windows program"
-    if name == "qemu_system_x86_64":    # a virtual PC: called by the name it was given
-        for words in lines:
-            if "-name" in words[:-1]:
-                label = words[words.index("-name") + 1].split(",")[0]
-                if label:
-                    return "%s (virtual PC)" % label
-        return "Virtual PC"
     if name in TITLES:
         return TITLES[name]
     known = ENTRIES.title_of(name)

@@ -990,8 +990,12 @@ echo PERSONAL-OS-SMOOTH-END
 # installs on a bigger one, that a virtual PC with all its parts (firmware with Secure Boot,
 # TPM, disk, disc, network, screen, sound) starts in an app compartment of its own, has a
 # window, is named in Apps and memory, opens no door to the network, and ends cleanly with
-# its TPM. A small disc made here stands in for the Windows disc. It is not signed, so Secure
-# Boot must refuse it, and the same disc must start on a virtual PC made without Secure Boot.
+# its TPM. QEMU runs in a safety cage (bubblewrap): what it can see and do is looked at from
+# outside (its powers, its own namespaces, the files and folders it is shown), and a cage that
+# is ended by its first program takes everything in it along. A small disc made here stands in
+# for the Windows disc. It is not signed, so Secure Boot must refuse it, and the same disc must
+# start on a virtual PC made without Secure Boot. If a virtual PC does not start in its cage,
+# one more is started without the cage, to tell whether the cage is the reason.
 echo PERSONAL-OS-VMPC-BEGIN
 pbegan=$(date +%s)
 PV="/home/$U/.local/share/personal-os/vm"
@@ -1004,6 +1008,10 @@ import json, socket, sys, time
 # usage: qmp.py SOCKET COMMAND [SECONDS]
 # COMMAND settle: wait until the screen has something on it and hardly changes any more (a start
 # takes long without hardware help). Any other COMMAND is sent as it is and the answer printed.
+# (the picture is made by QEMU, in its cage, so it goes into the one folder the cage shows it:
+# the folder of the socket)
+import os
+picture = os.path.join(os.path.dirname(sys.argv[1]), "screen.ppm")
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(40)
 s.connect(sys.argv[1])
@@ -1026,9 +1034,9 @@ if sys.argv[2] == "settle":
     still = 0
     lit = False
     while time.time() - began < int(sys.argv[3]):
-        ask("screendump", {"filename": "/tmp/vmpc-screen.ppm"})
+        ask("screendump", {"filename": picture})
         try:
-            data = open("/tmp/vmpc-screen.ppm", "rb").read()
+            data = open(picture, "rb").read()
         except OSError:
             data = b""
         sample, before = data[16::97], last[16::97]
@@ -1042,6 +1050,10 @@ if sys.argv[2] == "settle":
         time.sleep(4)
     else:
         print("the screen had not settled after %s seconds (it %s)" % (sys.argv[3], "has something on it" if lit else "is dark"))
+    try:
+        os.unlink(picture)
+    except OSError:
+        pass
 else:
     print(json.dumps(ask(sys.argv[2])))
 EOF
@@ -1068,23 +1080,32 @@ print("listening TCP doors %d, UDP sockets %d" % (tcp, udp))
 EOF
 # mb FILE: a memory limit of a compartment in MB
 mb() { awk '{ if ($1 == "max") print "none"; else print int($1 / 1048576) }' "$1" 2>/dev/null; }
-# pcstart NAME: start it the way a menu entry does (in the background), wait for its control socket
+# qpid NAME: the number of the QEMU program of that virtual PC (the programs of its cage, whose command
+# lines say the same, are not it: QEMU is the one whose program is called so)
+qpid() {
+  for _p in $(pgrep -u "$U" -x qemu-system-x86); do
+    if tr '\0' ' ' <"/proc/$_p/cmdline" 2>/dev/null | grep -q -F -- "-name $1 "; then echo "$_p"; return; fi
+  done
+}
+# pcstart NAME [OPTIONS]: start it the way a menu entry does (in the background), wait for its control socket
 UP=none
 pcstart() {
+  _pc=$1
+  shift
   UP=none
   _free=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
   _force=""
   [ "$_free" -ge 2100 ] || _force="--force"
-  asuser env PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_FREE_MB=200000 personal-os-vm start "$1" ${_force:+--force} >"/tmp/pc-start-$1.log" 2>&1 &
+  asuser env PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_FREE_MB=200000 personal-os-vm start "$_pc" "$@" ${_force:+--force} >"/tmp/pc-start-$_pc.log" 2>&1 &
   _i=0
-  while [ "$_i" -lt 90 ] && [ ! -S "$RT/personal-os-vm/$1/qmp.sock" ]; do sleep 1; _i=$((_i + 1)); done
-  [ ! -S "$RT/personal-os-vm/$1/qmp.sock" ] || UP=$_i
-  echo "[$1] memory free before the start (MB): $_free${_force:+, so it was started with --force}"
-  echo "[$1] it started: $([ "$UP" = none ] && echo "NO, no control socket after 90 seconds" || echo "yes, control socket after $UP seconds"); it said: $(tr '\n' ' ' <"/tmp/pc-start-$1.log" | cut -c 1-300)"
+  while [ "$_i" -lt 90 ] && [ ! -S "$RT/personal-os-vm/$_pc/qmp.sock" ]; do sleep 1; _i=$((_i + 1)); done
+  [ ! -S "$RT/personal-os-vm/$_pc/qmp.sock" ] || UP=$_i
+  echo "[$_pc] memory free before the start (MB): $_free${_force:+, so it was started with --force}"
+  echo "[$_pc] it started: $([ "$UP" = none ] && echo "NO, no control socket after 90 seconds" || echo "yes, control socket after $UP seconds"); it said: $(tr '\n' ' ' <"/tmp/pc-start-$_pc.log" | cut -c 1-400)"
 }
 # pcfacts NAME: what a running virtual PC looks like from outside
 pcfacts() {
-  _q=$(pgrep -u "$U" -f "qemu-system-x86_64 -name $1 " | head -n 1)
+  _q=$(qpid "$1")
   echo "[$1] its QEMU program: $([ -n "$_q" ] && echo running || echo NOT RUNNING); memory in use (MB): $(awk '/^VmRSS:/ { print int($2 / 1024) }' "/proc/$_q/status" 2>/dev/null)"
   _cg=$(sed -n 's|^0::||p' "/proc/$_q/cgroup" 2>/dev/null)
   echo "[$1] its compartment: ${_cg##*/}; memory.high (MB) $(mb "/sys/fs/cgroup$_cg/memory.high"), memory.max (MB) $(mb "/sys/fs/cgroup$_cg/memory.max"), swap.max (MB) $(mb "/sys/fs/cgroup$_cg/memory.swap.max")"
@@ -1097,15 +1118,39 @@ pcfacts() {
   echo "[$1] named in Apps and memory: $(asuser personal-os-tasks --list 2>&1 | grep -i 'virtual PC' | cut -d'|' -f2-5 | tr '\n' ';')"
   echo "[$1] its window: $(asuser personal-os-tasks --windows 2>&1 | grep -i qemu | head -n 2 | tr '\n' ';' | cut -c 1-250)"
   echo "[$1] the list of virtual PCs: $(vm list 2>&1 | tr '\n' ';' | cut -c 1-300)"
+  cagefacts "$1"
 }
-# pcend NAME: stop it, first politely and then by force, and see what is left of it
+# cagefacts NAME: what its safety cage lets QEMU be and see, looked at from outside (through the
+# folders /proc keeps for each program: the root it sees, its namespaces, its powers)
+cagefacts() {
+  _q=$(qpid "$1")
+  if [ -z "$_q" ]; then echo "[$1] its safety cage: no QEMU program to look at"; return; fi
+  _own=""
+  _shared=""
+  for _ns in mnt pid ipc uts user cgroup net; do
+    if [ "$(readlink "/proc/$_q/ns/$_ns")" = "$(readlink "/proc/$$/ns/$_ns")" ]; then _shared="$_shared $_ns"; else _own="$_own $_ns"; fi
+  done
+  _root=/proc/$_q/root
+  echo "[$1] its safety cage: powers $(awk '/^CapEff:/ { print $2 }' "/proc/$_q/status"); no-new-privs $(awk '/^NoNewPrivs:/ { print $2 }' "/proc/$_q/status"); own namespaces:$_own; shared namespaces:$_shared; files in its home: $(cd "$_root/home/$U" 2>/dev/null && find . -mindepth 1 \( -type f -o -type s -o -type l \) | sort | tr '\n' ' ' | cut -c 1-500); session folder: $(find "$_root$RT" -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' '); virtual PC folders there: $(find "$_root$RT/personal-os-vm" -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' '); settings visible: $([ -e "$_root$PV/$1/config" ] && echo YES || echo no); tpm folder visible: $([ -e "$_root$PV/$1/tpm" ] && echo YES || echo no); graphics card: $([ -e "$_root/dev/dri" ] && echo YES || echo no); /dev/kvm in it: $([ -e "$_root/dev/kvm" ] && echo yes || echo no); other programs in it: $(find "$_root/proc" -mindepth 1 -maxdepth 1 -name '[0-9]*' 2>/dev/null | wc -l)"
+  echo "[$1] its cage's notes, outside: $(find "$RT/personal-os-vm/.private" -name "$1.*" -printf '%f ' 2>/dev/null)"
+}
+# pcend NAME [kill]: stop it, first politely and then by force, and see what is left of it. With
+# "kill": the first program of its cage is killed with the signal that cannot be refused, which is
+# what stopping a cage by force comes to when QEMU does not answer; everything in the cage must go.
 pcend() {
-  out=$(vm stop "$1" 2>&1); rc=$?
-  echo "[$1] stopping it politely: exit status $rc; $(printf '%s' "$out" | tail -n 1 | cut -c 1-200)"
-  out=$(vm stop "$1" --force 2>&1); rc=$?
-  echo "[$1] stopping it by force: exit status $rc; $(printf '%s' "$out" | tail -n 1 | cut -c 1-200)"
+  if [ "${2:-}" = kill ]; then
+    _c=$(sed -n 's/.*"child-pid": *\([0-9][0-9]*\).*/\1/p' "$RT/personal-os-vm/.private/$1.cage.json" 2>/dev/null | head -n 1)
+    if [ -n "$_c" ]; then kill -KILL "$_c"; rc=$?; else rc=1; fi
+    echo "[$1] stopping it by force: exit status $rc; the first program of its cage (number ${_c:-none}) was killed, with the signal that cannot be refused"
+  else
+    out=$(vm stop "$1" 2>&1); rc=$?
+    echo "[$1] stopping it politely: exit status $rc; $(printf '%s' "$out" | tail -n 1 | cut -c 1-200)"
+    out=$(vm stop "$1" --force 2>&1); rc=$?
+    echo "[$1] stopping it by force: exit status $rc; $(printf '%s' "$out" | tail -n 1 | cut -c 1-200)"
+  fi
   sleep 4
-  echo "[$1] afterwards: QEMU left $(pgrep -u "$U" -c -f "qemu-system-x86_64 -name $1 "), TPM programs left $(pgrep -u "$U" -c swtpm), files in its runtime folder: $(find "$RT/personal-os-vm/$1" -mindepth 1 2>/dev/null | wc -l), its start program left: $(pgrep -u "$U" -c -f "personal-os-vm start $1")"
+  echo "[$1] afterwards: QEMU left $(pgrep -u "$U" -c -f "qemu-system-x86_64 -name $1 "), TPM programs left $(pgrep -u "$U" -c swtpm), files in its runtime folder: $(find "$RT/personal-os-vm/$1" -mindepth 1 2>/dev/null | wc -l), its notes left: $(find "$RT/personal-os-vm/.private" -name "$1.*" 2>/dev/null | wc -l), its start program left: $(pgrep -u "$U" -c -f "personal-os-vm start $1")"
+  echo "[$1] the list of virtual PCs after that: $(vm list 2>&1 | tr '\n' ';' | cut -c 1-300)"
 }
 echo "memory: $(free -m | sed -n 2p | tr -s ' ')"
 echo "this computer: processors with hardware help for virtual PCs: $(grep -c -w -E 'vmx|svm' /proc/cpuinfo); /dev/kvm: $(stat -c '%A %U:%G' /dev/kvm 2>&1 | cut -c 1-80); this user may use it: $(asuser sh -c 'if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo yes; else echo no; fi')"
@@ -1155,6 +1200,7 @@ echo "[sectest] its folder: $(find "$PV/sectest" -maxdepth 1 -printf '%f(%s) ' 2
 echo "[sectest] its menu entry: $(find "/home/$U/.local/share/applications" -name 'personal-os-vm-*' -printf '%f ' 2>/dev/null)"
 echo "[sectest] its settings: $(grep -v '^$' "$PV/sectest/config" 2>/dev/null | tr '\n' ' ' | cut -c 1-300)"
 pcstart sectest
+SEC_UP=$UP
 if [ "$UP" != none ]; then
   sleep 6
   pcfacts sectest
@@ -1169,6 +1215,7 @@ echo "--- a virtual PC without Secure Boot, on the same disc"
 vm create plaintest $DISC --disk 8 --ram 1024 --cpus 1 --no-secure-boot >/tmp/pc-create2.log 2>&1
 echo "[plaintest] making it: exit status $?; $(tail -n 1 /tmp/pc-create2.log | cut -c 1-200)"
 pcstart plaintest
+PLAIN_UP=$UP
 if [ "$UP" != none ]; then
   sleep 6
   pcfacts plaintest
@@ -1176,7 +1223,20 @@ if [ "$UP" != none ]; then
   shot vmpc-2-disc-starts
   echo "PERSONAL-OS-TEXT vmpc-2-disc-starts"
   sleep 8
-  pcend plaintest
+  pcend plaintest kill
+fi
+# 2b. a virtual PC that did not start in its cage: the same without the cage, to tell whether the cage is the reason
+if [ "$SEC_UP" = none ] || [ "$PLAIN_UP" = none ]; then
+  echo "--- a virtual PC without the safety cage, to see whether the cage is the reason that one did not start"
+  vm create basetest $DISC --disk 8 --ram 1024 --cpus 1 --no-secure-boot >/tmp/pc-create3.log 2>&1
+  echo "[basetest] making it: exit status $?; $(tail -n 1 /tmp/pc-create3.log | cut -c 1-200)"
+  pcstart basetest --no-sandbox
+  if [ "$UP" != none ]; then
+    sleep 6
+    pcfacts basetest
+    pcend basetest
+  fi
+  vm delete basetest --yes >/dev/null 2>&1
 fi
 # 3. taking them away, and then the layer
 out=$(vm delete sectest --yes 2>&1); rc=$?
@@ -2401,8 +2461,8 @@ def judge_vmpc(report, finished):
         if '"status": "running"' not in mine("its status:"):
             problems.append("the virtual PC %s was not running" % name)
         compartment = mine("its compartment:")
-        if "app-personalos-qemu_system_x86_64-" not in compartment:
-            problems.append("the virtual PC %s did not get an app compartment of its own" % name)
+        if "app-personalos-personal_os_sandbox-" not in compartment:
+            problems.append("the virtual PC %s did not get an app compartment of its own (named after its cage)" % name)
         high = re.search(r"memory\.high \(MB\) (\d+)", compartment)
         if not high or not 1700 <= int(high.group(1)) <= 1900:
             problems.append("the compartment of the virtual PC %s does not have room for its memory and a little more" % name)
@@ -2414,10 +2474,50 @@ def judge_vmpc(report, finished):
             problems.append("the virtual PC %s does not have exactly one TPM program running" % name)
         if "listening TCP doors 0" not in mine("doors to the network:"):
             problems.append("the virtual PC %s listens on a port of this computer" % name)
+        cage = mine("its safety cage:")
+        if not cage.startswith("[%s] its safety cage: powers " % name):
+            problems.append("the safety cage of the virtual PC %s could not be looked at" % name)
+        else:
+            if "powers 0000000000000000;" not in cage:
+                problems.append("QEMU of the virtual PC %s has powers of an administrator in its cage" % name)
+            own = re.search(r"own namespaces:([a-z ]*);", cage)
+            for space in ("mnt", "pid", "ipc", "uts", "user"):
+                if not own or space not in own.group(1).split():
+                    problems.append("QEMU of the virtual PC %s shares the %s namespace of this computer, so its cage is not shut" % (name, space))
+            shared = re.search(r"shared namespaces:([a-z ]*);", cage)
+            if not shared or "net" not in shared.group(1).split():
+                problems.append("QEMU of the virtual PC %s has a network of its own, so its network card leads nowhere" % name)
+            for what, text in (("settings", "settings visible: no;"), ("TPM folder", "tpm folder visible: no;"),
+                               ("graphics card", "graphics card: no;")):
+                if text not in cage:
+                    problems.append("QEMU of the virtual PC %s can see its %s from inside the cage" % (name, what))
+            home = re.search(r"files in its home: (.*?); session folder:", cage)
+            allowed = ("./.local/share/personal-os/vm/%s/disk.qcow2" % name, "./.local/share/personal-os/vm/%s/OVMF_VARS.fd" % name,
+                       "./.Xauthority")
+            for seen in (home.group(1).split() if home else ["(the list could not be read)"]):
+                if seen not in allowed:
+                    problems.append("QEMU of the virtual PC %s sees %s in its home folder" % (name, seen))
+            session = re.search(r"session folder: (.*?); virtual PC folders there: (.*?); settings visible", cage)
+            if not session or "personal-os-vm" not in session.group(1).split():
+                problems.append("the cage of the virtual PC %s does not show the folder of its sockets" % name)
+            for secret in ("bus", "gnupg", "systemd", "dconf", ".private"):
+                if session and secret in session.group(1).split() + session.group(2).split():
+                    problems.append("QEMU of the virtual PC %s sees %s of the desktop session" % (name, secret))
+            if not session or session.group(2).split() != [name]:
+                problems.append("QEMU of the virtual PC %s sees more of the folder of the virtual PCs than its own" % name)
+            programs = re.search(r"other programs in it: (\d+)", cage)
+            if not programs or int(programs.group(1)) > 6:
+                problems.append("QEMU of the virtual PC %s sees many programs of this computer from its cage" % name)
+        if "%s.cage.json" % name not in mine("its cage's notes, outside:") or "%s.swtpm.pid" % name not in mine("its cage's notes, outside:"):
+            problems.append("the notes of the virtual PC %s about its cage and its TPM were not kept outside the folder the cage shows" % name)
         if "exit status 0" not in mine("stopping it by force:"):
             problems.append("the virtual PC %s could not be stopped by force" % name)
-        if "QEMU left 0, TPM programs left 0, files in its runtime folder: 0, its start program left: 0" not in mine("afterwards:"):
+        if "QEMU left 0, TPM programs left 0, files in its runtime folder: 0, its notes left: 0, its start program left: 0" not in mine("afterwards:"):
             problems.append("something of the virtual PC %s was left after it was stopped" % name)
+        if "%s|stopped|" % name not in mine("the list of virtual PCs after that:"):
+            problems.append("the virtual PC %s was not listed as stopped after it was stopped" % name)
+    if "[basetest] it started: yes" in report:
+        problems.append("a virtual PC started without the safety cage but not in it, so the cage is the reason (see what the start said)")
     deleted = line_of("deleting the first:")
     if "exit status 0" not in deleted or "its folder is gone" not in deleted or "its menu entry is gone" not in deleted:
         problems.append("deleting a virtual PC left something of it")
