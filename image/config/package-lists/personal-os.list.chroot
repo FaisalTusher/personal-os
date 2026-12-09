@@ -90,6 +90,8 @@ wireplumber
 # Sound-card profiles; many recent laptops have no working speakers or
 # microphone without them.
 alsa-ucm-conf
+# The screen-brightness keys of a laptop keyboard call this (45 kB).
+brightnessctl
 
 # Network
 network-manager

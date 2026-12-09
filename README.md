@@ -24,12 +24,12 @@ not been started on a real computer yet.**
 |---|---|
 | **The ISO** | Built on GitHub's computers from this repository, about 880 MB. `image/verify-iso.sh` passes on it (checksum, boot files, the audit of the file system inside). |
 | Starting from the ISO (live session) | Seen in the virtual PC, 4 GB of memory: starts with UEFI and Secure Boot switched on (kernel lockdown active) and with an old-style BIOS; the desktop is there about 20 seconds after switching on; about 480 MB of memory in use with a terminal open; `personal-os-audit` reports no failure; the update servers answer; Chromium shows a page; a program in the sandbox cannot see the home folder. |
-| Installer (Calamares) | Seen in the virtual PC with the default answers and "Erase disk" on an empty 24 GB disk: the installation takes about a minute and a half, the PC restarts from the disk with Secure Boot on, and after the text login the desktop starts. On that installed system the live user, the automatic login, the passwordless `sudo` and the installer are gone, the root password is locked, the audit reports no failure (one warning: the disk is not encrypted), 2.1 GB of the disk is used and about 500 MB of memory. **Not tried:** installing next to Windows, manual partitioning, disk encryption. |
+| Installer (Calamares) | Seen in the virtual PC with the default answers and "Erase disk" on an empty 24 GB disk: the installation takes about a minute and a half, the PC restarts from the disk with Secure Boot on, and after the text login the desktop starts. On that installed system the live user, the automatic login, the passwordless `sudo` and the installer are gone, the root password is locked, the audit reports no failure (one warning: the disk is not encrypted), 2.1 GB of the disk is used and about 500 MB of memory. A program that asks for administrator rights gets the password window, and the screen lock locks with its shortcut, stays shut for a wrong password and opens for the right one. **Not tried:** installing next to Windows, manual partitioning, disk encryption. |
 | Desktop ("Dawn": the rail at the left, launcher, wallpaper, window theme, lock screen, icons) | Seen on the image in the virtual PC; the test prints pictures of it into the build log. |
 | Google Chrome add-on (`personal-os-add-chrome`) | 203 checks pass with stand-ins. On the image, in the live session, it installed Chrome from Google's server, Chrome showed a page, and its own check passed. |
 | Windows-program sandbox | 102 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`. Not tried with Wine itself. |
 | Launcher (`open-app`, `cmd`, `mac`, `android`) | Written. 109 checks pass, using stand-ins for Wine, Darling and Waydroid. The real programs have not been tried. |
-| Security settings, audit tool and image scripts | 757 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
+| Security settings, audit tool and image scripts | 766 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
 | Wine, Darling, Waydroid modules | Not in the base image yet (later milestones). |
 | Windows/macOS helper that writes the USB stick | Not written yet. Use Rufus (see "Try it"). |
 | Start-up screen and login | No picture while starting: the kernel's text messages show, and an installed system asks for name and password at a text prompt before the desktop starts. The start-up menu and the firmware's boot entry say "Debian"; that name has to stay, because Debian's signed boot loader looks for its files under it. |
@@ -236,6 +236,12 @@ not lock its screen by itself; if you lock it (Windows key + L, or the power
 button of the rail), it asks for `live`. An installed system locks after
 5 minutes without input and asks for your own password.
 
+**Keys:** Windows key + D opens the launcher, + E the file manager, + Enter a
+terminal, + L locks the screen. Ctrl + Alt + Delete offers lock, log out,
+restart and shut down (so does the power button at the foot of the rail). A
+laptop's sound and brightness keys are set up; they have not been tried on a
+real laptop yet.
+
 ## What works on which hardware
 
 - **Wi-Fi and sound firmware** for Intel, Realtek, Atheros, Broadcom and
@@ -267,7 +273,7 @@ sh launcher/tests/sandbox-tests.sh    # the sandbox, with real bubblewrap
 sh launcher/tests/chrome-tests.sh     # the Google Chrome add-on, with real gpg
 ```
 
-Each ends with a line like `757 passed, 0 failed`. A check whose tool is not
+Each ends with a line like `766 passed, 0 failed`. A check whose tool is not
 installed is skipped, so counts differ a little between computers (the
 firewall-syntax check needs administrator rights, and the build-refusal test is
 skipped on a Debian computer running as root, so the real build never starts by

@@ -1715,11 +1715,33 @@ while read -r c; do
   esac
 done < "$T/rail-programs"
 check look-rail-programs-exist "" "$missing"
+# what the desktop's keyboard shortcuts and its right-click menu start is in
+# the package lists too, or a program of ours (the desktop's built-in sound
+# keys call amixer, which is not in the image: ours must not)
+missing=
+for f in rc.xml menu.xml; do
+  sed -n 's/.*<command>\([^ <]*\).*/\1/p' "$OV/etc/skel/.config/labwc/$f"
+done | sort -u > "$T/desktop-programs"
+while read -r c; do
+  case $c in
+    wpctl) grep -qx wireplumber "$REPO"/image/config/package-lists/*.list.chroot || missing="$missing $c" ;;
+    systemctl) ;;                            # part of the base system
+    personal-os-*) [ -x "$OV/usr/local/bin/$c" ] || missing="$missing $c" ;;
+    *) grep -qx "$c" "$REPO"/image/config/package-lists/*.list.chroot || missing="$missing $c" ;;
+  esac
+done < "$T/desktop-programs"
+check desktop-shortcut-programs-exist "" "$missing"
+check desktop-sound-keys-are-ours 0 "$(grep -c '<command>.*\(amixer\|bemenu\)' "$OV/etc/skel/.config/labwc/rc.xml" | tr -d ' ')"
+for key in XF86_AudioRaiseVolume XF86_AudioLowerVolume XF86_AudioMute XF86_MonBrightnessUp XF86_MonBrightnessDown C-A-Delete; do
+  check "desktop-key-$key" 1 "$(grep -c "<keybind key=\"$key\">" "$OV/etc/skel/.config/labwc/rc.xml")"
+done
 check_has look-rail-is-at-the-left "$(cat "$OV/etc/skel/.config/waybar/config")" '"position": "left"'
 
 # The clock: the hour over the minutes, as two parts. Each text has to begin
 # with a time code right after "{:"; the panel on the image (0.12) shows
 # nothing at all for a text such as "{:<span>%H</span>}".
+# the window that asks for the password is a dialog, not a program to switch to
+check_has look-rail-leaves-out-password-window "$(tr -d ' \n' < "$OV/etc/skel/.config/waybar/config")" '"ignore-list":\["lxpolkit"\]'
 check look-rail-clock-parts "clock#hour clock#minute {:%H} {:%M}" "$(python3 - "$OV/etc/skel/.config/waybar/config" <<'EOF'
 import json, sys
 rail = json.load(open(sys.argv[1]))

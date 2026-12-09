@@ -965,6 +965,13 @@ def run(name, iso, out, with_chrome):
         problems = judge(report, uefi, with_chrome, "PERSONAL-OS-TEST-END" in text)
         if not wallpaper:
             problems.append("the wallpaper is not shown")
+        if uefi and "PERSONAL-OS-TEST-END" in text:
+            # One more picture for people: the list behind the rail's power
+            # button, opened with its shortcut (Ctrl + Alt + Delete), then closed.
+            machine.key("ctrl-alt-delete")
+            time.sleep(4 * slow)
+            print_picture("tour-5-power", *machine.screen("tour-5-power"), colour=True)
+            machine.key("esc")
         return problems, True
     finally:
         machine.stop()

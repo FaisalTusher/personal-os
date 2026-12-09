@@ -31,6 +31,7 @@
     "format": "{icon}",
     "icon-size": 30,
     "icon-theme": ["hicolor", "Adwaita"],
+    "ignore-list": ["lxpolkit"],
     "app_ids-mapping": {
       "io.calamares.calamares": "personal-os-install",
       "calamares": "personal-os-install",
