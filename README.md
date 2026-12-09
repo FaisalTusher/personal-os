@@ -30,14 +30,15 @@ not been started on a real computer yet.**
 | Installer (Calamares) | Seen in the virtual PC with the default answers and "Erase disk" on an empty 24 GB disk: the installation takes about two minutes and the PC restarts from the disk with Secure Boot on. On that installed system the live user, the automatic login, the passwordless `sudo` and the installer are gone, the root password is locked, the audit reports no failure (one warning: the disk is not encrypted), 2.1 GB of the disk is used and about 500 MB of memory. A program that asks for administrator rights gets the password window, and the screen lock locks with its shortcut, stays shut for a wrong password and opens for the right one. **Not tried:** installing next to Windows, manual partitioning, disk encryption. |
 | Start-up picture and login screen | Seen in the virtual PC: an installed system shows the Personal OS picture from the first moment and then its own login screen. The test types a wrong password (refused, and the screen says so), then the right one, and the desktop is there five seconds later. If the login screen cannot start, a text login takes its place. The firmware's own list of boot entries still says "debian": Debian's signed boot loader looks for its files under that name. The boot menu of an installed system is hidden (hold Shift to see it); its entry reads "Personal OS GNU/Linux". |
 | Desktop ("Dawn": the rail at the left, launcher, wallpaper, window theme, lock screen, icons) | Seen on the image in the virtual PC; the test prints pictures of it into the build log. |
-| Settings (Apps, Network, Sound and screen, Look, About) | Seen on the installed system in the virtual PC (pictures in the build log). SETTINGS_TESTED |
+| Settings (Apps, Network, Sound and screen, Look, About) | Seen on the installed system in the virtual PC (pictures in the build log). The test joined a Wi-Fi network with a password through the Network page and the password window; that network was made with the kernel's test radios, not a real Wi-Fi card. The password ended up in a file only the administrator can read, and none was left behind elsewhere. A click on the Windows switch brought its question. The pages Sound and screen, Look and About were only looked at. |
 | Windows apps (Wine) | Tried for real on the installed system in the virtual PC: turning them on took 38 seconds (325 MB to download, 1.75 GB on the disk, plus 1.4 GB for each person's Windows drive), a 64-bit and a 32-bit Windows program ran, Notepad opened, 7-Zip 24.09 was fetched from its makers' site, installed by its own installer and opened, and a Windows program could not read a file in the home folder. Switched off, they cannot be started; switched on again, they can. About 220 MB of memory for the Windows side with Notepad open. **Not tried:** large programs (office suites, games), sound, printing, anything on real hardware. |
-| Android apps (Waydroid), Mac programs (Darling), Windows itself in a virtual PC | Not ready. They are listed in Settings as "Not ready yet"; iPhone apps as "Not possible". |
+| Android apps (Waydroid) | Tried on the installed system in the virtual PC with typed commands: Waydroid from its makers' package source, an Android 13 system (2.3 GB on the disk), Android up 33 seconds after asking, F-Droid's app file from its makers' site installed and opened. About 0.9 GB more memory in use with Android started and 1.2 GB with that app open. The switch in Settings and the program behind it (`personal-os-add-android`, 166 checks with stand-ins) have **not yet done a real set-up**; that is the next cloud run. Apps made only for phone processors (ARM) do not run, and there is no Google Play. |
+| Mac programs (Darling), Windows itself in a virtual PC | Not ready. They are listed in Settings as "Not ready yet"; iPhone apps as "Not possible". |
 | Google Chrome add-on (`personal-os-add-chrome`) | 203 checks pass with stand-ins. On the image, in the live session, it installed Chrome from Google's server, Chrome showed a page, and its own check passed. |
 | Windows-program sandbox | 102 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`, and on the installed system a Windows program run by Wine could not read a file in the home folder. |
-| Launcher (`open-app`, `cmd`, `mac`, `android`) | 142 checks pass, using stand-ins for Wine, Darling and Waydroid. The Windows route is also tried for real (see above); the Mac and Android routes are not. |
-| App-layer switch, Settings, login screen and look tools | 298 checks pass with stand-ins (`desktop/tests/`). |
-| Security settings, audit tool and image scripts | 805 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
+| Launcher (`open-app`, `cmd`, `mac`, `android`) | 166 checks pass, using stand-ins for Wine, Darling and Waydroid. The Windows route is also tried for real (see above); the Mac route is not. |
+| App-layer switch, Settings, login screen and look tools | 334 checks pass with stand-ins (`desktop/tests/`). |
+| Security settings, audit tool and image scripts | 807 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
 | Windows/macOS helper that writes the USB stick | Not written yet. Use Rufus (see "Try it"). |
 
 What "seen in the virtual PC" does not cover: real Wi-Fi, sound and graphics
@@ -57,7 +58,7 @@ their programs off the disk".
 |---|---|---|---|
 | Linux apps | always on | the system itself | |
 | Windows apps (`.exe`, `.msi`) | ready | Wine, inside the Personal OS sandbox | light: about 300 MB of memory for a small program |
-| Android apps (`.apk`) | not ready | Waydroid: a whole Android system in a container | heavy: about 2 GB |
+| Android apps (`.apk`) | ready, new | Waydroid: a whole Android system (Android 13) in a container, from the Waydroid project's servers | heavy: about 2 GB |
 | Mac programs | not ready | Darling; today that means command-line programs | light |
 | Windows itself, in a virtual PC | not ready | a real Windows with your own licence, for what Wine cannot run | heavy: about 4.5 GB |
 | iPhone and iPad apps | not possible | nothing can: they need Apple's processors and system | |
@@ -195,7 +196,18 @@ virtual PC (QEMU, 4 GB of memory, two processor cores):
    Notepad, fetches 7-Zip from its makers' site, runs its installer and the
    installed program, and switches the layer off and on again. Pictures of
    the Settings pages and of the Windows programs go into the log.
-   CLOUD_TESTED_MORE
+   It also uses Settings the way a person does, with the pointer and the
+   keyboard: a click on the Windows switch, its question, the password
+   window; and on the Network page a Wi-Fi network (made with the kernel's
+   test radios) is joined with its password.
+5. **Android apps, on the same system.** The Android switch in Settings is
+   clicked, the warning about memory that a 4 GB computer gets is read and
+   accepted, the password given. That sets up Waydroid from its makers'
+   package source and fetches the Android system. Then F-Droid's app file,
+   fetched from its makers' site, is opened like a double-click: Android has
+   to start, install it and show it. The audit is run with Android on, and
+   the layer is switched off again. If the Waydroid project's servers do not
+   answer, this part says so and does not count against the image.
 
 It needs `qemu-system-x86`, `ovmf`, `tesseract-ocr` and `xorriso`. It is
 written for any Linux PC (`sudo python3 image/boot-test.py dist/NAME.iso
@@ -331,11 +343,12 @@ sh security/tests/run-tests.sh        # audit, first-start step, build script, i
 sh launcher/tests/run-tests.sh        # launcher, wrappers, hostile file names, root refusal
 sh launcher/tests/sandbox-tests.sh    # the sandbox, with real bubblewrap
 sh launcher/tests/chrome-tests.sh     # the Google Chrome add-on, with real gpg
+sh launcher/tests/android-tests.sh    # the Android set-up program, with real gpg
 sh desktop/tests/run-tests.sh         # session starter, login screen, Settings logic, look helper, build switches
 sh desktop/tests/module-tests.sh      # the app-layer switch, with made-up apt-get and dpkg
 ```
 
-Each ends with a line like `805 passed, 0 failed`. A check whose tool is not
+Each ends with a line like `807 passed, 0 failed`. A check whose tool is not
 installed is skipped, so counts differ a little between computers (the
 firewall-syntax check needs administrator rights, and the build-refusal test is
 skipped on a Debian computer running as root, so the real build never starts by
@@ -352,7 +365,7 @@ PyYAML for the cloud recipe rules), `xmllint` (`libxml2-utils`),
 open-app [--detect] [--dry-run] [--force] [--share DIR] [--no-sandbox] FILE
 cmd        # Windows Command Prompt (Wine), in the sandbox
 mac        # Mac-style shell (Darling)
-android    # shell in the Android container (Waydroid)
+android    # shell in the Android system (Waydroid); also: android --show, --apps, --stop, --status
 ```
 
 `open-app` picks the layer from the file type: Linux programs run directly,
@@ -369,6 +382,13 @@ Windows programs live in your Windows drive, a folder of your own
 (`~/.local/share/personal-os/wine/default`, about 1.4 GB when new). It is made
 the first time, or with `open-app --prepare-windows`. A Windows program sees
 that drive and the file it was started with, not the rest of your home folder.
+
+An Android app file (`.apk`) starts the Android system if it is not running
+(about half a minute, with a small window that says so), installs the app and
+opens it. Android keeps running, and keeps its memory, until `android --stop`
+or until Android apps are switched off. `android --show` shows Android itself
+with all its apps. Android apps live in a folder of your own
+(`~/.local/share/waydroid`) and do not see the rest of your home folder.
 
 Exit codes: 0 done, 2 bad usage or missing file, 3 layer not installed or
 switched off, 4 file type not supported yet, 5 not enough free memory (or the

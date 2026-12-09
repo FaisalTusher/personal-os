@@ -234,7 +234,7 @@ plan() {
       return 4 ;;
     android-apk)
       LAYER=waydroid; LAYERNAME="Android layer"; REQCMD=waydroid
-      PREPSTR='# start the Android container first if it is not running'
+      PREPSTR='# start the Android system first if it is not running, and open the app once it is installed'
       CMDSTR="waydroid app install $(quote "$file")" ;;
     *)
       LAYER=none
@@ -310,6 +310,8 @@ avail_mb() {
 check_memory() {
   need=$(min_mb "$LAYER")
   [ "$need" -gt 0 ] || return 0
+  # Android's memory is taken when its system starts, not with each app.
+  if [ "$LAYER" = waydroid ] && android_running; then return 0; fi
   have=$(avail_mb)
   [ -n "$have" ] || return 0
   if [ "$have" -lt "$need" ]; then
@@ -326,22 +328,80 @@ check_memory() {
   return 0
 }
 
-# Start the Android container in the background and wait for it (untested).
+# The Android system is started when the first Android app is opened. It is
+# ready when it can list its apps, about half a minute later.
 android_running() {
   waydroid status 2>/dev/null | grep -Eqi '^Session:[[:space:]]*RUNNING'
 }
 
+android_packages() {
+  waydroid app list 2>/dev/null | sed -n 's/^packageName:[[:space:]]*//p' | sort -u
+}
+
+android_ready() {
+  android_running && [ -n "$(android_packages)" ]
+}
+
 ensure_android() {
-  if android_running; then return 0; fi
-  waydroid session start >/dev/null 2>&1 &
+  if android_ready; then return 0; fi
+  _wait=${PERSONAL_OS_ANDROID_WAIT:-180}
+  _busy=
+  if has_window && command -v personal-os-settings >/dev/null 2>&1; then
+    personal-os-settings busy --title "Starting Android" --seconds "$_wait" \
+      --text "The Android system is starting. That takes about half a minute; the app opens by itself." \
+      >/dev/null 2>&1 &
+    _busy=$!
+  else
+    say "starting the Android system (about half a minute)..."
+  fi
+  if ! android_running; then
+    waydroid session start >/dev/null 2>&1 &
+  fi
   i=0
-  while [ "$i" -lt 30 ]; do
-    if android_running; then return 0; fi
-    sleep 1
-    i=$((i + 1))
+  _up=0
+  while [ "$i" -lt "$_wait" ]; do
+    if android_ready; then
+      _up=1
+      break
+    fi
+    sleep "${PERSONAL_OS_ANDROID_STEP:-2}"
+    i=$((i + 2))
   done
-  say "the Android container did not start in 30 seconds."
-  return 1
+  [ -z "$_busy" ] || kill "$_busy" 2>/dev/null
+  if [ "$_up" -ne 1 ]; then
+    say "the Android system did not start in $_wait seconds. Is its service running? (systemctl status waydroid-container)"
+    return 1
+  fi
+  return 0
+}
+
+# android_open FILE: install the app in the file, then open it. Which app a
+# file holds is known only once Android has installed it: it is the one that
+# is new in Android's list of apps afterwards.
+android_open() {
+  _before=$(android_packages)
+  if ! waydroid app install "$1"; then
+    say "Android could not install $(quote "$1")."
+    return 1
+  fi
+  _new=
+  i=0
+  while [ "$i" -lt 60 ]; do
+    _new=$(printf '%s\n%s\n%s\n' "$_before" "$_before" "$(android_packages)" | grep -v '^$' | sort | uniq -u)
+    [ -z "$_new" ] || break
+    sleep "${PERSONAL_OS_ANDROID_STEP:-2}"
+    i=$((i + 2))
+  done
+  case $_new in
+    '')
+      say "the app is installed. It was there before, or Android does not list it, so Android itself is shown: look for the app there."
+      exec waydroid show-full-ui ;;
+    *"
+"*)
+      say "more than one new app appeared, so Android itself is shown: look for the app there."
+      exec waydroid show-full-ui ;;
+  esac
+  exec waydroid app launch "$_new"
 }
 
 # ---- main ----------------------------------------------------------------
@@ -476,6 +536,7 @@ fi
 
 if [ "$LAYER" = waydroid ]; then
   ensure_android || exit 5
+  android_open "$ABS" || exit 5
 fi
 
 if [ "$LAYER" = wine ]; then

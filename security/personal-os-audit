@@ -577,10 +577,13 @@ check_perms() {
            /usr/share/polkit-1/actions/org.personal-os.policy /usr/share/personal-os/initramfs/plymouth-hook; do
     perm_one "$f"
   done
-  # The last two: whoever can change what a kind of app is made of decides
-  # what the administrator installs when it is turned on.
+  # Package sources, their keys and the rules about them: whoever can change
+  # those decides what an update installs. The last two: whoever can change
+  # what a kind of app is made of decides what the administrator installs
+  # when it is turned on.
   for d in /etc/sudoers.d /usr/local/bin /usr/local/sbin /etc/apt/apt.conf.d /etc/sysctl.d \
            /etc/modprobe.d /etc/polkit-1/rules.d /etc/profile.d \
+           /etc/apt/sources.list.d /etc/apt/preferences.d /usr/share/keyrings \
            /usr/share/personal-os/modules /etc/personal-os/modules; do
     for f in "$(p "$d")"/*; do
       [ -e "$f" ] || continue
@@ -864,9 +867,19 @@ check_runtime() {
         if (port == "68" || port == "546") next
         print $1, addr }' > "$T/listen"
     if [ -s "$T/listen" ]; then
+      android=0
       while read -r proto addr; do
-        warn LISTEN "something is listening on $proto $addr"
+        case $addr in
+          192.168.240.1:53|*%waydroid0:*)
+            # the Android layer's own name and address service, on the
+            # private network between this computer and its container
+            android=1 ;;
+          *) warn LISTEN "something is listening on $proto $addr" ;;
+        esac
       done < "$T/listen"
+      if [ "$android" = 1 ]; then
+        warn LISTEN "the Android layer's name and address service is listening, on the private network of its container only (Android apps are turned on)"
+      fi
     else
       pass LISTEN "nothing listens on the network (apart from the address-assignment client)"
     fi

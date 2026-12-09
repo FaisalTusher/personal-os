@@ -40,6 +40,14 @@
 #   STATE                     ready | planned | impossible
 #   NOTE                      why, for planned and impossible
 #   PACKAGES                  Debian package names (name or name:architecture)
+#   HELPER                    for a layer that is more than Debian packages: the
+#                             name of the program that sets it up. Only names
+#                             that begin with personal-os-add- are taken, and
+#                             only a program in /usr/local/bin that nobody but
+#                             the administrator can change. It is run with
+#                             --plan, --yes, --stop and --remove.
+#   COMES_FROM                words about where the layer comes from, when
+#                             that is not Debian's archive
 #   ARCHITECTURES             extra package architectures to switch on (i386)
 #   PROBE                     the command that exists when the layer is installed
 #   WEIGHT                    light | heavy
@@ -148,6 +156,7 @@ load() {
   M_DOWNLOAD=$(number "$(get "$M_FILE" DOWNLOAD_MB)" 0)
   M_DISK=$(number "$(get "$M_FILE" DISK_MB)" 0)
   M_PERUSER=$(number "$(get "$M_FILE" PER_USER_MB)" 0)
+  M_FROM=$(get "$M_FILE" COMES_FROM)
   # Only plain package names and known architectures may reach apt and dpkg.
   M_PACKAGES=
   M_BAD=
@@ -167,7 +176,29 @@ load() {
     esac
   done
   M_ARCHES=${M_ARCHES# }
+  # A helper is a program of Personal OS itself, named and nothing more.
+  M_HELPER=$(get "$M_FILE" HELPER)
+  case $M_HELPER in
+    '') ;;
+    personal-os-add-*)
+      case ${M_HELPER#personal-os-add-} in
+        ''|*[!a-z0-9-]*) M_BAD="$M_BAD helper:$M_HELPER"; M_HELPER= ;;
+      esac ;;
+    *) M_BAD="$M_BAD helper:$M_HELPER"; M_HELPER= ;;
+  esac
   return 0
+}
+
+# helper_path -> the loaded layer's helper program, after checking that it is
+# there and that only the administrator can change it
+helper_path() {
+  _h=$ROOT/usr/local/bin/$M_HELPER
+  [ -f "$_h" ] && [ -x "$_h" ] || die 3 "the program that sets $M_TITLE up ($M_HELPER) is not on this computer"
+  if [ -z "$ROOT" ]; then
+    [ -n "$(find "$_h" -maxdepth 0 -user 0 ! -perm /022 2>/dev/null)" ] ||
+      die 3 "refusing to run $_h: somebody other than the administrator can change it"
+  fi
+  printf '%s\n' "$_h"
 }
 
 # status -> on | off | planned | impossible, for the loaded layer
@@ -304,6 +335,7 @@ do_show() {
   printf 'ram_total_mb=%s\nram_free_mb=%s\nverdict=%s\n' "$V_TOTAL" "$V_FREE" "$V_VERDICT"
   printf 'live=%s\n' "$(if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then echo yes; else echo no; fi)"
   memory_words | sed 's/^/memory_words=/'
+  printf 'helper=%s\ncomes_from=%s\n' "$M_HELPER" "$M_FROM"
   printf 'file=%s\n' "$M_FILE"
 }
 
@@ -314,9 +346,11 @@ do_on() {
     planned)    die 4 "$M_TITLE are not ready in this version of Personal OS. ${M_NOTE}" ;;
   esac
   [ -z "$M_BAD" ] || die 2 "$M_FILE names things this program does not accept:$M_BAD"
-  [ -n "$M_PACKAGES" ] || die 2 "$M_FILE names no packages"
+  [ -n "$M_PACKAGES" ] || [ -n "$M_HELPER" ] || die 2 "$M_FILE names no packages"
   need_root "on $1"
   need_apt
+  HELPER_PATH=
+  if [ -n "$M_HELPER" ]; then HELPER_PATH=$(helper_path) || exit $?; fi
   _arch=$(dpkg --print-architecture 2>/dev/null)
   [ "$_arch" = amd64 ] || die 3 "app layers are offered for 64-bit PCs (amd64) only; this computer reports '${_arch:-unknown}'"
 
@@ -332,6 +366,10 @@ do_on() {
       memory_words
       confirm || die 7 "stopped; nothing was changed"
     fi
+    if [ -n "$HELPER_PATH" ]; then
+      # what the helper stopped when the layer was switched off starts again
+      "$HELPER_PATH" --yes || die 5 "$M_TITLE could not be started again; see the messages above"
+    fi
     set_mark "$M_NAME" on
     step "done"
     echo "$M_TITLE are on again."
@@ -340,6 +378,10 @@ do_on() {
 
   _live=0
   if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then _live=1; fi
+  if [ -n "$HELPER_PATH" ]; then
+    on_with_helper
+    return 0
+  fi
   echo "$PROG will change this computer as follows:"
   echo
   _n=1
@@ -412,11 +454,46 @@ do_on() {
   echo "$M_TITLE are on."
 }
 
+# The rest of "on" for a layer that a helper program sets up: the helper says
+# what it will change, and does it.
+on_with_helper() {
+  "$HELPER_PATH" --plan || die 5 "$M_HELPER could not say what it would change; nothing was changed"
+  if [ "$_live" = 1 ]; then
+    echo "This is the live session: what is installed now is kept in memory and is"
+    echo "gone when you switch off. Install Personal OS first, then turn this on."
+    echo
+  fi
+  if [ "$V_VERDICT" != ok ]; then
+    memory_words
+    echo
+  fi
+  _free=$(number "$(free_mb_on_disk)" 0)
+  _want=$((M_DISK + M_PERUSER))
+  if [ "$_want" -gt 0 ] && [ "$_free" -gt 0 ] && [ "$_free" -lt $((_want + _want / 10 + 200)) ]; then
+    die 5 "not enough free space: about $_want MB is needed on the system drive and $_free MB is free; nothing was changed"
+  fi
+  confirm || die 7 "stopped; nothing was changed"
+  "$HELPER_PATH" --yes ||
+    die 5 "$M_TITLE were not turned on; see the messages above. What was set up so far is taken away with: sudo $PROG off $M_NAME --remove"
+  if [ -n "$M_PROBE" ] && ! command -v "$M_PROBE" >/dev/null 2>&1; then
+    die 5 "$M_HELPER ended without a complaint, but the program '$M_PROBE' is not there; the layer was not turned on"
+  fi
+  set_mark "$M_NAME" on
+  step "done"
+  echo "$M_TITLE are on."
+}
+
 do_off() {
   load "$1" || die 2 "there is no app layer called '$1'. See: $PROG list"
   [ -z "$M_BAD" ] || die 2 "$M_FILE names things this program does not accept:$M_BAD"
   need_root "off $1"
-  if [ "$REMOVE" = 1 ]; then
+  HELPER_PATH=
+  if [ -n "$M_HELPER" ]; then HELPER_PATH=$(helper_path) || exit $?; fi
+  if [ "$REMOVE" = 1 ] && [ -n "$HELPER_PATH" ]; then
+    need_apt
+    echo "$PROG will stop $M_TITLE and take them off the disk, with"
+    echo "everything $M_HELPER set up for them. Your own files stay where they are."
+  elif [ "$REMOVE" = 1 ]; then
     need_apt
     echo "$PROG will stop $M_TITLE and take their programs off the disk:"
     echo "  $M_PACKAGES"
@@ -434,7 +511,17 @@ do_off() {
       pkill -x wineserver 2>/dev/null || true
       pkill -x wineserver64 2>/dev/null || true ;;
   esac
+  if [ -n "$HELPER_PATH" ]; then
+    "$HELPER_PATH" --stop >/dev/null || say "note: $M_HELPER --stop reported a problem"
+  fi
   set_mark "$M_NAME" off
+  if [ "$REMOVE" = 1 ] && [ -n "$HELPER_PATH" ]; then
+    step "Removing the programs"
+    "$HELPER_PATH" --remove --yes || die 5 "$M_HELPER could not remove everything; the layer is switched off, see the messages above"
+    step "done"
+    echo "$M_TITLE are off."
+    return 0
+  fi
 
   if [ "$REMOVE" = 1 ] && [ -n "$M_PACKAGES" ]; then
     step "Removing the programs"

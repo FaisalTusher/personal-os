@@ -2627,5 +2627,68 @@ offline: []
 unfinished: ['the part about the kinds of apps did not finish']
 nothing: 18" "$got"
 
+# ---- 20. the boot test's judge of Android apps -------------------------------------
+
+got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+good = """kinds of apps: windows|on|light|Windows apps;android|off|heavy|Android apps;mac|planned|light|Mac apps;
+the switch in Settings started the set-up: 1
+turning Android apps on: finished 95 seconds after the click
+kinds of apps now: android|on|heavy|Android apps
+its own check: summary: 9 passed, 0 failed, 0 warnings
+where apt would take things from: waydroid 1 line(s) from Waydroid's source; lxc: 1:6.0.4-4+b3
+an app from outside, F-Droid: 12774751 bytes, sha256 abc, seen as android-apk
+Android's list of apps has it: 1, 52 seconds after the double-click
+Android started for the app: 1
+audit with Android apps on: summary: 95 passed, 0 failed, 3 warnings, 1 skipped
+switched off: exit status 0; android|off|heavy|Android apps; open-app then says: open-app: the Android layer is switched off. Turn it on in Settings
+after switching off: Android running 0, its service inactive"""
+print("android, good:", bt.judge_android(good, True))
+for what, old, new in (
+        ("was on before", "android|off|heavy|Android apps;mac", "android|on|heavy|Android apps;mac"),
+        ("click did nothing", "started the set-up: 1", "started the set-up: 0"),
+        ("not on after", "apps now: android|on|", "apps now: android|off|"),
+        ("own check fails", "9 passed, 0 failed, 0 warnings", "8 passed, 1 failed, 0 warnings"),
+        ("not from its source", "waydroid 1 line(s)", "waydroid 0 line(s)"),
+        ("app not installed", "apps has it: 1", "apps has it: 0"),
+        ("Android not started", "started for the app: 1", "started for the app: 0"),
+        ("audit fails", "95 passed, 0 failed, 3 warnings", "94 passed, 1 failed, 3 warnings"),
+        ("off fails", "switched off: exit status 0; android|off|", "switched off: exit status 5; android|on|"),
+        ("off does not stop", "the Android layer is switched off", "F-Droid opened"),
+        ("still running", "Android running 0", "Android running 1")):
+    assert old in good, old
+    print(what + ":", "; ".join(bt.judge_android(good.replace(old, new), True)))
+# the other project's servers do not answer: said, the rest not tried, and not held against the image
+down = good.replace("apps now: android|on|", "apps now: android|off|") + "\nswitch says: personal-os-add-android: the Android system could not be fetched (the whole report is in ...)"
+print("servers down:", bt.judge_android(down, True))
+no_app = "\n".join(line for line in good.splitlines() if not line.startswith(("Android's list", "Android started", "audit with", "an app from")))
+no_app += "\nan app from outside, F-Droid: not tried (Android apps are not on, or the file could not be downloaded)"
+print("no app file:", bt.judge_android(no_app, True))
+print("unfinished:", bt.judge_android(good, False))
+print("nothing:", len(bt.judge_android("", False)))
+EOF
+)
+check boot-test-android-parts "android, good: []
+was on before: Android apps were not listed as off before they were turned on
+click did nothing: the switch in Settings, clicked, with its warning about memory and the password window, did not start turning Android apps on
+not on after: turning Android apps on did not work
+own check fails: the Android set-up's own check found something wrong
+not from its source: apt does not see Waydroid in its makers' source
+app not installed: an Android app file, opened like a double-click, was not installed
+Android not started: opening an Android app file did not start Android
+audit fails: the audit reports a failure while Android apps are on
+off fails: switching Android apps off did not stop them from being used
+off does not stop: switching Android apps off did not stop them from being used
+still running: Android was still running after its kind of app was switched off
+Android apps: a download did not work this time, so the rest of this part was not tried
+servers down: []
+no app file: []
+unfinished: ['the part about Android apps did not finish']
+nothing: 4" "$got"
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

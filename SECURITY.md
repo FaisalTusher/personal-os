@@ -14,8 +14,9 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 | Installer and the first-start step | Run by the test: default answers, "Erase disk", empty virtual disk. Afterwards the live user, the automatic login, the passwordless `sudo` and polkit rule, and the installer are gone, the root password is locked, and the package sources are the https ones. **Not tried:** disk encryption, installing next to another system, manual partitioning. |
 | Login screen | Run by the test on the installed system: a wrong password is refused and the screen says so, the right one starts the desktop, and afterwards the login program is gone and the text login on the first console is off. The audit's `LOGIN` checks pass there. **Not tried:** more than one account, a locked or expired password, another keyboard layout at the login screen. |
 | Screen lock and password window | Run by the test on the installed system: the lock comes with its shortcut, stays shut for a wrong password and opens for the right one; a request for administrator rights made without a terminal waits for the password window. The lock after 5 minutes without input and the lock before sleep have not been waited for. |
-| Kinds of apps (the switch) and Settings | 298 checks with stand-ins for apt, dpkg, the network and sound tools. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again. SWITCH_TESTED |
-| Settings, scripts, the audit tool and the build steps around live-build | 805 checks on made-up file trees and with stand-ins. |
+| Kinds of apps (the switch) and Settings | 298 checks with stand-ins for apt, dpkg, the network and sound tools. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again; a click on the switch in Settings brought its question; a Wi-Fi network with a password was joined through Settings (the network was made with the kernel's test radios). **Not yet seen to the end:** the click, the password window and the switch program in one go. |
+| Android set-up (`personal-os-add-android`) | 166 checks with stand-ins for apt, the download, systemd and Waydroid and a real gpg; thirteen deliberate breaks of its safeguards are each caught by them (three only after the tests were made stricter). The steps it takes were tried by typed commands on the installed system in the virtual PC (Android started, an app from outside opened). **The program itself has not yet done a real set-up.** |
+| Settings, scripts, the audit tool and the build steps around live-build | 807 checks on made-up file trees and with stand-ins. |
 | Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. On the image (Debian 13's apt), in the live session, it installed Chrome from Google's server and its own check passed. |
 | Windows-program sandbox | 102 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. On the installed system, with Wine itself, a Windows program could not read a file in the home folder that it had not been given, while Notepad, an installer and the installed program ran. |
 | Launcher (`open-app`, `cmd`) | 142 checks, including hostile file names. The Windows route is also run for real by the cloud test; the commands that start Darling and Waydroid were run only against stand-ins. |
@@ -67,12 +68,13 @@ second column below.
 | Running system | AppArmor is active, Secure Boot state, kernel lockdown state, listening ports, live kernel values, and whether the system disk is encrypted (a warning if not). | RUNTIME, LISTEN, SYSCTL, DISK | `personal-os-audit` on a running system |
 | Administrator rights | No polkit rule gives out administrator rights without a password (the live session's own rule is expected there, and a failure anywhere else; the first start of an installed system deletes it). The live session's passwordless sudo rule is a failure on an installed system. | POLKIT, SUDO | audit, first-start step, tests |
 | Installer | The account password must be at least 8 characters long and pass the usual weakness check against a word list (the word list has to be in the image, or the check would refuse every password). The tools an installation runs are in the image. The installer's names and pictures are complete (it does not start otherwise). Its first page has no link buttons: the installer runs as administrator, and so would a browser opened from it. | INSTALLER | `/etc/calamares/`, build hooks `5150` and `5160` |
-| Who may change the settings | The sudo rules, the firewall file, the kernel settings, the update settings, the launcher and audit programs and the session start-up script can be changed only by the administrator; `/etc/shadow` is not readable by everyone; nothing under `/etc` or `/usr` is writable by everyone. | PERMS | audit, tests |
+| Who may change the settings | The sudo rules, the firewall file, the kernel settings, the update settings, the package sources with their keys and rules, the launcher and audit programs and the session start-up script can be changed only by the administrator; `/etc/shadow` is not readable by everyone; nothing under `/etc` or `/usr` is writable by everyone. | PERMS | audit, tests |
 | What updates by itself | Only Debian's security archive (and Google's source, if you add Chrome). Any other origin that has been added is shown. The timers that start the updates must be switched on. A package source may not be marked as allowed to be unsigned in any spelling, and apt must check which https server it talks to. | UPDATES, APT | audit, tests (the reading of apt's files is compared with apt's own) |
 | Login | An installed system asks for a name and password on its own login screen; nobody is logged in automatically. The screen is a small program of ours that runs as the account `_greetd`, which owns nothing, alone on the display (inside `cage`); it hands what you type to the system's password check (PAM, through `greetd`) and never stores or prints it. If it cannot start, a text login takes its place. The live session has no login screen (item 7 below). | LOGIN, PERMS | `/etc/greetd/config.toml`, `personal-os-greeter`, `personal-os-greeter-session`, build hook `5600` |
 | Desktop | An installed system locks the screen after 5 minutes without input; the live session does not lock by itself (item 7 below). | not audited | `personal-os-desktop`, `~/.config/labwc/autostart` |
 | Kinds of apps | Nothing for Windows, Android or Mac programs is installed until you turn that kind on. The switch program runs as administrator only through the password window (asked every time, never remembered), shows what it will change first, reads its layer files as text and never runs them, hands only plain package names to apt, and installs from Debian's signed archive. The layer files and the rule for the password window can be changed only by the administrator. | PERMS, tests | `personal-os-module`, `/usr/share/personal-os/modules`, `/usr/share/polkit-1/actions/org.personal-os.policy` |
 | Wi-Fi passwords | Settings gives a Wi-Fi password to the network service in a file that only you can read and that is deleted at once, never on a command line (other programs can read command lines). The network service keeps it in a file only the administrator can read. | tests | `personal-os-settings` |
+| Android apps | Nothing for them is on the disk until you turn them on. Then: the key of Waydroid's package source must match a fingerprint written into the set-up program; that source may deliver four named packages and nothing else; a failed step puts back what was changed; nothing from it updates by itself. The firewall lets the Android container ask this computer for an address and for names, and nothing else. | tests, `personal-os-add-android --check`, FIREWALL | `personal-os-add-android`, `/etc/apt/preferences.d/personal-os-waydroid`, `/etc/nftables.conf` |
 | Windows programs | Start inside `personal-os-sandbox` (see below). The launcher refuses to run as root, and a file name can never be run as a command. | tests | `launcher/` |
 | Download and build | Packages come from Debian over signed apt. Each image gets SHA-256 checksums and, if the builder sets `SIGNING_KEY`, a GnuPG signature. The build runs only on Debian 13. `verify-iso.sh` checks the result. | `verify-iso.sh` | `image/build.sh`, `image/verify-iso.sh` |
 | Extra packages | `EXTRA_PACKAGES` accepts plain package names only (lower-case letters, digits, `+`, `-`, `.`), and the build checks each one against Debian's package list before it starts. The packages themselves are **not reviewed**; `verify-iso.sh` still fails an image that contains one of the forbidden network services above. | PACKAGES, SERVICES | `image/build.sh`, `image/check-packages.sh` |
@@ -159,8 +161,13 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
    windows), and one X11 program can watch the keys typed into another, see
    its window and send it clicks and keys. That reaches other Windows
    programs, the installer while it is open, and any other program that still
-   uses X11; programs that draw through Wayland themselves (the terminal, the
-   file manager, Settings, the password window) are out of its reach. X11_FACT
+   uses X11; programs that draw through Wayland themselves are out of its
+   reach. **Which of the desktop's own programs still use X11 has not been
+   established** (the browser and the password window are the ones that
+   matter most; the cloud test prints the list from its next run on). The
+   sandbox also hands a Windows program the desktop's own Wayland connection;
+   whether a program that speaks Wayland itself could use it to take pictures
+   of the screen or send keys on this desktop is not established either.
    The network is shared unless you ask otherwise. Hardware details can be
    read. A program can damage its own Windows drive and the folders you
    share. **Wine is not a security boundary.**
@@ -175,14 +182,40 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
    Debian's (PAM, greetd). It has been tried in the virtual PC with one
    account. There is no lock-out after many wrong passwords, only the short
    pause the system adds after each one.
-3. **Mac and Android layers are not sandboxed by this work.** Darling and
-   Waydroid each need their own review. Treat Android apps like apps you
-   installed on a phone from outside the store.
-4. **Waydroid comes from a third-party package source**, because Debian 13
-   does not package it. That is a trust decision (see the blueprint's open
-   decisions). Whether Debian's kernel has the `binder` module is not confirmed;
-   under Secure Boot a self-built module needs signing, because the kernel's
-   lockdown mode refuses unsigned ones.
+3. **Android apps: what shuts them in is Waydroid's work, not ours, and has
+   not been reviewed here.** The Android system runs in a container (LXC)
+   with the AppArmor profile, system-call filter and no-new-privileges
+   setting that Waydroid ships. It shares the kernel, uses the kernel's
+   binder driver (Debian's own signed module, loaded only once Android apps
+   are turned on), draws through the desktop's Wayland connection, plays
+   sound, and reaches the network through this computer (its traffic leaves
+   with this computer's address, and it can reach other devices on your
+   network as a phone on the same Wi-Fi could). It sees its own data folder
+   (`~/.local/share/waydroid`), not the rest of your home folder. Inside,
+   Android's own rules separate the apps from each other. Treat Android
+   apps like apps you installed on a phone from outside the store. The Mac
+   layer (Darling) does not exist yet and will need its own review.
+4. **Waydroid and the Android system come from the Waydroid project, not
+   from Debian**, because Debian 13 does not have them. That is a second
+   party to trust, and a small one: the packages are signed with one
+   developer's build key, and the Android system (LineageOS 20, Android 13)
+   is fetched from the project's servers and checked only against a
+   checksum that comes from the same servers. `personal-os-add-android`
+   accepts the package key only if its fingerprint matches the one written
+   into the program, limits the source to that key and to four named
+   packages (everything else, including the container tools, comes from
+   Debian), and installs no update from it by itself. The fingerprint was
+   read from the project's server on 9 December 2026; the project does not
+   publish it on a page of its own, another distribution's guide names a
+   different (apparently older) one, and the only outside confirmation found
+   is that people who add this source without its key are told by apt about
+   a key id that matches the pinned one. So the pin guards against a later
+   swap, not against a wrong first reading. Because nothing updates by
+   itself, an Android system that you do not update keeps its known holes:
+   run `sudo personal-os-add-android --update` now and then
+   (`--check` says how old it is). The container tools bring a network
+   service of their own (`lxc-net`), which is switched off because nothing
+   here uses it.
 5. **Secure Boot does not check the live USB stick's own files** (the start-up
    image and the file system). Check the ISO's checksum and signature.
 6. **`/boot` of an installed system is not encrypted**, so someone holding the
@@ -306,6 +339,7 @@ sets were one-time checks done by hand and are not part of the repository.
 | Login screen | Our graphical one | Build with `WITH_LOGIN_SCREEN=0` for a text login, or on a running system `sudo systemctl disable greetd` |
 | Start-up picture | Shown | Build with `WITH_SPLASH=0`, or take `splash` out of `/etc/default/grub.d/50-personal-os.cfg` and run `sudo update-grub` |
 | Kinds of apps | All off until turned on in Settings | The files in `/usr/share/personal-os/modules`; your own versions go in `/etc/personal-os/modules` |
+| Updates of Waydroid and the Android system | Only when you run `sudo personal-os-add-android --update` | Nothing built in; an automatic update would let the holder of that project's key put programs on the computer at any time |
 | Automatic updates | Security archive only | Edit `52personal-os-unattended` |
 | Documentation and manual pages | Left out to save space | Build with `KEEP_DOCS=1` |
 | Bluetooth | Not installed | Build with `EXTRA_PACKAGES="bluez libspa-0.2-bluetooth"` (README, "Adding things") |

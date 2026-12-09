@@ -427,6 +427,13 @@ heavy = {"title": "Android apps", "verdict": "tight+busy", "download_mb": "1200"
          "memory_words": ["Android apps take about 2.0 GB.", "The PC can become slow, or hang."]}
 title, text, button, warning = s.on_question(heavy)
 print("heavy:", title, "|", button, warning, "|", text.endswith("Android apps take about 2.0 GB. The PC can become slow, or hang."))
+# the real Android layer says where it comes from, in place of the words about Debian
+android = s.layer("android")
+question = s.on_question(dict(android, verdict="ok"))[1]
+print("android:", android["helper"], "come from the Waydroid project" in question,
+      "Debian's package sources" in question, "about 1.1 GB" in question, "about 2.2 GB" in question)
+print("busy:", s.parse_arguments(["busy", "--text", "T", "--seconds", "30"])["seconds"], s.parse_arguments(["busy"]),
+      "|", s.parse_arguments(["busy", "--text", "T", "--seconds", "soon"]))
 print("refused:", s.on_question({"title": "Android apps", "verdict": "refuse", "memory_words": "They stay off."}))
 print("terse:", s.split_terse(r"*:Home\: upstairs:82:WPA2"), s.split_terse(r"a\\b:c"))
 found = s.wifi_networks(" :Cafe:64:WPA2 WPA3\n*:Home\\: up:51:WPA2\n :Home\\: up:82:WPA2\n :Open:47:\n ::90:WPA2\n :Weak:x:WPA3\nrubbish\n :Cafe:70:WPA2\n")
@@ -448,12 +455,14 @@ EOF
 )
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
 sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
-layers: [('windows', 'off', 'light'), ('android', 'planned', 'heavy'), ('mac', 'planned', 'light'), ('windows-pc', 'planned', 'heavy'), ('iphone', 'impossible', 'light')]
+layers: [('windows', 'off', 'light'), ('android', 'off', 'heavy'), ('mac', 'planned', 'light'), ('windows-pc', 'planned', 'heavy'), ('iphone', 'impossible', 'light')]
 windows: Windows apps 325 ok {}
 light: ('Turn Windows apps on?', \"This downloads about 325 MB and takes about 1.7 GB of disk space. Everything comes from Debian's package sources and is kept up to date with the rest of the system.\\n\\nEach person who uses them needs about 1.4 GB more, in a folder of their own.\", 'Turn on', False)
 again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)
 live: True ('Turn on', False)
 heavy: Turn Android apps on? | Turn on anyway True | True
+android: personal-os-add-android True False True True
+busy: 30 busy needs --text | --seconds needs a number
 refused: ('Android apps stay off on this computer', 'They stay off.', None, True)
 terse: ['*', 'Home: upstairs', '82', 'WPA2'] ['a\\\\b', 'c']
 wifi: [('Home: up', 51, True), ('Cafe', 70, False), ('Open', 47, False), ('Weak', 0, False)]

@@ -8,7 +8,8 @@ stop() {
   exit 1
 }
 
-for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox; do
+for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
+         personal-os-add-android android; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \

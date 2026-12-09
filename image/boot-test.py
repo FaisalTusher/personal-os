@@ -572,118 +572,111 @@ else
 fi
 echo "the apps part took $(($(date +%s) - abegan)) seconds"
 echo PERSONAL-OS-APPS-END
-# Facts for the Android layer. An experiment: nothing here is judged. Waydroid,
-# which runs Android apps, is not part of Debian 13; this tries it from its
-# makers' package source on the installed system, to learn what the layer has
-# to set up, what it downloads and how much memory it takes.
+# Android apps, the way a person gets them: the switch program that Settings
+# runs sets Waydroid up from its makers' package source (key pinned) and
+# fetches the Android system; an app file from outside is then opened with
+# open-app, like a double-click, which starts Android, installs the app and
+# opens it.
 echo PERSONAL-OS-ANDROID-BEGIN
 nbegan=$(date +%s)
 pkill -x wineserver 2>/dev/null
 ash() { printf '%s\n' "$*" | timeout 40 waydroid shell 2>/dev/null | tr -d '\r'; }
-echo "kernel $(uname -r); lockdown: $(cat /sys/kernel/security/lockdown 2>/dev/null); binderfs known to it: $(grep -c binder /proc/filesystems)"
-modinfo binder_linux 2>&1 | grep -E '^(filename|parm|signer)' | cut -c 1-170 | sed 's/^/binder: /'
-apt-get install -y --no-install-recommends gpg wget ca-certificates >/dev/null 2>&1
-N=$(mktemp -d)
-if wget -q -T 60 -O "$N/waydroid.gpg" https://repo.waydro.id/waydroid.gpg; then
-  echo "key file: $(stat -c %s "$N/waydroid.gpg") bytes, sha256 $(sha256sum "$N/waydroid.gpg" | cut -c 1-64)"
-  mkdir -m 700 "$N/gnupg"
-  gpg --no-options --batch --homedir "$N/gnupg" --show-keys --with-colons --with-fingerprint --with-subkey-fingerprint "$N/waydroid.gpg" 2>&1 |
-    grep -E '^(pub|sub|fpr|uid):' | cut -c 1-170 | sed 's/^/key: /'
-else
-  echo "key file: could not be downloaded"
-fi
-if wget -q -T 60 -O "$N/InRelease" https://repo.waydro.id/dists/trixie/InRelease; then
-  echo "source says: $(grep -E '^(Origin|Label|Suite|Codename|Date|Valid-Until|Architectures|Components):' "$N/InRelease" | tr '\n' ';')"
-else
-  echo "source says: no InRelease file for trixie"
-fi
-if wget -q -T 60 -O "$N/Packages" https://repo.waydro.id/dists/trixie/main/binary-amd64/Packages; then
-  awk '/^Package:/ {p = $2} /^Version:/ {v = $2} /^Installed-Size:/ {z = $2} /^Depends:/ {d = $0}
-       /^$/ {print "package: " p " " v " (" z " kB) " d; d = ""}' "$N/Packages" | cut -c 1-420
-else
-  echo "package: no list for trixie, amd64"
-fi
-install -m 644 "$N/waydroid.gpg" /usr/share/keyrings/waydroid.gpg 2>/dev/null
-printf 'Types: deb\nURIs: https://repo.waydro.id/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/waydroid.gpg\n' \
-  > /etc/apt/sources.list.d/waydroid.sources
-apt-get update >/tmp/wd-update.log 2>&1
-echo "reading the package lists with that source: exit status $?"
-grep -E '^(W|E):' /tmp/wd-update.log | cut -c 1-200 | head -n 4 | sed 's/^/apt says: /'
+echo "kinds of apps: $(personal-os-module list 2>&1 | tr '\n' ';')"
+echo "what the switch says about this computer: $(personal-os-module show android 2>&1 | grep -E '^(verdict|ram_total_mb|ram_free_mb|memory_words)=' | tr '\n' ';' | cut -c 1-500)"
+free -m | sed -n 2p | sed 's/^/memory (MB) before: /'
 df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
-apt-get install -y --no-install-recommends waydroid >/tmp/wd-install.log 2>&1
-echo "installing waydroid: exit status $?"
-grep -E 'newly installed|Need to get|After this operation' /tmp/wd-install.log | sed 's/^/apt says: /'
-echo "apt says: new: $(sed -n '/^The following NEW packages/,/^[0-9]* upgraded/p' /tmp/wd-install.log | grep -v -E 'upgraded|following' | tr -s ' \n' ' ' | cut -c 1-900)"
-grep -E '^(E|W):' /tmp/wd-install.log | cut -c 1-200 | head -n 6 | sed 's/^/apt says: /'
-apt-get clean
-echo "waydroid: $(waydroid --version 2>&1 | head -n 1)"
-echo "waydroid files: $(dpkg -L waydroid 2>/dev/null | grep -E 'apparmor|systemd|polkit|dbus-1|applications|nftables|net[.]sh|sysctl|modules-load|modprobe' | tr '\n' ' ')"
-echo "container service after installing: $(systemctl is-enabled waydroid-container.service 2>&1), $(systemctl is-active waydroid-container.service 2>&1)"
-NET=$(dpkg -L waydroid 2>/dev/null | grep 'waydroid-net[.]sh$' | head -n 1)
-echo "its network script: $NET; $(grep -E '^(LXC_USE_NFT|LXC_BRIDGE|LXC_ADDR|LXC_NETWORK|LXC_DHCP_RANGE)=' "$NET" 2>/dev/null | tr '\n' ';'); firewall tools here: $(command -v nft iptables iptables-legacy dnsmasq 2>/dev/null | tr '\n' ' ')"
+# Turned on the way a person does it: the switch in Settings, the warning
+# about memory that a computer of this size gets, the administrator's
+# password. Should the test's own clicking miss, the program behind the
+# switch is run by hand, so that the rest can still be tried.
+asuser personal-os-settings apps >/dev/null 2>&1 &
+sleep 9
 t0=$(date +%s)
-timeout 1800 waydroid init >/tmp/wd-init.log 2>&1
-echo "waydroid init (fetches the Android system): exit status $? after $(($(date +%s) - t0)) seconds"
-tr '\r' '\n' </tmp/wd-init.log | grep -v -E '^[[:space:]]*$|Downloading' | tail -n 8 | cut -c 1-220 | sed 's/^/init says: /'
-tr '\r' '\n' </tmp/wd-init.log | grep 'Downloading' | tail -n 1 | cut -c 1-120 | sed 's/^/init says (last download line): /'
-echo "Android system on the disk: $(du -sm /var/lib/waydroid 2>/dev/null | cut -f1) MB; $(find /var/lib/waydroid/images -maxdepth 1 -type f -printf '%f=%kkB ' 2>/dev/null)"
-df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
-echo "its settings: $(grep -E '^(system_ota|vendor_ota|images_path|vendor_type|system_datetime|vendor_datetime|arch|binder|vndbinder|hwbinder|binder_protocol|suspend_action|mount_overlays)' /var/lib/waydroid/waydroid.cfg 2>/dev/null | tr -d ' ' | tr '\n' ';' | cut -c 1-700)"
-echo "graphics settings: $(grep -h -E 'gralloc|egl|vulkan|drm_device' /var/lib/waydroid/waydroid_base.prop /var/lib/waydroid/waydroid.cfg 2>/dev/null | tr '\n' ';')"
-echo "how the container is shut in: $(grep -h -E 'apparmor|seccomp|cap[.]drop|no_new_privs|lxc[.]net[.]0[.](type|link)' /var/lib/waydroid/lxc/waydroid/config* 2>/dev/null | tr -s ' ' | tr '\n' ';' | cut -c 1-500)"
-echo "binder devices: $(find /dev -maxdepth 2 -name '*binder*' 2>/dev/null | tr '\n' ' '); modules: $(lsmod | grep -i -E '^binder|^ashmem' | awk '{print $1}' | tr '\n' ' ')"
-systemctl start waydroid-container.service
-sleep 8
-echo "container service: $(systemctl is-active waydroid-container.service 2>&1)"
-journalctl -u waydroid-container.service -b --no-pager -n 10 2>/dev/null | cut -c 1-220 | sed 's/^/container says: /'
-free -m | sed -n 2p | sed 's/^/memory (MB) before Android starts: /'
-t0=$(date +%s)
-asuser sh -c 'waydroid session start >/tmp/wd-session.log 2>&1 &'
+echo "PERSONAL-OS-SWITCH Android apps|warning"
 i=0
-up=0
-while [ "$i" -lt 480 ]; do
-  if [ "$(ash getprop sys.boot_completed | tail -n 1)" = 1 ]; then
-    up=1
-    break
-  fi
-  sleep 5
-  i=$((i + 5))
-done
-echo "Android started: $up, $(($(date +%s) - t0)) seconds after asking for it"
-echo "waydroid status: $(asuser timeout 30 waydroid status 2>&1 | tr -s ' \t' ' ' | tr '\n' ';' | cut -c 1-300)"
-echo "Android says: release $(ash getprop ro.build.version.release), system $(ash getprop ro.lineage.version | tail -n 1), programs for $(ash getprop ro.product.cpu.abilist), graphics by $(ash getprop ro.hardware.egl)"
-free -m | sed -n 2p | sed 's/^/memory (MB) with Android running: /'
-for c in $(find /sys/fs/cgroup -maxdepth 3 -name memory.current -path '*waydroid*' 2>/dev/null | head -n 3); do
-  echo "memory of the Android side: $(awk '{print int($1 / 1048576)}' "$c") MB ($c)"
-done
-asuser sh -c 'waydroid show-full-ui >/tmp/wd-ui.log 2>&1 &'
-sleep 30
-shot android-1-home
+while [ "$i" -lt 80 ] && ! pgrep -f 'personal-os-module on android' >/dev/null; do sleep 2; i=$((i + 2)); done
+if pgrep -f 'personal-os-module on android' >/dev/null; then
+  echo "the switch in Settings started the set-up: 1"
+  sleep 20
+  shot android-1-working
+  i=0
+  while [ "$i" -lt 2400 ] && pgrep -f 'personal-os-module on android' >/dev/null; do sleep 5; i=$((i + 5)); done
+  echo "turning Android apps on: finished $(($(date +%s) - t0)) seconds after the click"
+  sleep 8
+  shot android-1-turned-on
+  echo "PERSONAL-OS-KEY ret"
+  sleep 3
+else
+  echo "the switch in Settings started the set-up: 0"
+  shot android-1-not-started
+  echo "PERSONAL-OS-KEY esc"
+  sleep 2
+  pkill -x pkexec
+  pkill -f bin/personal-os-settings
+  timeout 2400 personal-os-module on android --yes >/tmp/android-on.log 2>&1
+  echo "turning Android apps on by hand instead: exit status $? after $(($(date +%s) - t0)) seconds"
+  grep -E '^STEP: |^personal-os-(module|add-android): |^E: ' /tmp/android-on.log | cut -c 1-240 | head -n 16 | sed 's/^/switch says: /'
+fi
+pkill -f bin/personal-os-settings
+tr '\r' '\n' </var/log/personal-os-android.log 2>/dev/null | grep -v -E '^[[:space:]]*$|Downloading' | tail -n 4 | cut -c 1-200 | sed 's/^/fetching the Android system: /'
+echo "kinds of apps now: $(personal-os-module list 2>&1 | sed -n 2p)"
+echo "waydroid: $(waydroid --version 2>&1 | head -n 1); packages now: $(dpkg-query -W 2>/dev/null | wc -l)"
+df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
+echo "the Android system on the disk: $(du -sm /var/lib/waydroid 2>/dev/null | cut -f1) MB; downloads: $(tr '\r' '\n' </var/log/personal-os-android.log 2>/dev/null | grep -o 'MB/[0-9.]* MB' | sort -u | tr '\n' ' ')"
+echo "its own check: $(personal-os-add-android --check 2>&1 | tail -n 1)"
+personal-os-add-android --check 2>&1 | grep -v '^PASS' | grep -v '^summary' | cut -c 1-200 | sed 's/^/its own check: /'
+echo "where apt would take things from: waydroid $(apt-cache policy waydroid 2>/dev/null | grep -c 'repo[.]waydro[.]id') line(s) from Waydroid's source; lxc: $(apt-cache policy lxc 2>/dev/null | sed -n 's/^ *Candidate: //p')"
+other=$(cat /var/lib/apt/lists/repo.waydro.id_*Packages 2>/dev/null | sed -n 's/^Package: //p' | sort -u | grep -v -x -e waydroid -e python3-gbinder -e libgbinder -e libglibutil | head -n 1)
+echo "packages that source offers: $(cat /var/lib/apt/lists/repo.waydro.id_*Packages 2>/dev/null | sed -n 's/^Package: //p' | sort -u | tr '\n' ' ' | cut -c 1-400)"
+if [ -n "$other" ]; then
+  echo "one it may not deliver ($other): $(apt-cache policy "$other" 2>/dev/null | grep -E 'Candidate:|^ *-?[0-9]+ https://repo' | tr -s ' ' | tr '\n' ';' | cut -c 1-200)"
+fi
+echo "services: Waydroid's $(systemctl is-enabled waydroid-container.service 2>&1)/$(systemctl is-active waydroid-container.service 2>&1), the container tools' own network $(systemctl is-enabled lxc-net.service 2>&1)/$(systemctl is-active lxc-net.service 2>&1)"
+# an app from outside, opened like a double-click
 asuser mkdir -p "/home/$U/Downloads"
 A="/home/$U/Downloads/F-Droid.apk"
-if [ "$up" = 1 ] && asuser timeout 240 wget -q -O "$A" https://f-droid.org/F-Droid.apk && [ -s "$A" ]; then
+if command -v waydroid >/dev/null 2>&1 && asuser timeout 240 wget -q -O "$A" https://f-droid.org/F-Droid.apk && [ -s "$A" ]; then
   echo "an app from outside, F-Droid: $(stat -c %s "$A") bytes, sha256 $(sha256sum "$A" | cut -c 1-64), seen as $(asuser open-app --detect "$A" 2>&1)"
-  asuser timeout 240 waydroid app install "$A" >/tmp/wd-app.log 2>&1
-  echo "installing it into Android: exit status $?; $(tail -n 2 /tmp/wd-app.log | tr '\n' ' ' | cut -c 1-200)"
-  sleep 30
-  echo "Android's list of apps has it: $(asuser timeout 40 waydroid app list 2>/dev/null | grep -c -i 'org.fdroid.fdroid')"
-  asuser timeout 60 waydroid app launch org.fdroid.fdroid >/dev/null 2>&1
-  sleep 40
-  shot android-2-app
+  t0=$(date +%s)
+  asuser open-app "$A" >/tmp/android-open.log 2>&1 &
+  sleep 9
+  shot android-2-starting
+  i=0
+  while [ "$i" -lt 420 ] && ! asuser timeout 30 waydroid app list 2>/dev/null | grep -q 'org.fdroid.fdroid'; do sleep 5; i=$((i + 5)); done
+  echo "Android's list of apps has it: $(asuser timeout 40 waydroid app list 2>/dev/null | grep -c 'packageName: org.fdroid.fdroid'), $(($(date +%s) - t0)) seconds after the double-click"
+  echo "Android started for the app: $(asuser timeout 30 waydroid status 2>/dev/null | grep -c -E '^Session:[[:space:]]*RUNNING')"
+  sleep 45
+  shot android-3-app
+  tail -n 4 /tmp/android-open.log | cut -c 1-200 | sed 's/^/open-app says: /'
+  echo "Android says: release $(ash getprop ro.build.version.release), system $(ash getprop ro.lineage.version | tail -n 1), programs for $(ash getprop ro.product.cpu.abilist), graphics by $(ash getprop ro.hardware.egl)"
   free -m | sed -n 2p | sed 's/^/memory (MB) with an Android app open: /'
+  echo "each person's Android data: $(du -sm "/home/$U/.local/share/waydroid" 2>/dev/null | cut -f1) MB"
+  echo "address translation for Android: $(nft list table ip personal_os_nat 2>/dev/null | grep -o 'packets [0-9]*' | head -n 1)"
+  grep -n -i -E 'iptables|nft|dnsmasq|net[.]sh' /var/lib/waydroid/waydroid.log 2>/dev/null | tail -n 6 | cut -c 1-220 | sed 's/^/waydroid log, network: /'
+  echo "audit with Android apps on: $(personal-os-audit 2>&1 | tail -n 1)"
+  personal-os-audit 2>&1 | grep -E '^(FAIL|WARN)' | cut -c 1-220 | sed 's/^/audit: /'
+  # a second look, not judged: every Android app in a window of its own
+  asuser timeout 30 waydroid prop set persist.waydroid.multi_windows true >/dev/null 2>&1
+  asuser timeout 60 waydroid session stop >/dev/null 2>&1
+  sleep 5
+  asuser open-app "$A" >/tmp/android-open2.log 2>&1 &
+  i=0
+  while [ "$i" -lt 240 ] && [ "$(ash getprop sys.boot_completed | tail -n 1)" != 1 ]; do sleep 5; i=$((i + 5)); done
+  sleep 50
+  echo "with a window for each app: Android started again: $(asuser timeout 30 waydroid status 2>/dev/null | grep -c -E '^Session:[[:space:]]*RUNNING'); open-app said: $(tail -n 1 /tmp/android-open2.log | cut -c 1-160)"
+  shot android-4-own-window
 else
-  echo "an app from outside, F-Droid: not tried (Android did not start, or the file could not be downloaded)"
+  echo "an app from outside, F-Droid: not tried (Android apps are not on, or the file could not be downloaded)"
 fi
-echo "Android's network: $(ip -br addr show waydroid0 2>&1 | tr -s ' '); it reaches the internet: $(ash 'ping -c 1 -W 5 deb.debian.org >/dev/null 2>&1 && echo yes || echo no' | tail -n 1)"
-nft list ruleset 2>/dev/null | grep -n -i -E '^table|waydroid|masquerade' | cut -c 1-160 | head -n 14 | sed 's/^/firewall: /'
-dmesg 2>/dev/null | grep -i -E 'apparmor="DENIED"|binder|lockdown' | tail -n 10 | cut -c 1-240 | sed 's/^/kernel says: /'
-tail -n 14 /var/lib/waydroid/waydroid.log 2>/dev/null | cut -c 1-240 | sed 's/^/waydroid log: /'
-tail -n 6 /tmp/wd-session.log 2>/dev/null | cut -c 1-200 | sed 's/^/session says: /'
-echo "apparmor: $(aa-status 2>/dev/null | grep -i -E 'waydroid|lxc|android' | tr -s ' \n' ' ' | cut -c 1-300)"
-asuser timeout 60 waydroid session stop >/dev/null 2>&1
-systemctl stop waydroid-container.service
-sleep 3
-free -m | sed -n 2p | sed 's/^/memory (MB) after Android is stopped: /'
+asuser personal-os-settings apps >/dev/null 2>&1 &
+sleep 8
+shot android-5-settings-on
+pkill -f bin/personal-os-settings
+personal-os-module off android --yes >/tmp/android-off.log 2>&1
+echo "switched off: exit status $?; $(personal-os-module list 2>&1 | sed -n 2p); open-app then says: $(asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$A" 2>&1 | tail -n 1 | cut -c 1-110)"
+sleep 6
+echo "after switching off: Android running $(pgrep -c -f 'lxc-start.*waydroid'), its service $(systemctl is-active waydroid-container.service 2>&1)"
+free -m | sed -n 2p | sed 's/^/memory (MB) after switching off: /'
 echo "the Android part took $(($(date +%s) - nbegan)) seconds"
 echo PERSONAL-OS-ANDROID-END
 exit 0
@@ -1338,45 +1331,76 @@ def connect_wifi(machine, name, password, slow):
     return "pressed Connect next to '%s' and typed the password" % name
 
 
-def click_switch(machine, title, password, slow):
-    """In the Settings window, on its Apps page: click the switch at the end of
-    a row, answer the question with Enter, type the administrator's password
-    into the window that asks for it. -> what happened, in words"""
+ROW_TITLES = ("Linux apps", "Windows apps", "Android apps", "Mac apps", "Windows itself", "iPhone apps")
+
+
+def switch_spot(machine, title):
+    """In the Settings window, on its Apps page: where the switch at the end of
+    a row is. -> (x, y, the picture it was found on), or (None, None, picture)"""
     shot = machine.screen("switch")
     words = read_twice(*shot, folder=machine.out)
     rows = find_text(words, title)
     if not rows:
         show_text("the Apps page", words)
-        return "the row '%s' was not found in the Settings window" % title
-    # the switch stands under the "Always on" mark of the first row, level with the row's own text
+        return None, None, shot
+    # The switch stands under the "Always on" mark of the first row, in the
+    # middle of its own row: half way between this row's heading and the next
+    # one's, less the space above a heading.
     marks = find_text(words, "Always on")
     x = marks[0][0] + 13 if marks else int(shot[0] * 0.837)
-    y = min(spot[1] for spot in rows) + 17
+    top = min(spot[1] for spot in rows)
+    below = [spot[1] for other in ROW_TITLES if other != title
+             for spot in find_text(words, other) if spot[1] > top + 30]
+    y = (top + min(below)) // 2 - 22 if below else top + 17
+    return x, y, shot
+
+
+def click_switch(machine, title, password, slow, warning=False):
+    """In the Settings window, on its Apps page: click the switch at the end of
+    a row, say yes to the question, type the administrator's password into
+    the window that asks for it. A plain question takes Enter; a warning has
+    no button that Enter presses, so the test goes to "Turn on anyway" with
+    Tab first, as a person at the keyboard would. -> what happened, in words"""
+    name = plain(title.split()[0])
+    x, y, shot = switch_spot(machine, title)
+    if x is None:
+        return "the row '%s' was not found in the Settings window" % title
     machine.click(x, y, shot[0], shot[1])
     time.sleep(4 * slow)
     asked = machine.screen("switch-question")
-    print_picture("apps-switch-question", *asked, colour=True)
+    print_picture("%s-switch-question" % name, *asked, colour=True)
     words = read_twice(*asked, folder=machine.out)
-    if not find_text(words, "Turn on") and not find_text(words, "Turn off"):
-        show_text("the screen after the click", words)
+    # the question's own button has dark letters on the bright colour, which
+    # the reader often misses: its heading and the other button are enough
+    if not (find_text(words, "Cancel") and find_text(words, "Turn")):
+        show_text("the screen after the click", words, most=60)
         return "a click on the switch of '%s' brought no question" % title
+    if warning:
+        if not (find_text(words, "memory") and (find_text(words, "slow") or find_text(words, "hang"))):
+            show_text("the question", words, most=60)
+            return "the question for '%s' does not warn about memory on this computer" % title
+        machine.key("tab")
+        time.sleep(1)
     machine.key("ret")
     time.sleep(6 * slow)
     wanted = machine.screen("switch-password")
-    print_picture("apps-switch-password", *wanted, colour=True)
+    print_picture("%s-switch-password" % name, *wanted, colour=True)
     words = read_twice(*wanted, folder=machine.out)
     if not any(find_text(words, word) for word in ("Password", "Authentication", "Authenticate", "Identity")):
-        show_text("the screen after the question", words)
+        show_text("the screen after the question", words, most=60)
         return "the question was answered, but no window asked for the password"
     machine.type(password + "\n")
-    return "clicked the switch of '%s', answered the question with Enter, typed the password into its window" % title
+    return "clicked the switch of '%s', %s, typed the password into its window" % (
+        title, "read the warning about memory and chose to go on" if warning else "answered the question with Enter")
 
 
 def follow(machine, begin, end, limit, slow):
     """Follow a part of the checks that asks the test for things, line by line:
       PERSONAL-OS-PICTURE name                a colour picture of the screen
       PERSONAL-OS-KEY name                    press a key
-      PERSONAL-OS-SWITCH title                in Settings, click a switch and give the password
+      PERSONAL-OS-SWITCH title[|warning]      in Settings, click a switch, say yes (after the
+                                              warning about memory, if one is expected) and
+                                              give the password
       PERSONAL-OS-WIFI-CONNECT name|password  in Settings, connect to a network
     Each line is obeyed once, in the order they come. A key that does nothing
     is pressed now and then, so that the screen does not lock while nobody
@@ -1400,7 +1424,9 @@ def follow(machine, begin, end, limit, slow):
             elif kind == "KEY":
                 machine.key(what)
             elif kind == "SWITCH":
-                print("the test, on the Apps page: %s" % click_switch(machine, what, TEST_PASSWORD, slow), flush=True)
+                title, _, extra = what.partition("|")
+                said = click_switch(machine, title, TEST_PASSWORD, slow, warning=extra == "warning")
+                print("the test, on the Apps page: %s" % said, flush=True)
             elif kind == "WIFI-CONNECT" and "|" in what:
                 name, password = what.split("|", 1)
                 print("the test, on the Network page: %s" % connect_wifi(machine, name, password, slow), flush=True)
@@ -1475,15 +1501,58 @@ def apps_test(machine, slow):
     return judge_apps(report, finished)
 
 
-def android_facts(machine, slow):
-    """An experiment on the installed system, to learn what the Android layer
-    needs: Waydroid from its makers' source, an Android system, one app. It is
-    printed, with pictures, and not judged."""
-    report, finished = follow(machine, "PERSONAL-OS-ANDROID-BEGIN", "PERSONAL-OS-ANDROID-END", 3300 * slow, slow)
-    print("--- facts for the Android layer (an experiment on the installed system; nothing here is judged)")
-    print(report, flush=True)
+def judge_android(report, finished):
+    """-> the list of things in the report about Android apps that are not as expected"""
+    problems = []
     if not finished:
-        print("(the Android part did not finish in its time)", flush=True)
+        problems.append("the part about Android apps did not finish")
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    if "android|off|heavy|" not in line_of("kinds of apps:"):
+        problems.append("Android apps were not listed as off before they were turned on")
+    if "the switch in Settings started the set-up: 1" not in report:
+        problems.append("the switch in Settings, clicked, with its warning about memory and the password window, "
+                        "did not start turning Android apps on")
+    if "android|on|heavy|Android apps" not in line_of("kinds of apps now:"):
+        if "could not be fetched" in report or "could not download" in report or "could not read" in report or \
+                "Failed to" in report:
+            # the servers of another project did not answer: said, and not held against the image
+            print("Android apps: a download did not work this time, so the rest of this part was not tried", flush=True)
+            return problems
+        problems.append("turning Android apps on did not work")
+        return problems
+    if not re.search(r"summary: \d+ passed, 0 failed", line_of("its own check:")):
+        problems.append("the Android set-up's own check found something wrong")
+    if "waydroid 1 line" not in line_of("where apt would take things from:") and \
+            not re.search(r"waydroid [1-9]\d* line", line_of("where apt would take things from:")):
+        problems.append("apt does not see Waydroid in its makers' source")
+    app = line_of("an app from outside, F-Droid:")
+    if "not tried" not in app:
+        if not re.match(r"Android's list of apps has it: [1-9]", line_of("Android's list of apps has it:")):
+            problems.append("an Android app file, opened like a double-click, was not installed")
+        if "Android started for the app: 1" not in report:
+            problems.append("opening an Android app file did not start Android")
+        if not re.search(r"summary: \d+ passed, 0 failed", line_of("audit with Android apps on:")):
+            problems.append("the audit reports a failure while Android apps are on")
+    off = line_of("switched off:")
+    if "exit status 0; android|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
+        problems.append("switching Android apps off did not stop them from being used")
+    if "Android running 0" not in line_of("after switching off:"):
+        problems.append("Android was still running after its kind of app was switched off")
+    return problems
+
+
+def android_test(machine, slow):
+    """Android apps on the installed system: the switch program sets Waydroid
+    up for real, an app file from outside is opened like a double-click.
+    -> problems"""
+    report, finished = follow(machine, "PERSONAL-OS-ANDROID-BEGIN", "PERSONAL-OS-ANDROID-END", 3600 * slow, slow)
+    print("--- Android apps (report from inside the installed system)")
+    print(report, flush=True)
+    return judge_android(report, finished)
 
 
 def lock_test(machine, slow):
@@ -1952,7 +2021,7 @@ def install(iso, out):
             about_apps = apps_test(machine, slow)
             problems += about_apps
             if not any("did not finish" in problem for problem in about_apps):
-                android_facts(machine, slow)
+                problems += android_test(machine, slow)
         return problems
     finally:
         machine.stop()

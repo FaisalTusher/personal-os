@@ -114,7 +114,7 @@ fresh
 run as-user list
 check list-exit 0 "$RC"
 check list "windows|off|light|Windows apps
-android|planned|heavy|Android apps
+android|off|heavy|Android apps
 mac|planned|light|Mac apps
 windows-pc|planned|heavy|Windows itself, in a virtual PC
 iphone|impossible|light|iPhone apps" "$OUT"
@@ -214,8 +214,8 @@ run as-user show windows; check show-live yes "$(field live)"
 
 # layers that are not ready, or never will be
 fresh
-run on android -y; check on-planned 4 "$RC"
-check_has on-planned-says "$OUT" 'Android apps are not ready in this version of Personal OS\. Waydroid'
+run on mac -y; check on-planned 4 "$RC"
+check_has on-planned-says "$OUT" 'Mac apps are not ready in this version of Personal OS\. Darling'
 run on iphone -y; check on-impossible 4 "$RC"
 check_has on-impossible-says "$OUT" 'iPhone apps cannot be turned on\. They need Apple'
 check on-not-ready-changes-nothing "" "$(calls)"
@@ -354,11 +354,92 @@ for f in "$REPO"/desktop/modules/*.module; do
   check "module-state-$n" 1 "$(grep -c -E '^STATE="(ready|planned|impossible)"$' "$f")"
 done
 # what is not ready says why, and installs nothing
-for n in android mac windows-pc iphone; do
+for n in mac windows-pc iphone; do
   f=$REPO/desktop/modules/$n.module
   check "module-not-ready-says-why-$n" 1 "$(grep -c '^NOTE="..*"$' "$f")"
   check "module-not-ready-no-packages-$n" 1 "$(grep -c '^PACKAGES=""$' "$f")"
 done
+
+# ---- 7. a layer that a helper program sets up (Android apps) -----------------------
+
+helper() { # a made-up helper where the real one would be: it says what it was asked
+  mkdir -p "$T/root/usr/local/bin"
+  cat > "$T/root/usr/local/bin/personal-os-add-android" <<EOF
+#!/bin/sh
+echo "helper \$*" >> "$T/calls"
+case " \$* " in
+  *" --plan "*)   echo "the helper would do this and that"; exit 0 ;;
+  *" --stop "*)   exit 0 ;;
+  *" --remove "*) rm -f "$T/bin/waydroid"; exit 0 ;;
+esac
+[ ! -e "$T/fail/helper" ] || { echo "helper: it broke (made up)" >&2; exit 5; }
+echo "STEP: Installing Waydroid"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/waydroid"
+chmod +x "$T/bin/waydroid"
+EOF
+  chmod +x "$T/root/usr/local/bin/personal-os-add-android"
+}
+
+fresh; helper
+run as-user show android
+check helper-shown "personal-os-add-android|off|no|heavy" "$(field helper)|$(field state)|$(field installed)|$(field weight)"
+check_has helper-shown-origin "$(field comes_from)" 'come from the Waydroid project.s servers, not from Debian'
+run on android -y
+check helper-on-exit 0 "$RC"
+check helper-on-calls "helper --plan;helper --yes" "$(calls)"
+check helper-on-state on "$(state_of android)"
+check_has helper-on-shows-the-helpers-plan "$OUT" '^the helper would do this and that$'
+check_has helper-on-says "$OUT" '^Android apps are on\.$'
+check helper-on-steps "Installing Waydroid|done" "$(printf '%s\n' "$OUT" | sed -n 's/^STEP: //p' | tr '\n' '|' | sed 's/|$//')"
+check_lacks helper-on-enough-memory-no-warning "$OUT" 'memory'
+# switched off: the helper stops things; on again: it starts them, nothing is asked twice
+: > "$T/calls"; run off android -y
+check helper-off "0 off|helper --stop" "$RC $(state_of android)|$(calls)"
+: > "$T/calls"; run on android -y
+check helper-on-again "0 on|helper --yes" "$RC $(state_of android)|$(calls)"
+check_has helper-on-again-says "$OUT" 'Android apps are on again'
+# off and away
+: > "$T/calls"; run off android -y --remove
+check helper-remove "0 off|helper --stop;helper --remove --yes" "$RC $(state_of android)|$(calls)"
+run as-user show android; check helper-remove-then-shown "off no" "$(field state) $(field installed)"
+# a 4 GB computer: the warning the layer file asks for, then the question
+fresh; helper; mem 3800 3000
+ANSWER=n run on android; ANSWER=
+check helper-tight-answer-no "7 none|helper --plan" "$RC $(state_of android)|$(calls)"
+check_has helper-tight-warns "$OUT" 'Android apps take about 2\.0 GB of memory while they run\. This computer has 3\.7 GB in all'
+check_has helper-tight-warns-hang "$OUT" 'the PC can become slow, or hang'
+fresh; helper; mem 3800 1200; run as-user show android
+check helper-tight-and-busy "tight+busy" "$(field verdict)"
+# too little memory for it at all: it stays off, and the helper is not even asked
+fresh; helper; mem 2800 2000; run on android -y
+check helper-refused "5 none|" "$RC $(state_of android)|$(calls)"
+check_has helper-refused-says "$OUT" 'need at least 2\.9 GB of memory in the computer\. This one has 2\.7 GB, so they stay off'
+# no room on the disk: said before anything is set up
+fresh; helper; echo 2000000 > "$T/freekb"; run on android -y
+check helper-disk-full "5 none|helper --plan" "$RC $(state_of android)|$(calls)"
+# the helper is not there, or breaks
+fresh; run on android -y
+check helper-missing "3 none|" "$RC $(state_of android)|$(calls)"
+check_has helper-missing-says "$OUT" 'personal-os-add-android\) is not on this computer'
+fresh; helper; : > "$T/fail/helper"; run on android -y
+check helper-fails "5 none" "$RC $(state_of android)"
+check_has helper-fails-says "$OUT" 'Android apps were not turned on'
+check_has helper-fails-shows-its-words "$OUT" 'it broke \(made up\)'
+# a layer file cannot name any program it likes as its helper
+for bad in 'rm' '/bin/sh' '../../../bin/sh' 'personal-os-add-' 'personal-os-add-x y' 'personal-os-add-../../x' 'personal-os-add-X'; do
+  fresh; helper
+  sed "s|^HELPER=.*|HELPER=\"$bad\"|" "$REPO/desktop/modules/android.module" > "$T/root/etc/personal-os/modules/android.module"
+  run on android -y
+  check "helper-name-refused-$bad" "2 none|" "$RC $(state_of android)|$(calls)"
+done
+check_has helper-name-refused-says "$OUT" 'names things this program does not accept: helper:'
+# the layer file that comes with Personal OS
+f=$REPO/desktop/modules/android.module
+check android-file-helper 1 "$(grep -c '^HELPER="personal-os-add-android"$' "$f")"
+check android-file-heavy 1 "$(grep -c '^WEIGHT="heavy"$' "$f")"
+check android-file-no-debian-packages 1 "$(grep -c '^PACKAGES=""$' "$f")"
+check android-file-says-origin 1 "$(grep -c '^COMES_FROM="..*not from Debian' "$f")"
+
 check syntax "" "$(sh -n "$MOD" 2>&1 | head -n 2)"
 if command -v shellcheck >/dev/null 2>&1; then
   check shellcheck "" "$(shellcheck "$MOD" "$HERE/module-tests.sh" 2>&1 | head -n 12)"

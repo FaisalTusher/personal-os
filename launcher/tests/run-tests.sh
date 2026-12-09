@@ -434,5 +434,98 @@ if ! PATH=$WITHOUT command -v wine >/dev/null 2>&1; then
   check wrap-cmd-missing 3 "$(code env PATH="$WITHOUT" "$BIN/cmd")"
 fi
 
+# ---- Android: the system is started, the app installed, then opened --------------
+# A made-up Waydroid that behaves like the real one in the ways open-app relies
+# on: its session is up only after it was asked for, Android can list its apps
+# a few looks later, and an installed app joins the list after that.
+AND=$T/android-fake
+AS=$T/android-state
+mkdir -p "$AND"
+cp "$FAKE/personal-os-sandbox" "$AND/"
+cat > "$AND/waydroid" <<EOF
+#!/bin/sh
+S=$AS
+echo "\$*" >> "\$S/calls"
+case "\$1 \${2-}" in
+  "status ")
+    if [ -e "\$S/started" ]; then echo "Session:	RUNNING"; else echo "Session:	STOPPED"; fi ;;
+  "session start")
+    [ -e "\$S/never-starts" ] || : > "\$S/started" ;;
+  "session stop")
+    rm -f "\$S/started" ;;
+  "app list")
+    [ -e "\$S/started" ] || { echo "WayDroid session is stopped" >&2; exit 1; }
+    n=\$(cat "\$S/looks" 2>/dev/null || echo 0)
+    n=\$((n + 1))
+    echo "\$n" > "\$S/looks"
+    [ "\$n" -ge 3 ] || exit 0
+    printf 'Name: Files\npackageName: com.android.documentsui\ncategories:\n'
+    if [ -e "\$S/installed" ]; then cat "\$S/new-apps" 2>/dev/null; fi ;;
+  "app install")
+    [ -e "\$S/install-fails" ] && exit 1
+    : > "\$S/installed" ;;
+esac
+exit 0
+EOF
+chmod +x "$AND/waydroid"
+WITHAND="$AND:/usr/bin:/bin"
+android_fresh() { rm -rf "$AS"; mkdir -p "$AS"; printf 'Name: Game\npackageName: org.example.game\n' > "$AS/new-apps"; }
+android_calls() { grep -v -e '^status' -e '^app list' "$AS/calls" 2>/dev/null | tr '\n' ';'; }
+aopen() { env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$@" "$OA" "$T/game.apk"; }
+
+android_fresh
+out=$(aopen 2>&1); rc=$?
+check android-open-exit 0 "$rc"
+check android-open-steps "session start;app install $T/game.apk;app launch org.example.game;" "$(android_calls)"
+check_has() { if printf '%s\n' "$2" | grep -Eq -- "$3"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL %s\n  wanted: %s\n  in: %s\n' "$1" "$3" "$2"; fi; }
+check_has android-open-says-starting "$out" 'starting the Android system'
+# the system is up already: it is not started a second time, and nothing is said about starting
+: > "$AS/calls"; rm -f "$AS/installed"
+out=$(aopen 2>&1)
+check android-open-again-steps "app install $T/game.apk;app launch org.example.game;" "$(android_calls)"
+check android-open-again-quiet "" "$out"
+# it never comes up
+android_fresh; : > "$AS/never-starts"
+out=$(aopen PERSONAL_OS_ANDROID_WAIT=6 2>&1); rc=$?
+check android-never-starts 5 "$rc"
+check_has android-never-starts-says "$out" 'did not start in 6 seconds'
+check android-never-starts-installs-nothing "session start;" "$(android_calls)"
+# Android refuses the file
+android_fresh; : > "$AS/install-fails"
+out=$(aopen 2>&1); rc=$?
+check android-install-fails 5 "$rc"
+check_has android-install-fails-says "$out" 'could not install'
+# the app was there before (nothing new in the list), or two appeared: Android itself is shown
+android_fresh; : > "$AS/new-apps"
+out=$(aopen 2>&1)
+check android-nothing-new "session start;app install $T/game.apk;show-full-ui;" "$(android_calls)"
+check_has android-nothing-new-says "$out" 'Android itself is shown'
+android_fresh; printf 'packageName: org.example.one\npackageName: org.example.two\n' > "$AS/new-apps"
+aopen >/dev/null 2>&1
+check android-two-new "session start;app install $T/game.apk;show-full-ui;" "$(android_calls)"
+# little memory: not started; but with Android running already its memory is taken, so the app is opened
+android_fresh
+check android-low-memory 5 "$(code env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/game.apk")"
+check android-low-memory-starts-nothing "" "$(android_calls)"
+: > "$AS/started"; echo 5 > "$AS/looks"
+check android-low-memory-but-running 0 "$(code env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/game.apk")"
+# as root: never
+android_fresh
+check android-as-root 6 "$(code env PATH="$WITHAND" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/game.apk")"
+check android-as-root-starts-nothing "" "$(android_calls)"
+# switched off in Settings
+android_fresh; mkdir -p "$T/offroot/var/lib/personal-os/modules"; echo off > "$T/offroot/var/lib/personal-os/modules/android"
+out=$(aopen PERSONAL_OS_ROOT="$T/offroot" 2>&1); rc=$?
+check android-switched-off 3 "$rc"
+check_has android-switched-off-says "$out" 'switched off.*Settings'
+check android-switched-off-starts-nothing "" "$(android_calls)"
+
+# the android command
+android_fresh
+PATH=$WITHAND "$BIN/android" --show; PATH=$WITHAND "$BIN/android" --apps >/dev/null 2>&1; PATH=$WITHAND "$BIN/android" --status >/dev/null; PATH=$WITHAND "$BIN/android" --stop
+check wrap-android-words "show-full-ui;app list;status;session stop;" "$(tr '\n' ';' < "$AS/calls")"
+check wrap-android-switched-off 3 "$(code env PATH="$WITHAND" PERSONAL_OS_ROOT="$T/offroot" "$BIN/android" --show)"
+check_has wrap-android-help "$(PATH=$WITHAND "$BIN/android" --help)" 'android --stop'
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
