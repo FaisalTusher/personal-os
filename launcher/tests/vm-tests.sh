@@ -481,7 +481,7 @@ check_has start-dry-run-disk "$QLINE" "-device nvme,serial=personalos0,drive=dis
 check_has start-dry-run-disc "$QLINE" "-drive id=cd0,if=none,media=cdrom,readonly=on,format=raw,file='$T/disc.iso' -device ide-cd,bus=ide.0,drive=cd0,bootindex=1 "
 check_has start-dry-run-network-behind-a-translation "$QLINE" ' -nic user,model=e1000e '
 check_has start-dry-run-one-screen-card "$QLINE" ' -vga none -device VGA,vgamem_mb=64 '
-check_has start-dry-run-window-close "$QLINE" ' -display gtk,window-close=off '
+check_has start-dry-run-window-close "$QLINE" ' -display gtk,window-close=off,zoom-to-fit=on '
 check_has start-dry-run-control-socket "$QLINE" " -qmp unix:'$RDIR/win/qmp.sock',server=on,wait=off\$"
 check start-dry-run-started-nothing no "$([ -e "$LOG/qemu.args" ] || [ -e "$LOG/swtpm.log" ] || [ -e "$RDIR" ] && echo yes || echo no)"
 # what must never be in it: a way in from outside, a way to the files of this computer, a way to its devices
@@ -553,6 +553,18 @@ check start-new-disc-dry-run-keeps-config "DISC=$T/disc.iso" "$(grep '^DISC=' "$
 out=$(V start win --disc none --dry-run)
 check_not start-disc-none-shown "$out" 'ide-cd'
 check start-disc-none-dry-run-keeps-config "DISC=$T/disc.iso" "$(grep '^DISC=' "$VDIR/win/config")"
+# a comma in a file name: QEMU divides its options at commas, so there the comma must be written twice
+printf 'comma\n' > "$T/odd,disc.iso"
+out=$(V start win --disc "$T/odd,disc.iso" --dry-run)
+QL=$(printf '%s\n' "$out" | tail -n 1)
+check_has start-comma-disc-doubled-for-qemu "$QL" "file='$T/odd,,disc.iso' -device ide-cd"
+check_has start-comma-disc-single-for-cage "$QL" " --ro '$T/odd,disc.iso' "
+printf 'hostile\n' > "$T/x,readonly=off,format=qcow2.iso"
+out=$(V start win --disc "$T/x,readonly=off,format=qcow2.iso" --dry-run)
+QL=$(printf '%s\n' "$out" | tail -n 1)
+check_has start-hostile-comma-disc-one-value "$QL" "file='$T/x,,readonly=off,,format=qcow2.iso' -device ide-cd"
+check_not start-hostile-comma-disc-no-option-of-its-own "$QL" "file='$T/x,readonly=off"
+check start-comma-disc-dry-run-keeps-config "DISC=$T/disc.iso" "$(grep '^DISC=' "$VDIR/win/config")"
 printf 'drivers\n' > "$T/drivers.iso"
 out=$(V start win --drivers "$T/drivers.iso" --dry-run)
 check_has start-drivers-second-port "$(printf '%s\n' "$out" | tail -n 1)" "-drive id=cd1,if=none,media=cdrom,readonly=on,format=raw,file='$T/drivers.iso' -device ide-cd,bus=ide.1,drive=cd1 "
@@ -716,6 +728,12 @@ check start-real-drivers-kept "DRIVERS=$T/drivers.iso" "$(grep '^DRIVERS=' "$VDI
 check start-real-odd-name-arrives-whole "id=cd0,if=none,media=cdrom,readonly=on,format=raw,file=$T/other disc's.iso" "$(args_after -drive | sed -n 4p)"
 timeout 25 sh "$VM" stop win --force >/dev/null 2>&1
 reap
+start_bg win --disc "$T/x,readonly=off,format=qcow2.iso"
+check start-real-comma-name-doubled "id=cd0,if=none,media=cdrom,readonly=on,format=raw,file=$T/x,,readonly=off,,format=qcow2.iso" "$(args_after -drive | sed -n 4p)"
+# what QEMU makes of that: the words between single commas (a doubled comma stays in its value)
+check start-real-comma-name-six-options 6 "$(args_after -drive | sed -n 4p | awk '{ gsub(/,,/, "@@"); print split($0, a, ",") }')"
+timeout 25 sh "$VM" stop win --force >/dev/null 2>&1
+reap
 start_bg win --disc none --drivers none
 check start-real-disc-none-let-go "DISC=" "$(grep '^DISC=' "$VDIR/win/config")"
 check start-real-drivers-none-let-go "DRIVERS=" "$(grep '^DRIVERS=' "$VDIR/win/config")"
@@ -822,6 +840,9 @@ check stop-force-cage-exit 0 "$rc"
 check stop-force-cage-pc-gone no "$(gone "$PCPID")"
 reap
 check stop-force-cage-start-ends-killed 137 "$RC_REAP"
+# a program that was killed could not take its own sockets away; the start program does
+check stop-force-cage-leaves-no-socket 0 "$(find "$RDIR/win" -mindepth 1 2>/dev/null | wc -l)"
+check stop-force-cage-leaves-no-cage-note no "$([ -e "$RDIR/.private/win.cage.json" ] && echo yes || echo no)"
 rm -f "$LOG/qemu-ignores-quit" "$LOG/qemu-ignores-term"
 # a virtual PC that is killed is not an error to tell about; one that fails is
 : > "$LOG/qemu-killed-at-start"

@@ -20,11 +20,11 @@ WEIGHT="heavy"
 # 0.7 GB more. Below 5.5 GB in the computer the layer stays off.
 RAM_NEED_MB="4800"
 RAM_FLOOR_MB="5500"
-# apt's own numbers in a bare Debian 13 (cloud test, 9 December 2026: 142 MB to
-# fetch, 594 MB on the disk, 227 packages). On Personal OS part of that is on the
-# disk already, so these are an upper bound.
-DOWNLOAD_MB="142"
-DISK_MB="594"
+# apt's own numbers on the installed system, 9 December 2026 (40 packages: 38.4 MB
+# to fetch, 186 MB on the disk; in a bare Debian 13 it was 227 packages, 142 MB and
+# 594 MB, because Personal OS has much of it on the disk already).
+DOWNLOAD_MB="40"
+DISK_MB="190"
 # Nothing is made for a person until they make a virtual PC, and the room one
 # needs (at least 25 GB with Windows in it; the virtual disk takes only what is
 # used) is checked by personal-os-vm when they do, so it is not asked for here.

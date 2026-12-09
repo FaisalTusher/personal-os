@@ -516,7 +516,7 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   echo "the desktop's list of windows at that time: $(asuser personal-os-tasks --windows 2>&1 | cut -d'|' -f1,3 | head -n 6 | tr '\n' ' ' | cut -c 1-300)"
   i=0
   while [ "$i" -lt 40 ] && ! grep -q 'PROBE-WINDOW closed' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
-  echo "a .NET program with a window says: $(grep '^PROBE-' /tmp/probe-window.txt | tr '\n' ' ' | cut -c 1-200)"
+  echo "a .NET program with a window says: $(grep '^PROBE-' /tmp/probe-window.txt | tr -d '\r' | tr '\n' ' ' | cut -c 1-200)"
   calm
 else
   echo "the .NET test program: was not built on the test computer, so this part was not tried"
@@ -1118,6 +1118,11 @@ pcfacts() {
   echo "[$1] doors to the network: $(python3 /tmp/doors.py "$_q" 2>&1 | tail -n 1)"
   echo "[$1] how it was started: $(tr '\0' ' ' <"/proc/$_q/cmdline" 2>/dev/null | cut -c 1-1500)"
   echo "[$1] named in Apps and memory: $(asuser personal-os-tasks --list 2>&1 | grep -i 'virtual PC' | cut -d'|' -f2-5 | tr '\n' ';')"
+  # the compartments that carry its name, whole, and what is in each (two lines of the list were seen for one virtual PC)
+  for _u in $(asuser personal-os-tasks --list 2>&1 | grep -i 'virtual PC' | cut -d'|' -f1); do
+    _d=$(find /sys/fs/cgroup -type d -name "$_u" 2>/dev/null | head -n 1)
+    echo "[$1] compartment $_u holds: $(while read -r _p; do printf '%s:%s ' "$_p" "$(cut -c 1-24 "/proc/$_p/comm" 2>/dev/null)"; done 2>/dev/null < "$_d/cgroup.procs" | cut -c 1-300)"
+  done
   echo "[$1] its window: $(asuser personal-os-tasks --windows 2>&1 | grep -i qemu | head -n 2 | tr '\n' ';' | cut -c 1-250)"
   echo "[$1] the list of virtual PCs: $(vm list 2>&1 | tr '\n' ';' | cut -c 1-300)"
   cagefacts "$1"
@@ -1133,7 +1138,7 @@ cagefacts() {
     if [ "$(readlink "/proc/$_q/ns/$_ns")" = "$(readlink "/proc/$$/ns/$_ns")" ]; then _shared="$_shared $_ns"; else _own="$_own $_ns"; fi
   done
   _root=/proc/$_q/root
-  echo "[$1] its safety cage: powers $(awk '/^CapEff:/ { print $2 }' "/proc/$_q/status"); no-new-privs $(awk '/^NoNewPrivs:/ { print $2 }' "/proc/$_q/status"); own namespaces:$_own; shared namespaces:$_shared; files in its home: $(cd "$_root/home/$U" 2>/dev/null && find . -mindepth 1 \( -type f -o -type s -o -type l \) | sort | tr '\n' ' ' | cut -c 1-500); session folder: $(find "$_root$RT" -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' '); virtual PC folders there: $(find "$_root$RT/personal-os-vm" -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' '); settings visible: $([ -e "$_root$PV/$1/config" ] && echo YES || echo no); tpm folder visible: $([ -e "$_root$PV/$1/tpm" ] && echo YES || echo no); graphics card: $([ -e "$_root/dev/dri" ] && echo YES || echo no); /dev/kvm in it: $([ -e "$_root/dev/kvm" ] && echo yes || echo no); other programs in it: $(find "$_root/proc" -mindepth 1 -maxdepth 1 -name '[0-9]*' 2>/dev/null | wc -l)"
+  echo "[$1] its safety cage: powers $(awk '/^CapEff:/ { print $2 }' "/proc/$_q/status"); no-new-privs $(awk '/^NoNewPrivs:/ { print $2 }' "/proc/$_q/status"); own namespaces:$_own; shared namespaces:$_shared; files in its home: $(cd "$_root/home/$U" 2>/dev/null && find . -mindepth 1 \( -type f -o -type s -o -type l \) ! -path './.cache/fontconfig/*' | sort | tr '\n' ' ' | cut -c 1-500); session folder: $(find "$_root$RT" -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' '); virtual PC folders there: $(find "$_root$RT/personal-os-vm" -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' '); settings visible: $([ -e "$_root$PV/$1/config" ] && echo YES || echo no); tpm folder visible: $([ -e "$_root$PV/$1/tpm" ] && echo YES || echo no); graphics card: $([ -e "$_root/dev/dri" ] && echo YES || echo no); /dev/kvm in it: $([ -e "$_root/dev/kvm" ] && echo yes || echo no); other programs in it: $(find "$_root/proc" -mindepth 1 -maxdepth 1 -name '[0-9]*' 2>/dev/null | wc -l); canaries of the real home it sees: $(_n=0; for _f in canary-top.txt Documents/canary-docs.txt .ssh/canary-key; do if [ -e "$_root/home/$U/$_f" ]; then _n=$((_n + 1)); fi; done; echo "$_n"); its own font cache there: $(find "$_root/home/$U/.cache/fontconfig" -type f 2>/dev/null | wc -l) files"
   echo "[$1] its cage's notes, outside: $(find "$RT/personal-os-vm/.private" -name "$1.*" -printf '%f ' 2>/dev/null)"
 }
 # pcend NAME [kill]: stop it, first politely and then by force, and see what is left of it. With
@@ -1152,6 +1157,7 @@ pcend() {
   fi
   sleep 4
   echo "[$1] afterwards: QEMU left $(pgrep -u "$U" -c -f "qemu-system-x86_64 -name $1 "), TPM programs left $(pgrep -u "$U" -c swtpm), files in its runtime folder: $(find "$RT/personal-os-vm/$1" -mindepth 1 2>/dev/null | wc -l), its notes left: $(find "$RT/personal-os-vm/.private" -name "$1.*" 2>/dev/null | wc -l), its start program left: $(pgrep -u "$U" -c -f "personal-os-vm start $1")"
+  echo "[$1] left in its runtime folder, by name: $(find "$RT/personal-os-vm/$1" -mindepth 1 -printf '%f ' 2>/dev/null | cut -c 1-200)"
   echo "[$1] the list of virtual PCs after that: $(vm list 2>&1 | tr '\n' ';' | cut -c 1-300)"
 }
 echo "memory: $(free -m | sed -n 2p | tr -s ' ')"
@@ -1194,6 +1200,10 @@ echo "the test disc: exit status $?, $(stat -c %s /tmp/vmpc-test.iso 2>/dev/null
 chmod 644 /tmp/vmpc-test.iso 2>/dev/null
 DISC=/tmp/vmpc-test.iso
 [ -s "$DISC" ] || DISC=""
+# files of the real home that no cage may show: made before any virtual PC starts, taken away after the last
+# shellcheck disable=SC2016  # the shell of that user expands $HOME, not this one
+asuser sh -c 'mkdir -p "$HOME/.ssh" "$HOME/Documents" && echo canary > "$HOME/canary-top.txt" && echo canary > "$HOME/Documents/canary-docs.txt" && echo canary > "$HOME/.ssh/canary-key"'
+echo "canary files made in the real home: $(find "/home/$U" -name 'canary-*' -type f | wc -l)"
 # 0. the parts, one by one (facts, not judged): if a virtual PC cannot be made, this says which part it was
 echo "--- the parts of a virtual PC, tried one by one (facts, not judged)"
 PD=$(mktemp -d /var/tmp/pcparts.XXXXXX)
@@ -1271,6 +1281,7 @@ df -m / | tail -n 1 | awk '{print "disk used after taking it away (MB): " $3}'
 out=$(vm create gone --disk 8 2>&1); rc=$?
 echo "a virtual PC cannot be made without the layer: exit status $rc; $(printf '%s' "$out" | tail -n 1 | cut -c 1-200)"
 echo "the virtual PC part took $(($(date +%s) - pbegan)) seconds"
+find "/home/$U" -name 'canary-*' -type f -delete 2>/dev/null
 echo PERSONAL-OS-VMPC-END
 # Facts for the Mac layer. An experiment: nothing here is judged. Darling, which
 # runs programs made for Intel Macs, is not in Debian; its makers publish
@@ -2542,6 +2553,9 @@ def judge_vmpc(report, finished):
                     problems.append("QEMU of the virtual PC %s sees %s of the desktop session" % (name, secret))
             if not session or session.group(2).split() != [name]:
                 problems.append("QEMU of the virtual PC %s sees more of the folder of the virtual PCs than its own" % name)
+            canaries = re.search(r"canaries of the real home it sees: (\d+)", cage)
+            if not canaries or canaries.group(1) != "0":
+                problems.append("QEMU of the virtual PC %s sees files of the real home folder from its cage" % name)
             programs = re.search(r"other programs in it: (\d+)", cage)
             if not programs or int(programs.group(1)) > 6:
                 problems.append("QEMU of the virtual PC %s sees many programs of this computer from its cage" % name)

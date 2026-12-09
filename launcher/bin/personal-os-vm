@@ -111,6 +111,14 @@ quote() {
   printf "'%s'" "${_q%x}"
 }
 
+# QEMU reads its options as words divided by commas; a comma inside a value is written twice.
+# (Without this a disc called "Windows 11, 64-bit.iso" is torn in two, and a file name made to look
+# like options could hand QEMU options of its own.)
+qv() {
+  _qv=$(printf '%sx' "$1" | sed 's/,/,,/g')
+  printf '%s' "${_qv%x}"
+}
+
 is_number() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
 
 valid_name() {
@@ -335,16 +343,16 @@ build_command() {
   if [ "$C_SB" = yes ]; then
     QCMD="$QCMD -global driver=cfi.pflash01,property=secure,value=on"
   fi
-  QCMD="$QCMD -drive if=pflash,format=raw,unit=0,readonly=on,file=$(quote "$CODE")"
-  QCMD="$QCMD -drive if=pflash,format=raw,unit=1,file=$(quote "$F_VARS")"
-  QCMD="$QCMD -chardev socket,id=chrtpm,path=$(quote "$_rd/tpm.sock") -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-crb,tpmdev=tpm0"
-  QCMD="$QCMD -drive id=disk0,if=none,format=qcow2,discard=unmap,detect-zeroes=unmap,file=$(quote "$F_DISK") -device nvme,serial=personalos0,drive=disk0,bootindex=2"
+  QCMD="$QCMD -drive if=pflash,format=raw,unit=0,readonly=on,file=$(quote "$(qv "$CODE")")"
+  QCMD="$QCMD -drive if=pflash,format=raw,unit=1,file=$(quote "$(qv "$F_VARS")")"
+  QCMD="$QCMD -chardev socket,id=chrtpm,path=$(quote "$(qv "$_rd/tpm.sock")") -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-crb,tpmdev=tpm0"
+  QCMD="$QCMD -drive id=disk0,if=none,format=qcow2,discard=unmap,detect-zeroes=unmap,file=$(quote "$(qv "$F_DISK")") -device nvme,serial=personalos0,drive=disk0,bootindex=2"
   # the discs sit on the two first ports of the PC's own disc controller
   if [ -n "$C_DISC" ]; then
-    QCMD="$QCMD -drive id=cd0,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$F_DISC") -device ide-cd,bus=ide.0,drive=cd0,bootindex=1"
+    QCMD="$QCMD -drive id=cd0,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$(qv "$F_DISC")") -device ide-cd,bus=ide.0,drive=cd0,bootindex=1"
   fi
   if [ -n "$C_DRIVERS" ]; then
-    QCMD="$QCMD -drive id=cd1,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$F_DRIVERS") -device ide-cd,bus=ide.1,drive=cd1"
+    QCMD="$QCMD -drive id=cd1,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$(qv "$F_DRIVERS")") -device ide-cd,bus=ide.1,drive=cd1"
   fi
   if [ "$C_NET" = yes ]; then
     QCMD="$QCMD -nic user,model=e1000e"
@@ -354,8 +362,10 @@ build_command() {
   # -vga none: the one screen card below is the only one (the default one would be a second)
   QCMD="$QCMD -vga none -device VGA,vgamem_mb=64 -device qemu-xhci -device usb-tablet"
   QCMD="$QCMD -audiodev $(audio_backend),id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0"
-  QCMD="$QCMD -rtc base=localtime -display gtk,window-close=off"
-  QCMD="$QCMD -qmp unix:$(quote "$_rd/qmp.sock"),server=on,wait=off"
+  # zoom-to-fit: the picture of the virtual PC follows the size of its window (on a small screen a
+  # Windows of 1024 x 768 would not fit otherwise, and a maximised window would only get black borders)
+  QCMD="$QCMD -rtc base=localtime -display gtk,window-close=off,zoom-to-fit=on"
+  QCMD="$QCMD -qmp unix:$(quote "$(qv "$_rd/qmp.sock")"),server=on,wait=off"
   # The safety cage: no graphics card, only the files of this one PC (its disk and firmware
   # settings to change, its discs to read), the folder of its sockets, the hardware help if it
   # is there, and a network only if the PC has a card.
@@ -451,6 +461,7 @@ do_start() {
   # that far). The virtual PC is in an app compartment of its own with its own amount of memory, and
   # in its safety cage.
   TPM_SOCK=$_rd/tpm.sock
+  QMP_SOCK=$_rd/qmp.sock
   TPM_PID=$_tp
   CAGE_INFO=$(cage_file)
   trap finish EXIT
@@ -468,6 +479,9 @@ do_start() {
 # finish: what is left to do when the virtual PC has ended, or never got going
 finish() {
   end_tpm
+  # A program that was ended by force had no time to take its own sockets away.
+  if [ -n "${TPM_SOCK:-}" ]; then rm -f -- "$TPM_SOCK"; fi
+  if [ -n "${QMP_SOCK:-}" ]; then rm -f -- "$QMP_SOCK"; fi
   if [ -n "${CAGE_INFO:-}" ]; then rm -f -- "$CAGE_INFO"; fi
   return 0
 }

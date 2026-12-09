@@ -2752,7 +2752,7 @@ one = """[{n}] making it: exit status 0; made
 [{n}] TPM programs running: 1
 [{n}] doors to the network: listening TCP doors 0, UDP sockets 0
 [{n}] named in Apps and memory: {n} (virtual PC)|400|0|running;
-[{n}] its safety cage: powers 0000000000000000; no-new-privs 1; own namespaces: mnt pid ipc uts user cgroup; shared namespaces: net; files in its home: ./.local/share/personal-os/vm/{n}/OVMF_VARS.fd ./.local/share/personal-os/vm/{n}/disk.qcow2 ; session folder: personal-os-vm pipewire-0 ; virtual PC folders there: {n} ; settings visible: no; tpm folder visible: no; graphics card: no; /dev/kvm in it: no; other programs in it: 3
+[{n}] its safety cage: powers 0000000000000000; no-new-privs 1; own namespaces: mnt pid ipc uts user cgroup; shared namespaces: net; files in its home: ./.local/share/personal-os/vm/{n}/OVMF_VARS.fd ./.local/share/personal-os/vm/{n}/disk.qcow2 ; session folder: personal-os-vm pipewire-0 ; virtual PC folders there: {n} ; settings visible: no; tpm folder visible: no; graphics card: no; /dev/kvm in it: no; other programs in it: 3; canaries of the real home it sees: 0; its own font cache there: 8 files
 [{n}] its cage's notes, outside: {n}.cage.json {n}.swtpm.pid 
 [{n}] stopping it by force: exit status 0; stopped
 [{n}] afterwards: QEMU left 0, TPM programs left 0, files in its runtime folder: 0, its notes left: 0, its start program left: 0
@@ -2806,6 +2806,8 @@ for what, old, new in (
         ("the notes in the folder it sees", "virtual PC folders there: sectest ;", "virtual PC folders there: .private sectest ;"),
         ("another virtual PC seen", "virtual PC folders there: sectest ;", "virtual PC folders there: other sectest ;"),
         ("many programs seen", "other programs in it: 3", "other programs in it: 90"),
+        ("the real home seen", "canaries of the real home it sees: 0", "canaries of the real home it sees: 2"),
+        ("canary count not given", "; canaries of the real home it sees: 0", ""),
         ("notes not kept apart", "sectest.cage.json sectest.swtpm.pid", "sectest.swtpm.pid"),
         ("not stopped", "stopping it by force: exit status 0", "stopping it by force: exit status 5"),
         ("something left", "QEMU left 0", "QEMU left 1"),
@@ -2855,6 +2857,8 @@ the session bus: QEMU of the virtual PC sectest sees bus of the desktop session
 the notes in the folder it sees: QEMU of the virtual PC sectest sees .private of the desktop session; QEMU of the virtual PC sectest sees more of the fol
 another virtual PC seen: QEMU of the virtual PC sectest sees more of the folder of the virtual PCs than its own
 many programs seen: QEMU of the virtual PC sectest sees many programs of this computer from its cage
+the real home seen: QEMU of the virtual PC sectest sees files of the real home folder from its cage
+canary count not given: QEMU of the virtual PC sectest sees files of the real home folder from its cage
 notes not kept apart: the notes of the virtual PC sectest about its cage and its TPM were not kept outside the folder the cage shows
 not stopped: the virtual PC sectest could not be stopped by force
 something left: something of the virtual PC sectest was left after it was stopped

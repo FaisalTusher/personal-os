@@ -605,7 +605,7 @@ check pc-file-heavy 1 "$(grep -c '^WEIGHT="heavy"$' "$f")"
 check pc-file-no-helper 0 "$(grep -c '^HELPER=' "$f")"
 check pc-file-no-extra-downloads 0 "$(grep -c '^ADDON' "$f")"
 check pc-file-memory "4800 5500" "$(sed -n 's/^RAM_NEED_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^RAM_FLOOR_MB="\(.*\)"$/\1/p' "$f")"
-check pc-file-sizes "142 594 0" "$(sed -n 's/^DOWNLOAD_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^DISK_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^PER_USER_MB="\(.*\)"$/\1/p' "$f")"
+check pc-file-sizes "40 190 0" "$(sed -n 's/^DOWNLOAD_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^DISK_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^PER_USER_MB="\(.*\)"$/\1/p' "$f")"
 check pc-file-says-own-licence 1 "$(grep -c 'you bring your own installation disc and licence' "$f")"
 fresh
 run as-user show windows-pc
@@ -618,7 +618,7 @@ run on windows-pc -y
 check pc-on-exit 0 "$RC"
 check pc-on-calls "apt-get update;apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools;apt-get clean" "$(calls)"
 check pc-on-state on "$(state_of windows-pc)"
-check_has pc-on-says-sizes "$OUT" 'about 142 MB to download, about 594 MB on the disk'
+check_has pc-on-says-sizes "$OUT" 'about 40 MB to download, about 190 MB on the disk'
 check_lacks pc-on-says-no-own-folder "$OUT" 'Each person who uses them needs'
 check_has pc-on-says-undo "$OUT" 'sudo personal-os-module off windows-pc --remove'
 check_lacks pc-on-no-32-bit "$(calls)" 'add-architecture'
