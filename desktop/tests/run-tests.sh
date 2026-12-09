@@ -917,6 +917,16 @@ print(tasks.title_of("qemu_system_x86_64", [["qemu-system-x86_64", "-name", "win
       tasks.title_of("foot", [["foot"]]), sep="|")
 EOF
 )"
+# a terminal with the program's name in a command line (a search for it) is still a terminal
+check tasks-title-terminal-that-mentions-qemu "Terminal|Terminal" "$(python3 - "$TASKS" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("tasks", sys.argv[1])
+tasks = importlib.util.module_from_spec(importlib.util.spec_from_loader("tasks", loader))
+loader.exec_module(tasks)
+print(tasks.title_of("foot", [["foot"], ["pgrep", "-f", "qemu-system-x86_64", "-name", "sectest"]]),
+      tasks.title_of("foot", [["foot"], ["sh", "-c", "pgrep -f qemu-system-x86_64"], ["qemu-system-x86_64", "-name", "x"]]), sep="|")
+EOF
+)"
 
 # ... also when it runs in its safety cage (the compartment is then the cage's), and the cage of a Windows program stays what it was
 check tasks-title-virtual-pc-in-the-cage "win11 (virtual PC)|My PC (virtual PC)|Virtual PC|notepad.exe (Windows)|Windows program" "$(python3 - "$TASKS" <<'EOF'
@@ -1083,6 +1093,12 @@ check tasks-no-android-line 0 "$(tasks --list | grep -c '^android|')"
 # stranger: a program without a window is still stopped while one is open
 mkapp waydroid 2700 30 0 0 100 'python3|/usr/bin/waydroid|session|start'
 check tasks-android-helpers-not-listed 0 "$(tasks --list | grep -c 'waydroid')"
+# the program that starts a virtual PC (and keeps its TPM) is no app of its own either; the virtual PC itself, QEMU in
+# its cage, is listed under the name it was given
+mkapp personal_os_vm 2800 9 0 0 100 'sh|/usr/bin/personal-os-vm|start|sectest'
+mkapp personal_os_sandbox 2810 1100 0 0 100 'bwrap|--unshare-all|--|qemu-system-x86_64|-name|sectest|-m|1024'
+check tasks-vm-starter-not-listed 0 "$(tasks --list | grep -c 'personal_os_vm')"
+check tasks-vm-itself-listed 1 "$(tasks --list | grep -c '^app-personalos-personal_os_sandbox-2810\.scope|sectest (virtual PC)|1100|')"
 desk 'chromium:New_Tab:front' 'waydroid.org.fdroid.fdroid:F-Droid:shown'
 out=$(tasks --sleep app-personalos-personal_os_sandbox-2410.scope)
 check tasks-android-window-is-no-stranger "asleep; about 0 MB of memory freed|1" "$out|$(frozen personal_os_sandbox-2410)"

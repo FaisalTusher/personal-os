@@ -1249,6 +1249,13 @@ if [ "$UP" != none ]; then
   shot vmpc-2-disc-starts
   echo "PERSONAL-OS-TEXT vmpc-2-disc-starts"
   sleep 8
+  # the page of Settings for virtual PCs, while this one runs and the other one is stopped
+  asuser personal-os-settings pcs >/dev/null 2>&1 &
+  sleep 8
+  echo "Settings, page Virtual PCs: window open: $(pgrep -c -f bin/personal-os-settings); the list it shows: $(vm list 2>&1 | tr '\n' ';' | cut -c 1-300)"
+  shot vmpc-3-settings-page
+  pkill -f bin/personal-os-settings
+  sleep 2
   pcend plaintest kill
 fi
 # 2b. a virtual PC that did not start in its cage: the same without the cage, to tell whether the cage is the reason
@@ -2567,6 +2574,8 @@ def judge_vmpc(report, finished):
             problems.append("something of the virtual PC %s was left after it was stopped" % name)
         if "%s|stopped|" % name not in mine("the list of virtual PCs after that:"):
             problems.append("the virtual PC %s was not listed as stopped after it was stopped" % name)
+    if "[plaintest] it started: yes" in report and "Settings, page Virtual PCs: window open: 1;" not in report:
+        problems.append("the Settings page for virtual PCs did not open while a virtual PC ran")
     if "[basetest] it started: yes" in report:
         problems.append("a virtual PC started without the safety cage but not in it, so the cage is the reason (see what the start said)")
     deleted = line_of("deleting the first:")

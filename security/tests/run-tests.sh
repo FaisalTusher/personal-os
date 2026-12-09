@@ -2768,6 +2768,7 @@ TPM cards QEMU has: name "tpm-crb" name "tpm-tis"
 tools for a test disc: exit status 0
 the test disc: exit status 0, 5000000 bytes, the launcher sees it as: disc-image
 """ + one.format(n="sectest") + "\n" + one.format(n="plaintest") + """
+Settings, page Virtual PCs: window open: 1; the list it shows: plaintest|running|1024|1|1|/tmp/vmpc-test.iso;sectest|stopped|1024|1|1|/tmp/vmpc-test.iso;
 deleting the first: exit status 0; its folder is gone; its menu entry is gone
 files left of them: 0
 taking the layer away: exit status 0 after 20 seconds; QEMU there afterwards: no
@@ -2807,6 +2808,7 @@ for what, old, new in (
         ("another virtual PC seen", "virtual PC folders there: sectest ;", "virtual PC folders there: other sectest ;"),
         ("many programs seen", "other programs in it: 3", "other programs in it: 90"),
         ("the real home seen", "canaries of the real home it sees: 0", "canaries of the real home it sees: 2"),
+        ("no page of Settings", "Settings, page Virtual PCs: window open: 1;", "Settings, page Virtual PCs: window open: 0;"),
         ("canary count not given", "; canaries of the real home it sees: 0", ""),
         ("notes not kept apart", "sectest.cage.json sectest.swtpm.pid", "sectest.swtpm.pid"),
         ("not stopped", "stopping it by force: exit status 0", "stopping it by force: exit status 5"),
@@ -2858,6 +2860,7 @@ the notes in the folder it sees: QEMU of the virtual PC sectest sees .private of
 another virtual PC seen: QEMU of the virtual PC sectest sees more of the folder of the virtual PCs than its own
 many programs seen: QEMU of the virtual PC sectest sees many programs of this computer from its cage
 the real home seen: QEMU of the virtual PC sectest sees files of the real home folder from its cage
+no page of Settings: the Settings page for virtual PCs did not open while a virtual PC ran
 canary count not given: QEMU of the virtual PC sectest sees files of the real home folder from its cage
 notes not kept apart: the notes of the virtual PC sectest about its cage and its TPM were not kept outside the folder the cage shows
 not stopped: the virtual PC sectest could not be stopped by force

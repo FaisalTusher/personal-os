@@ -74,6 +74,10 @@ TITLES = {"chromium": "Web browser", "google_chrome": "Google Chrome", "foot": "
 # The Android system's own helpers on this side (its session, the commands
 # that open its windows): they belong to the one line Android has in the list.
 ANDROID_HELPERS = ("waydroid",)
+# The program that starts a virtual PC and keeps its TPM runs in a compartment that the menu gives it, beside the
+# compartment that the virtual PC itself is in (QEMU in its cage). It is no app of its own: ending it would take
+# the TPM from a running Windows. The virtual PC's own line is the one to sleep or to close.
+VM_HELPERS = ("personal_os_vm",)
 # Parts of Wine itself, which are not the Windows program a person started.
 WINE_PARTS = ("wineserver.exe", "services.exe", "explorer.exe", "winedevice.exe", "plugplay.exe", "svchost.exe",
               "rpcss.exe", "start.exe", "conhost.exe", "wineboot.exe", "winemenubuilder.exe")
@@ -256,7 +260,10 @@ ENTRIES = Entries()
 
 def title_of(name, lines):
     """-> what to call an app in the list"""
-    pc = virtual_pc(lines)              # a virtual PC (in its cage or not): called by the name it was given
+    # a virtual PC (in its cage or not): called by the name it was given. Only the compartments that are
+    # QEMU's own or its cage's: a terminal that has "qemu-system-x86_64" in some command line (a search, say)
+    # is still a terminal.
+    pc = virtual_pc(lines) if name in ("qemu_system_x86_64", "personal_os_sandbox") else None
     if pc is not None:
         return "%s (virtual PC)" % pc if pc else "Virtual PC"
     if name == "qemu_system_x86_64":
@@ -324,7 +331,7 @@ def apps():
         if not pids:
             continue                    # the app has ended; its folder is about to go
         name = match.group(1).lower()
-        if name in ANDROID_HELPERS:
+        if name in ANDROID_HELPERS or name in VM_HELPERS:
             continue
         weight = read_number(os.path.join(folder, "cpu.weight"))
         sleeping = stat_value(os.path.join(folder, "cgroup.events"), "frozen") == 1
