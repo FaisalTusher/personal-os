@@ -90,6 +90,7 @@ echo "desktop belongs to: $(ps -o user= -o tty= -C labwc | tr -s ' ' | head -n 1
 echo "system state: $(systemctl is-system-running 2>&1)"
 systemctl --failed --no-legend --plain 2>&1 | head -n 8 | sed 's/^/failed unit: /'
 echo "start-up: $(systemd-analyze 2>&1 | head -n 1)"
+systemd-analyze blame 2>/dev/null | head -n 7 | tr -s ' ' | sed 's/^/start-up took longest in:/'
 free -m | sed -n 2,3p | sed 's/^/memory (MB) /'
 ps -eo rss,comm --sort=-rss | head -n 7 | tail -n 6 | sed 's/^/biggest: /'
 swapon --show --noheadings 2>&1 | head -n 2 | sed 's/^/swap: /'
@@ -303,6 +304,7 @@ echo "desktop belongs to: $(ps -o user= -o tty= -C labwc | tr -s ' ' | head -n 1
 echo "system state: $(systemctl is-system-running 2>&1)"
 systemctl --failed --no-legend --plain 2>&1 | head -n 8 | sed 's/^/failed unit: /'
 echo "start-up: $(systemd-analyze 2>&1 | head -n 1)"
+systemd-analyze blame 2>/dev/null | head -n 7 | tr -s ' ' | sed 's/^/start-up took longest in:/'
 free -m | sed -n 2,3p | sed 's/^/memory (MB) /'
 swapon --show --noheadings 2>&1 | head -n 2 | sed 's/^/swap: /'
 echo "services: firewall=$(systemctl is-active nftables 2>&1) apparmor=$(systemctl is-active apparmor 2>&1) updates=$(systemctl is-enabled unattended-upgrades 2>&1) timers=$(systemctl is-active apt-daily.timer apt-daily-upgrade.timer 2>&1 | tr '\n' ' ')"
@@ -355,6 +357,116 @@ if pgrep -x swaylock >/dev/null; then
 else
   echo PERSONAL-OS-LOCK-NEVER
 fi
+# The kinds of apps. Windows apps are turned on with the program Settings
+# uses (here without the password window), and Windows programs are opened
+# the way the file manager opens them. A line "PERSONAL-OS-PICTURE name" asks
+# the test for a picture of the screen; the test also presses a key that does
+# nothing now and then, so that the screen does not lock meanwhile.
+echo PERSONAL-OS-APPS-BEGIN
+abegan=$(date +%s)
+D="/home/$U/.local/share/personal-os/wine/default"
+shot() { echo "PERSONAL-OS-PICTURE $1"; sleep 8; }
+# calm: wait until no Windows program is left in the drive (one sandbox at a time may use it)
+calm() {
+  i=0
+  while [ "$i" -lt 90 ] && pgrep -x wineserver >/dev/null; do sleep 1; i=$((i + 1)); done
+  sleep 1
+}
+# inwin COMMAND...: a Windows program inside the sandbox, the way open-app starts one
+inwin() { asuser env WINEDEBUG=-all timeout 240 personal-os-sandbox --wineprefix "$D" -- "$@"; }
+echo "kinds of apps: $(personal-os-module list 2>&1 | tr '\n' ';')"
+asuser personal-os-settings apps >/tmp/settings.log 2>&1 &
+sleep 7
+echo "Settings window open: $(pgrep -c -f bin/personal-os-settings)"
+shot apps-1-settings
+pkill -f bin/personal-os-settings
+head -n 4 /tmp/settings.log | cut -c 1-200 | sed 's/^/settings says: /'
+free -m | sed -n 2p | sed 's/^/memory (MB) before: /'
+df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
+t0=$(date +%s)
+timeout 1800 personal-os-module on windows --yes >/tmp/module.log 2>&1
+echo "turning Windows apps on: exit status $? after $(($(date +%s) - t0)) seconds"
+grep -E '^STEP: |^personal-os-module: |^E: ' /tmp/module.log | cut -c 1-220 | head -n 14 | sed 's/^/module says: /'
+grep -E 'newly installed|Need to get|After this operation' /tmp/module.log | head -n 3 | sed 's/^/apt says: /'
+echo "kinds of apps now: $(personal-os-module list 2>&1 | head -n 1)"
+echo "wine: $(asuser env WINEDEBUG=-all wine --version 2>&1 | tail -n 1); 32-bit programs allowed: $(dpkg --print-foreign-architectures | tr '\n' ' ')"
+df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
+echo "packages now: $(dpkg-query -W 2>/dev/null | wc -l)"
+t0=$(date +%s)
+asuser timeout 900 open-app --prepare-windows >/tmp/prepare.log 2>&1
+echo "the Windows drive: exit status $? after $(($(date +%s) - t0)) seconds; $(tail -n 1 /tmp/prepare.log | cut -c 1-160); $(du -sm "$D" 2>/dev/null | cut -f1) MB"
+calm
+echo "a 64-bit Windows program says: $(inwin wine cmd /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
+calm
+echo "a 32-bit Windows program says: $(inwin wine 'C:\windows\syswow64\cmd.exe' /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
+calm
+# the sandbox: a file in the home folder that the program was not given
+# shellcheck disable=SC2016  # $HOME is for the shell that runs as the user
+asuser sh -c 'mkdir -p "$HOME/Documents" && echo personal-secret > "$HOME/Documents/private.txt"'
+seen=$(inwin wine cmd /c type "Z:\\home\\$U\\Documents\\private.txt" 2>&1 | tr -d '\r')
+case $seen in
+  *personal-secret*) echo "a Windows program and a private file: IT READ THE FILE" ;;
+  *) echo "a Windows program and a private file: could not read it" ;;
+esac
+calm
+# a Windows program with a window, opened like a double-click (there is a terminal here, so say so)
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" >/tmp/notepad.log 2>&1 &
+i=0
+while [ "$i" -lt 60 ] && ! pgrep -x notepad.exe >/dev/null; do sleep 1; i=$((i + 1)); done
+sleep 6
+echo "Notepad running: $(pgrep -c -x notepad.exe)"
+free -m | sed -n 2p | sed 's/^/memory (MB) with a Windows program open: /'
+echo "memory of the Windows side (MB): $(for p in $(pgrep -f 'wine|[.]exe'); do awk '/^VmRSS:/ {print $2}' "/proc/$p/status" 2>/dev/null; done | awk '{s += $1} END {print int(s / 1024)}')"
+shot apps-2-notepad
+tail -n 3 /tmp/notepad.log | cut -c 1-200 | sed 's/^/open-app says: /'
+pkill -x notepad.exe
+calm
+echo "--- a program from outside: 7-Zip, from its makers' site"
+apt-get install -y --no-install-recommends wget >/dev/null 2>&1
+asuser mkdir -p "/home/$U/Downloads"
+Z="/home/$U/Downloads/7z-setup.exe"
+if asuser timeout 180 wget -q -O "$Z" https://www.7-zip.org/a/7z2409-x64.exe && [ -s "$Z" ]; then
+  echo "7-Zip installer: $(stat -c %s "$Z") bytes, sha256 $(sha256sum "$Z" | cut -c 1-64), seen as $(asuser open-app --detect "$Z" 2>&1)"
+  asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$Z" >/tmp/7z.log 2>&1 &
+  sleep 15
+  echo "7-Zip installer window running: $(pgrep -c -x 7z-setup.exe)"
+  shot apps-3-installer
+  pkill -x 7z-setup.exe
+  calm
+  asuser env WINEDEBUG=-all timeout 300 personal-os-sandbox --wineprefix "$D" --ro "$Z" -- wine "$Z" /S >/dev/null 2>&1
+  echo "7-Zip installed without questions: exit status $?"
+  calm
+  echo "7-Zip says: $(inwin wine 'C:\Program Files\7-Zip\7z.exe' 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1 | cut -c 1-120)"
+  calm
+  asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/Program Files/7-Zip/7zFM.exe" >/dev/null 2>&1 &
+  sleep 15
+  echo "7-Zip window program running: $(pgrep -c -x 7zFM.exe)"
+  shot apps-4-7zip
+  pkill -x 7zFM.exe
+  calm
+else
+  echo "7-Zip installer: could not be downloaded, so this part was not tried"
+fi
+echo "--- off and on again"
+personal-os-module off windows --yes >/dev/null 2>&1
+echo "switched off: exit status $?; $(personal-os-module list 2>&1 | head -n 1); open-app then says: $(asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" 2>&1 | tail -n 1 | cut -c 1-110)"
+personal-os-module on windows --yes >/dev/null 2>&1
+echo "switched on again: exit status $?; $(personal-os-module list 2>&1 | head -n 1)"
+asuser personal-os-settings apps >/dev/null 2>&1 &
+sleep 7
+shot apps-5-settings-on
+pkill -f bin/personal-os-settings
+asuser personal-os-settings network >/dev/null 2>&1 &
+sleep 8
+shot apps-6-network
+pkill -f bin/personal-os-settings
+asuser personal-os-settings look >/dev/null 2>&1 &
+sleep 7
+shot apps-7-look
+pkill -f bin/personal-os-settings
+echo "the look helper: $(asuser personal-os-look show 2>&1 | tr '\n' ' ' | cut -c 1-200)"
+echo "the apps part took $(($(date +%s) - abegan)) seconds"
+echo PERSONAL-OS-APPS-END
 exit 0
 """
 
@@ -910,9 +1022,11 @@ def wait_for_desktop(machine, limit, enter_for=0, label="starting", album=None):
 
 
 def login_screen(words):
-    """Is this the Personal OS login screen? (The words of its button are dark
-    on a bright colour and often not read; the others are.)"""
-    return bool(find_text(words, "Password")) and bool(find_text(words, "Shut down") or find_text(words, "Restart"))
+    """Is this the Personal OS login screen? Its two buttons in the corner are
+    read reliably. (Not so the word "Password": the pointer rests on the middle
+    of the screen at first and may cover a letter of it; and the words of the
+    "Log in" button are dark on a bright colour.)"""
+    return bool(find_text(words, "Shut down")) and bool(find_text(words, "Restart"))
 
 
 def start_checks(machine, slow, password=None):
@@ -966,6 +1080,84 @@ def wait_for_any(machine, words, limit):
         if any(word in text for word in words):
             break
     return text
+
+
+def follow(machine, begin, end, limit, slow):
+    """Follow a part of the checks that asks for pictures: for each line
+    "PERSONAL-OS-PICTURE name" the system sends, a colour picture of the screen
+    is printed. A key that does nothing is pressed now and then, so that the
+    screen does not lock while nobody types.
+    -> (the text between begin and end, whether end was seen)"""
+    start = time.time()
+    pressed = time.time()
+    taken = set()
+    part = ""
+    while time.time() - start < limit:
+        time.sleep(2)
+        text = machine.serial_text()
+        part = text.split(begin, 1)[1] if begin in text else ""
+        for name in re.findall(r"^PERSONAL-OS-PICTURE (\S+)", part, re.M):
+            if name not in taken:
+                taken.add(name)
+                time.sleep(2 * slow)
+                print_picture(name, *machine.screen(name), colour=True)
+        if end in part:
+            break
+        if time.time() - pressed > 45:
+            machine.key("shift")
+            pressed = time.time()
+    return part.split(end, 1)[0].strip(), end in part
+
+
+def judge_apps(report, finished):
+    """-> the list of things in the report about the kinds of apps that are not as expected"""
+    problems = []
+    if not finished:
+        problems.append("the part about the kinds of apps did not finish")
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    for wanted in ("Settings window open: 1", "turning Windows apps on: exit status 0",
+                   "kinds of apps now: windows|on|light|Windows apps",
+                   "a Windows program and a private file: could not read it"):
+        if wanted not in report:
+            problems.append("not seen: " + wanted)
+    if "kinds of apps: windows|off|" not in report:
+        problems.append("Windows apps were not off (or not listed) before they were turned on")
+    if "i386" not in line_of("wine:") or not re.search(r"wine: wine-\d+", line_of("wine:")):
+        problems.append("Wine, or its 32-bit side, is not there after turning Windows apps on")
+    if "exit status 0" not in line_of("the Windows drive:"):
+        problems.append("the Windows drive could not be set up")
+    for bits in ("64-bit", "32-bit"):
+        if not re.search(r"Microsoft Windows \d+\.\d+", line_of("a %s Windows program says:" % bits)):
+            problems.append("a %s Windows program did not run" % bits)
+    if not re.match(r"Notepad running: [1-9]", line_of("Notepad running:")):
+        problems.append("a Windows program with a window (Notepad) did not start")
+    if "could not be downloaded" not in line_of("7-Zip installer:"):
+        # it was there, so it has to work: installer window, quiet install, the program itself
+        if not re.match(r"7-Zip installer window running: [1-9]", line_of("7-Zip installer window running:")):
+            problems.append("the 7-Zip installer (a program from outside) did not open")
+        if "7-Zip says: 7-Zip" not in report:
+            problems.append("7-Zip, installed by its own installer, did not run")
+        if not re.match(r"7-Zip window program running: [1-9]", line_of("7-Zip window program running:")):
+            problems.append("7-Zip's window program did not start")
+    off = line_of("switched off:")
+    if "exit status 0; windows|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
+        problems.append("switching Windows apps off did not stop them from being used")
+    if "exit status 0; windows|on|" not in line_of("switched on again:"):
+        problems.append("Windows apps could not be switched on again")
+    return problems
+
+
+def apps_test(machine, slow):
+    """The kinds of apps, on the installed system: Settings, turning Windows
+    apps on for real, Windows programs in the sandbox. -> problems"""
+    report, finished = follow(machine, "PERSONAL-OS-APPS-BEGIN", "PERSONAL-OS-APPS-END", 2700 * slow, slow)
+    print("--- the kinds of apps (report from inside the installed system)")
+    print(report, flush=True)
+    return judge_apps(report, finished)
 
 
 def lock_test(machine, slow):
@@ -1376,7 +1568,7 @@ def install(iso, out):
         if not how:
             show_text("the screen after the restart", words)
             show("the screen after the restart", shot)
-            print_picture("after-restart", *shot)
+            print_picture("after-restart", *shot, colour=True)
             return ["the installed system did not reach a login screen or prompt"]
         show_text("the installed system's first screen (%d seconds after the restart)" % (time.time() - start), words)
         print("the start-up picture was seen on the way: %s" % ("yes" if album.startup_picture_seen() else "NO"),
@@ -1407,7 +1599,7 @@ def install(iso, out):
         if seconds is None:
             show_text("the screen after logging in", read_screen(*shot, folder=machine.out))
             show("the screen after logging in", shot)
-            print_picture("after-login", *shot)
+            print_picture("after-login", *shot, colour=True)
             return early + ["no desktop after logging in to the installed system"]
         print("desktop of the installed system seen %d seconds after logging in" % seconds, flush=True)
         desktop, problem = start_checks(machine, slow, password=TEST_PASSWORD)
@@ -1431,6 +1623,7 @@ def install(iso, out):
             problems.append("the wallpaper is not shown")
         if "PERSONAL-OS-TEST-END" in text:
             problems += lock_test(machine, slow)
+            problems += apps_test(machine, slow)
         return problems
     finally:
         machine.stop()

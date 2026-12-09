@@ -398,16 +398,184 @@ S=bad; stage S=bad WITH_SPLASH=yes
 check stage-bad-switch-stops 1 "$?"
 check_has stage-bad-switch-says "$(cat "$T/bad.log")" "switches take 0 or 1, not 'yes'"
 
-# ---- 7. everything is well-formed ------------------------------------------------
+# ---- 7. Settings: what it works out, without its window ---------------------------
 
-for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$H" "$M" "$REPO"/image/config/hooks/live/5[56]00-*.hook.chroot; do
+mkdir -p "$T/sroot/usr/share/personal-os/modules" "$T/sroot/etc/personal-os/modules"
+cp "$REPO"/desktop/modules/*.module "$T/sroot/usr/share/personal-os/modules/"
+printf '#!/bin/sh\nPERSONAL_OS_ROOT="%s/sroot" exec sh "%s/personal-os-module" "$@"\n' "$T" "$BIN" > "$T/bin/the-module"
+printf '#!/bin/sh\necho "wallpaper=/x.jpg"; echo "accent=%s"; echo "rail=left"\n' '${LOOK_ACCENT:-#5aa9ff}' > "$T/bin/the-look"
+chmod +x "$T/bin/the-module" "$T/bin/the-look"
+got=$(PERSONAL_OS_MODULE="$T/bin/the-module" PERSONAL_OS_LOOK="$T/bin/the-look" PERSONAL_OS_SHARE="$REPO/desktop/data" \
+  XDG_CONFIG_HOME="$T/no-config" python3 - "$BIN/personal-os-settings" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("settings", sys.argv[1])
+spec = importlib.util.spec_from_loader("settings", loader)
+s = importlib.util.module_from_spec(spec)
+loader.exec_module(s)
+print("fields:", s.fields("a=1\nb=x=y\nnote=one\nnote=two\nplain line\n"))
+print("sizes:", [s.size_words(v) for v in (350, "1900", 999, 1000, 0, None, "many")])
+print("layers:", [(e["name"], e["state"], e["weight"]) for e in s.layers()])
+windows = s.layer("windows")
+print("windows:", windows["title"], windows["download_mb"], windows["verdict"], s.layer("nothing"))
+print("light:", s.on_question(windows))
+again = dict(windows, installed="yes")
+print("again:", s.on_question(again)[1:])
+live = dict(windows, live="yes")
+print("live:", "live session" in s.on_question(live)[1], s.on_question(live)[2:])
+heavy = {"title": "Android apps", "verdict": "tight+busy", "download_mb": "1200", "disk_mb": "3500", "installed": "no",
+         "memory_words": ["Android apps take about 2.0 GB.", "The PC can become slow, or hang."]}
+title, text, button, warning = s.on_question(heavy)
+print("heavy:", title, "|", button, warning, "|", text.endswith("Android apps take about 2.0 GB. The PC can become slow, or hang."))
+print("refused:", s.on_question({"title": "Android apps", "verdict": "refuse", "memory_words": "They stay off."}))
+print("terse:", s.split_terse(r"*:Home\: upstairs:82:WPA2"), s.split_terse(r"a\\b:c"))
+found = s.wifi_networks(" :Cafe:64:WPA2 WPA3\n*:Home\\: up:51:WPA2\n :Home\\: up:82:WPA2\n :Open:47:\n ::90:WPA2\n :Weak:x:WPA3\nrubbish\n :Cafe:70:WPA2\n")
+print("wifi:", [(e["ssid"], e["signal"], e["in_use"]) for e in found])
+print("keys:", [s.key_management(v) for v in ("", "--", "WPA2", "WPA1 WPA2", "WPA3", "WPA2 WPA3", "WEP", "WPA2 802.1X", "OWE")])
+print("bars:", [s.bars(v) for v in (0, 25, 26, 50, 51, 75, 76, 100)])
+print("volume:", s.volume_of("Volume: 0.45"), s.volume_of("Volume: 1.00 [MUTED]"), s.volume_of("no such node"))
+print("brightness:", s.brightness_of("intel_backlight,backlight,12000,50%,24000"), s.brightness_of("led,leds,0,0%,1"), s.brightness_of(""))
+print("arguments:", s.parse_arguments([])["page"], s.parse_arguments(["network"])["page"], s.parse_arguments(["nowhere"]),
+      "|", s.parse_arguments(["apps", "--want", "windows", "--file", "/a b/x.exe"])["file"],
+      "|", s.parse_arguments(["ask", "--text", "T", "--ok", "Go", "--warning"])["ok"], s.parse_arguments(["ask"]),
+      "|", s.parse_arguments(["apps", "--sideways"]), "|", s.parse_arguments(["apps", "--want"]))
+print("accent:", s.accent_now(), s.accent_now("accent=#12345\n"), s.accent_now("accent=#ABCDEF\n"), s.accent_now(""))
+sheet = s.css_text()
+print("style sheet:", "@ACCENT@" in sheet, sheet.count("#5aa9ff") >= 4, "window#settings" in sheet)
+facts = dict(s.about_facts())
+print("about:", sorted(facts) == sorted(set(facts)), "Kernel" in facts, "Memory" in facts)
+EOF
+)
+check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
+sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
+layers: [('windows', 'off', 'light'), ('android', 'planned', 'heavy'), ('mac', 'planned', 'light'), ('windows-pc', 'planned', 'heavy'), ('iphone', 'impossible', 'light')]
+windows: Windows apps 350 ok {}
+light: ('Turn Windows apps on?', \"This downloads about 350 MB and takes about 1.9 GB of disk space. Everything comes from Debian's package sources and is kept up to date with the rest of the system.\", 'Turn on', False)
+again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)
+live: True ('Turn on', False)
+heavy: Turn Android apps on? | Turn on anyway True | True
+refused: ('Android apps stay off on this computer', 'They stay off.', None, True)
+terse: ['*', 'Home: upstairs', '82', 'WPA2'] ['a\\\\b', 'c']
+wifi: [('Home: up', 51, True), ('Cafe', 70, False), ('Open', 47, False), ('Weak', 0, False)]
+keys: ['open', 'open', 'wpa-psk', 'wpa-psk', 'sae', 'wpa-psk', 'wep', 'other', 'other']
+bars: [1, 1, 2, 2, 3, 3, 4, 4]
+volume: (45, False) (100, True) (None, False)
+brightness: 50 None None
+arguments: apps network there is no page called 'nowhere' | /a b/x.exe | Go ask needs --text | unknown option: --sideways | --want needs a value
+accent: #5aa9ff #ffc23d #ffc23d #ffc23d
+style sheet: False True True
+about: True True True" "$got"
+S=$BIN/personal-os-settings
+# a Wi-Fi password is written into a file for NetworkManager and nowhere else:
+# never into a command line, where other programs could read it
+check settings-password-not-on-a-command-line "" "$(grep -n 'password' "$S" | grep -E 'run\(|Popen|\+= *\[' | head -n 3)"
+check settings-password-into-a-private-file 1 "$(grep -c 'secrets.write("802-11-wireless-security.%s:%s\\n" % (name, password))' "$S")"
+check_has settings-password-file-is-removed "$(cat "$S")" '^                        os\.remove\(path\)$'
+check_has settings-failed-network-not-kept "$(cat "$S")" 'run\(\["nmcli", "connection", "delete", "id", ssid\], timeout=20\)   # do not keep what did not work'
+# what needs the administrator goes through the system's password window, with a fixed program
+check settings-root-only-through-pkexec "" "$(grep -n -E '"sudo"|"su"|os\.setuid|os\.seteuid' "$S" | head -n 3)"
+check settings-pkexec-uses 2 "$(grep -c '"pkexec", shutil.which(' "$S")"
+out=$(python3 "$S" nowhere 2>&1); check settings-bad-page "2" "$?"
+check_has settings-help "$(python3 "$S" --help)" '^Usage: personal-os-settings \[PAGE\] \[options\]$'
+# the password window's wording and limits
+POL=$REPO/desktop/data/org.personal-os.policy
+check policy-wellformed ok "$(python3 -c '
+import sys, xml.dom.minidom
+doc = xml.dom.minidom.parse(sys.argv[1])
+actions = doc.getElementsByTagName("action")
+paths = sorted(a.getElementsByTagName("annotate")[0].firstChild.data for a in actions)
+allows = {n.firstChild.data for a in actions for d in a.getElementsByTagName("defaults") for n in d.childNodes if n.nodeType == 1}
+print("ok" if paths == ["/usr/local/bin/personal-os-module", "/usr/local/sbin/personal-os-audit"] and allows == {"auth_admin"} else (paths, allows))' "$POL" 2>&1)"
+D=$REPO/desktop/data/personal-os-settings.desktop
+check_has settings-entry-exec "$(cat "$D")" '^Exec=personal-os-settings$'
+check_has settings-entry-icon "$(cat "$D")" '^Icon=personal-os-settings$'
+check settings-entry-icon-exists yes "$([ -s "$INC/usr/share/icons/hicolor/64x64/apps/personal-os-settings.png" ] && echo yes || echo no)"
+missing=
+for i in apps net-wifi vol look about lock-small settings; do [ -s "$INC/usr/share/personal-os/shell/$i.png" ] || missing="$missing $i"; done
+check settings-page-icons "" "$missing"
+# the rail and the desktop menu lead to it
+RAIL=$INC/etc/skel/.config/waybar/config
+check_has rail-settings-button "$(cat "$RAIL")" '^    "on-click": "personal-os-settings"$'
+check_has rail-network-opens-settings "$(cat "$RAIL")" '^    "on-click": "personal-os-settings network"$'
+check rail-no-text-tool-left 0 "$(grep -c 'nmtui' "$RAIL" "$INC/etc/skel/.config/labwc/menu.xml" | awk -F: '{n += $2} END {print n}')"
+check_has menu-settings "$(cat "$INC/etc/skel/.config/labwc/menu.xml")" '<command>personal-os-settings</command>'
+
+# ---- 8. the look helper, on copies of the real settings files ---------------------
+
+L=$BIN/personal-os-look
+lookhome() { # a fresh home folder with the desktop's settings files as a new account gets them
+  rm -rf "$T/lh"; mkdir -p "$T/lh"
+  cp -R "$INC/etc/skel/.config" "$T/lh/.config"
+  : > "$T/look-calls"
+}
+printf '#!/bin/sh\necho "swaybg $*" >> "%s/look-calls"\n' "$T" > "$T/bin/swaybg"
+printf '#!/bin/sh\necho "pkill $*" >> "%s/look-calls"\n' "$T" > "$T/bin/pkill"
+chmod +x "$T/bin/swaybg" "$T/bin/pkill"
+look() { OUT=$(env -u XDG_CONFIG_HOME -u WAYLAND_DISPLAY HOME="$T/lh" PATH="$T/bin:/usr/bin:/bin" PERSONAL_OS_DEFAULT_WALLPAPER="$T/default.jpg" sh "$L" "$@" 2>&1); RC=$?; }
+printf '\377\330\377\340 a jpeg' > "$T/default.jpg"; printf '\377\330\377\340 mine' > "$T/mine.jpg"; printf '\211PNG\r\n\032\n png' > "$T/mine.png"
+lookhome; look show
+check look-defaults "0|wallpaper=$T/default.jpg|accent=#ffc23d|rail=left" "$RC|$(printf '%s' "$OUT" | head -n 3 | tr '\n' '|' | sed 's/|$//')"
+old=$(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c -i 'ffc23d')
+look accent '#5AA9FF'
+check look-accent-exit 0 "$RC"
+check look-accent-everywhere "0 $old" "$(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c -i 'ffc23d') $(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c '5aa9ff')"
+check look-accent-desktop-menu "menu.items.active.bg.color: #5aa9ff" "$(cat "$T/lh/.config/labwc/themerc-override")"
+check_has look-accent-rail-reloaded "$(cat "$T/look-calls")" '^pkill -u [0-9]+ -USR2 -x waybar$'
+look show; check_has look-accent-kept "$OUT" '^accent=#5aa9ff$'
+look accent '#ff8fb3'      # a second change finds the first one, not the original
+check look-accent-twice "0 $old" "$(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c '5aa9ff') $(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c 'ff8fb3')"
+check look-accent-menu-one-line 1 "$(grep -c '^menu.items.active.bg.color:' "$T/lh/.config/labwc/themerc-override")"
+# the files stay well-formed: the rail's settings are still JSON, the style sheet's braces match
+check look-accent-keeps-files-sound ok "$(python3 -c '
+import json, sys
+json.load(open(sys.argv[1])); t = open(sys.argv[2]).read()
+print("ok" if t.count("{") == t.count("}") else "braces")' "$T/lh/.config/waybar/config" "$T/lh/.config/waybar/style.css" 2>&1)"
+for bad in nonsense '#12345' '#1234567' 'ffc23d; rm -rf x' '#gggggg' ''; do
+  look accent "$bad"; check "look-accent-refuses-$(printf '%s' "$bad" | tr -c 'a-z0-9' '_')" 2 "$RC"
+done
+lookhome; look rail right
+check look-rail-right "0|  \"position\": \"right\",|  \"margin-right\": 10,|1" "$RC|$(grep '"position"' "$T/lh/.config/waybar/config")|$(grep '"margin-' "$T/lh/.config/waybar/config")|$(grep -c 'box-shadow: inset -3px 0 0 ' "$T/lh/.config/waybar/style.css")"
+look rail left
+check look-rail-left-again "  \"position\": \"left\",|  \"margin-left\": 10,|0" "$(grep '"position"' "$T/lh/.config/waybar/config")|$(grep '"margin-' "$T/lh/.config/waybar/config")|$(grep -c 'box-shadow: inset -3px 0 0 ' "$T/lh/.config/waybar/style.css")"
+check look-rail-same-as-new "" "$(diff "$INC/etc/skel/.config/waybar/config" "$T/lh/.config/waybar/config"; diff "$INC/etc/skel/.config/waybar/style.css" "$T/lh/.config/waybar/style.css")"
+look rail top; check look-rail-refuses-top 2 "$RC"
+lookhome; look wallpaper "$T/mine.jpg"
+check look-wallpaper-jpeg 0 "$RC"
+look show; check_has look-wallpaper-kept "$OUT" "^wallpaper=$T/mine.jpg\$"
+check_has look-wallpaper-lock-screen "$(cat "$T/lh/.config/swaylock/config")" "^image=$T/mine.jpg\$"
+check_has look-wallpaper-lock-ring "$(cat "$T/lh/.config/swaylock/config")" '^indicator-idle-visible$'
+look wallpaper "$T/mine.png"; check look-wallpaper-png 0 "$RC"
+look wallpaper /etc/passwd; check look-wallpaper-not-a-picture 3 "$RC"
+look wallpaper "$T/not-there.jpg"; check look-wallpaper-missing 3 "$RC"
+look show; check_has look-wallpaper-unchanged-after-refusals "$OUT" "^wallpaper=$T/mine.png\$"
+look accent '#5fd38d'; look show
+check look-choices-kept-side-by-side "wallpaper=$T/mine.png|accent=#5fd38d|rail=left" "$(printf '%s' "$OUT" | head -n 3 | tr '\n' '|' | sed 's/|$//')"
+look wallpaper default; look show
+check_has look-wallpaper-default-again "$OUT" "^wallpaper=$T/default.jpg\$"
+# a chosen picture that has gone away: the Personal OS picture, not a black screen
+look wallpaper "$T/mine.jpg"; mv "$T/mine.jpg" "$T/gone.jpg"; look show
+check_has look-wallpaper-gone "$OUT" "^wallpaper=$T/default.jpg\$"
+mv "$T/gone.jpg" "$T/mine.jpg"
+# the desktop's start: the chosen picture is shown; without a desktop nothing is started
+: > "$T/look-calls"; look start
+check look-start-without-desktop "" "$(cat "$T/look-calls")"
+OUT=$(env -u XDG_CONFIG_HOME HOME="$T/lh" WAYLAND_DISPLAY=wayland-0 PATH="$T/bin:/usr/bin:/bin" PERSONAL_OS_DEFAULT_WALLPAPER="$T/default.jpg" sh "$L" start 2>&1); sleep 0.3
+check_has look-start-shows-wallpaper "$(cat "$T/look-calls")" "^swaybg -c #10131c -i $T/mine.jpg -m fill\$"
+look; check look-no-command 2 "$RC"
+look wallpaper; check look-missing-value 2 "$RC"
+check_has look-autostart-uses-it "$(cat "$INC/etc/skel/.config/labwc/autostart")" '^  personal-os-look start$'
+
+# ---- 9. everything is well-formed ------------------------------------------------
+
+for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-look" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
   check "syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)"
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$H" \
-    "$REPO"/image/config/hooks/live/5[56]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
+  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-look" "$H" \
+    "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
-check python-compiles "" "$(python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$BIN/personal-os-greeter" 2>&1 | tail -n 1)"
+check python-compiles "" "$(python3 -c 'import ast, sys
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
 fi

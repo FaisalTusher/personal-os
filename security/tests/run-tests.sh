@@ -2526,5 +2526,91 @@ lock, opens for anything: the locked screen opened for a wrong password | passwo
 lock, stays shut: the locked screen did not open for the right password | passwords tried: [False, True]" "$got"
 fi
 
+# ---- 19. the boot test's judge of the kinds of apps ---------------------------------
+
+got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+good = """kinds of apps: windows|off|light|Windows apps;android|planned|heavy|Android apps;
+Settings window open: 1
+turning Windows apps on: exit status 0 after 141 seconds
+apt says: 0 upgraded, 187 newly installed, 0 to remove and 0 not upgraded.
+kinds of apps now: windows|on|light|Windows apps
+wine: wine-10.0 (Debian 10.0~repack-6); 32-bit programs allowed: i386 
+the Windows drive: exit status 0 after 38 seconds; Your Windows drive is ready.; 151 MB
+a 64-bit Windows program says: Microsoft Windows 10.0.19045
+a 32-bit Windows program says: Microsoft Windows 10.0.19045
+a Windows program and a private file: could not read it
+Notepad running: 1
+7-Zip installer: 1589510 bytes, sha256 abc, seen as win-exe
+7-Zip installer window running: 1
+7-Zip installed without questions: exit status 0
+7-Zip says: 7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29
+7-Zip window program running: 1
+switched off: exit status 0; windows|off|light|Windows apps; open-app then says: open-app: the Windows layer is switched off. Turn it on in Settings, under
+switched on again: exit status 0; windows|on|light|Windows apps"""
+print("apps, good:", bt.judge_apps(good, True))
+for what, old, new in (
+        ("was on before", "kinds of apps: windows|off|", "kinds of apps: windows|on|"),
+        ("no settings window", "Settings window open: 1", "Settings window open: 0"),
+        ("install failed", "on: exit status 0 after", "on: exit status 5 after"),
+        ("not on after", "apps now: windows|on|", "apps now: windows|off|"),
+        ("no wine", "wine: wine-10.0 (Debian 10.0~repack-6)", "wine: sh: 1: wine: not found"),
+        ("no 32-bit side", "allowed: i386", "allowed: "),
+        ("no drive", "drive: exit status 0", "drive: exit status 5"),
+        ("64-bit does not run", "64-bit Windows program says: Microsoft Windows 10.0.19045", "64-bit Windows program says: "),
+        ("32-bit does not run", "32-bit Windows program says: Microsoft Windows 10.0.19045", "32-bit Windows program says: "),
+        ("sandbox leaks", "could not read it", "IT READ THE FILE"),
+        ("no window", "Notepad running: 1", "Notepad running: 0"),
+        ("installer does not open", "installer window running: 1", "installer window running: 0"),
+        ("7-Zip does not run", "7-Zip says: 7-Zip 24.09", "7-Zip says: "),
+        ("7-Zip window missing", "window program running: 1", "window program running: 0"),
+        ("off does not stop", "the Windows layer is switched off", "Notepad started"),
+        ("off fails", "switched off: exit status 0; windows|off|", "switched off: exit status 5; windows|on|"),
+        ("on again fails", "switched on again: exit status 0; windows|on|", "switched on again: exit status 0; windows|off|")):
+    assert old in good, old
+    print(what + ":", "; ".join(bt.judge_apps(good.replace(old, new), True))[:105])
+# telling the screens apart by the words read from them
+def words(*texts):
+    return [(text, 10 * i, 5, 8 * len(text), 12, (2, "1", "1", str(i // 2))) for i, text in enumerate(texts)]
+login = words("Personal", "OS", "tester", "Passfword", "00:34", "", "Restart", "", "Shut", "down")
+print("login screen:", bt.login_screen(login), bt.login_screen(words("Personal", "OS")),
+      bt.login_screen(words("Lock", "", "Restart", "")), bt.login_screen([]))
+print("start-up picture:", bt.is_startup_picture("Personal OS / a)"), bt.is_startup_picture("Personal OS / Personal OS (safe graphics) / Enter: start"),
+      bt.is_startup_picture("Personal OS / tester / Password / Restart / Shut down"), bt.is_startup_picture("Debian GNU/Linux"), bt.is_startup_picture(""))
+# no way to the 7-Zip site: that part is skipped, the rest still counts
+offline = "\n".join(line for line in good.splitlines() if not line.startswith("7-Zip")) + "\n7-Zip installer: could not be downloaded, so this part was not tried"
+print("offline:", bt.judge_apps(offline, True))
+print("unfinished:", bt.judge_apps(good, False))
+print("nothing:", len(bt.judge_apps("", False)))
+EOF
+)
+check boot-test-apps-parts "apps, good: []
+was on before: Windows apps were not off (or not listed) before they were turned on
+no settings window: not seen: Settings window open: 1
+install failed: not seen: turning Windows apps on: exit status 0
+not on after: not seen: kinds of apps now: windows|on|light|Windows apps
+no wine: Wine, or its 32-bit side, is not there after turning Windows apps on
+no 32-bit side: Wine, or its 32-bit side, is not there after turning Windows apps on
+no drive: the Windows drive could not be set up
+64-bit does not run: a 64-bit Windows program did not run
+32-bit does not run: a 32-bit Windows program did not run
+sandbox leaks: not seen: a Windows program and a private file: could not read it
+no window: a Windows program with a window (Notepad) did not start
+installer does not open: the 7-Zip installer (a program from outside) did not open
+7-Zip does not run: 7-Zip, installed by its own installer, did not run
+7-Zip window missing: 7-Zip's window program did not start
+off does not stop: switching Windows apps off did not stop them from being used
+off fails: switching Windows apps off did not stop them from being used
+on again fails: Windows apps could not be switched on again
+login screen: True False False False
+start-up picture: True False False False False
+offline: []
+unfinished: ['the part about the kinds of apps did not finish']
+nothing: 16" "$got"
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -9,7 +9,9 @@ window#login {
   background-size: cover;
   background-position: center;
 }
-#card { padding: 0 24px; }
+/* A little above the middle: the pointer rests on the middle of the screen
+   at first, and should not sit on the words. */
+#card { padding: 0 24px; margin-bottom: 76px; }
 #avatar {
   min-width: 104px; min-height: 104px; border-radius: 52px;
   background-image: linear-gradient(135deg, #ff6f5e, #ffc23d);

@@ -186,8 +186,8 @@ def key_management(security):
 
 
 def bars(signal):
-    """78 -> 4 (of 4)"""
-    return max(1, min(4, (int(signal) + 12) // 25))
+    """78 -> 4 (of 4): one bar up to 25, two up to 50, three up to 75"""
+    return max(1, min(4, (int(signal) + 24) // 25))
 
 
 def volume_of(text):
@@ -310,7 +310,7 @@ class Settings:
         self.wanted = wanted
         self.busy_layer = None
         self.wifi_timer = None
-        self.sound_quiet = False
+        self.settling = False           # a switch is being put where it belongs, not clicked
 
         provider = Gtk.CssProvider()
         try:
@@ -453,7 +453,8 @@ class Settings:
         if ok:
             button = dialog.add_button(ok, Gtk.ResponseType.OK)
             button.get_style_context().add_class("destructive-action" if warning else "suggested-action")
-            dialog.set_default_response(Gtk.ResponseType.CANCEL if warning else Gtk.ResponseType.OK)
+            if not warning:
+                dialog.set_default_response(Gtk.ResponseType.OK)   # a warning has no button that Enter presses
         answer = dialog.run()
         dialog.destroy()
         return answer == Gtk.ResponseType.OK
@@ -521,19 +522,32 @@ class Settings:
                                   "What each kind is made of stands in /usr/share/personal-os/modules; a file of the same "
                                   "name in /etc/personal-os/modules replaces one of them.", "small"), False, False, 0)
 
+    def settle(self, switch, on):
+        """Put a switch where the truth is, without that counting as a click."""
+        self.settling = True
+        switch.set_state(on)
+        switch.set_active(on)
+        self.settling = False
+
     def on_layer_switch(self, switch, state, name):
+        if self.settling:
+            return True
         if self.busy_layer is not None:
+            self.settle(switch, not state)
             return True
         info = layer(name)
         if not info:
             self.tell("That did not work", "The settings of this kind of app could not be read.", True)
+            self.settle(switch, not state)
             return True
         if state:
             title, text, button, warning = on_question(info)
             if button is None:
                 self.tell(title, text, True)
+                self.settle(switch, False)
                 return True
             if not self.ask(title, text, ok=button, warning=warning):
+                self.settle(switch, False)
                 return True
             self.change_layer(switch, name, info, ["on", name, "--yes"], True)
         else:
@@ -546,6 +560,7 @@ class Settings:
                 remove.set_label("Also take their programs off the disk (frees about %s)" % disk)
             text += "\n\nYour own files, and what you installed with them, stay either way."
             if not self.ask("Turn %s off?" % info.get("title", name), text, ok="Turn off", extra=remove):
+                self.settle(switch, True)
                 return True
             command = ["off", name, "--yes"] + (["--remove"] if remove.get_active() else [])
             self.change_layer(switch, name, info, command, False)
@@ -587,9 +602,7 @@ class Settings:
             self.busy_layer = None
             switch.set_sensitive(True)
             progress.hide()
-            now = layer(name).get("state") == "on"
-            switch.set_state(now)
-            switch.set_active(now)
+            self.settle(switch, layer(name).get("state") == "on")
             if status in (126, 127) and "dismissed" in text.lower():
                 return                  # the password window was closed: nothing happened, nothing to say
             if status != 0:
@@ -824,7 +837,7 @@ class Settings:
             scale.connect("value-changed", lambda widget, where=target: run(
                 ["wpctl", "set-volume", "-l", "1.0", where, "%.2f" % (widget.get_value() / 100.0)], timeout=6))
             right.pack_start(scale, False, False, 0)
-            mute = Gtk.CheckButton(label="Off")
+            mute = Gtk.CheckButton(label="Muted")
             mute.set_active(muted)
             mute.connect("toggled", lambda widget, where=target: run(
                 ["wpctl", "set-mute", where, "1" if widget.get_active() else "0"], timeout=6))
@@ -996,7 +1009,8 @@ def ask_only(gi_modules, wanted):
         dialog.add_button(wanted["cancel"], Gtk.ResponseType.CANCEL)
     button = dialog.add_button(wanted["ok"], Gtk.ResponseType.OK)
     button.get_style_context().add_class("destructive-action" if wanted["warning"] else "suggested-action")
-    dialog.set_default_response(Gtk.ResponseType.CANCEL if wanted["warning"] and wanted["cancel"] else Gtk.ResponseType.OK)
+    if not wanted["warning"]:
+        dialog.set_default_response(Gtk.ResponseType.OK)
     answer = dialog.run()
     dialog.destroy()
     return 0 if answer == Gtk.ResponseType.OK else 1
