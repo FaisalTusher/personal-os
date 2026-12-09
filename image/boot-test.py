@@ -1293,7 +1293,9 @@ def connect_wifi(machine, name, password, slow):
     time.sleep(4 * slow)
     asked = machine.screen("wifi-password")
     print_picture("apps-wifi-password", *asked, colour=True)
-    if changed(shot, asked) < 0.01:
+    words = read_twice(*asked, folder=machine.out)
+    if not find_text(words, "Show the password") and not find_text(words, "Password for"):
+        show_text("the screen after pressing Connect", words)
         return "pressing Connect did not open a window for the password"
     machine.type(password + "\n")
     return "pressed Connect next to '%s' and typed the password" % name
@@ -1326,7 +1328,7 @@ def click_switch(machine, title, password, slow):
     wanted = machine.screen("switch-password")
     print_picture("apps-switch-password", *wanted, colour=True)
     words = read_twice(*wanted, folder=machine.out)
-    if not find_text(words, "Password"):
+    if not any(find_text(words, word) for word in ("Password", "Authentication", "Authenticate", "Identity")):
         show_text("the screen after the question", words)
         return "the question was answered, but no window asked for the password"
     machine.type(password + "\n")
