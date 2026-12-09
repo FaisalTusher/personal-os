@@ -1,0 +1,125 @@
+#!/bin/sh
+# personal-os-run - start a program as an app of its own, so that one greedy
+# app cannot take the whole computer.
+#
+# Usage: personal-os-run [--show] PROGRAM [ARGUMENTS...]
+#   --show   print how the program would be started, and stop
+#
+# The launcher, the rail, the desktop's menu and open-app start programs
+# through this. Each program gets a compartment of its own in your session
+# (a systemd scope) with these rules:
+#
+#   MEMORY_SLOW_AT  per cent of the computer's memory. An app that grows past
+#                   this is squeezed and slowed down itself; everything else
+#                   keeps running. (60)
+#   MEMORY_STOP_AT  per cent. An app that still grows past this is stopped.
+#                   Only that app: the desktop and the other apps stay. (80)
+#   SWAP_AT_MOST    per cent of the memory that one app may park in the
+#                   compressed store. (30)
+#   CPU_SHARE       its weight when programs compete for the processor: 100
+#                   is a fair share among the apps. (100)
+#
+# The numbers stand in /etc/personal-os/apps.conf, and your own in
+# ~/.config/personal-os/apps.conf win; 100 for one of the first three means
+# "no limit". The desktop itself (windows, the rail, the launcher) is not
+# started through this program: it is not counted among the apps, it gets
+# its turn at the processor whatever they do, and when memory runs out an app
+# is closed before any part of it.
+#
+# If the compartment cannot be made (no session manager is running), the
+# program is started all the same, without it.
+#
+# Exit codes: 2 bad usage; otherwise the program's own.
+#
+# The variables PERSONAL_OS_ROOT and PERSONAL_OS_MEMINFO exist for the tests;
+# they only move the settings file and fake the size of the memory.
+
+set -u
+PROG=personal-os-run
+ROOT=${PERSONAL_OS_ROOT:-}
+MEMINFO=${PERSONAL_OS_MEMINFO:-/proc/meminfo}
+
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+SHOW=0
+case ${1-} in
+  --show) SHOW=1; shift ;;
+  -h|--help) usage; exit 0 ;;
+  -*) printf '%s: unknown option: %s\n' "$PROG" "$1" >&2; exit 2 ;;
+esac
+[ $# -gt 0 ] || { usage; exit 2; }
+
+# setting KEY DEFAULT LOWEST HIGHEST -> the number from the settings files
+# (read as text, never run), or the default when it is missing or out of range
+setting() {
+  _v=
+  for _f in "$ROOT/etc/personal-os/apps.conf" "${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/personal-os/apps.conf"; do
+    [ -r "$_f" ] || continue
+    _x=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([0-9]\{1,5\}\)\"\{0,1\}[[:space:]]*\$/\1/p" "$_f" 2>/dev/null | tail -n 1)
+    [ -z "$_x" ] || _v=$_x
+  done
+  if [ -n "$_v" ] && [ "$_v" -ge "$3" ] && [ "$_v" -le "$4" ]; then
+    printf '%s\n' "$_v"
+  else
+    printf '%s\n' "$2"
+  fi
+}
+
+SLOW=$(setting MEMORY_SLOW_AT 60 10 100)
+STOP=$(setting MEMORY_STOP_AT 80 10 100)
+SWAP=$(setting SWAP_AT_MOST 30 0 100)
+SHARE=$(setting CPU_SHARE 100 1 10000)
+[ "$STOP" -ge "$SLOW" ] || STOP=$SLOW
+
+TOTAL_KB=$(awk '/^MemTotal:/ { print $2; exit }' "$MEMINFO" 2>/dev/null)
+case $TOTAL_KB in
+  ''|*[!0-9]*) TOTAL_KB=0 ;;
+esac
+
+# part PERCENT -> that share of the memory, the way systemd wants it written
+part() {
+  if [ "$1" -ge 100 ] || [ "$TOTAL_KB" -le 0 ]; then
+    echo infinity
+  else
+    echo "$((TOTAL_KB * $1 / 100))K"
+  fi
+}
+
+# A name for the compartment: the program's own, cleaned, and this process's
+# number, so that two of the same program do not collide.
+NAME=$(basename -- "$1" | tr -c 'A-Za-z0-9_.\n' '_' | cut -c 1-40)
+UNIT="app-personalos-${NAME:-app}-$$.scope"
+
+# Every word of these options is a number checked above or a cleaned name, so
+# they can travel as one line of words.
+OPTS="--user --scope --quiet --collect --slice=app.slice --unit=$UNIT"
+OPTS="$OPTS -p MemoryHigh=$(part "$SLOW") -p MemoryMax=$(part "$STOP") -p MemorySwapMax=$(part "$SWAP") -p CPUWeight=$SHARE"
+
+if [ "$SHOW" = 1 ]; then
+  printf 'systemd-run %s --' "$OPTS"
+  for _a in "$@"; do printf ' %s' "$_a"; done
+  printf '\n'
+  exit 0
+fi
+
+RT=${XDG_RUNTIME_DIR:-}
+if ! command -v systemd-run >/dev/null 2>&1 || [ -z "$RT" ] || [ ! -d "$RT" ] || [ ! -w "$RT" ]; then
+  exec "$@"
+fi
+
+# Whether the program was started at all is told by a mark it leaves on the
+# way in: systemd-run's exit status alone cannot tell "no compartment could
+# be made" from "the program ended with an error".
+MARK=$RT/personal-os-run.$$
+rm -f "$MARK"
+# In the compartment, before the program itself: the mark, and a note to the
+# kernel that an app is to be closed before the desktop when memory runs out.
+# shellcheck disable=SC2016,SC2086  # the quoted text is a small program for the inner shell; OPTS is a list of words
+systemd-run $OPTS -- /bin/sh -c ': > "$0"; echo 200 > /proc/self/oom_score_adj; exec "$@"' "$MARK" "$@" 2>/dev/null
+_rc=$?
+if [ -e "$MARK" ]; then
+  rm -f "$MARK"
+  exit "$_rc"
+fi
+# No compartment could be made: the program all the same.
+exec "$@"

@@ -573,6 +573,7 @@ check_perms() {
   for f in /etc/sudoers /etc/nftables.conf /etc/profile.d/personal-os-session.sh \
            /usr/share/personal-os/settings.sh /etc/systemd/system/personal-os-firstboot.service \
            /etc/greetd/config.toml /etc/personal-os/greeter.conf /etc/personal-os/greeter.css \
+           /etc/personal-os/apps.conf /etc/default/earlyoom \
            /usr/share/personal-os/greeter.css /etc/systemd/system/greetd.service.d/personal-os.conf \
            /usr/share/polkit-1/actions/org.personal-os.policy /usr/share/personal-os/initramfs/plymouth-hook; do
     perm_one "$f"

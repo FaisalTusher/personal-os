@@ -8,6 +8,8 @@
 #   --share DIR        a folder the program may read and change (repeat for more)
 #   --ro PATH          a file or folder the program may read but not change
 #   --no-network       cut the program off from the network
+#   --wayland          show the program's windows through the desktop's own
+#                      Wayland connection instead of X11 (see "The screen")
 #   --keep-terminal    let the program keep your terminal, so that Ctrl-C reaches
 #                      it. Used only where the kernel stops programs from typing
 #                      into your terminal; otherwise ignored, with a warning.
@@ -24,8 +26,15 @@
 # What this does NOT stop, so do not treat it as a vault:
 #   - The kernel is shared. A bug in the kernel can let a program out. There is
 #     no system-call filter yet.
-#   - The screen. Windows programs use X11, where any program can watch the
-#     keys typed into, and the windows of, other X11 programs.
+#   - The screen. The program's windows are shown through X11, where any
+#     program can watch the keys typed into, and the windows of, other X11
+#     programs. On Personal OS those are other Windows programs (and the
+#     installer while it is open); the desktop's own programs and the web
+#     browser use Wayland, which keeps programs apart. The desktop's Wayland
+#     connection is not handed to the program, because on this desktop a
+#     program that speaks Wayland could ask through it for pictures of the
+#     whole screen and send keys to any window. It is handed over only where
+#     there is no X11 to use, or with --wayland.
 #   - The network, unless you pass --no-network. The program can reach every
 #     address your computer can, including other machines on your network.
 #   - Reading hardware details (processor, graphics card, network card address).
@@ -46,7 +55,8 @@
 # not installed, 5 the Windows drive is in use; otherwise the program's own.
 #
 # Status: the isolation is tested with the real bubblewrap in
-# tests/sandbox-tests.sh. It has not been tried with Wine itself yet.
+# tests/sandbox-tests.sh, and with Wine itself by the cloud build's install
+# test (a Windows program could not read a file it had not been given).
 
 set -u
 
@@ -71,6 +81,7 @@ canon_dir() { (cd "$1" 2>/dev/null && pwd -P); }
 DRY=0
 NONET=0
 KEEPTTY=0
+WAYLAND=0
 PREFIX=
 SHARES=
 ROS=
@@ -143,6 +154,7 @@ while [ $# -gt 0 ]; do
       ROS="$ROS $(quote "$c")"
       shift ;;
     --no-network) NONET=1 ;;
+    --wayland)    WAYLAND=1 ;;
     --keep-terminal) KEEPTTY=1 ;;
     --dry-run)    DRY=1 ;;
     -h|--help)    usage; exit 0 ;;
@@ -232,28 +244,47 @@ add_binds() {
 add_binds --bind "$SHARES"
 add_binds --ro-bind "$ROS"
 
-# Screen, sound and graphics: only the sockets, not the whole runtime folder.
+# The screen: one way to it, not both. X11 where there is one (its socket),
+# the desktop's own Wayland connection only when asked for, or when there is
+# nothing else to show a window with.
 RT=${XDG_RUNTIME_DIR:-}
-if [ -n "$RT" ] && [ -d "$RT" ]; then
-  add --perms 0700 --dir "$RT"
-  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    case $WAYLAND_DISPLAY in
-      /*) wl=$WAYLAND_DISPLAY ;;
-      *)  wl=$RT/$WAYLAND_DISPLAY ;;
-    esac
-    if [ -S "$wl" ]; then add --ro-bind "$wl" "$wl"; fi
-  fi
-  if [ -S "$RT/pulse/native" ]; then add --ro-bind "$RT/pulse/native" "$RT/pulse/native"; fi
-  if [ -S "$RT/pipewire-0" ]; then add --ro-bind "$RT/pipewire-0" "$RT/pipewire-0"; fi
-fi
-XA=
+xs=
 if [ -n "${DISPLAY:-}" ]; then
   case $DISPLAY in
     :[0-9]*)
       xs=${DISPLAY#:}
       xs=${PERSONAL_OS_X11_DIR:-/tmp/.X11-unix}/X${xs%%.*}
-      if [ -S "$xs" ]; then add --ro-bind "$xs" "$xs"; fi ;;
+      [ -S "$xs" ] || xs= ;;
   esac
+fi
+wl=
+if [ -n "$RT" ] && [ -d "$RT" ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  case $WAYLAND_DISPLAY in
+    /*) wl=$WAYLAND_DISPLAY ;;
+    *)  wl=$RT/$WAYLAND_DISPLAY ;;
+  esac
+  [ -S "$wl" ] || wl=
+fi
+SCREEN=none
+if [ "$WAYLAND" = 1 ] && [ -n "$wl" ]; then
+  SCREEN=wayland
+elif [ -n "$xs" ]; then
+  SCREEN=x11
+elif [ -n "$wl" ]; then
+  SCREEN=wayland
+  say "note: there is no X11 screen here, so the program is shown through the desktop's own Wayland connection, which shuts it in less."
+fi
+
+# Screen, sound and graphics: only the sockets, not the whole runtime folder.
+if [ -n "$RT" ] && [ -d "$RT" ]; then
+  add --perms 0700 --dir "$RT"
+  if [ "$SCREEN" = wayland ]; then add --ro-bind "$wl" "$wl"; fi
+  if [ -S "$RT/pulse/native" ]; then add --ro-bind "$RT/pulse/native" "$RT/pulse/native"; fi
+  if [ -S "$RT/pipewire-0" ]; then add --ro-bind "$RT/pipewire-0" "$RT/pipewire-0"; fi
+fi
+XA=
+if [ "$SCREEN" = x11 ]; then
+  add --ro-bind "$xs" "$xs"
   XA=${XAUTHORITY:-$HOME/.Xauthority}
   if [ -f "$XA" ]; then add --ro-bind "$XA" "$XA"; else XA=; fi
 fi
@@ -264,6 +295,11 @@ add --setenv PATH /usr/local/bin:/usr/bin:/bin
 add --setenv HOME "$HOME"
 for v in USER LOGNAME LANG LC_ALL LANGUAGE TERM DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR \
          XDG_SESSION_TYPE XDG_CURRENT_DESKTOP WINEDEBUG WINEARCH WINEDLLOVERRIDES; do
+  # only the way to the screen that was chosen above is named to the program
+  case $v:$SCREEN in
+    DISPLAY:x11|WAYLAND_DISPLAY:wayland) ;;
+    DISPLAY:*|WAYLAND_DISPLAY:*) continue ;;
+  esac
   eval "_set=\${$v+x}"
   if [ -n "$_set" ]; then
     eval "_val=\${$v}"

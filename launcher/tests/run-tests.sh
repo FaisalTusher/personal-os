@@ -520,12 +520,115 @@ check android-switched-off 3 "$rc"
 check_has android-switched-off-says "$out" 'switched off.*Settings'
 check android-switched-off-starts-nothing "" "$(android_calls)"
 
+# An app file says itself which app it holds (in Android's packed form of its
+# description). With that name known, the app is opened even when other new
+# apps turn up at the same moment; a name that is not a plain app name is not
+# trusted, and the file is then handled by the list of apps as before.
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$T" <<'EOF'
+import struct, sys, zipfile
+folder = sys.argv[1]
+
+def pool(strings, utf8):
+    blobs = []
+    for s in strings:
+        if utf8:
+            b = s.encode("utf-8")
+            def length(n):
+                return bytes([n]) if n < 0x80 else bytes([0x80 | (n >> 8), n & 0xff])
+            blobs.append(length(len(s)) + length(len(b)) + b + b"\0")
+        else:
+            blobs.append(struct.pack("<H", len(s)) + s.encode("utf-16-le") + b"\0\0")
+    offsets, o = [], 0
+    for b in blobs:
+        offsets.append(o)
+        o += len(b)
+    body = b"".join(blobs)
+    body += b"\0" * (-len(body) % 4)
+    start = 28 + 4 * len(strings)
+    return struct.pack("<HHIIIIII", 1, 28, start + len(body), len(strings), 0, 0x100 if utf8 else 0, start, 0) + \
+        b"".join(struct.pack("<I", x) for x in offsets) + body
+
+def element(name, attributes):
+    body = struct.pack("<IIHHHHHH", 0xFFFFFFFF, name, 20, 20, len(attributes), 0, 0, 0)
+    for n, v in attributes:
+        body += struct.pack("<IIIHBBI", 0xFFFFFFFF, n, v, 8, 0, 3, v)
+    return struct.pack("<HHIII", 0x0102, 16, 16 + len(body), 1, 0xFFFFFFFF) + body
+
+def manifest(package, utf8, first="manifest"):
+    strings = ["versionCode", "package", first, package, "x" * 300, "30"]
+    body = pool(strings, utf8) + struct.pack("<HHII", 0x0180, 8, 12, 0x0101021b) + \
+        struct.pack("<HHIIIII", 0x0100, 16, 24, 1, 0xFFFFFFFF, 4, 5) + element(2, [(0, 5), (1, 3), (4, 5)])
+    return struct.pack("<HHI", 3, 8, 8 + len(body)) + body
+
+for name, package, utf8, first in (("named8", "org.example.game", True, "manifest"),
+                                   ("named16", "com.example.app_two", False, "manifest"),
+                                   ("hostile", "a;rm -rf x", True, "manifest"),
+                                   ("odd", "org.example.game", True, "application")):
+    with zipfile.ZipFile("%s/%s.apk" % (folder, name), "w") as z:
+        z.writestr("AndroidManifest.xml", manifest(package, utf8, first))
+        z.writestr("classes.dex", b"dex")
+with zipfile.ZipFile(folder + "/broken.apk", "w") as z:
+    z.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00\xff\xff\xff\x7f" + b"\x01\x00\x1c\x00\xff\xff")
+EOF
+  aopen_file() { _f=$1; shift; env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$@" "$OA" "$T/$_f"; }
+  check apk-kind-named android-apk "$(kind "$T/named8.apk")"
+  # two new apps appear, but the file named its own
+  android_fresh; printf 'packageName: org.example.other\npackageName: org.example.game\n' > "$AS/new-apps"
+  aopen_file named8.apk >/dev/null 2>&1
+  check apk-named-utf8 "session start;app install $T/named8.apk;app launch org.example.game;" "$(android_calls)"
+  android_fresh; printf 'packageName: org.example.other\npackageName: com.example.app_two\n' > "$AS/new-apps"
+  aopen_file named16.apk >/dev/null 2>&1
+  check apk-named-utf16 "session start;app install $T/named16.apk;app launch com.example.app_two;" "$(android_calls)"
+  # Android never lists it among the apps that can be opened: Android itself is shown
+  android_fresh; printf 'packageName: org.example.other\n' > "$AS/new-apps"
+  out=$(aopen_file named8.apk 2>&1)
+  check apk-named-but-not-listed "session start;app install $T/named8.apk;show-full-ui;" "$(android_calls)"
+  check_has apk-named-but-not-listed-says "$out" 'does not list it among the apps that can be opened'
+  # a name that is not a plain app name is not used; neither is a description that does not start as it should
+  for f in hostile odd broken; do
+    android_fresh
+    aopen_file "$f.apk" >/dev/null 2>&1
+    check "apk-$f-falls-back-to-the-list" "session start;app install $T/$f.apk;app launch org.example.game;" "$(android_calls)"
+  done
+fi
+
 # the android command
 android_fresh
 PATH=$WITHAND "$BIN/android" --show; PATH=$WITHAND "$BIN/android" --apps >/dev/null 2>&1; PATH=$WITHAND "$BIN/android" --status >/dev/null; PATH=$WITHAND "$BIN/android" --stop
 check wrap-android-words "show-full-ui;app list;status;session stop;" "$(tr '\n' ';' < "$AS/calls")"
 check wrap-android-switched-off 3 "$(code env PATH="$WITHAND" PERSONAL_OS_ROOT="$T/offroot" "$BIN/android" --show)"
 check_has wrap-android-help "$(PATH=$WITHAND "$BIN/android" --help)" 'android --stop'
+
+# ---- every program opened is an app of its own (personal-os-run) ----------------
+# With the runner on the computer, what open-app and cmd start goes through
+# it, so that one greedy program is slowed or stopped itself.
+RUNDIR=$T/with-runner
+mkdir -p "$RUNDIR"
+cp "$FAKE"/* "$RUNDIR/"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/runner.log"\nexec "$@"\n' "$T" > "$RUNDIR/personal-os-run"
+chmod +x "$RUNDIR/personal-os-run"
+WITHRUN="$RUNDIR:/usr/bin:/bin"
+rm -f "$T/runner.log" "$T/wine.log"
+PATH=$WITHRUN PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
+check runner-windows-program \
+  "personal-os-sandbox --wineprefix $HOME/.local/share/personal-os/wine/default --ro $T/app.exe -- wine $T/app.exe" \
+  "$(cat "$T/runner.log" 2>/dev/null)"
+check runner-windows-program-still-runs "$T/app.exe" "$(cat "$T/wine.log" 2>/dev/null)"
+rm -f "$T/runner.log"
+printf '#!/bin/sh\necho hi\n' > "$T/hello.sh"; chmod +x "$T/hello.sh"
+PATH=$WITHRUN PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/hello.sh" >/dev/null 2>&1
+check runner-linux-program "$T/hello.sh" "$(cat "$T/runner.log" 2>/dev/null)"
+# what is only shown, not started, names the program itself
+check runner-not-in-dry-run "$SB --ro '$T/app.exe' -- wine '$T/app.exe'" "$(PATH=$WITHRUN "$OA" --dry-run "$T/app.exe" 2>&1)"
+rm -f "$T/runner.log"
+PATH=$WITHRUN PERSONAL_OS_NO_RUNNER=1 PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
+check runner-can-be-left-out no "$([ -e "$T/runner.log" ] && echo yes || echo no)"
+rm -f "$T/runner.log"
+(cd "$T/proj" && PATH=$WITHRUN "$BIN/cmd" /c dir 2>/dev/null)
+check runner-cmd \
+  "personal-os-sandbox --wineprefix $HOME/.local/share/personal-os/wine/default --keep-terminal --share $T/proj -- wine cmd /c dir" \
+  "$(cat "$T/runner.log" 2>/dev/null)"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

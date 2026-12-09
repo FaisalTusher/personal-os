@@ -120,7 +120,7 @@ windows-pc|planned|heavy|Windows itself, in a virtual PC
 iphone|impossible|light|iPhone apps" "$OUT"
 run as-user show windows
 check show-exit 0 "$RC"
-check show-fields "windows|Windows apps|off|no|light|wine wine64 wine32:i386 fonts-wine|i386|ok|no" \
+check show-fields "windows|Windows apps|off|no|light|wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386|i386|ok|no" \
   "$(field name)|$(field title)|$(field state)|$(field installed)|$(field weight)|$(field packages)|$(field architectures)|$(field verdict)|$(field live)"
 check show-memory "8000 6000" "$(field ram_total_mb) $(field ram_free_mb)"
 run as-user show iphone
@@ -145,7 +145,7 @@ check on-not-root 6 "$RC"
 check on-not-root-changes-nothing "|none" "$(calls)|$(state_of windows)"
 run on windows -y
 check on-exit 0 "$RC"
-check on-calls "dpkg --add-architecture i386;apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine;apt-get clean" "$(calls)"
+check on-calls "dpkg --add-architecture i386;apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386;apt-get clean" "$(calls)"
 check on-state on "$(state_of windows)"
 check_has on-says-plan "$OUT" "Install from Debian.s archive: wine wine64 wine32:i386 fonts-wine"
 check_has on-says-sizes "$OUT" 'about 325 MB to download, about 1750 MB on the disk'
@@ -162,7 +162,7 @@ check on-then-shown "on yes" "$(field state) $(field installed)"
 # 32-bit programs were allowed before: that is left alone, now and when removing
 fresh; echo i386 > "$T/foreign"
 run on windows -y
-check on-arch-already-there "apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine;apt-get clean" "$(calls)"
+check on-arch-already-there "apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386;apt-get clean" "$(calls)"
 : > "$T/calls"; run off windows -y --remove
 check_lacks off-keeps-an-arch-it-did-not-add "$(calls)" 'remove-architecture'
 
@@ -239,7 +239,7 @@ check_has on-again-says "$OUT" 'Windows apps are on again'
 # off and away
 : > "$T/calls"; run off windows -y --remove
 check remove-exit 0 "$RC"
-check remove-calls "pkill -x wineserver;pkill -x wineserver64;apt-get purge -y wine wine64 wine32:i386 fonts-wine;apt-get autoremove -y --purge;dpkg --remove-architecture i386" "$(calls)"
+check remove-calls "pkill -x wineserver;pkill -x wineserver64;apt-get purge -y wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386;apt-get autoremove -y --purge;dpkg --remove-architecture i386" "$(calls)"
 check remove-state "off|" "$(state_of windows)|$(cat "$T/foreign")"
 check_has remove-says-own-files-stay "$OUT" 'Your own files stay where they are'
 run as-user show windows

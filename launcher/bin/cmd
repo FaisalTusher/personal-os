@@ -41,9 +41,13 @@ if [ ! -f "$drive/system.reg" ] && command -v open-app >/dev/null 2>&1; then
   open-app --prepare-windows >&2 || exit 5
 fi
 
+# An app of its own, like everything open-app starts (see personal-os-run).
+run=
+if command -v personal-os-run >/dev/null 2>&1; then run=personal-os-run; fi
+
 if [ "$PWD" = "${HOME:-}" ] || [ "$PWD" = / ]; then
   echo "cmd: this folder is too wide to share, so the prompt starts without access to your files. Change into a folder first to use its files." >&2
-  exec personal-os-sandbox --wineprefix "$drive" --keep-terminal -- wine cmd "$@"
+  exec $run personal-os-sandbox --wineprefix "$drive" --keep-terminal -- wine cmd "$@"
 fi
 
-exec personal-os-sandbox --wineprefix "$drive" --keep-terminal --share "$PWD" -- wine cmd "$@"
+exec $run personal-os-sandbox --wineprefix "$drive" --keep-terminal --share "$PWD" -- wine cmd "$@"

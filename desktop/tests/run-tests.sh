@@ -431,7 +431,7 @@ print("heavy:", title, "|", button, warning, "|", text.endswith("Android apps ta
 android = s.layer("android")
 question = s.on_question(dict(android, verdict="ok"))[1]
 print("android:", android["helper"], "come from the Waydroid project" in question,
-      "Debian's package sources" in question, "about 1.1 GB" in question, "about 2.2 GB" in question)
+      "Debian's package sources" in question, "about 1.0 GB" in question, "about 2.2 GB" in question)
 print("busy:", s.parse_arguments(["busy", "--text", "T", "--seconds", "30"])["seconds"], s.parse_arguments(["busy"]),
       "|", s.parse_arguments(["busy", "--text", "T", "--seconds", "soon"]))
 print("refused:", s.on_question({"title": "Android apps", "verdict": "refuse", "memory_words": "They stay off."}))
@@ -504,10 +504,10 @@ for i in apps net-wifi vol look about lock-small settings; do [ -s "$INC/usr/sha
 check settings-page-icons "" "$missing"
 # the rail and the desktop menu lead to it
 RAIL=$INC/etc/skel/.config/waybar/config
-check_has rail-settings-button "$(cat "$RAIL")" '^    "on-click": "personal-os-settings"$'
-check_has rail-network-opens-settings "$(cat "$RAIL")" '^    "on-click": "personal-os-settings network"$'
+check_has rail-settings-button "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings"$'
+check_has rail-network-opens-settings "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings network"$'
 check rail-no-text-tool-left 0 "$(grep -c 'nmtui' "$RAIL" "$INC/etc/skel/.config/labwc/menu.xml" | awk -F: '{n += $2} END {print n}')"
-check_has menu-settings "$(cat "$INC/etc/skel/.config/labwc/menu.xml")" '<command>personal-os-settings</command>'
+check_has menu-settings "$(cat "$INC/etc/skel/.config/labwc/menu.xml")" '<command>personal-os-run personal-os-settings</command>'
 
 # ---- 8. the look helper, on copies of the real settings files ---------------------
 
@@ -574,13 +574,86 @@ look; check look-no-command 2 "$RC"
 look wallpaper; check look-missing-value 2 "$RC"
 check_has look-autostart-uses-it "$(cat "$INC/etc/skel/.config/labwc/autostart")" '^  personal-os-look start$'
 
+# ---- 8b. one app cannot take the whole computer: personal-os-run ------------------
+
+RUN=$BIN/personal-os-run
+R=$T/run
+mkdir -p "$R/root/etc/personal-os" "$R/home/.config/personal-os" "$R/rt" "$R/with" "$R/broken" "$R/none"
+cp "$REPO/desktop/data/apps.conf" "$R/root/etc/personal-os/apps.conf"
+printf 'MemTotal:        4000000 kB\nMemFree:          100000 kB\n' > "$R/meminfo"
+# a made-up systemd-run that does what the real one does with --scope: notes
+# how it was asked, then becomes the program after "--"
+cat > "$R/with/systemd-run" <<EOF
+#!/bin/sh
+echo "\$*" > "$R/asked"
+while [ "\$1" != -- ]; do shift; done
+shift
+exec "\$@"
+EOF
+# one that cannot make a compartment (no session manager): it starts nothing
+printf '#!/bin/sh\necho "Failed to connect to bus" >&2\nexit 1\n' > "$R/broken/systemd-run"
+printf '#!/bin/sh\necho "ran: $* | oom=$(cat /proc/self/oom_score_adj)"\nexit 7\n' > "$R/prog"
+chmod +x "$R/with/systemd-run" "$R/broken/systemd-run" "$R/prog"
+run_it() { # PATH-DIR ARGS...
+  _d=$1; shift
+  env -i PATH="$_d:/usr/bin:/bin" HOME="$R/home" XDG_RUNTIME_DIR="$R/rt" PERSONAL_OS_ROOT="$R/root" \
+    PERSONAL_OS_MEMINFO="$R/meminfo" sh "$RUN" "$@" 2>&1
+}
+out=$(run_it "$R/with" --show chromium --new-window)
+check run-show "systemd-run --user --scope --quiet --collect --slice=app.slice --unit=app-personalos-chromium-NNN.scope -p MemoryHigh=2400000K -p MemoryMax=3200000K -p MemorySwapMax=1200000K -p CPUWeight=100 -- chromium --new-window" \
+  "$(printf '%s\n' "$out" | sed 's/chromium-[0-9]*\.scope/chromium-NNN.scope/')"
+out=$(run_it "$R/with" "$R/prog" one 'two words'); rc=$?
+check run-in-a-compartment "7|ran: one two words | oom=200" "$rc|$out"
+check_has run-asks-for-limits "$(cat "$R/asked")" '^--user --scope --quiet --collect --slice=app\.slice --unit=app-personalos-prog-[0-9]+\.scope -p MemoryHigh=2400000K -p MemoryMax=3200000K -p MemorySwapMax=1200000K -p CPUWeight=100 -- /bin/sh -c '
+check run-leaves-no-mark 0 "$(find "$R/rt" -mindepth 1 | wc -l | tr -d ' ')"
+# no compartment can be made: the program runs all the same, as it would have
+out=$(run_it "$R/broken" "$R/prog" a b); rc=$?
+check_has run-without-a-session-manager "$rc|$out" '^7\|ran: a b \| oom='
+out=$(run_it "$R/none" "$R/prog" a); rc=$?
+check_has run-without-systemd "$rc|$out" '^7\|ran: a \| oom='
+out=$(env -i PATH="$R/with:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_ROOT="$R/root" PERSONAL_OS_MEMINFO="$R/meminfo" sh "$RUN" "$R/prog" x 2>&1); rc=$?
+check_has run-without-a-session-folder "$rc|$out" '^7\|ran: x \| oom='
+# a name with odd letters makes a tame compartment name; the program still gets its own
+mkdir -p "$R/My Apps"; cp "$R/prog" "$R/My Apps/run me;rm -rf x"
+out=$(run_it "$R/with" "$R/My Apps/run me;rm -rf x" 'a;b'); rc=$?
+check run-odd-name "7|ran: a;b | oom=200" "$rc|$out"
+check_has run-odd-name-unit "$(cat "$R/asked")" ' --unit=app-personalos-run_me_rm__rf_x-[0-9]+\.scope '
+# your own numbers win over the computer's; numbers that make no sense are not used
+printf 'MEMORY_SLOW_AT=40\nSWAP_AT_MOST="10"\nCPU_SHARE=50\n' > "$R/home/.config/personal-os/apps.conf"
+check_has run-own-settings "$(run_it "$R/with" --show x)" 'MemoryHigh=1600000K -p MemoryMax=3200000K -p MemorySwapMax=400000K -p CPUWeight=50 '
+printf 'MEMORY_SLOW_AT=100\nMEMORY_STOP_AT=100\nSWAP_AT_MOST=100\n' > "$R/home/.config/personal-os/apps.conf"
+check_has run-no-limits "$(run_it "$R/with" --show x)" 'MemoryHigh=infinity -p MemoryMax=infinity -p MemorySwapMax=infinity -p CPUWeight=100 '
+printf 'MEMORY_SLOW_AT=90\nMEMORY_STOP_AT=50\n' > "$R/home/.config/personal-os/apps.conf"
+check_has run-stop-never-below-slow "$(run_it "$R/with" --show x)" 'MemoryHigh=3600000K -p MemoryMax=3600000K '
+printf 'MEMORY_SLOW_AT=5\nMEMORY_STOP_AT=$(reboot)\nSWAP_AT_MOST=-3\nCPU_SHARE=0\nMEMORY_SLOW_AT = 2x\n' > "$R/home/.config/personal-os/apps.conf"
+check_has run-senseless-settings-ignored "$(run_it "$R/with" --show x)" 'MemoryHigh=2400000K -p MemoryMax=3200000K -p MemorySwapMax=1200000K -p CPUWeight=100 '
+rm -f "$R/home/.config/personal-os/apps.conf"
+printf 'nothing useful\n' > "$R/meminfo.bad"
+check_has run-unknown-memory-size "$(env -i PATH="$R/with:/usr/bin:/bin" HOME="$R/home" XDG_RUNTIME_DIR="$R/rt" PERSONAL_OS_ROOT="$R/root" PERSONAL_OS_MEMINFO="$R/meminfo.bad" sh "$RUN" --show x)" 'MemoryHigh=infinity -p MemoryMax=infinity '
+check run-nothing-to-start 2 "$(run_it "$R/with" >/dev/null 2>&1; echo $?)"
+check run-unknown-option 2 "$(run_it "$R/with" --sideways x >/dev/null 2>&1; echo $?)"
+# the settings file that comes with the system: plain numbers, in range
+check apps-conf-lines "" "$(grep -v '^#' "$REPO/desktop/data/apps.conf" | grep -v '^$' | grep -Ev '^(MEMORY_SLOW_AT|MEMORY_STOP_AT|SWAP_AT_MOST|CPU_SHARE)=[0-9]+$')"
+check apps-conf-values "60 80 30 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
+# the desktop starts its apps through it, and is not itself among them
+check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$INC/etc/skel/.config/fuzzel/fuzzel.ini")"
+check rail-uses-the-runner 6 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$INC/etc/skel/.config/waybar/config")"
+check menu-uses-the-runner 3 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
+check desktop-itself-not-an-app 0 "$(grep -c 'personal-os-run' "$INC/etc/skel/.config/labwc/autostart" "$BIN/personal-os-desktop" | awk -F: '{s += $2} END {print s}')"
+check session-manager-may-share-out-the-processor 1 "$(grep -c '^Delegate=pids memory cpu$' "$INC/etc/systemd/system/user@.service.d/10-personal-os-apps.conf")"
+check desktop-memory-kept 1 "$(grep -c '^MemoryLow=300M$' "$INC/etc/systemd/system/session-.scope.d/10-personal-os-desktop.conf")"
+check thrash-guard 1 "$(grep -c '^w- /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000$' "$INC/etc/tmpfiles.d/personal-os-memory.conf")"
+for p in labwc waybar Xwayland swaylock greetd pipewire NetworkManager; do
+  check "never-closed-for-memory-$p" 1 "$(grep -c "[(|]${p}[|)]" "$INC/etc/default/earlyoom")"
+done
+
 # ---- 9. everything is well-formed ------------------------------------------------
 
 for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-look" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
   check "syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)"
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-look" "$H" \
+  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-look" "$BIN/personal-os-run" "$H" \
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys

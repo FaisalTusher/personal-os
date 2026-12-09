@@ -457,7 +457,8 @@ for a in x86_64 i386; do
   missing=
   for f in winepulse.so winealsa.so winex11.so winewayland.so opengl32.so winevulkan.so; do
     if [ -f "$d/$f" ]; then
-      for lib in $(ldd "$d/$f" 2>/dev/null | awk '/not found/ {print $1}'); do missing="$missing $f:$lib"; done
+      # (ntdll.so and win32u.so are Wine's own, found by Wine itself and not by this look)
+      for lib in $(ldd "$d/$f" 2>/dev/null | awk '/not found/ && $1 !~ /^(ntdll|win32u)[.]so$/ {print $1}'); do missing="$missing $f:$lib"; done
     else
       missing="$missing $f:absent"
     fi
@@ -465,6 +466,7 @@ for a in x86_64 i386; do
   echo "wine's $a side lacks:${missing:- nothing}"
 done
 echo "3D drivers: 64-bit $(find /usr/lib/x86_64-linux-gnu/dri -name '*.so' 2>/dev/null | wc -l), 32-bit $(find /usr/lib/i386-linux-gnu/dri -name '*.so' 2>/dev/null | wc -l); Vulkan drivers: $(find /usr/share/vulkan/icd.d -name '*.json' 2>/dev/null | wc -l)"
+echo "OpenGL libraries: 64-bit $(find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libGL.so.1' | wc -l), 32-bit $(find /usr/lib/i386-linux-gnu -maxdepth 1 -name 'libGL.so.1' 2>/dev/null | wc -l)"
 # shellcheck disable=SC2016  # the variables are for the shell that runs as the user
 echo "sound service of this user: $(asuser sh -c 'for s in pulse/native pipewire-0; do [ -S "$XDG_RUNTIME_DIR/$s" ] && printf "%s " "$s"; done')"
 # shellcheck disable=SC2016
@@ -681,6 +683,162 @@ echo "after switching off: Android running $(pgrep -c -f 'lxc-start.*waydroid'),
 free -m | sed -n 2p | sed 's/^/memory (MB) after switching off: /'
 echo "the Android part took $(($(date +%s) - nbegan)) seconds"
 echo PERSONAL-OS-ANDROID-END
+# Facts for the Mac layer. An experiment: nothing here is judged. Darling, which
+# runs programs made for Intel Macs, is not in Debian; its makers publish
+# package files with their releases. This looks at what there is, whether
+# those packages fit Debian 13, and whether a Mac command then runs.
+echo PERSONAL-OS-MAC-BEGIN
+mbegan=$(date +%s)
+M=$(mktemp -d)
+if wget -q -T 60 -O "$M/releases.json" 'https://api.github.com/repos/darlinghq/darling/releases?per_page=4'; then
+  python3 - "$M/releases.json" > "$M/assets.txt" <<'EOF'
+import json, sys
+shown = False
+for release in json.load(open(sys.argv[1])):
+    files = [a for a in release.get("assets", [])]
+    print("release: %s, published %s, %d files: %s" % (release.get("tag_name"), (release.get("published_at") or "")[:10], len(files),
+          " ".join("%s=%dMB" % (a["name"], a["size"] // 1048576) for a in files)[:600]), file=sys.stderr)
+    debs = [a for a in files if a["name"].endswith(".deb")]
+    if debs and not shown:
+        shown = True
+        for a in debs:
+            print(a["browser_download_url"])
+EOF
+  echo "package files in the newest release that has any: $(wc -l < "$M/assets.txt")"
+else
+  echo "the list of Darling's releases could not be read"
+  : > "$M/assets.txt"
+fi 2>&1 | cut -c 1-700
+if [ -s "$M/assets.txt" ]; then
+  mkdir -p "$M/debs"
+  n=0
+  while read -r url; do
+    case $url in
+      https://github.com/darlinghq/darling/releases/download/*) ;;
+      *) continue ;;
+    esac
+    timeout 600 wget -q -T 60 -P "$M/debs" "$url" && n=$((n + 1))
+  done < "$M/assets.txt"
+  echo "downloaded: $n files, $(du -sm "$M/debs" | cut -f1) MB"
+  for f in "$M"/debs/*.deb; do
+    [ -f "$f" ] || continue
+    echo "package file: ${f##*/}: $(dpkg-deb -f "$f" Package Version Architecture Installed-Size 2>/dev/null | tr '\n' ' ' | cut -c 1-160)"
+    echo "  needs: $(dpkg-deb -f "$f" Depends Pre-Depends 2>/dev/null | tr '\n' ' ' | cut -c 1-420)"
+  done
+  apt-get install --simulate --no-install-recommends "$M"/debs/*.deb >"$M/simulate.log" 2>&1
+  echo "would they install on this system: exit status $?"
+  grep -E '^E:|Depends:|but it is not|unmet|newly installed' "$M/simulate.log" | head -n 14 | cut -c 1-220 | sed 's/^/apt says: /'
+  if grep -q 'newly installed' "$M/simulate.log" && ! grep -q '^E:' "$M/simulate.log"; then
+    df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
+    timeout 900 apt-get install -y --no-install-recommends "$M"/debs/*.deb >"$M/install.log" 2>&1
+    echo "installing Darling: exit status $?"
+    grep -E 'newly installed|Need to get|After this operation|^E:' "$M/install.log" | head -n 6 | sed 's/^/apt says: /'
+    df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
+    echo "programs with extra privileges it brings: $(find /usr/bin /usr/libexec /usr/lib -xdev \( -perm -4000 -o -perm -2000 \) -name '*darling*' 2>/dev/null | tr '\n' ' ')"
+    t0=$(date +%s)
+    echo "a Mac command says: $(asuser timeout 300 darling shell uname -a 2>&1 | tail -n 2 | tr '\n' ' ' | cut -c 1-240)"
+    echo "the first start took $(($(date +%s) - t0)) seconds"
+    echo "the Mac side calls itself: $(asuser timeout 120 darling shell sw_vers 2>&1 | tr '\n' ';' | cut -c 1-200)"
+    echo "what it sees of the home folder: $(asuser timeout 120 darling shell ls /Volumes/SystemRoot/home 2>&1 | tr '\n' ' ' | cut -c 1-160)"
+    echo "its own folder: $(du -sm "/home/$U/.darling" 2>/dev/null | cut -f1) MB"
+    free -m | sed -n 2p | sed 's/^/memory (MB) with the Mac side started: /'
+    asuser timeout 60 darling shutdown >/dev/null 2>&1
+    dmesg 2>/dev/null | grep -i -E 'darling|apparmor="DENIED"' | tail -n 6 | cut -c 1-220 | sed 's/^/kernel says: /'
+  fi
+else
+  echo "no package files to try"
+fi
+echo "the Mac part took $(($(date +%s) - mbegan)) seconds"
+echo PERSONAL-OS-MAC-END
+# One greedy app must not take the whole computer. Measured here, not judged
+# yet: programs that try to take all the memory, then all the processor, are
+# started the way the launcher starts an app (personal-os-run), and while
+# they rage a clock in another app and the start of a small window program
+# show how long everything else had to wait.
+echo PERSONAL-OS-SMOOTH-BEGIN
+sbegan=$(date +%s)
+asuser timeout 20 waydroid session stop >/dev/null 2>&1
+pkill -x wineserver 2>/dev/null
+sleep 3
+echo "memory: $(free -m | sed -n 2p | tr -s ' '); compressed store: $(swapon --show=NAME,SIZE,USED --noheadings 2>/dev/null | tr -s ' ' | tr '\n' ';')"
+echo "kept-in-memory guard: $(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null) / $(cat /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null) ms; last resort: earlyoom $(systemctl is-active earlyoom.service 2>&1)"
+echo "what the session may share out: $(cat /sys/fs/cgroup/user.slice/user-1000.slice/cgroup.subtree_control 2>&1); its manager: $(cat /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.subtree_control 2>&1)"
+for sid in $(loginctl show-user "$U" -p Sessions --value 2>/dev/null); do
+  echo "the desktop's own session $sid: $(systemctl show "session-$sid.scope" -p MemoryLow -p CPUWeight 2>&1 | tr '\n' ' ')"
+done
+echo "the terminal this runs in (opened with the desktop's shortcut) is an app of its own: $(sed -n 's|.*/||p' "/proc/$(pgrep -x foot | head -n 1)/cgroup" 2>/dev/null | head -n 1)"
+cat > /tmp/hog.py <<'EOF'
+import os, sys, time
+chunks, size, start = [], 0, time.time()
+while True:
+    chunks.append(os.urandom(32 * 1024 * 1024))      # cannot be squeezed: the worst case for the compressed store
+    size += 32
+    print("%d MB after %.1f s" % (size, time.time() - start), flush=True)
+EOF
+# probe: how long a small window program takes to open and close, in ms
+probe() { _t=$(date +%s%N); asuser timeout 120 foot -e true >/dev/null 2>&1; echo $(( ($(date +%s%N) - _t) / 1000000 )); }
+# longest_pause FILE: the longest wait between two ticks of the clock, beyond its own 100 ms
+longest_pause() { awk 'NR > 1 { d = ($1 - last) / 1000000 - 100; if (d > m) m = d } { last = $1 } END { printf "%d", m }' "$1" 2>/dev/null; }
+echo "a small window program opens and closes in: $(probe) $(probe) $(probe) ms (nothing else going on)"
+# greedy WHAT NAME COMMAND...: start it, watch until it is gone (at most 150 s)
+greedy() {
+  what=$1; name=$2; shift 2
+  : > /tmp/ticks
+  asuser personal-os-run sh -c 'while :; do date +%s%N; sleep 0.1; done' >> /tmp/ticks 2>/dev/null &
+  sleep 2
+  shell_before="$(pgrep -x labwc | head -n 1) $(pgrep -x waybar | head -n 1)"
+  low=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
+  t0=$(date +%s)
+  "$@" > "/tmp/$name.log" 2>&1 &
+  gp=$!
+  sleep 2
+  asuser systemctl --user list-units 'app-personalos-python3-*' --no-legend --plain 2>/dev/null | awk '{print $1}' | head -n 1 > /tmp/unit
+  [ ! -s /tmp/unit ] || echo "$what: its compartment: $(asuser systemctl --user show "$(cat /tmp/unit)" -p MemoryHigh -p MemoryMax -p MemorySwapMax -p CPUWeight 2>&1 | tr '\n' ' ')"
+  probes=
+  while kill -0 "$gp" 2>/dev/null && [ $(($(date +%s) - t0)) -lt 150 ]; do
+    probes="$probes $(probe)"
+    a=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
+    [ "$a" -ge "$low" ] || low=$a
+    sleep 2
+  done
+  lived=$(($(date +%s) - t0))
+  if kill -0 "$gp" 2>/dev/null; then
+    pkill -f /tmp/hog.py
+    how="still running after 150 seconds, so the test ended it"
+  else
+    wait "$gp"
+    how="ended with status $?"
+  fi
+  sleep 2
+  pkill -u "$U" -f 'date [+]%s%N' 2>/dev/null
+  pkill -u "$U" -f 'while :; do date' 2>/dev/null
+  echo "$what: $how after $lived seconds; it got to $(tail -n 1 "/tmp/$name.log" | cut -c 1-60)"
+  echo "$what: meanwhile the clock in another app paused for at most $(longest_pause /tmp/ticks) ms, a small window program opened in$probes ms, free memory fell to $low MB"
+  echo "$what: desktop still the same: $([ "$shell_before" = "$(pgrep -x labwc | head -n 1) $(pgrep -x waybar | head -n 1)" ] && echo yes || echo NO)"
+  journalctl -b --since "-4 min" --no-pager 2>/dev/null | grep -i -E 'out of memory|oom-kill|earlyoom.*(sending|killing|low memory)|Killed process' | tail -n 3 | cut -c 1-220 | sed "s/^/$what: the system noted: /"
+}
+greedy "greedy for memory, as an app" hog1 asuser personal-os-run python3 /tmp/hog.py
+sleep 5
+echo "memory afterwards: $(free -m | sed -n 2p | tr -s ' ')"
+# the same program with every limit taken away: what is left is the computer's last resort
+greedy "greedy for memory, limits taken away" hog2 asuser systemd-run --user --scope --quiet --collect -p MemoryHigh=infinity -p MemoryMax=infinity -p MemorySwapMax=infinity python3 /tmp/hog.py
+sleep 5
+echo "memory afterwards: $(free -m | sed -n 2p | tr -s ' ')"
+# the processor: four times as many busy loops as there are processors
+n=$(($(nproc) * 4))
+: > /tmp/ticks
+asuser personal-os-run sh -c 'while :; do date +%s%N; sleep 0.1; done' >> /tmp/ticks 2>/dev/null &
+sleep 2
+asuser personal-os-run sh -c "i=0; while [ \$i -lt $n ]; do (while :; do :; done) & i=\$((i + 1)); done; sleep 30; kill 0" >/dev/null 2>&1 &
+sleep 4
+p1=$(probe); p2=$(probe); p3=$(probe); p4=$(probe)
+sleep 6
+echo "greedy for the processor ($n busy loops on $(nproc) processors), as an app: the clock in another app paused for at most $(longest_pause /tmp/ticks) ms, a small window program opened in $p1 $p2 $p3 $p4 ms; load: $(cut -d' ' -f1-3 /proc/loadavg)"
+pkill -u "$U" -f 'while :; do' 2>/dev/null
+pkill -u "$U" -f 'date [+]%s%N' 2>/dev/null
+sleep 2
+echo "the smoothness part took $(($(date +%s) - sbegan)) seconds"
+echo PERSONAL-OS-SMOOTH-END
 exit 0
 """
 
@@ -1547,6 +1705,29 @@ def judge_android(report, finished):
     return problems
 
 
+def mac_facts(machine, slow):
+    """An experiment on the installed system, to learn what a Mac layer would
+    take: Darling's own package files, whether they fit Debian 13, whether a
+    Mac command runs. Printed, not judged."""
+    report, finished = follow(machine, "PERSONAL-OS-MAC-BEGIN", "PERSONAL-OS-MAC-END", 1800 * slow, slow)
+    print("--- facts for the Mac layer (an experiment on the installed system; nothing here is judged)")
+    print(report, flush=True)
+    if not finished:
+        print("(the Mac part did not finish in its time)", flush=True)
+    return finished
+
+
+def smoothness_facts(machine, slow):
+    """One greedy app against the rest of the computer, on the installed
+    system: measured and printed, not judged yet."""
+    report, finished = follow(machine, "PERSONAL-OS-SMOOTH-BEGIN", "PERSONAL-OS-SMOOTH-END", 1200 * slow, slow)
+    print("--- one greedy app and everything else (measured on the installed system; nothing here is judged)")
+    print(report, flush=True)
+    if not finished:
+        print("(the smoothness part did not finish in its time)", flush=True)
+        print_picture("smooth-not-finished", *machine.screen("smooth"), colour=True)
+
+
 def android_test(machine, slow):
     """Android apps on the installed system: the switch program sets Waydroid
     up for real, an app file from outside is opened like a double-click.
@@ -2023,7 +2204,11 @@ def install(iso, out):
             about_apps = apps_test(machine, slow)
             problems += about_apps
             if not any("did not finish" in problem for problem in about_apps):
-                problems += android_test(machine, slow)
+                about_android = android_test(machine, slow)
+                problems += about_android
+                if not any("did not finish" in problem for problem in about_android):
+                    if mac_facts(machine, slow):
+                        smoothness_facts(machine, slow)
         return problems
     finally:
         machine.stop()

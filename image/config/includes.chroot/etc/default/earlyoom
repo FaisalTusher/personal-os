@@ -1,3 +1,4 @@
 # Personal OS: when memory runs out, close the biggest app before the whole
-# system freezes. The desktop and the network service are never picked.
-EARLYOOM_ARGS="-r 3600 --avoid '(^|/)(systemd|systemd-logind|dbus-daemon|NetworkManager|labwc)$'"
+# system freezes. The desktop, the login and lock screens, sound and the
+# network service are never picked.
+EARLYOOM_ARGS="-r 3600 --avoid '(^|/)(systemd|systemd-logind|dbus-daemon|NetworkManager|greetd|cage|labwc|Xwayland|waybar|swaybg|swayidle|swaylock|lxpolkit|pipewire|wireplumber|pipewire-pulse)$'"

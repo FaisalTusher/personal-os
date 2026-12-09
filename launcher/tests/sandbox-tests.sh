@@ -142,7 +142,25 @@ PY
     env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 DISPLAY=:7.0 XAUTHORITY="$T/xauth" \
         PERSONAL_OS_X11_DIR="$XD" "$SB" -- sh -c '[ -e "$1" ] && echo visible || echo hidden' sh "$1"
   }
-  check rt-wayland-visible   visible "$(see "$RT/wayland-0")"
+  # one way to the screen: X11 where there is one; the desktop's own Wayland
+  # connection (through which a program could ask for pictures of the whole
+  # screen) stays outside
+  check rt-wayland-hidden-beside-x11 hidden "$(see "$RT/wayland-0")"
+  check rt-wayland-not-named-beside-x11 "display=:7.0 wayland=" "$(env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 DISPLAY=:7.0 \
+    PERSONAL_OS_X11_DIR="$XD" "$SB" -- sh -c 'printf "display=%s wayland=%s" "${DISPLAY:-}" "${WAYLAND_DISPLAY:-}"')"
+  # asked for by name: Wayland, and then not X11
+  check rt-wayland-when-asked "visible hidden display= wayland=wayland-0" "$(env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 DISPLAY=:7.0 \
+    PERSONAL_OS_X11_DIR="$XD" "$SB" --wayland -- sh -c '[ -e "$1" ] && printf "visible " || printf "hidden "; [ -e "$2" ] && printf "visible " || printf "hidden "; printf "display=%s wayland=%s" "${DISPLAY:-}" "${WAYLAND_DISPLAY:-}"' sh "$RT/wayland-0" "$XD/X7")"
+  # no X11 at all: Wayland is the only way to show a window, and that is said
+  out=$(env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 "$SB" -- sh -c '[ -e "$1" ] && echo visible || echo hidden' sh "$RT/wayland-0" 2>&1)
+  check rt-wayland-when-nothing-else "visible" "$(printf '%s\n' "$out" | tail -n 1)"
+  case $out in
+    *"shuts it in less"*) check rt-wayland-fallback-said ok ok ;;
+    *) check rt-wayland-fallback-said "a note that the program is shut in less" "$out" ;;
+  esac
+  # a screen number whose socket is not there is no X11 screen
+  check rt-x11-socket-missing-falls-back "visible" "$(env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 DISPLAY=:9 PERSONAL_OS_X11_DIR="$XD" \
+    "$SB" -- sh -c '[ -e "$1" ] && echo visible || echo hidden' sh "$RT/wayland-0" 2>/dev/null)"
   check rt-pulse-visible     visible "$(see "$RT/pulse/native")"
   check rt-pipewire-visible  visible "$(see "$RT/pipewire-0")"
   check rt-session-bus-hidden hidden "$(see "$RT/bus")"
@@ -169,7 +187,7 @@ PY
   srv=$!
   i=0
   while [ ! -e "$T/ready" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-  check rt-socket-connects "hello" "$(env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 "$SB" -- \
+  check rt-socket-connects "hello" "$(env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 "$SB" --wayland -- \
     python3 -c 'import socket,sys; c=socket.socket(socket.AF_UNIX); c.connect(sys.argv[1]); print(c.recv(5).decode())' "$RT/wayland-0" 2>&1)"
   kill "$srv" 2>/dev/null
   wait "$srv" 2>/dev/null

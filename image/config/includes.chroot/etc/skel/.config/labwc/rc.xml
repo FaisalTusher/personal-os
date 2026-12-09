@@ -36,13 +36,13 @@
   <keyboard>
     <default />
     <keybind key="W-Return">
-      <action name="Execute"><command>foot</command></action>
+      <action name="Execute"><command>personal-os-run foot</command></action>
     </keybind>
     <keybind key="W-d">
       <action name="Execute"><command>fuzzel</command></action>
     </keybind>
     <keybind key="W-e">
-      <action name="Execute"><command>pcmanfm</command></action>
+      <action name="Execute"><command>personal-os-run pcmanfm</command></action>
     </keybind>
     <keybind key="W-l">
       <action name="Execute"><command>swaylock -f -c 10131c</command></action>

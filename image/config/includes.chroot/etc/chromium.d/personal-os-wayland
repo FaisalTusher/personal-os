@@ -1,0 +1,5 @@
+# Personal OS: the browser draws its windows through Wayland when the desktop
+# offers it (and through X11 where there is nothing else).
+# Programs that use X11 can watch each other's keys and windows. Windows
+# programs use X11 on this system, so the browser must not be among them.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform-hint=auto"

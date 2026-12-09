@@ -3,13 +3,13 @@
 <openbox_menu>
   <menu id="root-menu">
     <item label="Terminal">
-      <action name="Execute"><command>foot</command></action>
+      <action name="Execute"><command>personal-os-run foot</command></action>
     </item>
     <item label="Files">
-      <action name="Execute"><command>pcmanfm</command></action>
+      <action name="Execute"><command>personal-os-run pcmanfm</command></action>
     </item>
     <item label="Settings">
-      <action name="Execute"><command>personal-os-settings</command></action>
+      <action name="Execute"><command>personal-os-run personal-os-settings</command></action>
     </item>
     <item label="Install Personal OS">
       <action name="Execute"><command>personal-os-install</command></action>

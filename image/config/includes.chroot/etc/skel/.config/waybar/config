@@ -15,17 +15,17 @@
   "custom/files": {
     "format": " ",
     "tooltip-format": "Files",
-    "on-click": "pcmanfm"
+    "on-click": "personal-os-run pcmanfm"
   },
   "custom/web": {
     "format": " ",
     "tooltip-format": "Web",
-    "on-click": "chromium"
+    "on-click": "personal-os-run chromium"
   },
   "custom/terminal": {
     "format": " ",
     "tooltip-format": "Terminal",
-    "on-click": "foot"
+    "on-click": "personal-os-run foot"
   },
   "wlr/taskbar": {
     "format": "{icon}",
@@ -49,14 +49,14 @@
     "tooltip-format": "{ifname}  {ipaddr}",
     "tooltip-format-wifi": "{essid}  {signalStrength}%",
     "tooltip-format-disconnected": "No network",
-    "on-click": "personal-os-settings network"
+    "on-click": "personal-os-run personal-os-settings network"
   },
   "pulseaudio": {
     "format": " ",
     "format-muted": " ",
     "tooltip-format": "Volume {volume}%  (scroll to change, click to mute, right-click for more)",
     "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
-    "on-click-right": "personal-os-settings sound"
+    "on-click-right": "personal-os-run personal-os-settings sound"
   },
   "battery": {
     "format": " ",
@@ -67,7 +67,7 @@
   "custom/settings": {
     "format": " ",
     "tooltip-format": "Settings",
-    "on-click": "personal-os-settings"
+    "on-click": "personal-os-run personal-os-settings"
   },
   "clock#hour": {
     "format": "{:%H}",

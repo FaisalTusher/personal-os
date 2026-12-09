@@ -18,8 +18,9 @@ WEIGHT="heavy"
 # Android started and 1150 MB with one small app open. Real apps want more.
 RAM_NEED_MB="2000"
 RAM_FLOOR_MB="3000"
-# The Android system is 2.3 GB on the disk; each person's own Android data
-# starts small and grows with the apps they install.
-DOWNLOAD_MB="1100"
+# Measured the same day: 1037 MB to download, 2280 MB on the disk. Each
+# person's own Android data starts at about 60 MB and grows with the apps
+# they install.
+DOWNLOAD_MB="1040"
 DISK_MB="2300"
-PER_USER_MB="500"
+PER_USER_MB="200"

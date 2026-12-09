@@ -375,26 +375,107 @@ ensure_android() {
   return 0
 }
 
-# android_open FILE: install the app in the file, then open it. Which app a
-# file holds is known only once Android has installed it: it is the one that
-# is new in Android's list of apps afterwards.
+# apk_package FILE -> the name Android will know the app by. It stands in the
+# file's own description (AndroidManifest.xml, in Android's packed form).
+apk_package() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$1" 2>/dev/null <<'EOF'
+import struct, sys, zipfile
+try:
+    data = zipfile.ZipFile(sys.argv[1]).read("AndroidManifest.xml")
+except Exception:
+    sys.exit(1)
+
+def u16(at):
+    return struct.unpack_from("<H", data, at)[0]
+
+def u32(at):
+    return struct.unpack_from("<I", data, at)[0]
+
+strings = []
+at = 8
+try:
+    while at + 8 <= len(data):
+        kind, head, size = u16(at), u16(at + 2), u32(at + 4)
+        if size < 8:
+            break
+        if kind == 0x0001:                      # the list of all words in the file
+            count, flags, start = u32(at + 8), u32(at + 16), u32(at + 20)
+            for i in range(count):
+                o = at + start + u32(at + head + 4 * i)
+                if flags & 0x100:               # stored as UTF-8: two lengths, then the bytes
+                    o += 2 if data[o] & 0x80 else 1
+                    n = data[o]
+                    o += 1
+                    if n & 0x80:
+                        n = ((n & 0x7f) << 8) | data[o]
+                        o += 1
+                    strings.append(data[o:o + n].decode("utf-8", "replace"))
+                else:                           # stored as UTF-16: one length, then the letters
+                    n = u16(o)
+                    o += 2
+                    if n & 0x8000:
+                        n = ((n & 0x7fff) << 16) | u16(o)
+                        o += 2
+                    strings.append(data[o:o + 2 * n].decode("utf-16-le", "replace"))
+        elif kind == 0x0102:                    # the first element: <manifest package="...">
+            if strings[u32(at + head + 4)] == "manifest":
+                first, each, many = u16(at + head + 8), u16(at + head + 10), u16(at + head + 12)
+                for i in range(many):
+                    a = at + head + first + each * i
+                    if strings[u32(a + 4)] == "package":
+                        value = u32(a + 8)
+                        if value == 0xFFFFFFFF:
+                            value = u32(a + 16)
+                        print(strings[value])
+                        sys.exit(0)
+            break
+        at += size
+except Exception:
+    pass
+sys.exit(1)
+EOF
+}
+
+# android_open FILE: install the app in the file, then open it.
 android_open() {
-  _before=$(android_packages)
+  _pkg=$(apk_package "$1") || _pkg=
+  case $_pkg in
+    ''|*[!A-Za-z0-9._]*) _pkg= ;;
+  esac
+  _before=
+  if [ -z "$_pkg" ]; then
+    # The file does not say which app it holds (or could not be read here):
+    # it is then the one that is new in Android's list of apps afterwards.
+    # Android is still filling that list for a moment after it has started,
+    # so the list is taken when two looks in a row agree.
+    i=0
+    while [ "$i" -lt 30 ]; do
+      _before=$(android_packages)
+      sleep "${PERSONAL_OS_ANDROID_STEP:-2}"
+      [ "$_before" != "$(android_packages)" ] || break
+      i=$((i + 2))
+    done
+  fi
   if ! waydroid app install "$1"; then
     say "Android could not install $(quote "$1")."
     return 1
   fi
   _new=
   i=0
-  while [ "$i" -lt 60 ]; do
-    _new=$(printf '%s\n%s\n%s\n' "$_before" "$_before" "$(android_packages)" | grep -v '^$' | sort | uniq -u)
+  while [ "$i" -lt 90 ]; do
+    if [ -n "$_pkg" ]; then
+      if android_packages | grep -Fxq -- "$_pkg"; then _new=$_pkg; fi
+    else
+      _new=$(printf '%s\n%s\n%s\n' "$_before" "$_before" "$(android_packages)" | grep -v '^$' | sort | uniq -u)
+    fi
     [ -z "$_new" ] || break
     sleep "${PERSONAL_OS_ANDROID_STEP:-2}"
     i=$((i + 2))
   done
   case $_new in
     '')
-      say "the app is installed. It was there before, or Android does not list it, so Android itself is shown: look for the app there."
+      say "the app is installed, but Android does not list it among the apps that can be opened (or it was there before), so Android itself is shown: look for the app there."
       exec waydroid show-full-ui ;;
     *"
 "*)
@@ -549,5 +630,13 @@ if [ "$LAYER" = wine ]; then
   fi
 fi
 
+# Every program opened here is an app of its own: one that tries to take the
+# whole computer is slowed down or stopped itself, and the desktop keeps
+# answering (see personal-os-run).
+RUNNER=
+if [ "${PERSONAL_OS_NO_RUNNER:-0}" != 1 ] && command -v personal-os-run >/dev/null 2>&1; then
+  RUNNER="personal-os-run "
+fi
+
 # shellcheck disable=SC2086
-eval "exec $CMDSTR"
+eval "exec $RUNNER$CMDSTR"

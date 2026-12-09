@@ -9,10 +9,11 @@ stop() {
 }
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
-         personal-os-add-android android; do
+         personal-os-add-android android personal-os-run; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
+         /etc/personal-os/apps.conf \
          /usr/share/applications/personal-os-settings.desktop /usr/share/personal-os/mark.png; do
   [ -s "$f" ] || stop "$f is not in the image."
 done

@@ -2,14 +2,16 @@
 # Wine translates what a Windows program asks of Windows into what Linux
 # offers; there is no Windows on the disk. It comes from Debian's archive and
 # is updated with the rest of the system. Many Windows programs and most
-# installers are still 32-bit, so the 32-bit side is installed as well.
+# installers are still 32-bit, so the 32-bit side is installed as well, with
+# the 3D drivers that 32-bit programs need (the cloud test found none) and
+# the Vulkan drivers that newer games draw through.
 # Programs are started inside the Personal OS sandbox (see open-app).
 ORDER="10"
 TITLE="Windows apps"
 SUMMARY="Runs many programs made for Windows (.exe and .msi files) through Wine. Not every program works: some games and the newest office suites do not."
 STATE="ready"
 ARCHITECTURES="i386"
-PACKAGES="wine wine64 wine32:i386 fonts-wine"
+PACKAGES="wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386"
 PROBE="wine"
 WEIGHT="light"
 # Wine itself needs little; this is what a small Windows program adds
