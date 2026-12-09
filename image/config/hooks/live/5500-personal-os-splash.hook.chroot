@@ -56,6 +56,23 @@ for ini in /boot/initrd.img-*; do
   if [ -n "$big" ]; then
     echo "personal-os: the first of them:" >&2
     printf '%s\n' "$big" | head -n 6 >&2
+    # What put them there? (Printed once, to find out; taken out again after.)
+    {
+      ver=${ini#/boot/initrd.img-}
+      echo "personal-os: the drivers among them: $(printf '%s\n' "$big" | grep -c '\.ko') files: $(printf '%s\n' "$big" | grep '\.ko' | sed 's|.*/||' | tr '\n' ' ' | cut -c 1-400)"
+      echo "personal-os: firmware folders among them: $(printf '%s\n' "$big" | grep 'firmware/' | sed 's|.*firmware/\([^/]*\)/.*|\1|' | sort | uniq -c | tr '\n' ' ')"
+      echo "personal-os: hooks: $(find /usr/share/initramfs-tools/hooks /etc/initramfs-tools/hooks -type f 2>/dev/null | tr '\n' ' ')"
+      echo "personal-os: settings: $(grep -h -E '^(MODULES|FRAMEBUFFER|COMPRESS)=' /etc/initramfs-tools/initramfs.conf /etc/initramfs-tools/conf.d/* /usr/share/initramfs-tools/conf-hooks.d/* 2>/dev/null | tr '\n' ' ')"
+      echo "personal-os: what the list leaves: $(find "/lib/modules/$ver/kernel/drivers/gpu/drm" -name amd -prune -o -name i915 -prune -o -name xe -prune -o -name nouveau -prune -o -name radeon -prune -o -name '*.ko*' -printf '%f ' | cut -c 1-900)"
+      echo "personal-os: who needs them (modules.dep): $(grep -E '/(i915|nouveau|radeon|amdgpu|xe)\.ko' "/lib/modules/$ver/modules.dep" | cut -d: -f1 | sed 's|.*/||' | sort -u | tr '\n' ' ' | cut -c 1-600)"
+      echo "personal-os: soft needs: $(grep -E 'i915|nouveau|radeon|amdgpu' "/lib/modules/$ver/modules.softdep" /lib/modprobe.d/* /etc/modprobe.d/* 2>/dev/null | tr '\n' ';' | cut -c 1-600)"
+      echo "personal-os: mentions in the hooks:"
+      grep -n -E 'gpu|drm|i915|radeon|nouveau|amdgpu' /usr/share/initramfs-tools/hooks/* /etc/initramfs-tools/hooks/* /usr/sbin/mkinitramfs 2>/dev/null | cut -c 1-220 | head -n 40
+      echo "personal-os: how drivers are copied (hook-functions):"
+      sed -n '/^copy_modules_dir()/,/^}/p; /^manual_add_modules()/,/^}/p; /^apply_add_modules()/,/^}/p; /^add_firmware()/,/^}/p' /usr/share/initramfs-tools/hook-functions | cut -c 1-200 | head -n 150
+      echo "personal-os: mentions in hook-functions and mkinitramfs:"
+      grep -n -E 'dracut|MODULES_TO|modules_to|add_modules|FRAMEBUFFER' /usr/share/initramfs-tools/hook-functions /usr/sbin/mkinitramfs | cut -c 1-200 | head -n 60
+    } >&2
     stop "$ini still holds $(printf '%s\n' "$big" | wc -l) files of drivers or firmware of the large graphics chips."
   fi
   echo "personal-os: $ini: $(($(stat -c %s "$ini") / 1048576)) MB, with the start-up picture and $(printf '%s\n' "$list" | grep -c 'drivers/gpu/drm/') small graphics driver files."

@@ -366,7 +366,7 @@ boot_menus
 
 say "building (this takes a while). Progress: tail -f $WORK/build.log"
 if ! lb build > "$WORK/build.log" 2>&1; then
-  tail -n 40 "$WORK/build.log" >&2
+  tail -n 400 "$WORK/build.log" >&2
   die "lb build failed. The full log is $WORK/build.log"
 fi
 

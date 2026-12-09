@@ -1,0 +1,215 @@
+#!/bin/sh
+# personal-os-look - change how your desktop looks: the wallpaper, the accent
+# colour and the side the rail is on.
+#
+# Usage: personal-os-look show
+#        personal-os-look wallpaper FILE | default
+#        personal-os-look accent '#rrggbb'
+#        personal-os-look rail left | right
+#        personal-os-look start
+#
+#   show       the current choices, as name=value lines
+#   wallpaper  a picture file (JPEG or PNG) for the desktop and the lock
+#              screen; "default" goes back to the Personal OS picture
+#   accent     the one bright colour of the desktop: the marks on the rail,
+#              chosen entries of menus and lists, buttons that confirm
+#   rail       the edge of the screen the rail sits at
+#   start      show the chosen wallpaper; the desktop runs this when it starts
+#
+# Settings: your choices are kept in ~/.config/personal-os/look.conf, as plain
+# name=value lines. The colour and the rail's side are also written into your
+# own copies of the desktop's settings files, which you can go on editing:
+#   ~/.config/gtk-3.0/gtk.css       ~/.config/waybar/config and style.css
+#   ~/.config/fuzzel/fuzzel.ini     ~/.config/labwc/themerc-override
+#   ~/.config/swaylock/config
+# Only the old accent colour's own code is replaced in them, nothing else.
+# Programs that are already open take a new colour when they are started
+# again.
+#
+# Exit codes: 0 done, 2 bad usage, 3 not a picture this can use, 4 a settings
+# file could not be written.
+
+set -u
+
+PROG=personal-os-look
+CONF_DIR=${XDG_CONFIG_HOME:-${HOME:-}/.config}
+CONF=$CONF_DIR/personal-os/look.conf
+DEFAULT_WALLPAPER=${PERSONAL_OS_DEFAULT_WALLPAPER:-/usr/share/personal-os/wallpaper.jpg}
+DEFAULT_ACCENT=ffc23d
+BACK=10131c         # shown while a picture loads, or if it cannot be read
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+[ -n "${HOME:-}" ] && [ -d "$HOME" ] || { say "HOME is not set to a folder"; exit 2; }
+
+# conf_get NAME -> the value kept for NAME (empty if none)
+conf_get() {
+  [ -f "$CONF" ] || return 0
+  sed -n "s/^$1=//p" "$CONF" | head -n 1
+}
+
+# conf_set NAME VALUE: keep it, leaving the other lines as they are
+conf_set() {
+  mkdir -p "${CONF%/*}" || return 1
+  if {
+    if [ -f "$CONF" ]; then grep -v "^$1=" "$CONF"; fi
+    printf '%s=%s\n' "$1" "$2"
+  } > "$CONF.new.$$"; then
+    mv -f "$CONF.new.$$" "$CONF"
+  else
+    rm -f "$CONF.new.$$"
+    return 1
+  fi
+}
+
+wallpaper_now() {
+  _w=$(conf_get wallpaper)
+  if [ -n "$_w" ] && [ -f "$_w" ] && [ -r "$_w" ]; then
+    printf '%s\n' "$_w"
+  else
+    printf '%s\n' "$DEFAULT_WALLPAPER"
+  fi
+}
+
+accent_now() {
+  _a=$(conf_get accent)
+  case $_a in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) printf '%s\n' "$_a" ;;
+    *) printf '%s\n' "$DEFAULT_ACCENT" ;;
+  esac
+}
+
+rail_now() {
+  case $(conf_get rail) in
+    right) echo right ;;
+    *)     echo left ;;
+  esac
+}
+
+# replace_in FILE SED-PROGRAM: change a settings file in one step, if it is there
+replace_in() {
+  [ -f "$1" ] || return 0
+  sed "$2" "$1" > "$1.new.$$" && cat "$1.new.$$" > "$1"
+  _rc=$?
+  rm -f "$1.new.$$"
+  return "$_rc"
+}
+
+show_wallpaper() {
+  command -v swaybg >/dev/null 2>&1 || return 0
+  [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+  pkill -u "$(id -u)" -x swaybg 2>/dev/null
+  swaybg -c "#$BACK" -i "$(wallpaper_now)" -m fill >/dev/null 2>&1 &
+}
+
+do_show() {
+  printf 'wallpaper=%s\naccent=#%s\nrail=%s\ndefault_wallpaper=%s\n' "$(wallpaper_now)" "$(accent_now)" "$(rail_now)" "$DEFAULT_WALLPAPER"
+}
+
+do_wallpaper() {
+  if [ "$1" = default ]; then
+    file=$DEFAULT_WALLPAPER
+  else
+    file=$1
+    case $file in
+      /*) ;;
+      *)  file=$(pwd)/$file ;;
+    esac
+    case $file in
+      *"
+"*) say "a file name with a line break in it cannot be used"; exit 3 ;;
+    esac
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+      say "no such picture file: $file"
+      exit 3
+    fi
+    # JPEG starts with ff d8 ff, PNG with 89 "PNG"
+    case $(od -An -tx1 -N4 "$file" 2>/dev/null | tr -d ' \n') in
+      ffd8ff*|89504e47) ;;
+      *) say "$file is not a JPEG or PNG picture"; exit 3 ;;
+    esac
+  fi
+  if [ "$file" = "$DEFAULT_WALLPAPER" ]; then
+    conf_set wallpaper "" || { say "cannot write $CONF"; exit 4; }
+  else
+    conf_set wallpaper "$file" || { say "cannot write $CONF"; exit 4; }
+  fi
+  # The lock screen shows the same picture.
+  mkdir -p "$CONF_DIR/swaylock" || exit 4
+  printf '# Written by %s: the lock screen shows your wallpaper.\ncolor=%s\nimage=%s\nscaling=fill\nindicator-idle-visible\n' \
+    "$PROG" "$BACK" "$file" > "$CONF_DIR/swaylock/config" || { say "cannot write the lock screen's settings"; exit 4; }
+  show_wallpaper
+}
+
+do_accent() {
+  new=$(printf '%s' "$1" | tr 'A-F' 'a-f')
+  new=${new#\#}
+  case $new in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) say "a colour looks like #ffc23d (a # and six of 0-9 and a-f), not '$1'"; exit 2 ;;
+  esac
+  old=$(accent_now)
+  if [ "$old" != "$new" ]; then
+    replace_in "$CONF_DIR/gtk-3.0/gtk.css" "s/#$old/#$new/g" || { say "cannot write gtk.css"; exit 4; }
+    replace_in "$CONF_DIR/waybar/style.css" "s/#$old/#$new/g" || { say "cannot write the rail's style"; exit 4; }
+    replace_in "$CONF_DIR/fuzzel/fuzzel.ini" "s/=${old}ff\$/=${new}ff/" || { say "cannot write the launcher's settings"; exit 4; }
+  fi
+  # The desktop's own menus: one line in your override file.
+  mkdir -p "$CONF_DIR/labwc" || exit 4
+  over=$CONF_DIR/labwc/themerc-override
+  if ! {
+    if [ -f "$over" ]; then grep -v '^menu\.items\.active\.bg\.color:' "$over"; fi
+    printf 'menu.items.active.bg.color: #%s\n' "$new"
+  } > "$over.new.$$" || ! mv -f "$over.new.$$" "$over"; then
+    rm -f "$over.new.$$"
+    say "cannot write $over"
+    exit 4
+  fi
+  conf_set accent "$new" || { say "cannot write $CONF"; exit 4; }
+  reload
+}
+
+do_rail() {
+  case $1 in
+    left|right) ;;
+    *) say "the rail can sit at the left or the right edge, not '$1'"; exit 2 ;;
+  esac
+  other=left
+  [ "$1" = left ] && other=right
+  # The rail's place, its distance from that edge, and the side its mark for
+  # the window in use is drawn on.
+  replace_in "$CONF_DIR/waybar/config" "s/\"position\": \"$other\"/\"position\": \"$1\"/; s/\"margin-$other\":/\"margin-$1\":/" ||
+    { say "cannot write the rail's settings"; exit 4; }
+  if [ "$1" = right ]; then
+    replace_in "$CONF_DIR/waybar/style.css" 's/box-shadow: inset 3px 0 0 /box-shadow: inset -3px 0 0 /' || exit 4
+  else
+    replace_in "$CONF_DIR/waybar/style.css" 's/box-shadow: inset -3px 0 0 /box-shadow: inset 3px 0 0 /' || exit 4
+  fi
+  conf_set rail "$1" || { say "cannot write $CONF"; exit 4; }
+  reload
+}
+
+# The rail reads its files again on this signal; the desktop on this command.
+reload() {
+  pkill -u "$(id -u)" -USR2 -x waybar 2>/dev/null
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v labwc >/dev/null 2>&1; then
+    labwc --reconfigure >/dev/null 2>&1
+  fi
+  return 0
+}
+
+case ${1-} in
+  show)
+    [ $# -eq 1 ] || { usage; exit 2; }
+    do_show ;;
+  wallpaper|accent|rail)
+    [ $# -eq 2 ] || { say "'$1' needs one value"; usage; exit 2; }
+    "do_$1" "$2" ;;
+  start)
+    show_wallpaper ;;
+  -h|--help|help)
+    usage; exit 0 ;;
+  *)
+    usage; exit 2 ;;
+esac

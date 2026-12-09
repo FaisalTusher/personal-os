@@ -1,0 +1,48 @@
+/* Personal OS: the look of the Settings window ("Dawn").
+   To change it, copy this file to ~/.config/personal-os/settings.css and edit
+   the copy; the copy is then used instead. "@ACCENT@" stands for the colour
+   chosen on the Look page. */
+window#settings { background-color: #1e2231; }
+#side { background-color: #171a24; border-right: 1px solid #2e3348; }
+#brand { padding: 20px 18px 14px 20px; }
+#brand label { font-size: 17px; font-weight: 700; color: #edeff5; }
+#menu { background-color: transparent; padding: 4px 10px; }
+#menu row { border-radius: 12px; padding: 9px 10px; margin: 2px 0; color: #c9cede; background-color: transparent; }
+#menu row:hover { background-color: #1e2231; }
+#menu row:selected { background-color: #262a3d; color: #edeff5; box-shadow: inset 3px 0 0 @ACCENT@; }
+#menu row label { font-size: 14px; }
+#page { padding: 26px 30px 30px 30px; background-color: #1e2231; }
+scrolledwindow, viewport { background-color: #1e2231; border: none; }
+.title { font-size: 24px; font-weight: 700; color: #edeff5; }
+.muted { color: #9097ab; font-size: 13px; }
+.small { color: #747b90; font-size: 12px; margin-top: 6px; }
+.name { font-size: 14px; font-weight: 600; color: #edeff5; }
+.card { background-color: #171a24; border: 1px solid #2e3348; border-radius: 16px; }
+.row { padding: 14px 18px; border-bottom: 1px solid #262a3d; }
+.row:last-child { border-bottom: none; }
+.chip { background-color: #262a3d; color: #c9cede; border-radius: 10px; padding: 4px 10px; font-size: 12px; }
+.chip-off { color: #747b90; border: 1px solid #2e3348; border-radius: 10px; padding: 4px 10px; font-size: 12px; }
+.heavy { color: @ACCENT@; font-size: 12px; }
+.progress { color: @ACCENT@; font-size: 12px; }
+.notice { color: #ffb4a8; background-color: rgba(255, 111, 94, 0.10); border: 1px solid rgba(255, 111, 94, 0.35);
+          border-radius: 12px; padding: 10px 14px; font-size: 13px; }
+switch { border-radius: 14px; background-image: none; background-color: #2e3348; border: 1px solid #3a405c; min-width: 46px; min-height: 24px; }
+switch:checked { background-color: @ACCENT@; border-color: @ACCENT@; }
+switch slider { border-radius: 12px; background-image: none; background-color: #edeff5; border: none; min-width: 22px; min-height: 22px; box-shadow: none; }
+switch:disabled { opacity: 0.55; }
+button.colour { min-width: 26px; min-height: 26px; border-radius: 15px; padding: 0; border: 2px solid transparent; background-image: none; box-shadow: none; }
+button.colour.chosen { border-color: #edeff5; }
+button.colour-dawn { background-color: #ffc23d; }
+button.colour-coral { background-color: #ff6f5e; }
+button.colour-mint { background-color: #5fd38d; }
+button.colour-sky { background-color: #5aa9ff; }
+button.colour-violet { background-color: #b18cff; }
+button.colour-rose { background-color: #ff8fb3; }
+levelbar trough { background-color: transparent; border: none; padding: 0; box-shadow: none; }
+levelbar block { min-width: 8px; min-height: 8px; border-radius: 2px; border: none; margin: 0 1px; }
+levelbar block.filled { background-color: #c9cede; }
+levelbar block.empty { background-color: #2e3348; }
+scale trough { background-color: #2e3348; border: none; border-radius: 4px; min-height: 6px; }
+scale highlight { background-color: @ACCENT@; border: none; border-radius: 4px; }
+scale slider { background-image: none; background-color: #edeff5; border: none; border-radius: 9px; min-width: 18px; min-height: 18px; box-shadow: none; }
+messagedialog .titlebar, dialog .titlebar { background-color: #171a24; }

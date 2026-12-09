@@ -1,0 +1,1036 @@
+#!/usr/bin/python3
+"""personal-os-settings - the Settings window of Personal OS.
+
+Usage: personal-os-settings [PAGE] [options]
+       personal-os-settings ask --title TEXT --text TEXT [--ok TEXT] [--cancel TEXT] [--warning]
+
+Pages: apps (which kinds of apps the computer can run), network (Wi-Fi),
+sound (volume, microphone, screen brightness), look (wallpaper, colour, the
+rail's side), about (this computer, and a check of its security settings).
+
+  --want LAYER    with the apps page: say that a file needs this kind of app
+  --file FILE     ... and which file it was
+  ask             no Settings window: one question in a small window, for
+                  other programs. Exit status 0 for the first button, 1 else.
+  -h, --help
+
+This window changes nothing by itself. Every page works through a small
+program that can also be used from a terminal, and says which:
+  apps     personal-os-module     network  nmcli (NetworkManager)
+  sound    wpctl, brightnessctl   look     personal-os-look
+What needs the administrator's rights asks for the password in the system's
+own password window (pkexec); this program never sees a password of yours,
+except a Wi-Fi password, which it hands to NetworkManager in a file only you
+can read and deletes at once.
+
+Colours and shapes: /usr/share/personal-os/settings.css; your own copy in
+~/.config/personal-os/settings.css is used instead if it is there.
+
+Exit codes: 0 closed (or, for "ask", the first button), 1 "ask": the other
+button or the window was closed, 2 bad usage, 3 the window toolkit or the
+screen is missing.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+PROG = "personal-os-settings"
+SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
+MODULE = os.environ.get("PERSONAL_OS_MODULE", "personal-os-module")
+LOOK = os.environ.get("PERSONAL_OS_LOOK", "personal-os-look")
+PAGES = (("apps", "Apps", "apps"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
+         ("look", "Look", "look"), ("about", "About", "about"))
+ACCENTS = (("Dawn", "#ffc23d"), ("Coral", "#ff6f5e"), ("Mint", "#5fd38d"), ("Sky", "#5aa9ff"),
+           ("Violet", "#b18cff"), ("Rose", "#ff8fb3"))
+
+
+# ---- things that need no window (and are tested without one) ----------------
+
+def run(command, timeout=20, text=None):
+    """-> (exit status, what the program printed); 127 if it is not installed"""
+    try:
+        done = subprocess.run(command, input=text, capture_output=True, text=True, timeout=timeout, check=False)
+        return done.returncode, (done.stdout + done.stderr).strip()
+    except FileNotFoundError:
+        return 127, "%s is not installed" % command[0]
+    except (OSError, subprocess.SubprocessError) as problem:
+        return 126, str(problem)
+
+
+def fields(text):
+    """name=value lines -> a dict; a name that comes more than once keeps all its values in a list"""
+    found = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name in found:
+            if not isinstance(found[name], list):
+                found[name] = [found[name]]
+            found[name].append(value)
+        else:
+            found[name] = value
+    return found
+
+
+def size_words(megabytes):
+    """350 -> "350 MB", 1900 -> "1.9 GB" """
+    try:
+        megabytes = int(megabytes)
+    except (TypeError, ValueError):
+        return ""
+    if megabytes <= 0:
+        return ""
+    return "%d MB" % megabytes if megabytes < 1000 else "%.1f GB" % (megabytes / 1024.0)
+
+
+def layers():
+    """-> [{"name", "state", "weight", "title"}, ...] as personal-os-module lists them"""
+    status, text = run([MODULE, "list"])
+    found = []
+    if status != 0:
+        return found
+    for line in text.splitlines():
+        part = line.split("|", 3)
+        if len(part) == 4:
+            found.append({"name": part[0], "state": part[1], "weight": part[2], "title": part[3]})
+    return found
+
+
+def layer(name):
+    """-> everything personal-os-module says about one layer"""
+    status, text = run([MODULE, "show", name])
+    return fields(text) if status == 0 else {}
+
+
+def memory_words(info):
+    words = info.get("memory_words", [])
+    return [words] if isinstance(words, str) else list(words)
+
+
+def on_question(info):
+    """What to ask before a layer is turned on -> (title, text, word on the button, is it a warning)
+    or (title, text, None, True) when it must stay off."""
+    title = info.get("title", info.get("name", "This"))
+    verdict = info.get("verdict", "ok")
+    memory = " ".join(memory_words(info))
+    if verdict == "refuse":
+        return ("%s stay off on this computer" % title, memory, None, True)
+    parts = []
+    if info.get("installed") == "yes":
+        parts.append("Their programs are still on the disk, so nothing has to be downloaded.")
+    else:
+        download, disk = size_words(info.get("download_mb")), size_words(info.get("disk_mb"))
+        if download and disk:
+            parts.append("This downloads about %s and takes about %s of disk space. Everything comes from "
+                         "Debian's package sources and is kept up to date with the rest of the system." % (download, disk))
+        if info.get("live") == "yes":
+            parts.append("This is the live session: what is installed now is kept in memory and is gone when "
+                         "you switch off. It is better to install Personal OS first.")
+    warning = verdict != "ok"
+    if warning:
+        parts.append(memory)
+    return ("Turn %s on?" % title, "\n\n".join(parts), "Turn on anyway" if warning else "Turn on", warning)
+
+
+def unescape(value):
+    """nmcli's terse output puts a backslash before ":" and "\\" inside a value"""
+    return re.sub(r"\\(.)", r"\1", value)
+
+
+def split_terse(line):
+    """one line of "nmcli -t" output -> its values"""
+    return [unescape(part) for part in re.split(r"(?<!\\):", line)]
+
+
+def wifi_networks(text):
+    """the output of "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list"
+    -> [{"ssid", "signal", "security", "in_use"}, ...]: each name once (its
+    strongest signal), the one in use first, then by signal"""
+    best = {}
+    for line in text.splitlines():
+        part = split_terse(line)
+        if len(part) < 4 or not part[1]:
+            continue
+        try:
+            signal = int(part[2])
+        except ValueError:
+            signal = 0
+        entry = {"ssid": part[1], "signal": signal, "security": part[3].strip(), "in_use": part[0].strip() == "*"}
+        old = best.get(entry["ssid"])
+        if old is None or entry["in_use"] or (signal > old["signal"] and not old["in_use"]):
+            best[entry["ssid"]] = entry
+    return sorted(best.values(), key=lambda e: (not e["in_use"], -e["signal"], e["ssid"].lower()))
+
+
+def key_management(security):
+    """what NetworkManager calls the way a network checks its password ->
+    "open", "wpa-psk", "sae", "wep", or "other" (a company network, which
+    needs more than a password)"""
+    words = security.upper().split()
+    if not words or words == ["--"]:
+        return "open"
+    if any("802.1X" in word or "EAP" in word for word in words):
+        return "other"
+    if any(word.startswith("WPA1") or word.startswith("WPA2") or word == "WPA" for word in words):
+        return "wpa-psk"
+    if any(word.startswith("WPA3") or word == "SAE" for word in words):
+        return "sae"
+    if any(word.startswith("WEP") for word in words):
+        return "wep"
+    return "other"
+
+
+def bars(signal):
+    """78 -> 4 (of 4)"""
+    return max(1, min(4, (int(signal) + 12) // 25))
+
+
+def volume_of(text):
+    """ "Volume: 0.45 [MUTED]" -> (45, True)"""
+    found = re.search(r"Volume:\s*([0-9.]+)", text)
+    if not found:
+        return None, False
+    return int(round(float(found.group(1)) * 100)), "[MUTED]" in text
+
+
+def brightness_of(text):
+    """ "intel_backlight,backlight,12000,50%,24000" -> 50"""
+    for line in text.splitlines():
+        part = line.split(",")
+        if len(part) >= 5 and part[1] == "backlight" and part[3].endswith("%"):
+            try:
+                return int(part[3][:-1])
+            except ValueError:
+                return None
+    return None
+
+
+def about_facts():
+    """-> [(what, value), ...] about this computer; nothing that identifies it"""
+    facts = []
+    try:
+        with open("/etc/os-release", encoding="utf-8") as lines:
+            release = fields(lines.read())
+        facts.append(("Built on", release.get("PRETTY_NAME", "").strip('"') or "Debian"))
+    except OSError:
+        pass
+    facts.append(("Kernel", os.uname().release))
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as lines:
+            model = [line.split(":", 1)[1].strip() for line in lines if line.startswith("model name")]
+        if model:
+            facts.append(("Processor", "%s (%d threads)" % (model[0], len(model))))
+    except OSError:
+        pass
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as lines:
+            memory = {line.split(":")[0]: int(line.split()[1]) // 1024 for line in lines if ":" in line}
+        facts.append(("Memory", "%s, %s free right now" % (size_words(memory.get("MemTotal", 0)),
+                                                         size_words(memory.get("MemAvailable", 0)))))
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        disk = shutil.disk_usage("/")
+        facts.append(("System disk", "%s, %s free" % (size_words(disk.total // 2 ** 20), size_words(disk.free // 2 ** 20))))
+    except OSError:
+        pass
+    try:
+        with open("/proc/cmdline", encoding="utf-8") as line:
+            live = "boot=live" in line.read().split()
+        facts.append(("Running from", "the USB stick (live session)" if live else "this computer's own disk"))
+    except OSError:
+        pass
+    return facts
+
+
+def parse_arguments(arguments):
+    """-> a dict, or a string that says what is wrong"""
+    wanted = {"page": "apps", "ask": False, "title": "", "text": "", "ok": "OK", "cancel": "Cancel",
+              "warning": False, "want": "", "file": "", "help": False}
+    words = list(arguments)
+    if words and words[0] == "ask":
+        wanted["ask"] = True
+        words.pop(0)
+    elif words and not words[0].startswith("-"):
+        wanted["page"] = words.pop(0)
+        if wanted["page"] not in [page[0] for page in PAGES]:
+            return "there is no page called '%s'" % wanted["page"]
+    while words:
+        word = words.pop(0)
+        if word in ("-h", "--help"):
+            wanted["help"] = True
+        elif word == "--warning":
+            wanted["warning"] = True
+        elif word in ("--title", "--text", "--ok", "--cancel", "--want", "--file"):
+            if not words:
+                return "%s needs a value" % word
+            wanted[word[2:]] = words.pop(0)
+        else:
+            return "unknown option: %s" % word
+    if wanted["ask"] and not wanted["text"]:
+        return "ask needs --text"
+    return wanted
+
+
+def accent_now(text=None):
+    """-> the accent colour chosen on the Look page ("#rrggbb"), or the system's own"""
+    if text is None:
+        status, text = run([LOOK, "show"], timeout=10)
+        if status != 0:
+            text = ""
+    colour = fields(text).get("accent", "")
+    return colour if re.fullmatch(r"#[0-9a-f]{6}", colour) else ACCENTS[0][1]
+
+
+def css_text(accent=None):
+    """-> the style sheet (your own copy before the system's), with the accent colour filled in"""
+    text = ""
+    for path in (os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                              "personal-os", "settings.css"), os.path.join(SHARE, "settings.css")):
+        try:
+            with open(path, encoding="utf-8") as sheet:
+                text = sheet.read()
+            break
+        except OSError:
+            continue
+    return text.replace("@ACCENT@", accent or accent_now())
+
+
+# ---- the window ---------------------------------------------------------------
+
+class Settings:
+    def __init__(self, gi_modules, wanted):
+        self.Gtk, self.GLib, self.Gdk, self.Pixbuf, self.Pango = gi_modules
+        Gtk = self.Gtk
+        self.wanted = wanted
+        self.busy_layer = None
+        self.wifi_timer = None
+        self.sound_quiet = False
+
+        provider = Gtk.CssProvider()
+        try:
+            provider.load_from_data(css_text().encode())
+            Gtk.StyleContext.add_provider_for_screen(self.Gdk.Screen.get_default(), provider,
+                                                     Gtk.STYLE_PROVIDER_PRIORITY_USER + 5)
+        except self.GLib.Error as problem:
+            print("%s: the style sheet was not used: %s" % (PROG, problem), file=sys.stderr)
+
+        window = Gtk.Window(title="Settings")
+        window.set_name("settings")
+        window.set_default_size(940, 640)
+        window.set_icon_name("personal-os-settings")
+        window.connect("destroy", lambda *_: Gtk.main_quit())
+        self.window = window
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        window.add(outer)
+
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        side.set_name("side")
+        side.set_size_request(230, -1)
+        outer.pack_start(side, False, False, 0)
+        brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        brand.set_name("brand")
+        brand.pack_start(self.picture("mark.png", 30, folder=SHARE), False, False, 0)
+        brand.pack_start(Gtk.Label(label="Settings"), False, False, 0)
+        side.pack_start(brand, False, False, 0)
+        self.menu = Gtk.ListBox()
+        self.menu.set_name("menu")
+        self.menu.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        side.pack_start(self.menu, True, True, 0)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        outer.pack_start(self.stack, True, True, 0)
+
+        self.page_boxes = {}
+        for name, title, icon in PAGES:
+            entry = Gtk.ListBoxRow()
+            entry.page = name
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            line.pack_start(self.picture(icon + ".png", 22), False, False, 0)
+            words = Gtk.Label(label=title)
+            words.set_xalign(0)
+            line.pack_start(words, True, True, 0)
+            entry.add(line)
+            self.menu.add(entry)
+            scroller = Gtk.ScrolledWindow()
+            scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_name("page")
+            scroller.add(box)
+            self.stack.add_named(scroller, name)
+            self.page_boxes[name] = box
+        self.menu.connect("row-selected", self.on_page)
+
+        window.show_all()
+        for entry in self.menu.get_children():
+            if entry.page == wanted["page"]:
+                self.menu.select_row(entry)
+
+    # ---- small building blocks ----------------------------------------------
+
+    def picture(self, name, size, folder=None):
+        Gtk = self.Gtk
+        path = os.path.join(folder or os.path.join(SHARE, "shell"), name)
+        try:
+            return Gtk.Image.new_from_pixbuf(self.Pixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True))
+        except self.GLib.Error:
+            return Gtk.Image()
+
+    def label(self, text, style=None, wrap=True, selectable=False):
+        words = self.Gtk.Label(label=text)
+        words.set_xalign(0)
+        words.set_line_wrap(wrap)
+        words.set_max_width_chars(70)
+        words.set_selectable(selectable)
+        if style:
+            words.get_style_context().add_class(style)
+        return words
+
+    def heading(self, box, title, below):
+        box.pack_start(self.label(title, "title"), False, False, 0)
+        box.pack_start(self.label(below, "muted"), False, False, 0)
+
+    def card(self, box):
+        """-> a rounded box on the page, for rows"""
+        card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=0)
+        card.get_style_context().add_class("card")
+        box.pack_start(card, False, False, 0)
+        return card
+
+    def row(self, card, title, below="", right=None):
+        """A line of a card: words at the left, a switch or button at the right. -> (row, the label below)"""
+        Gtk = self.Gtk
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        line.get_style_context().add_class("row")
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        words.pack_start(self.label(title, "name"), False, False, 0)
+        under = self.label(below, "muted")
+        if below:
+            words.pack_start(under, False, False, 0)
+        line.pack_start(words, True, True, 0)
+        if right is not None:
+            right.set_valign(Gtk.Align.CENTER)
+            line.pack_end(right, False, False, 0)
+        card.pack_start(line, False, False, 0)
+        line.words = words
+        return line, under
+
+    def chip(self, text, style="chip"):
+        words = self.Gtk.Label(label=text)
+        words.get_style_context().add_class(style)
+        return words
+
+    def clear(self, box):
+        for child in box.get_children():
+            box.remove(child)
+
+    def background(self, work, done):
+        """Run work() away from the window's own thread, then done(result) in it."""
+        def runner():
+            result = work()
+            self.GLib.idle_add(lambda: (done(result), False)[1])
+        threading.Thread(target=runner, daemon=True).start()
+
+    def ask(self, title, text, ok="OK", cancel="Cancel", warning=False, extra=None):
+        """A question in a small window over this one. -> True for the first button"""
+        Gtk = self.Gtk
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True,
+                                   message_type=Gtk.MessageType.WARNING if warning else Gtk.MessageType.QUESTION,
+                                   text=title)
+        dialog.format_secondary_text(text)
+        if extra is not None:
+            dialog.get_message_area().pack_start(extra, False, False, 0)
+            extra.show_all()
+        if cancel:
+            dialog.add_button(cancel, Gtk.ResponseType.CANCEL)
+        if ok:
+            button = dialog.add_button(ok, Gtk.ResponseType.OK)
+            button.get_style_context().add_class("destructive-action" if warning else "suggested-action")
+            dialog.set_default_response(Gtk.ResponseType.CANCEL if warning else Gtk.ResponseType.OK)
+        answer = dialog.run()
+        dialog.destroy()
+        return answer == Gtk.ResponseType.OK
+
+    def tell(self, title, text, warning=False):
+        self.ask(title, text, ok="OK", cancel=None, warning=warning)
+
+    def on_page(self, _menu, entry):
+        if entry is None:
+            return
+        self.stack.set_visible_child_name(entry.page)
+        if self.wifi_timer is not None and entry.page != "network":
+            self.GLib.source_remove(self.wifi_timer)
+            self.wifi_timer = None
+        getattr(self, "fill_" + entry.page)(self.page_boxes[entry.page])
+        self.page_boxes[entry.page].show_all()
+
+    # ---- Apps ---------------------------------------------------------------
+
+    def fill_apps(self, box):
+        self.clear(box)
+        self.heading(box, "Apps", "Which kinds of apps this computer can run. Each kind is only on the disk, and only "
+                                  "usable, while it is turned on here.")
+        want = self.wanted.get("want")
+        if want:
+            file_name = os.path.basename(self.wanted.get("file", "")) or "that file"
+            info = layer(want)
+            if info and info.get("state") != "on":
+                note = self.label("To open %s, %s have to be on." % (file_name, info.get("title", want)), "notice")
+                box.pack_start(note, False, False, 0)
+        card = self.card(box)
+        self.row(card, "Linux apps", "Programs made for Linux run directly. This is what the system itself is made of.",
+                 self.chip("Always on"))
+        found = layers()
+        if not found:
+            box.pack_start(self.label("The list of app kinds could not be read (%s list)." % MODULE, "notice"), False, False, 0)
+            return
+        self.switches = {}
+        for entry in found:
+            info = layer(entry["name"])
+            below = info.get("summary", "")
+            if entry["state"] in ("planned", "impossible") and info.get("note"):
+                below = (below + "\n" if below else "") + info["note"]
+            if entry["state"] == "impossible":
+                right = self.chip("Not possible", "chip-off")
+            elif entry["state"] == "planned":
+                right = self.chip("Not ready yet", "chip-off")
+            else:
+                right = self.Gtk.Switch()
+                right.set_active(entry["state"] == "on")
+                right.connect("state-set", self.on_layer_switch, entry["name"])
+                self.switches[entry["name"]] = right
+            line, under = self.row(card, entry["title"], below, right)
+            if entry["weight"] == "heavy" and entry["state"] not in ("impossible",):
+                need = size_words(info.get("ram_need_mb"))
+                if need:
+                    line.words.pack_start(self.label("Heavy: takes about %s of memory while its apps run." % need, "heavy"),
+                                          False, False, 0)
+            progress = self.label("", "progress")
+            line.words.pack_start(progress, False, False, 0)
+            progress.set_no_show_all(True)
+            if entry["name"] in self.switches:
+                self.switches[entry["name"]].progress = progress
+        box.pack_start(self.label("From a terminal: personal-os-module list, and sudo personal-os-module on NAME or off NAME. "
+                                  "What each kind is made of stands in /usr/share/personal-os/modules; a file of the same "
+                                  "name in /etc/personal-os/modules replaces one of them.", "small"), False, False, 0)
+
+    def on_layer_switch(self, switch, state, name):
+        if self.busy_layer is not None:
+            return True
+        info = layer(name)
+        if not info:
+            self.tell("That did not work", "The settings of this kind of app could not be read.", True)
+            return True
+        if state:
+            title, text, button, warning = on_question(info)
+            if button is None:
+                self.tell(title, text, True)
+                return True
+            if not self.ask(title, text, ok=button, warning=warning):
+                return True
+            self.change_layer(switch, name, info, ["on", name, "--yes"], True)
+        else:
+            Gtk = self.Gtk
+            remove = Gtk.CheckButton(label="Also take their programs off the disk")
+            disk = size_words(info.get("disk_mb"))
+            text = ("Nothing of this kind can be started while they are off. Their programs stay on the disk, so "
+                    "turning them on again takes a moment.")
+            if disk:
+                remove.set_label("Also take their programs off the disk (frees about %s)" % disk)
+            text += "\n\nYour own files, and what you installed with them, stay either way."
+            if not self.ask("Turn %s off?" % info.get("title", name), text, ok="Turn off", extra=remove):
+                return True
+            command = ["off", name, "--yes"] + (["--remove"] if remove.get_active() else [])
+            self.change_layer(switch, name, info, command, False)
+        return True                     # the switch moves when the work is done
+
+    def change_layer(self, switch, name, info, command, turning_on):
+        self.busy_layer = name
+        switch.set_sensitive(False)
+        progress = switch.progress
+        progress.set_text("Asking for the administrator's password...")
+        progress.show()
+        last = []
+
+        def work():
+            try:
+                process = subprocess.Popen(["pkexec", shutil.which(MODULE) or MODULE] + command,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            except OSError as problem:
+                return 127, [str(problem)]
+            for line in process.stdout:
+                line = line.rstrip()
+                if line.startswith("STEP: "):
+                    self.GLib.idle_add(progress.set_text, line[6:] + "...")
+                elif line:
+                    last.append(line)
+                    del last[:-8]
+            return process.wait(), last
+
+        def done(result):
+            status, lines = result
+            if status == 0 and turning_on and name == "windows" and shutil.which("open-app"):
+                progress.set_text("Setting up your Windows drive (once, about a minute)...")
+                self.background(lambda: run(["open-app", "--prepare-windows"], timeout=600), finished)
+                return
+            finished((status, "\n".join(lines)))
+
+        def finished(result):
+            status, text = result
+            self.busy_layer = None
+            switch.set_sensitive(True)
+            progress.hide()
+            now = layer(name).get("state") == "on"
+            switch.set_state(now)
+            switch.set_active(now)
+            if status in (126, 127) and "dismissed" in text.lower():
+                return                  # the password window was closed: nothing happened, nothing to say
+            if status != 0:
+                self.tell("That did not work", text[-900:] or "The program ended with status %d." % status, True)
+            elif turning_on:
+                self.tell("%s are on" % info.get("title", name),
+                          "Open a file of that kind from the file manager, or from a terminal with: open-app FILE")
+
+        self.background(work, done)
+
+    # ---- Network --------------------------------------------------------------
+
+    def fill_network(self, box):
+        self.clear(box)
+        self.heading(box, "Network", "Wi-Fi networks nearby. A network with a cable needs no setting up.")
+        self.net_box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=12)
+        box.pack_start(self.net_box, False, False, 0)
+        buttons = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        for text, handler in (("Look again", lambda *_: self.load_network(True)),
+                              ("Hidden network...", self.on_hidden_network),
+                              ("Advanced...", lambda *_: subprocess.Popen(["foot", "-e", "nmtui"]))):
+            button = self.Gtk.Button(label=text)
+            button.connect("clicked", handler)
+            buttons.pack_start(button, False, False, 0)
+        box.pack_start(buttons, False, False, 0)
+        box.pack_start(self.label("From a terminal: nmcli device wifi list, nmcli device wifi connect NAME --ask, "
+                                  "or nmtui for everything else.", "small"), False, False, 0)
+        self.load_network(False)
+        if self.wifi_timer is None:
+            self.wifi_timer = self.GLib.timeout_add_seconds(12, lambda: (self.load_network(False), True)[1])
+
+    def load_network(self, rescan):
+        def work():
+            devices = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
+            radio = run(["nmcli", "radio", "wifi"])
+            saved = run(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"])
+            found = (0, "")
+            if devices[0] == 0 and any(split_terse(line)[1:2] == ["wifi"] for line in devices[1].splitlines()):
+                found = run(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                             "--rescan", "yes" if rescan else "auto"], timeout=40)
+            return devices, radio, saved, found
+        self.background(work, self.show_network)
+
+    def show_network(self, result):
+        devices, radio, saved, found = result
+        Gtk = self.Gtk
+        box = self.net_box
+        self.clear(box)
+        if devices[0] != 0:
+            box.pack_start(self.label("The network service does not answer (%s)." % devices[1][:160], "notice"), False, False, 0)
+            box.show_all()
+            return
+        kinds = [split_terse(line) for line in devices[1].splitlines()]
+        card = self.card(box)
+        wired = [part for part in kinds if len(part) >= 4 and part[1] == "ethernet"]
+        for part in wired:
+            self.row(card, "Cable", "Connected" if part[2].startswith("connected") else "No cable, or no network on it",
+                     self.chip("On") if part[2].startswith("connected") else None)
+        wifi = [part for part in kinds if len(part) >= 4 and part[1] == "wifi"]
+        if not wifi:
+            self.row(card, "Wi-Fi", "No Wi-Fi device was found in this computer. If it has one, its driver is missing; "
+                                    "a cable or a phone's USB tethering gets you online to look for it.")
+            box.show_all()
+            return
+        enabled = radio[1].strip() == "enabled"
+        switch = Gtk.Switch()
+        switch.set_active(enabled)
+        switch.connect("state-set", self.on_wifi_switch)
+        connected = [part[3] for part in wifi if part[2].startswith("connected") and part[3]]
+        self.row(card, "Wi-Fi", ("Connected to %s" % connected[0]) if connected else ("On, not connected" if enabled else "Off"), switch)
+        if not enabled:
+            box.show_all()
+            return
+        known = {split_terse(line)[0] for line in saved[1].splitlines() if split_terse(line)[1:2] == ["802-11-wireless"]}
+        networks = wifi_networks(found[1]) if found[0] == 0 else []
+        card = self.card(box)
+        if not networks:
+            self.row(card, "No networks in reach", "Looking again can take a few seconds.")
+        for entry in networks[:24]:
+            right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            if key_management(entry["security"]) != "open":
+                right.pack_start(self.picture("lock-small.png", 16), False, False, 0)
+            level = Gtk.LevelBar.new_for_interval(0, 4)
+            level.set_mode(Gtk.LevelBarMode.DISCRETE)
+            level.set_value(bars(entry["signal"]))
+            level.set_size_request(46, 8)
+            level.set_valign(Gtk.Align.CENTER)
+            right.pack_start(level, False, False, 0)
+            if entry["in_use"]:
+                button = Gtk.Button(label="Forget")
+                button.connect("clicked", self.on_forget, entry["ssid"])
+            else:
+                button = Gtk.Button(label="Connect")
+                button.connect("clicked", self.on_connect, entry, entry["ssid"] in known)
+            right.pack_start(button, False, False, 0)
+            below = "Connected" if entry["in_use"] else ("Saved" if entry["ssid"] in known else "")
+            self.row(card, entry["ssid"], below, right)
+        box.show_all()
+
+    def on_wifi_switch(self, _switch, state):
+        self.background(lambda: run(["nmcli", "radio", "wifi", "on" if state else "off"]),
+                        lambda _result: self.load_network(False))
+        return False
+
+    def on_forget(self, _button, ssid):
+        if self.ask("Forget %s?" % ssid, "The computer disconnects from it and forgets its password.", ok="Forget"):
+            self.background(lambda: run(["nmcli", "connection", "delete", "id", ssid]),
+                            lambda _result: self.load_network(False))
+
+    def password_window(self, title, text, with_name=False):
+        """-> (name or None, password), or None when it was closed"""
+        Gtk = self.Gtk
+        dialog = Gtk.Dialog(title=title, transient_for=self.window, modal=True)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        go = dialog.add_button("Connect", Gtk.ResponseType.OK)
+        go.get_style_context().add_class("suggested-action")
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        area = dialog.get_content_area()
+        area.set_spacing(8)
+        area.set_border_width(16)
+        area.pack_start(self.label(title, "name"), False, False, 0)
+        area.pack_start(self.label(text, "muted"), False, False, 0)
+        name = Gtk.Entry()
+        name.set_placeholder_text("Name of the network")
+        name.set_activates_default(True)
+        if with_name:
+            area.pack_start(name, False, False, 0)
+        secret = Gtk.Entry()
+        secret.set_visibility(False)
+        secret.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        secret.set_placeholder_text("Password")
+        secret.set_activates_default(True)
+        area.pack_start(secret, False, False, 0)
+        show = Gtk.CheckButton(label="Show the password")
+        show.connect("toggled", lambda button: secret.set_visibility(button.get_active()))
+        area.pack_start(show, False, False, 0)
+        dialog.show_all()
+        if not with_name:
+            secret.grab_focus()
+        answer = dialog.run()
+        result = (name.get_text().strip() if with_name else None, secret.get_text())
+        secret.set_text("")
+        dialog.destroy()
+        return result if answer == Gtk.ResponseType.OK else None
+
+    def on_hidden_network(self, *_):
+        answer = self.password_window("Hidden network", "A network that does not show its name. Leave the password "
+                                                        "empty if it has none.", with_name=True)
+        if answer and answer[0]:
+            self.connect_wifi(answer[0], "wpa-psk" if answer[1] else "open", answer[1], hidden=True)
+
+    def on_connect(self, _button, entry, known):
+        kind = key_management(entry["security"])
+        if known:
+            self.connect_wifi(entry["ssid"], "known", "")
+        elif kind == "open":
+            if self.ask("Connect to %s?" % entry["ssid"],
+                        "This network has no password: what you send over it can be read by others nearby, unless "
+                        "the website or program protects it itself (https does).", ok="Connect"):
+                self.connect_wifi(entry["ssid"], "open", "")
+        elif kind == "other":
+            self.tell("%s needs more than a password" % entry["ssid"],
+                      "It is a network of the kind companies and universities use (%s), with a user name and often a "
+                      "certificate. Set it up with Advanced..." % entry["security"])
+        else:
+            answer = self.password_window("Password for %s" % entry["ssid"], "It is kept by the system, so you are asked once.")
+            if answer and answer[1]:
+                self.connect_wifi(entry["ssid"], kind, answer[1])
+
+    def connect_wifi(self, ssid, kind, password, hidden=False):
+        def work():
+            if kind == "known":
+                return run(["nmcli", "connection", "up", "id", ssid], timeout=60)
+            add = ["nmcli", "connection", "add", "type", "wifi", "con-name", ssid, "ssid", ssid]
+            if hidden:
+                add += ["wifi.hidden", "yes"]
+            if kind == "open":
+                status, text = run(add, timeout=30)
+                if status != 0:
+                    return status, text
+                status, text = run(["nmcli", "connection", "up", "id", ssid], timeout=60)
+            else:
+                name = {"wpa-psk": "psk", "sae": "psk", "wep": "wep-key0"}[kind]
+                add += ["wifi-sec.key-mgmt", {"wpa-psk": "wpa-psk", "sae": "sae", "wep": "none"}[kind]]
+                status, text = run(add, timeout=30)
+                if status != 0:
+                    return status, text
+                # The password goes to NetworkManager in a file only this user
+                # can read, never on a command line, and the file is gone at once.
+                folder = os.environ.get("XDG_RUNTIME_DIR") or None
+                handle, path = tempfile.mkstemp(prefix="personal-os-wifi.", dir=folder)
+                try:
+                    with os.fdopen(handle, "w", encoding="utf-8") as secrets:
+                        secrets.write("802-11-wireless-security.%s:%s\n" % (name, password))
+                    status, text = run(["nmcli", "connection", "up", "id", ssid, "passwd-file", path], timeout=75)
+                finally:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+            if status != 0:
+                run(["nmcli", "connection", "delete", "id", ssid], timeout=20)   # do not keep what did not work
+            return status, text
+
+        def done(result):
+            status, text = result
+            if status != 0:
+                wrong = "secrets were required" in text.lower() or "802-11-wireless-security" in text.lower()
+                self.tell("Could not connect to %s" % ssid,
+                          "That password did not work." if wrong else text[-400:], True)
+            self.load_network(False)
+        self.background(work, done)
+
+    # ---- Sound and screen -----------------------------------------------------
+
+    def fill_sound(self, box):
+        self.clear(box)
+        Gtk = self.Gtk
+        self.heading(box, "Sound and screen", "The keys for louder, quieter and brightness on a laptop keyboard work as well.")
+        card = self.card(box)
+        for title, target in (("Speakers", "@DEFAULT_AUDIO_SINK@"), ("Microphone", "@DEFAULT_AUDIO_SOURCE@")):
+            status, text = run(["wpctl", "get-volume", target], timeout=6)
+            level, muted = volume_of(text) if status == 0 else (None, False)
+            if level is None:
+                self.row(card, title, "No %s found (or the sound service is not running)." % title.lower())
+                continue
+            right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+            scale.set_value(level)
+            scale.set_size_request(240, -1)
+            scale.set_draw_value(False)
+            scale.connect("value-changed", lambda widget, where=target: run(
+                ["wpctl", "set-volume", "-l", "1.0", where, "%.2f" % (widget.get_value() / 100.0)], timeout=6))
+            right.pack_start(scale, False, False, 0)
+            mute = Gtk.CheckButton(label="Off")
+            mute.set_active(muted)
+            mute.connect("toggled", lambda widget, where=target: run(
+                ["wpctl", "set-mute", where, "1" if widget.get_active() else "0"], timeout=6))
+            right.pack_start(mute, False, False, 0)
+            self.row(card, title, "", right)
+        card = self.card(box)
+        status, text = run(["brightnessctl", "-m"], timeout=6)
+        level = brightness_of(text) if status == 0 else None
+        if level is None:
+            self.row(card, "Screen brightness", "This screen's brightness cannot be changed from here: no laptop "
+                                                "backlight was found. A separate monitor has its own buttons.")
+        else:
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 5)
+            scale.set_value(level)
+            scale.set_size_request(240, -1)
+            scale.set_draw_value(False)
+            scale.connect("value-changed", lambda widget: run(["brightnessctl", "set", "%d%%" % int(widget.get_value())], timeout=6))
+            self.row(card, "Screen brightness", "", scale)
+        box.pack_start(self.label("From a terminal: wpctl set-volume @DEFAULT_AUDIO_SINK@ 50%, brightnessctl set 60%.", "small"),
+                       False, False, 0)
+
+    # ---- Look -------------------------------------------------------------------
+
+    def fill_look(self, box):
+        self.clear(box)
+        Gtk = self.Gtk
+        self.heading(box, "Look", "The picture behind your windows, the one bright colour of the desktop, and the side "
+                                  "the rail sits at.")
+        status, text = run([LOOK, "show"], timeout=10)
+        now = fields(text) if status == 0 else {}
+        if not now:
+            box.pack_start(self.label("The look could not be read (%s show)." % LOOK, "notice"), False, False, 0)
+            return
+        card = self.card(box)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        choose = Gtk.Button(label="Choose a picture...")
+        choose.connect("clicked", self.on_wallpaper)
+        buttons.pack_start(choose, False, False, 0)
+        if now.get("wallpaper") != now.get("default_wallpaper"):
+            back = Gtk.Button(label="Personal OS picture")
+            back.connect("clicked", lambda *_: self.look(["wallpaper", "default"]))
+            buttons.pack_start(back, False, False, 0)
+        own = now.get("wallpaper") != now.get("default_wallpaper")
+        self.row(card, "Wallpaper", os.path.basename(now.get("wallpaper", "")) if own else "The Personal OS picture", buttons)
+
+        colours = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for name, colour in ACCENTS:
+            button = Gtk.Button()
+            button.set_tooltip_text(name)
+            button.get_style_context().add_class("colour")
+            button.get_style_context().add_class("colour-" + name.lower())
+            if colour == now.get("accent"):
+                button.get_style_context().add_class("chosen")
+            button.connect("clicked", lambda _button, value=colour: self.look(["accent", value]))
+            colours.pack_start(button, False, False, 0)
+        chosen = dict((colour, name) for name, colour in ACCENTS).get(now.get("accent"), now.get("accent", ""))
+        self.row(card, "Colour", "%s. Programs that are open take a new colour when they are started again." % chosen, colours)
+
+        sides = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        sides.get_style_context().add_class("linked")
+        first = None
+        for side in ("left", "right"):
+            button = Gtk.RadioButton.new_with_label_from_widget(first, side.capitalize())
+            button.set_mode(False)
+            first = first or button
+            button.set_active(now.get("rail") == side)
+            button.connect("toggled", lambda widget, value=side: widget.get_active() and self.look(["rail", value]))
+            sides.pack_start(button, False, False, 0)
+        self.row(card, "Rail", "The edge of the screen the rail sits at.", sides)
+        box.pack_start(self.label("From a terminal: personal-os-look wallpaper FILE, personal-os-look accent '#5aa9ff', "
+                                  "personal-os-look rail right. Everything else about the look is in the files in "
+                                  "~/.config, which are yours to edit.", "small"), False, False, 0)
+
+    def look(self, command):
+        def done(result):
+            status, text = result
+            if status != 0:
+                self.tell("That did not work", text[-400:], True)
+            self.fill_look(self.page_boxes["look"])
+            self.page_boxes["look"].show_all()
+        self.background(lambda: run([LOOK] + command, timeout=20), done)
+        return True
+
+    def on_wallpaper(self, *_):
+        Gtk = self.Gtk
+        chooser = Gtk.FileChooserDialog(title="Choose a picture", transient_for=self.window,
+                                        action=Gtk.FileChooserAction.OPEN)
+        chooser.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        chooser.add_button("Use this picture", Gtk.ResponseType.OK)
+        pictures = Gtk.FileFilter()
+        pictures.set_name("Pictures (JPEG, PNG)")
+        for pattern in ("*.jpg", "*.jpeg", "*.png", "*.JPG", "*.JPEG", "*.PNG"):
+            pictures.add_pattern(pattern)
+        chooser.add_filter(pictures)
+        folder = os.path.expanduser("~/Pictures")
+        if os.path.isdir(folder):
+            chooser.set_current_folder(folder)
+        answer = chooser.run()
+        path = chooser.get_filename()
+        chooser.destroy()
+        if answer == Gtk.ResponseType.OK and path:
+            self.look(["wallpaper", path])
+
+    # ---- About ------------------------------------------------------------------
+
+    def fill_about(self, box):
+        self.clear(box)
+        Gtk = self.Gtk
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        top.pack_start(self.picture("mark.png", 64, folder=SHARE), False, False, 0)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        words.set_valign(Gtk.Align.CENTER)
+        words.pack_start(self.label("Personal OS", "title"), False, False, 0)
+        words.pack_start(self.label("One desktop for the apps you use, whatever system they were made for.", "muted"),
+                         False, False, 0)
+        top.pack_start(words, True, True, 0)
+        box.pack_start(top, False, False, 0)
+        card = self.card(box)
+        for what, value in about_facts():
+            self.row(card, what, value)
+        card = self.card(box)
+        check = Gtk.Button(label="Check now")
+        check.connect("clicked", self.on_audit)
+        self.row(card, "Security settings", "Looks at the firewall, the updates, who may become administrator and "
+                                            "about ninety other settings, and says what is not as it should be.", check)
+        self.audit_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.pack_start(self.audit_box, False, False, 0)
+        box.pack_start(self.label("From a terminal: sudo personal-os-audit", "small"), False, False, 0)
+
+    def on_audit(self, button):
+        button.set_sensitive(False)
+        self.clear(self.audit_box)
+        self.audit_box.pack_start(self.label("Checking...", "muted"), False, False, 0)
+        self.audit_box.show_all()
+
+        def done(result):
+            status, text = result
+            button.set_sensitive(True)
+            self.clear(self.audit_box)
+            lines = text.splitlines()
+            summary = [line for line in lines if line.startswith("summary:")]
+            if status in (126, 127) and not summary:
+                if "dismissed" not in text.lower():
+                    self.audit_box.pack_start(self.label("The check could not run: %s" % text[-300:], "notice"), False, False, 0)
+                self.audit_box.show_all()
+                return
+            self.audit_box.pack_start(self.label(summary[0].replace("summary: ", "Result: ") if summary else "No result.",
+                                                 "name"), False, False, 0)
+            for line in lines:
+                if line.startswith(("FAIL", "WARN")):
+                    kind, _, rest = line.partition(" ")
+                    words = " ".join(rest.split()[1:])
+                    self.audit_box.pack_start(self.label(("Not right: " if kind == "FAIL" else "Note: ") + words,
+                                                         "notice" if kind == "FAIL" else "muted", selectable=True), False, False, 0)
+            self.audit_box.show_all()
+        self.background(lambda: run(["pkexec", shutil.which("personal-os-audit") or "/usr/local/sbin/personal-os-audit"],
+                                    timeout=180), done)
+
+
+def ask_only(gi_modules, wanted):
+    """The "ask" mode: one question, no Settings window. -> exit status"""
+    Gtk, _glib, _gdk, _pixbuf, _pango = gi_modules
+    dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.WARNING if wanted["warning"] else Gtk.MessageType.QUESTION,
+                               text=wanted["title"] or "Personal OS")
+    dialog.set_title(wanted["title"] or "Personal OS")
+    dialog.set_icon_name("personal-os")
+    dialog.format_secondary_text(wanted["text"])
+    if wanted["cancel"]:
+        dialog.add_button(wanted["cancel"], Gtk.ResponseType.CANCEL)
+    button = dialog.add_button(wanted["ok"], Gtk.ResponseType.OK)
+    button.get_style_context().add_class("destructive-action" if wanted["warning"] else "suggested-action")
+    dialog.set_default_response(Gtk.ResponseType.CANCEL if wanted["warning"] and wanted["cancel"] else Gtk.ResponseType.OK)
+    answer = dialog.run()
+    dialog.destroy()
+    return 0 if answer == Gtk.ResponseType.OK else 1
+
+
+def main(arguments):
+    wanted = parse_arguments(arguments)
+    if isinstance(wanted, str):
+        print("%s: %s" % (PROG, wanted), file=sys.stderr)
+        return 2
+    if wanted["help"]:
+        print(__doc__.strip())
+        return 0
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        gi.require_version("Pango", "1.0")
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
+    except (ImportError, ValueError) as problem:
+        print("%s: the window toolkit is missing: %s" % (PROG, problem), file=sys.stderr)
+        return 3
+    GLib.set_prgname(PROG)
+    if not Gtk.init_check(None)[0]:
+        print("%s: no screen to show a window on" % PROG, file=sys.stderr)
+        return 3
+    modules = (Gtk, GLib, Gdk, GdkPixbuf, Pango)
+    if wanted["ask"]:
+        return ask_only(modules, wanted)
+    Settings(modules, wanted)
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

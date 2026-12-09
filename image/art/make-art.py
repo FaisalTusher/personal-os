@@ -74,6 +74,14 @@ SHELL = {
     "power": line('<path d="M12 3.5v8M7 6.2a8 8 0 1 0 10 0"/>'),
     "settings": line('<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/>'
                      '<circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>'),
+    # the pages of Settings
+    "apps": line('<rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/>'
+                 '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/>'),
+    "screen": line('<rect x="3.5" y="5" width="17" height="11.5" rx="2.5"/><path d="M9 20h6M12 16.5V20"/>'),
+    "look": line('<path d="M12 3.5c3.2 3.9 5.6 6.6 5.6 9.6a5.6 5.6 0 0 1-11.2 0c0-3 2.4-5.700 5.6-9.600z"/>'
+                 '<path d="M9.300 13.800a2.800 2.800 0 0 0 2.300 2.700"/>'),
+    "about": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.500"/><circle cx="12" cy="7.800" r="0.700" fill="%s"/>' % TEXT),
+    "lock-small": line('<rect x="6" y="11" width="12" height="9" rx="2.5"/><path d="M8.500 11V8.500a3.500 3.500 0 0 1 7 0V11"/>', MUTED),
 }
 
 # The three window buttons: a bar (put away), a ring (full size), a dot (close).
