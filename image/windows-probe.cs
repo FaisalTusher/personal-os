@@ -212,9 +212,16 @@ static class Probe
             System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
             timer.Interval = seconds * 1000;
             timer.Tick += delegate { form.Close(); };
-            form.Shown += delegate { Say("WINDOW", "shown"); timer.Start(); };
+            System.Diagnostics.Stopwatch watch = new System.Diagnostics.Stopwatch();
+            form.Shown += delegate
+            {
+                Say("WINDOW", "shown at " + form.Left + "," + form.Top + " size " + form.Width + "x" + form.Height + " on a screen of " +
+                    Screen.PrimaryScreen.Bounds.Width + "x" + Screen.PrimaryScreen.Bounds.Height);
+                watch.Start();
+                timer.Start();
+            };
             Application.Run(form);
-            Say("WINDOW", "closed");
+            Say("WINDOW", "closed after_ms=" + watch.ElapsedMilliseconds);
         }
         catch (Exception e) { Say("WINDOW", "failed " + Short(e)); }
     }
@@ -242,7 +249,7 @@ static class Probe
         string mode = args.Length > 0 ? args[0] : ModeFromName();
         int number = 0;
         if (args.Length > 1) int.TryParse(args[1], out number);
-        if (args.Length == 0 && mode == "--window") number = 16;
+        if (args.Length == 0 && mode == "--window") number = 25;
         if (args.Length == 0 && mode == "--tone") number = 8000;
         if (mode == "--window") { ShowWindow(number > 0 ? number : 20); return 0; }
         if (mode == "--tone") { CheckSound(number > 0 ? number : 600); return 0; }

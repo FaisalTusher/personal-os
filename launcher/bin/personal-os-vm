@@ -1,0 +1,648 @@
+#!/bin/sh
+# personal-os-vm - another computer in a window: a virtual PC, for a Windows
+# that you install yourself from your own installation disc (an .iso file), or
+# for any other system that comes on a disc image.
+#
+# Usage:
+#   personal-os-vm create NAME [DISC] [--disk GB] [--ram MB] [--cpus N]
+#                                     [--no-secure-boot] [--no-network]
+#   personal-os-vm open DISC [--name NAME]    set up (once) and start from a disc
+#   personal-os-vm start NAME [--disc FILE|none] [--drivers FILE|none]
+#   personal-os-vm stop NAME [--force]
+#   personal-os-vm list
+#   personal-os-vm delete NAME --yes
+#
+#   --dry-run   print what would run, without running it
+#   --force     skip the checks of free memory and free room (start, create)
+#
+# What it makes: a PC with a firmware (UEFI) that has Secure Boot, a TPM 2.0
+# chip (both are what Windows 11 asks for; --no-secure-boot leaves Secure Boot
+# out for systems whose boot loader is not signed), 2 processors, 4096 MB of
+# memory and a disk of 64 GB that only takes the room it uses. The disk is an
+# NVMe drive, the network card an Intel one, the sound a plain HD audio card:
+# Windows has drivers for all of them, so the installation needs none from
+# outside. Your installation disc is the first thing the PC starts from; leave
+# it out (--disc none) once Windows is installed. While the installation
+# starts, the window asks to "press any key to boot from CD or DVD": press one.
+# --no-network makes a PC with no network card at all.
+#
+# Your own Windows licence is needed; Personal OS has none to give.
+#
+# Where things are: one folder for each virtual PC under
+# ~/.local/share/personal-os/vm, with its disk, its firmware settings, its TPM
+# and a small settings file (read as text, never run). Making a virtual PC
+# also makes an entry in the menu, "NAME (virtual PC)".
+#
+# The close button of the window does nothing, because it would switch the PC
+# off like a pulled plug. Shut Windows down from its own Start menu (the window
+# closes by itself then), or use the window's menu, Machine, Power Down, or
+# personal-os-vm stop.
+#
+# What this does NOT do:
+#   - Keep the system in it away from you completely. It is a program running
+#     as you; QEMU, the program that plays the computer, is large, and a flaw
+#     in the hardware it plays could let a system in it out. Treat what runs in
+#     it as you would treat a program from outside. It has no sandbox of its
+#     own yet.
+#   - Share anything but a network connection: no shared folders, no shared
+#     clipboard, no USB devices. The network is behind a translation of its own:
+#     the PC cannot be reached from the network. It reaches the internet
+#     through this computer, and it can also reach what this computer offers
+#     to itself (programs that listen on the local address), as every virtual
+#     PC with this kind of network can. A PC with no network (--no-network)
+#     reaches nothing.
+#   - Run at full speed without hardware help. If /dev/kvm cannot be used (an
+#     old processor, virtualisation switched off in the firmware, or this is
+#     itself a virtual PC) it is very slow; it says so.
+#   - Be fast on graphics. The screen is a plain one; there is no 3D in it.
+#
+# Exit codes: 0 done, 2 bad usage or a name that is taken or not found, 3 the
+# virtual-PC layer is not installed or switched off, 5 not enough free memory
+# or room, or something could not be set up or started, 6 refused to run as
+# root.
+#
+# The variables PERSONAL_OS_ROOT, PERSONAL_OS_MEMINFO, PERSONAL_OS_FREE_MB,
+# PERSONAL_OS_KVM, PERSONAL_OS_OVMF_DIR, PERSONAL_OS_TEST_UID and
+# PERSONAL_OS_NO_RUNNER exist for the tests; they move files, fake sizes and
+# switch the compartment off.
+
+set -u
+umask 077
+
+PROG=personal-os-vm
+ROOT=${PERSONAL_OS_ROOT:-}
+KVM=${PERSONAL_OS_KVM:-/dev/kvm}
+OVMF_DIR=${PERSONAL_OS_OVMF_DIR:-/usr/share/OVMF}
+MEMINFO=${PERSONAL_OS_MEMINFO:-/proc/meminfo}
+DRY=0
+FORCE=0
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+fail() {
+  _code=$1; shift
+  say "$*"
+  # started from the menu there is no terminal: say it in a window as well
+  if [ "$DRY" -eq 0 ] && has_window; then
+    personal-os-settings ask --title "Virtual PC" --text "$*" --ok "OK" --cancel "Close" >/dev/null 2>&1
+  fi
+  exit "$_code"
+}
+
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+# ---- small helpers ---------------------------------------------------------
+
+quote() {
+  _q=$(printf '%sx' "$1" | sed "s/'/'\\\\''/g")
+  printf "'%s'" "${_q%x}"
+}
+
+is_number() { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
+
+valid_name() {
+  case $1 in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ "${#1}" -le 32 ]
+}
+
+# a path for the settings file: absolute, one line, nothing else asked
+sane_path() {
+  case $1 in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case $1 in *'
+'*) return 1 ;; esac
+  return 0
+}
+
+DATA=${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}
+VMROOT=$DATA/personal-os/vm
+APPDIR=$DATA/applications
+# where a running virtual PC keeps its sockets: the folder of this login, and nowhere else
+# (a shared folder such as /tmp would let another person put something in its place)
+RUNROOT=${XDG_RUNTIME_DIR:-/nonexistent-no-runtime-folder}/personal-os-vm
+
+total_mb() { awk '/^MemTotal:/ { print int($2 / 1024); exit }' "$MEMINFO" 2>/dev/null; }
+avail_mb() { awk '/^MemAvailable:/ { print int($2 / 1024); exit }' "$MEMINFO" 2>/dev/null; }
+
+# free_mb DIR -> the room left on the drive that holds DIR
+free_mb() {
+  if [ -n "${PERSONAL_OS_FREE_MB:-}" ]; then printf '%s\n' "$PERSONAL_OS_FREE_MB"; return; fi
+  _d=$1
+  while [ ! -d "$_d" ] && [ "$_d" != / ]; do _d=$(dirname -- "$_d"); done
+  df -Pk -- "$_d" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'
+}
+
+# has_audio DRIVER -> true if this QEMU was built to play sound through that sound system (one
+# that was not would refuse to start at all, so a missing one means a virtual PC without sound)
+has_audio() { qemu-system-x86_64 -audiodev help 2>&1 | grep -q -x -- "$1"; }
+
+# audio_backend -> the sound system of this desktop that the virtual PC can use
+audio_backend() {
+  _rt=${XDG_RUNTIME_DIR:-/nonexistent}
+  if [ -S "$_rt/pipewire-0" ] && has_audio pipewire; then echo pipewire
+  elif [ -S "$_rt/pulse/native" ] && has_audio pa; then echo pa
+  else echo none
+  fi
+}
+
+kvm_ok() { [ -e "$KVM" ] && [ -r "$KVM" ] && [ -w "$KVM" ]; }
+
+# ---- the settings file of one virtual PC ------------------------------------
+# NAME=... RAM_MB=... CPUS=... DISK_GB=... SECURE_BOOT=yes|no DISC=... DRIVERS=...
+# Read as text; every value is checked again when it is read.
+
+cfg_get() { sed -n "s/^$1=\\(.*\\)\$/\\1/p" "$VM/config" 2>/dev/null | head -n 1; }
+
+cfg_write() { # writes $VM/config from the variables C_*
+  {
+    printf 'NAME=%s\n' "$NAME"
+    printf 'RAM_MB=%s\n' "$C_RAM"
+    printf 'CPUS=%s\n' "$C_CPUS"
+    printf 'DISK_GB=%s\n' "$C_DISK"
+    printf 'SECURE_BOOT=%s\n' "$C_SB"
+    printf 'NETWORK=%s\n' "$C_NET"
+    printf 'DISC=%s\n' "$C_DISC"
+    printf 'DRIVERS=%s\n' "$C_DRIVERS"
+  } > "$VM/config.new" && mv -f "$VM/config.new" "$VM/config"
+}
+
+cfg_load() { # -> sets C_* from $VM/config, or returns 1 with a message
+  [ -f "$VM/config" ] || { say "the settings of the virtual PC $NAME are missing."; return 1; }
+  C_RAM=$(cfg_get RAM_MB); C_CPUS=$(cfg_get CPUS); C_DISK=$(cfg_get DISK_GB)
+  C_SB=$(cfg_get SECURE_BOOT); C_NET=$(cfg_get NETWORK); C_DISC=$(cfg_get DISC); C_DRIVERS=$(cfg_get DRIVERS)
+  is_number "$C_RAM" && [ "$C_RAM" -ge 1024 ] && [ "$C_RAM" -le 262144 ] || { say "the memory in the settings of $NAME is not a sensible number."; return 1; }
+  is_number "$C_CPUS" && [ "$C_CPUS" -ge 1 ] && [ "$C_CPUS" -le 64 ] || { say "the processors in the settings of $NAME are not a sensible number."; return 1; }
+  is_number "$C_DISK" && [ "$C_DISK" -ge 8 ] && [ "$C_DISK" -le 4096 ] || { say "the disk size in the settings of $NAME is not a sensible number."; return 1; }
+  case $C_SB in yes|no) ;; *) say "the Secure Boot setting of $NAME is not yes or no."; return 1 ;; esac
+  case $C_NET in yes|no) ;; *) say "the network setting of $NAME is not yes or no."; return 1 ;; esac
+  for _p in "$C_DISC" "$C_DRIVERS"; do
+    [ -z "$_p" ] || sane_path "$_p" || { say "a file name in the settings of $NAME is not usable."; return 1; }
+  done
+  return 0
+}
+
+# ---- what must be there -------------------------------------------------------
+
+module_off() {
+  [ "$(cat "$ROOT/var/lib/personal-os/modules/windows-pc" 2>/dev/null)" = off ]
+}
+
+# a window to say it in, when there is no terminal
+has_window() {
+  [ "${PERSONAL_OS_NO_WINDOW:-0}" != 1 ] || return 1
+  [ ! -t 2 ] || return 1
+  [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && command -v personal-os-settings >/dev/null 2>&1
+}
+
+# needs_layer -> true when everything the virtual PC needs is there; says so when not
+needs_layer() {
+  _missing=
+  for _t in qemu-system-x86_64 qemu-img swtpm swtpm_setup; do
+    command -v "$_t" >/dev/null 2>&1 || _missing="$_missing $_t"
+  done
+  for _f in OVMF_CODE_4M.secboot.fd OVMF_VARS_4M.ms.fd OVMF_CODE_4M.fd OVMF_VARS_4M.fd; do
+    [ -f "$OVMF_DIR/$_f" ] || _missing="$_missing $_f"
+  done
+  if [ -n "$_missing" ] || module_off; then
+    if module_off; then
+      _why="Windows in a virtual PC is switched off."
+    else
+      _why="Windows in a virtual PC is not installed (missing:$_missing)."
+    fi
+    _how="Turn it on in Settings, under Apps (or: sudo personal-os-module on windows-pc)."
+    if [ "$DRY" -eq 0 ] && has_window; then
+      personal-os-settings apps >/dev/null 2>&1 &
+    fi
+    say "$_why $_how"
+    return 1
+  fi
+  return 0
+}
+
+refuse_root() {
+  if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+    fail 6 "refusing to run a virtual PC as root. Log in as a normal user and try again."
+  fi
+}
+
+# the room and memory that a virtual PC with these settings wants; asks in a window
+# or says so, and returns 1 when the person should not go on
+check_resources() { # RAM_MB
+  [ "$FORCE" -eq 0 ] || return 0
+  _have=$(avail_mb)
+  _need=$(($1 + 1024))
+  if [ -n "$_have" ] && [ "$_have" -lt "$_need" ]; then
+    if [ "$DRY" -eq 0 ] && has_window; then
+      personal-os-settings ask --warning --title "Memory is short" \
+        --text "Only ${_have} MB of memory is free, and this virtual PC wants $1 MB for itself and about 1 GB more for the program that plays it. The computer may become slow, or hang, if it is started now. Closing other programs first helps." \
+        --ok "Start anyway" --cancel "Do not start" && return 0
+      return 1
+    fi
+    say "low memory: ${_have} MB free, about ${_need} MB needed ($1 MB for the virtual PC and about 1 GB for the program that plays it). Close some apps first, or use --force."
+    return 1
+  fi
+  return 0
+}
+
+# ---- starting it -----------------------------------------------------------------
+
+run_dir() { printf '%s/%s\n' "$RUNROOT" "$NAME"; }
+
+is_running() { # NAME's qemu is alive
+  _pf=$(run_dir)/qemu.pid
+  [ -f "$_pf" ] || return 1
+  _pid=$(cat "$_pf" 2>/dev/null)
+  is_number "$_pid" || return 1
+  kill -0 "$_pid" 2>/dev/null || return 1
+  if [ -r "/proc/$_pid/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$_pid/cmdline" | grep -q -F -- "$(run_dir)/qmp.sock" || return 1
+  fi
+  return 0
+}
+
+# build_command -> sets TPMCMD and QCMD (words, every value quoted)
+build_command() {
+  _rd=$(run_dir)
+  if kvm_ok; then
+    ACCEL=kvm
+    CPU="host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time"
+  else
+    ACCEL=tcg
+    CPU=max
+  fi
+  if [ "$C_SB" = yes ]; then
+    CODE=$OVMF_DIR/OVMF_CODE_4M.secboot.fd
+  else
+    CODE=$OVMF_DIR/OVMF_CODE_4M.fd
+  fi
+  TPMCMD="swtpm socket --tpm2 --tpmstate dir=$(quote "$VM/tpm") --ctrl type=unixio,path=$(quote "$_rd/tpm.sock") --pid file=$(quote "$_rd/swtpm.pid") --daemon --terminate"
+  QCMD="qemu-system-x86_64 -name $(quote "$NAME") -pidfile $(quote "$_rd/qemu.pid")"
+  QCMD="$QCMD -machine q35,smm=on,accel=$ACCEL -cpu $CPU -smp $C_CPUS -m $C_RAM"
+  if [ "$C_SB" = yes ]; then
+    QCMD="$QCMD -global driver=cfi.pflash01,property=secure,value=on"
+  fi
+  QCMD="$QCMD -drive if=pflash,format=raw,unit=0,readonly=on,file=$(quote "$CODE")"
+  QCMD="$QCMD -drive if=pflash,format=raw,unit=1,file=$(quote "$VM/OVMF_VARS.fd")"
+  QCMD="$QCMD -chardev socket,id=chrtpm,path=$(quote "$_rd/tpm.sock") -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-crb,tpmdev=tpm0"
+  QCMD="$QCMD -drive id=disk0,if=none,format=qcow2,discard=unmap,detect-zeroes=unmap,file=$(quote "$VM/disk.qcow2") -device nvme,serial=personalos0,drive=disk0,bootindex=2"
+  # the discs sit on the two first ports of the PC's own disc controller
+  if [ -n "$C_DISC" ]; then
+    QCMD="$QCMD -drive id=cd0,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$C_DISC") -device ide-cd,bus=ide.0,drive=cd0,bootindex=1"
+  fi
+  if [ -n "$C_DRIVERS" ]; then
+    QCMD="$QCMD -drive id=cd1,if=none,media=cdrom,readonly=on,format=raw,file=$(quote "$C_DRIVERS") -device ide-cd,bus=ide.1,drive=cd1"
+  fi
+  if [ "$C_NET" = yes ]; then
+    QCMD="$QCMD -nic user,model=e1000e"
+  else
+    QCMD="$QCMD -nic none"
+  fi
+  # -vga none: the one screen card below is the only one (the default one would be a second)
+  QCMD="$QCMD -vga none -device VGA,vgamem_mb=64 -device qemu-xhci -device usb-tablet"
+  QCMD="$QCMD -audiodev $(audio_backend),id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0"
+  QCMD="$QCMD -rtc base=localtime -display gtk,window-close=off"
+  QCMD="$QCMD -qmp unix:$(quote "$_rd/qmp.sock"),server=on,wait=off"
+}
+
+# the programs that start the virtual PC through the app compartment (personal-os-run),
+# with room for all its memory, and not the usual share of the computer
+runner() {
+  if [ "${PERSONAL_OS_NO_RUNNER:-0}" != 1 ] && command -v personal-os-run >/dev/null 2>&1; then
+    printf 'personal-os-run --memory-mb %s ' "$((C_RAM + 800))"
+  fi
+}
+
+do_start() {
+  NAME=$1
+  VM=$VMROOT/$NAME
+  [ -d "$VM" ] || fail 2 "there is no virtual PC called $NAME. Try: $PROG list"
+  cfg_load || exit 5
+  # a new installation disc, or a driver disc, asked for on this start (kept for the next ones)
+  if [ -n "$NEW_DISC" ]; then
+    if [ "$NEW_DISC" = none ]; then C_DISC=; else C_DISC=$NEW_DISC; fi
+  fi
+  if [ -n "$NEW_DRIVERS" ]; then
+    if [ "$NEW_DRIVERS" = none ]; then C_DRIVERS=; else C_DRIVERS=$NEW_DRIVERS; fi
+  fi
+  for _f in disk.qcow2 OVMF_VARS.fd; do
+    [ -f "$VM/$_f" ] || fail 5 "the virtual PC $NAME is damaged: $_f is missing."
+  done
+  [ -d "$VM/tpm" ] || fail 5 "the virtual PC $NAME is damaged: its TPM folder is missing."
+  for _p in "$C_DISC" "$C_DRIVERS"; do
+    if [ -n "$_p" ] && [ ! -f "$_p" ]; then
+      fail 2 "the disc image $_p cannot be found. Start with --disc none, or with another file."
+    fi
+  done
+  needs_layer || exit 3
+  case $RUNROOT in
+    /nonexistent-no-runtime-folder/*) fail 5 "this login has no folder for running programs (XDG_RUNTIME_DIR is not set); log in again through the desktop." ;;
+  esac
+  if is_running; then
+    fail 5 "the virtual PC $NAME is already running."
+  fi
+  if ! kvm_ok; then
+    say "warning: this computer cannot give a virtual PC hardware help ($KVM cannot be used), so it will be very slow. Check that virtualisation is switched on in the firmware, and that you are in the group of that device."
+  fi
+  check_resources "$C_RAM" || exit 5
+  build_command
+  if [ "$DRY" -eq 1 ]; then
+    printf '%s\n' "$TPMCMD"
+    printf '%s%s\n' "$(runner)" "$QCMD"
+    exit 0
+  fi
+  refuse_root
+  if [ -n "$NEW_DISC" ] || [ -n "$NEW_DRIVERS" ]; then cfg_write; fi
+  _rd=$(run_dir)
+  if ! mkdir -p "$_rd" || ! chmod 700 "$_rd"; then fail 5 "cannot make a folder for the running virtual PC ($_rd)."; fi
+  # a TPM left over from a start that did not come to anything
+  if [ -f "$_rd/swtpm.pid" ]; then
+    _old=$(cat "$_rd/swtpm.pid" 2>/dev/null)
+    if is_number "$_old" && tr '\0' ' ' < "/proc/$_old/cmdline" 2>/dev/null | grep -q -F -- "$_rd/tpm.sock"; then kill "$_old" 2>/dev/null; fi
+  fi
+  rm -f "$_rd/tpm.sock" "$_rd/qmp.sock" "$_rd/swtpm.pid" "$_rd/qemu.pid"
+  # the TPM first; it stops by itself when the virtual PC lets go of it
+  eval "$TPMCMD" || fail 5 "the TPM of the virtual PC could not be started."
+  _n=0
+  while [ ! -S "$_rd/tpm.sock" ] && [ "$_n" -lt 50 ]; do sleep 0.1; _n=$((_n + 1)); done
+  [ -S "$_rd/tpm.sock" ] || fail 5 "the TPM of the virtual PC did not come up."
+  say "starting the virtual PC $NAME ($C_RAM MB, $C_CPUS processors)"
+  # The virtual PC runs as a child of this program, which stays until it has ended, and then ends the
+  # TPM too (the TPM ends by itself when the virtual PC lets go of it; this is for one that never got
+  # that far). The virtual PC is in an app compartment of its own, named after its program, with its
+  # own amount of memory.
+  TPM_SOCK=$_rd/tpm.sock
+  TPM_PID=$_rd/swtpm.pid
+  trap end_tpm EXIT
+  trap 'exit 143' HUP INT TERM
+  eval "$(runner)$QCMD"
+  exit $?
+}
+
+# end_tpm: ends the TPM of this virtual PC, if it still is that one
+end_tpm() {
+  [ -f "${TPM_PID:-}" ] || return 0
+  _p=$(cat "$TPM_PID" 2>/dev/null)
+  is_number "$_p" || return 0
+  if tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null | grep -q -F -- "$TPM_SOCK"; then
+    kill "$_p" 2>/dev/null
+  fi
+  return 0
+}
+
+# ---- making one ----------------------------------------------------------------
+
+do_create() {
+  NAME=$1
+  VM=$VMROOT/$NAME
+  [ ! -e "$VM" ] || fail 2 "a virtual PC called $NAME exists already."
+  needs_layer || exit 3
+  if [ "$DRY" -eq 1 ]; then
+    printf '# would make the virtual PC %s in %s: %s MB of memory, %s processors, a disk of up to %s GB, Secure Boot %s, network %s\n' \
+      "$NAME" "$VM" "$C_RAM" "$C_CPUS" "$C_DISK" "$C_SB" "$C_NET"
+    exit 0
+  fi
+  refuse_root
+  if [ "$FORCE" -eq 0 ]; then
+    _room=$(free_mb "$VMROOT")
+    if [ -n "$_room" ] && [ "$_room" -lt 25000 ]; then
+      fail 5 "not enough room: ${_room} MB free, and a Windows installation needs at least 25000 MB (use --force to try anyway)."
+    fi
+    _tot=$(total_mb)
+    if [ -n "$_tot" ] && [ "$_tot" -lt $((C_RAM + 1024)) ]; then
+      fail 5 "this computer has ${_tot} MB of memory in all, too little for a virtual PC with $C_RAM MB (use --ram, or --force)."
+    fi
+  fi
+  mkdir -p "$VMROOT" && chmod 700 "$VMROOT" 2>/dev/null
+  mkdir -p "$VM/tpm" || fail 5 "cannot make the folder $VM."
+  chmod 700 "$VM" "$VM/tpm"
+  if [ "$C_SB" = yes ]; then _vars=OVMF_VARS_4M.ms.fd; else _vars=OVMF_VARS_4M.fd; fi
+  if ! cp -- "$OVMF_DIR/$_vars" "$VM/OVMF_VARS.fd"; then
+    undo_create; fail 5 "the firmware settings could not be copied."
+  fi
+  chmod 600 "$VM/OVMF_VARS.fd"
+  if ! qemu-img create -q -f qcow2 "$VM/disk.qcow2" "${C_DISK}G" >/dev/null 2>&1; then
+    undo_create; fail 5 "the disk could not be made."
+  fi
+  if ! swtpm_setup --tpm2 --tpmstate "$VM/tpm" --createek --create-ek-cert --create-platform-cert --lock-nvram --overwrite >/dev/null 2>&1; then
+    undo_create; fail 5 "the TPM could not be set up."
+  fi
+  if ! cfg_write; then undo_create; fail 5 "the settings could not be written."; fi
+  write_menu_entry
+  say "made the virtual PC $NAME: $C_RAM MB of memory, $C_CPUS processors, a disk of up to $C_DISK GB."
+  say "start it from the menu (\"$NAME (virtual PC)\") or with: $PROG start $NAME"
+  if [ -z "$C_DISC" ]; then
+    say "it has no installation disc yet: use $PROG start $NAME --disc YOUR-DISC.iso"
+  fi
+  say "Windows needs your own licence; Windows 11 finds the TPM and Secure Boot it asks for."
+  say "when the window says to press any key to boot from CD or DVD, press one."
+}
+
+undo_create() { rm -rf -- "${VM:?}"; }
+
+write_menu_entry() {
+  mkdir -p "$APPDIR" || return 0
+  {
+    printf '[Desktop Entry]\nType=Application\n'
+    printf 'Name=%s (virtual PC)\n' "$NAME"
+    printf 'Comment=A virtual PC (%s)\n' "$PROG"
+    printf 'Exec=%s start %s\n' "$PROG" "$NAME"
+    printf 'Icon=computer\nTerminal=false\nCategories=System;Emulator;\nStartupNotify=true\n'
+  } > "$APPDIR/personal-os-vm-$NAME.desktop"
+}
+
+# ---- stopping, listing, deleting ----------------------------------------------------
+
+# qmp COMMAND... : speaks to the running virtual PC over its control socket
+qmp() {
+  python3 -I - "$(run_dir)/qmp.sock" "$@" <<'PYEND'
+import json, socket, sys
+path = sys.argv[1]
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(10)
+try:
+    s.connect(path)
+    f = s.makefile("rw")
+    f.readline()
+    for command in ["qmp_capabilities"] + sys.argv[2:]:
+        f.write(json.dumps({"execute": command}) + "\n")
+        f.flush()
+        while True:
+            line = f.readline()
+            if not line:
+                raise SystemExit(0)
+            reply = json.loads(line)
+            if "return" in reply or "error" in reply:
+                break
+except (OSError, ValueError):
+    raise SystemExit(1)
+PYEND
+}
+
+do_stop() {
+  NAME=$1
+  VM=$VMROOT/$NAME
+  [ -d "$VM" ] || fail 2 "there is no virtual PC called $NAME."
+  if ! is_running; then
+    say "the virtual PC $NAME is not running."
+    exit 0
+  fi
+  _pid=$(cat "$(run_dir)/qemu.pid")
+  if [ "$DRY" -eq 1 ]; then
+    printf '# would ask the virtual PC %s to shut down%s\n' "$NAME" "$(if [ "$FORCE" -eq 1 ]; then echo ', and stop it at once'; fi)"
+    exit 0
+  fi
+  if [ "$FORCE" -eq 1 ]; then
+    qmp quit || kill "$_pid" 2>/dev/null
+    _n=0
+    while is_running && [ "$_n" -lt 100 ]; do sleep 0.1; _n=$((_n + 1)); done
+    if is_running; then kill "$_pid" 2>/dev/null; fi
+    say "the virtual PC $NAME was stopped; what was not saved in it is lost."
+    exit 0
+  fi
+  qmp system_powerdown || fail 5 "the virtual PC $NAME did not answer. Use --force to stop it."
+  say "asked $NAME to shut down, like a press of the power button; Windows may ask about open programs first."
+  _n=0
+  while is_running && [ "$_n" -lt "${PERSONAL_OS_STOP_WAIT:-60}" ]; do sleep 1; _n=$((_n + 1)); done
+  if is_running; then
+    fail 5 "$NAME is still running. Look at its window; or use --force, which stops it at once (what is not saved in it is lost)."
+  fi
+  say "the virtual PC $NAME has shut down."
+}
+
+do_list() {
+  [ -d "$VMROOT" ] || exit 0
+  for _d in "$VMROOT"/*/; do
+    [ -f "${_d}config" ] || continue
+    NAME=$(basename -- "$_d")
+    valid_name "$NAME" || continue
+    VM=$VMROOT/$NAME
+    cfg_load 2>/dev/null || continue
+    if is_running; then _st=running; else _st=stopped; fi
+    _used=$(du -sm -- "$VM" 2>/dev/null | cut -f1)
+    printf '%s|%s|%s|%s|%s|%s\n' "$NAME" "$_st" "$C_RAM" "$C_CPUS" "${_used:-0}" "$C_DISC"
+  done
+}
+
+do_delete() {
+  NAME=$1
+  VM=$VMROOT/$NAME
+  [ -d "$VM" ] || fail 2 "there is no virtual PC called $NAME."
+  if is_running; then fail 5 "the virtual PC $NAME is running. Stop it first."; fi
+  _used=$(du -sm -- "$VM" 2>/dev/null | cut -f1)
+  if [ "$DRY" -eq 1 ]; then
+    printf '# would delete the virtual PC %s with everything in it (%s MB)\n' "$NAME" "${_used:-0}"
+    exit 0
+  fi
+  if [ "${YES:-0}" -ne 1 ]; then
+    say "this would delete the virtual PC $NAME with everything in it (${_used:-0} MB). Windows and what was saved in it cannot be got back. Add --yes to do it."
+    exit 2
+  fi
+  rm -rf -- "${VM:?}" "$(run_dir)"
+  rm -f -- "$APPDIR/personal-os-vm-$NAME.desktop"
+  say "deleted the virtual PC $NAME."
+}
+
+# ---- the command line ---------------------------------------------------------------
+
+CMD=${1-}
+case $CMD in
+  ''|-h|--help|help) usage; [ -n "$CMD" ] && exit 0; exit 2 ;;
+esac
+shift
+
+NEW_DISC=
+NEW_DRIVERS=
+YES=0
+C_RAM=4096
+C_CPUS=2
+C_DISK=64
+C_SB=yes
+C_NET=yes
+C_DISC=
+C_DRIVERS=
+OPEN_NAME=windows
+POS1=
+POS2=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dry-run) DRY=1 ;;
+    --force) FORCE=1 ;;
+    --yes) YES=1 ;;
+    --no-secure-boot) C_SB=no ;;
+    --no-network) C_NET=no ;;
+    --disk|--ram|--cpus|--disc|--drivers|--name)
+      [ $# -ge 2 ] || fail 2 "$1 needs a value."
+      case $1 in
+        --disk) is_number "$2" && [ "$2" -ge 8 ] && [ "$2" -le 4096 ] || fail 2 "--disk needs a number of GB, 8 to 4096."; C_DISK=$2 ;;
+        --ram) is_number "$2" && [ "$2" -ge 1024 ] && [ "$2" -le 262144 ] || fail 2 "--ram needs a number of MB, 1024 or more."; C_RAM=$2 ;;
+        --cpus) is_number "$2" && [ "$2" -ge 1 ] && [ "$2" -le 64 ] || fail 2 "--cpus needs a number, 1 to 64."; C_CPUS=$2 ;;
+        --disc) NEW_DISC=$2 ;;
+        --drivers) NEW_DRIVERS=$2 ;;
+        --name) OPEN_NAME=$2 ;;
+      esac
+      shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) fail 2 "unknown option: $1" ;;
+    *) if [ -z "$POS1" ]; then POS1=$1; elif [ -z "$POS2" ]; then POS2=$1; else fail 2 "too many words: $1"; fi ;;
+  esac
+  shift
+done
+
+# a disc image on the command line: made absolute, checked
+abs_disc() { # PATH -> prints the absolute path of an existing file, or fails
+  case $1 in
+    /*) _a=$1 ;;
+    *)
+      _d=$(cd "$(dirname -- "$1")" 2>/dev/null && pwd) || return 1
+      _a=$_d/$(basename -- "$1") ;;
+  esac
+  [ -f "$_a" ] || return 1
+  sane_path "$_a" || return 1
+  printf '%s\n' "$_a"
+}
+
+case $CMD in
+  create)
+    [ -n "$POS1" ] || fail 2 "create needs a name."
+    valid_name "$POS1" || fail 2 "a name may use letters, digits, dots, dashes and underscores, start with a letter or digit, and be at most 32 long."
+    if [ -n "$POS2" ]; then
+      C_DISC=$(abs_disc "$POS2") || fail 2 "the disc image $POS2 cannot be found."
+    fi
+    do_create "$POS1" ;;
+  open)
+    [ -n "$POS1" ] || fail 2 "open needs a disc image."
+    valid_name "$OPEN_NAME" || fail 2 "the name is not usable (letters, digits, dots, dashes and underscores)."
+    _disc=$(abs_disc "$POS1") || fail 2 "the disc image $POS1 cannot be found."
+    if [ ! -d "$VMROOT/$OPEN_NAME" ]; then
+      C_DISC=$_disc
+      if [ "$DRY" -eq 1 ]; then
+        printf '# would make the virtual PC %s first, with this disc, and then start it\n' "$OPEN_NAME"
+        exit 0
+      fi
+      ( do_create "$OPEN_NAME" ) || exit $?
+    fi
+    NEW_DISC=$_disc
+    do_start "$OPEN_NAME" ;;
+  start)
+    [ -n "$POS1" ] || fail 2 "start needs a name."
+    valid_name "$POS1" || fail 2 "that is not a name of a virtual PC."
+    [ -z "$NEW_DISC" ] || [ "$NEW_DISC" = none ] || NEW_DISC=$(abs_disc "$NEW_DISC") || fail 2 "the disc image cannot be found."
+    [ -z "$NEW_DRIVERS" ] || [ "$NEW_DRIVERS" = none ] || NEW_DRIVERS=$(abs_disc "$NEW_DRIVERS") || fail 2 "the driver disc image cannot be found."
+    do_start "$POS1" ;;
+  stop)
+    [ -n "$POS1" ] || fail 2 "stop needs a name."
+    valid_name "$POS1" || fail 2 "that is not a name of a virtual PC."
+    do_stop "$POS1" ;;
+  list)
+    do_list ;;
+  delete)
+    [ -n "$POS1" ] || fail 2 "delete needs a name."
+    valid_name "$POS1" || fail 2 "that is not a name of a virtual PC."
+    do_delete "$POS1" ;;
+  *)
+    say "unknown command: $CMD"
+    usage
+    exit 2 ;;
+esac

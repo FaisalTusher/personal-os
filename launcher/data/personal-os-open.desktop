@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Open with Personal OS
-Comment=Opens Linux, Windows, Mac and Android apps with the right layer
+Comment=Opens Linux, Windows, Mac and Android apps, and disc images, with the right layer
 Exec=open-app %f
 Terminal=false
 NoDisplay=true
-MimeType=application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-dos-executable;application/x-msi;application/x-bat;application/vnd.android.package-archive;application/x-apple-diskimage;application/x-executable;application/vnd.appimage;application/vnd.flatpak;application/vnd.flatpak.ref;
+MimeType=application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-dos-executable;application/x-msi;application/x-bat;application/vnd.android.package-archive;application/x-apple-diskimage;application/x-executable;application/vnd.appimage;application/vnd.flatpak;application/vnd.flatpak.ref;application/x-iso9660-image;application/x-cd-image;

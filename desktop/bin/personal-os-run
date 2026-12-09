@@ -2,8 +2,14 @@
 # personal-os-run - start a program as an app of its own, so that one greedy
 # app cannot take the whole computer.
 #
-# Usage: personal-os-run [--show] PROGRAM [ARGUMENTS...]
-#   --show   print how the program would be started, and stop
+# Usage: personal-os-run [--show] [--memory-mb MB] PROGRAM [ARGUMENTS...]
+#   --show        print how the program would be started, and stop
+#   --memory-mb   this app may take MB of memory before it is slowed down, and
+#                 a tenth and 256 MB more before it is stopped, instead of the
+#                 shares below. For an app that is made to be big (a virtual
+#                 PC with a memory of its own). Never more than 90 per cent of
+#                 the computer's memory; 100 in your own numbers ("no limit")
+#                 still means no limit.
 #
 # The launcher, the rail, the desktop's menu and open-app start programs
 # through this. Each program gets a compartment of its own in your session
@@ -53,11 +59,21 @@ MEMINFO=${PERSONAL_OS_MEMINFO:-/proc/meminfo}
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
 SHOW=0
-case ${1-} in
-  --show) SHOW=1; shift ;;
-  -h|--help) usage; exit 0 ;;
-  -*) printf '%s: unknown option: %s\n' "$PROG" "$1" >&2; exit 2 ;;
-esac
+MEMMB=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --show) SHOW=1; shift ;;
+    --memory-mb)
+      case ${2-} in
+        ''|*[!0-9]*|0*) printf '%s: --memory-mb needs a number of MB\n' "$PROG" >&2; exit 2 ;;
+      esac
+      [ "${#2}" -le 7 ] || { printf '%s: --memory-mb needs a number of MB\n' "$PROG" >&2; exit 2; }
+      MEMMB=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) printf '%s: unknown option: %s\n' "$PROG" "$1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
 [ $# -gt 0 ] || { usage; exit 2; }
 
 # setting KEY DEFAULT LOWEST HIGHEST -> the number from the settings files
@@ -96,6 +112,24 @@ part() {
   fi
 }
 
+# The marks: shares of the memory, or, for an app that asked for an amount of
+# its own, that amount (and a little more before it is stopped), but never more
+# than 90 per cent of the computer's memory, and not at all when your own
+# numbers say "no limit".
+HIGH=$(part "$SLOW")
+MAX=$(part "$STOP")
+if [ -n "$MEMMB" ] && [ "$SLOW" -lt 100 ] && [ "$STOP" -lt 100 ]; then
+  _hi=$((MEMMB * 1024))
+  _max=$((_hi + _hi / 10 + 262144))
+  if [ "$TOTAL_KB" -gt 0 ]; then
+    _cap=$((TOTAL_KB * 90 / 100))
+    [ "$_hi" -le "$_cap" ] || _hi=$_cap
+    [ "$_max" -le "$_cap" ] || _max=$_cap
+  fi
+  HIGH="${_hi}K"
+  MAX="${_max}K"
+fi
+
 # A name for the compartment: the program's own, cleaned, and this process's
 # number, so that two of the same program do not collide.
 NAME=$(basename -- "$1" | tr -c 'A-Za-z0-9_.\n' '_' | cut -c 1-40)
@@ -104,7 +138,7 @@ UNIT="app-personalos-${NAME:-app}-$$.scope"
 # Every word of these options is a number checked above or a cleaned name, so
 # they can travel as one line of words.
 PLAIN="--user --scope --quiet --collect --slice=app.slice --unit=$UNIT"
-PLAIN="$PLAIN -p MemoryHigh=$(part "$SLOW") -p MemoryMax=$(part "$STOP") -p MemorySwapMax=$(part "$SWAP") -p CPUWeight=$SHARE"
+PLAIN="$PLAIN -p MemoryHigh=$HIGH -p MemoryMax=$MAX -p MemorySwapMax=$(part "$SWAP") -p CPUWeight=$SHARE"
 # (a session manager older than version 253 does not know the last word; the
 # compartment is then made without it, see below)
 OPTS="$PLAIN -p OOMPolicy=continue"

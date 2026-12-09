@@ -244,6 +244,13 @@ def title_of(name, lines):
     if name in ("personal_os_sandbox", "open_app") or name.startswith("wine"):
         programs = windows_programs(lines)
         return "%s (Windows)" % programs[0] if programs else "Windows program"
+    if name == "qemu_system_x86_64":    # a virtual PC: called by the name it was given
+        for words in lines:
+            if "-name" in words[:-1]:
+                label = words[words.index("-name") + 1].split(",")[0]
+                if label:
+                    return "%s (virtual PC)" % label
+        return "Virtual PC"
     if name in TITLES:
         return TITLES[name]
     known = ENTRIES.title_of(name)

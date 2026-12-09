@@ -745,5 +745,91 @@ check dotnet-dry-run-native-silent "no" "$(PATH="$FAKE_DN:/usr/bin:/bin" PERSONA
 check dotnet-dry-run-touches-nothing "no" "$([ -d "$DRIVES/default" ] && echo yes || echo no)"
 rm -rf "${DRIVES:?}"
 
+# ---- disc images (.iso): a virtual PC of their own ---------------------------------
+# The words CD001 (ISO 9660) or BEA01 (UDF) stand at byte 32769 of a disc image.
+mkiso() { # FILE WORD
+  { dd if=/dev/zero bs=32769 count=1 2>/dev/null; printf '%s' "$2"; pad 2000; } > "$1"
+}
+mkiso "$T/disc.iso" CD001
+mkiso "$T/udf.ISO" BEA01
+mkiso "$T/other.iso" XXXXX
+mkiso "$T/disc.img" CD001
+pad 100 > "$T/tiny.iso"
+check detect-iso-9660 disc-image "$(kind "$T/disc.iso")"
+check detect-iso-udf-and-capitals disc-image "$(kind "$T/udf.ISO")"
+check detect-iso-without-the-words unknown "$(kind "$T/other.iso")"
+check detect-disc-under-another-extension unknown "$(kind "$T/disc.img")"
+check detect-iso-too-short unknown "$(kind "$T/tiny.iso")"
+check detect-iso-wins-over-nothing-else unknown "$(kind "$T/notes.txt")"
+# the stand-ins: the virtual PC program writes down how it was asked; so does the compartment program
+FAKEQ=$T/fake-qemu
+mkdir -p "$FAKEQ"
+printf '#!/bin/sh\nexit 0\n' > "$FAKEQ/qemu-system-x86_64"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/vm.log"\n' "$T" > "$FAKEQ/personal-os-vm"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/runner.log"\nexec "$@"\n' "$T" > "$FAKEQ/personal-os-run"
+chmod +x "$FAKEQ"/*
+WITHQ="$FAKEQ:/usr/bin:/bin"
+check cmd-iso "personal-os-vm open '$T/disc.iso'" "$(PATH=$WITHQ "$OA" --dry-run "$T/disc.iso" 2>&1)"
+check cmd-iso-capital-name "personal-os-vm open '$T/udf.ISO'" "$(PATH=$WITHQ "$OA" --dry-run "$T/udf.ISO" 2>&1)"
+rm -f "$T/vm.log" "$T/runner.log"
+PATH=$WITHQ "$OA" "$T/disc.iso" >/dev/null 2>&1
+check run-iso-exit 0 "$?"
+check run-iso "open $T/disc.iso" "$(cat "$T/vm.log" 2>/dev/null)"
+# the virtual PC program makes its own compartment, with room for its memory: none is put around it
+check run-iso-no-outer-compartment no "$([ -e "$T/runner.log" ] && echo yes || echo no)"
+# no Windows layer is needed to open a disc
+rm -f "$T/vm.log"
+check run-iso-needs-no-wine 0 "$(code env PATH="$WITHQ" "$OA" "$T/disc.iso")"
+check run-iso-needs-no-wine-ran "open $T/disc.iso" "$(cat "$T/vm.log" 2>/dev/null)"
+# not installed: every program of this computer but that one (a computer that has QEMU would
+# otherwise show the layer as installed)
+NOQ=$T/without-qemu
+mkdir -p "$NOQ"
+for d in /usr/bin /bin; do
+  for f in "$d"/*; do
+    b=${f##*/}
+    [ "$b" = qemu-system-x86_64 ] || [ -e "$NOQ/$b" ] || ln -s "$f" "$NOQ/$b"
+  done
+done
+out=$(PATH=$NOQ "$OA" "$T/disc.iso" 2>&1); rc=$?
+check iso-not-installed-exit 3 "$rc"
+check_has iso-not-installed-says "$out" 'the virtual PC layer is not installed\. Turn it on in Settings, under Apps \(or: sudo personal-os-module on windows-pc\)\.'
+check iso-not-installed-dry-run 3 "$(code env PATH="$NOQ" "$OA" --dry-run "$T/disc.iso")"
+# switched off in Settings
+mkdir -p "$T/offq/var/lib/personal-os/modules"
+echo off > "$T/offq/var/lib/personal-os/modules/windows-pc"
+rm -f "$T/vm.log"
+out=$(PATH=$WITHQ PERSONAL_OS_ROOT=$T/offq "$OA" "$T/disc.iso" 2>&1); rc=$?
+check iso-off-exit 3 "$rc"
+check_has iso-off-says "$out" 'the virtual PC layer is switched off\. Turn it on in Settings, under Apps \(or: sudo personal-os-module on windows-pc\)\.'
+check iso-off-no-run no "$([ -e "$T/vm.log" ] && echo yes || echo no)"
+# the Windows switch is another switch
+echo on > "$T/offq/var/lib/personal-os/modules/windows-pc"
+echo off > "$T/offq/var/lib/personal-os/modules/windows"
+check iso-windows-off-leaves-discs 0 "$(code env PATH="$WITHQ" PERSONAL_OS_ROOT="$T/offq" "$OA" "$T/disc.iso")"
+# started from the file manager: Settings is shown, on the page where it can be turned on
+WINQ=$T/fake-window-q
+mkdir -p "$WINQ"
+cp "$FAKEQ"/* "$WINQ/"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/settings.log"\nexit 0\n' "$T" > "$WINQ/personal-os-settings"
+chmod +x "$WINQ/personal-os-settings"
+echo off > "$T/offq/var/lib/personal-os/modules/windows-pc"
+rm -f "$T/settings.log" "$T/vm.log"
+PATH="$WINQ:/usr/bin:/bin" PERSONAL_OS_WINDOW=1 DISPLAY=:0 PERSONAL_OS_ROOT=$T/offq "$OA" "$T/disc.iso" >/dev/null 2>&1
+check window-iso-off-opens-settings "apps --want windows-pc --file $T/disc.iso" "$(cat "$T/settings.log" 2>/dev/null)"
+check window-iso-off-no-run no "$([ -e "$T/vm.log" ] && echo yes || echo no)"
+# never as root
+check iso-as-root 6 "$(code env PATH="$WITHQ" PERSONAL_OS_TEST_UID=0 "$OA" "$T/disc.iso")"
+check iso-as-root-dry-run 0 "$(code env PATH="$WITHQ" PERSONAL_OS_TEST_UID=0 "$OA" --dry-run "$T/disc.iso")"
+# a double-click in the file manager is offered for disc images
+check desktop-entry-has-discs 1 "$(grep -c 'application/x-iso9660-image' "$HERE/../data/personal-os-open.desktop")"
+# a file name with odd letters arrives in one piece
+mkiso "$T/work/it's a disc; touch pwned.iso" CD001
+rm -f "$T/vm.log"
+PATH=$WITHQ "$OA" "$T/work/it's a disc; touch pwned.iso" >/dev/null 2>&1
+check iso-odd-name "open $T/work/it's a disc; touch pwned.iso" "$(cat "$T/vm.log" 2>/dev/null)"
+check iso-odd-name-nothing-ran no "$([ -e "$T/work/pwned.iso" ] || [ -e pwned.iso ] && echo yes || echo no)"
+rm -f "$T/work/it's a disc; touch pwned.iso"
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

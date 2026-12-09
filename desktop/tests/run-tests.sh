@@ -440,7 +440,18 @@ check_has stage-bad-switch-says "$(cat "$T/bad.log")" "switches take 0 or 1, not
 
 mkdir -p "$T/sroot/usr/share/personal-os/modules" "$T/sroot/etc/personal-os/modules"
 cp "$REPO"/desktop/modules/*.module "$T/sroot/usr/share/personal-os/modules/"
-printf '#!/bin/sh\nPERSONAL_OS_ROOT="%s/sroot" exec sh "%s/personal-os-module" "$@"\n' "$T" "$BIN" > "$T/bin/the-module"
+# The programs of this computer, but not the ones the layers look for: a computer that has Wine or
+# QEMU would otherwise show a layer as installed before anything turned it on.
+mkdir -p "$T/hostbin"
+for _d in /usr/bin /bin; do
+  for _f in "$_d"/*; do
+    case ${_f##*/} in
+      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64) ;;
+      *) [ -e "$T/hostbin/${_f##*/}" ] || ln -s "$_f" "$T/hostbin/${_f##*/}" ;;
+    esac
+  done
+done
+printf '#!/bin/sh\nPATH="%s/hostbin" PERSONAL_OS_ROOT="%s/sroot" exec sh "%s/personal-os-module" "$@"\n' "$T" "$T" "$BIN" > "$T/bin/the-module"
 printf '#!/bin/sh\necho "wallpaper=/x.jpg"; echo "accent=%s"; echo "rail=left"\n' '${LOOK_ACCENT:-#5aa9ff}' > "$T/bin/the-look"
 chmod +x "$T/bin/the-module" "$T/bin/the-look"
 got=$(PERSONAL_OS_MODULE="$T/bin/the-module" PERSONAL_OS_LOOK="$T/bin/the-look" PERSONAL_OS_SHARE="$REPO/desktop/data" \
@@ -493,7 +504,7 @@ EOF
 )
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
 sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
-layers: [('windows', 'off', 'light'), ('android', 'off', 'heavy'), ('mac', 'planned', 'light'), ('windows-pc', 'planned', 'heavy'), ('iphone', 'impossible', 'light')]
+layers: [('windows', 'off', 'light'), ('android', 'off', 'heavy'), ('mac', 'planned', 'light'), ('windows-pc', 'off', 'heavy'), ('iphone', 'impossible', 'light')]
 windows: Windows apps 490 ok {}
 light: ('Turn Windows apps on?', \"This downloads about 490 MB and takes about 2.2 GB of disk space. Wine and its programs come from Debian's package sources and are kept up to date with the rest of the system. One extra that Debian does not have, the .NET runtime (85 MB of the download), comes from Wine's makers and must match a fixed fingerprint. A person's Windows drive starts at about 1.4 GB; the first .NET program adds about 0.3 GB to it.\\n\\nEach person who uses them needs about 1.7 GB more, in a folder of their own.\", 'Turn on', False)
 again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)
@@ -686,6 +697,22 @@ printf 'nothing useful\n' > "$R/meminfo.bad"
 check_has run-unknown-memory-size "$(env -i PATH="$R/with:/usr/bin:/bin" HOME="$R/home" XDG_RUNTIME_DIR="$R/rt" PERSONAL_OS_ROOT="$R/root" PERSONAL_OS_MEMINFO="$R/meminfo.bad" sh "$RUN" --show x)" 'MemoryHigh=infinity -p MemoryMax=infinity '
 check run-nothing-to-start 2 "$(run_it "$R/with" >/dev/null 2>&1; echo $?)"
 check run-unknown-option 2 "$(run_it "$R/with" --sideways x >/dev/null 2>&1; echo $?)"
+# an app made to be big (a virtual PC) asks for an amount of its own: that amount to slow it,
+# a tenth and 256 MB more to stop it, never more than 90 per cent of the memory (3600000K here)
+check_has run-memory-own-amount "$(run_it "$R/with" --show --memory-mb 1000 x)" 'MemoryHigh=1024000K -p MemoryMax=1388544K -p MemorySwapMax=600000K -p CPUWeight=100 '
+check_has run-memory-own-amount-any-order "$(run_it "$R/with" --memory-mb 1000 --show x)" 'MemoryHigh=1024000K -p MemoryMax=1388544K '
+check_has run-memory-never-over-nine-tenths "$(run_it "$R/with" --show --memory-mb 9000 x)" 'MemoryHigh=3600000K -p MemoryMax=3600000K '
+out=$(run_it "$R/with" --memory-mb 1000 "$R/prog" big); rc=$?
+check run-memory-own-amount-runs "7|ran: big | oom=200" "$rc|$out"
+check_has run-memory-own-amount-asked "$(cat "$R/asked")" ' -p MemoryHigh=1024000K -p MemoryMax=1388544K -p MemorySwapMax=600000K '
+printf 'MEMORY_SLOW_AT=100\nMEMORY_STOP_AT=100\nSWAP_AT_MOST=100\n' > "$R/home/.config/personal-os/apps.conf"
+check_has run-memory-own-amount-no-limit-wins "$(run_it "$R/with" --show --memory-mb 1000 x)" 'MemoryHigh=infinity -p MemoryMax=infinity '
+rm -f "$R/home/.config/personal-os/apps.conf"
+check_has run-memory-own-amount-unknown-total "$(env -i PATH="$R/with:/usr/bin:/bin" HOME="$R/home" XDG_RUNTIME_DIR="$R/rt" PERSONAL_OS_ROOT="$R/root" PERSONAL_OS_MEMINFO="$R/meminfo.bad" sh "$RUN" --show --memory-mb 1000 x)" 'MemoryHigh=1024000K -p MemoryMax=1388544K '
+for bad in abc 0 007 -5 '' 12345678 '1 2'; do
+  check "run-memory-bad-number-[$bad]" 2 "$(run_it "$R/with" --memory-mb "$bad" x >/dev/null 2>&1; echo $?)"
+done
+check run-memory-no-number 2 "$(run_it "$R/with" --memory-mb >/dev/null 2>&1; echo $?)"
 # the settings file that comes with the system: plain numbers, in range
 check apps-conf-lines "" "$(grep -v '^#' "$REPO/desktop/data/apps.conf" | grep -v '^$' | grep -Ev '^(MEMORY_SLOW_AT|MEMORY_STOP_AT|SWAP_AT_MOST|CPU_SHARE)=[0-9]+$')"
 check apps-conf-values "55 65 15 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
@@ -817,6 +844,19 @@ loader.exec_module(tasks)
 print(*(tasks.same_program(one, other) for one, other in (
     ("libreoffice", "libreoffice_writer"), ("foot", "footclient"), ("chromium", "chromium"),
     ("gimp_2.10", "gimp"), ("organizer", "org"), ("calculator", "gnome_calculator"))))
+EOF
+)"
+
+# a virtual PC is called by the name it was given
+check tasks-title-virtual-pc "win11 (virtual PC)|Virtual PC|win11 (virtual PC)|Terminal" "$(python3 - "$TASKS" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("tasks", sys.argv[1])
+tasks = importlib.util.module_from_spec(importlib.util.spec_from_loader("tasks", loader))
+loader.exec_module(tasks)
+print(tasks.title_of("qemu_system_x86_64", [["qemu-system-x86_64", "-name", "win11", "-m", "4096"]]),
+      tasks.title_of("qemu_system_x86_64", [["qemu-system-x86_64", "-m", "4096"]]),
+      tasks.title_of("qemu_system_x86_64", [["sh"], ["qemu-system-x86_64", "-name", "win11,debug-threads=on"]]),
+      tasks.title_of("foot", [["foot"]]), sep="|")
 EOF
 )"
 

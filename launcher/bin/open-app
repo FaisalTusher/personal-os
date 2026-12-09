@@ -51,7 +51,7 @@ usage() {
 Usage: $PROG [options] [--] FILE
 
 Opens FILE with the right layer: Linux (native), Windows (Wine),
-Mac (Darling) or Android (Waydroid).
+Mac (Darling), Android (Waydroid), or, for a disc image (.iso), a virtual PC.
 
   --detect       print the detected file type and stop
   --detect-dotnet
@@ -158,6 +158,12 @@ detect() {
 
   if has_ext "$f" bat || has_ext "$f" cmd; then echo win-script; return; fi
   if has_ext "$f" dmg; then echo mac-dmg; return; fi
+  if has_ext "$f" iso; then
+    # a disc image: the words CD001 (ISO 9660) or BEA01 (UDF) stand at byte 32769
+    case $(hex "$f" 32769 5) in
+      4344303031|4245413031) echo disc-image; return ;;
+    esac
+  fi
   if has_ext "$f" flatpak || has_ext "$f" flatpakref; then echo linux-flatpak; return; fi
   if [ "$(hex "$f" 0 2)" = 2321 ]; then echo linux-script; return; fi
   echo unknown
@@ -235,6 +241,10 @@ plan() {
       LAYER=darling; LAYERNAME="Mac layer"; REQCMD=darling
       NOTE="Mac disk images and installers are not supported yet."
       return 4 ;;
+    disc-image)
+      # a disc to start a whole other system from: it gets a virtual PC of its own
+      LAYER=qemu; LAYERNAME="virtual PC layer"; REQCMD=qemu-system-x86_64
+      CMDSTR="personal-os-vm open $(quote "$file")" ;;
     android-apk)
       LAYER=waydroid; LAYERNAME="Android layer"; REQCMD=waydroid
       PREPSTR='# start the Android system first if it is not running, and open the app once it is installed'
@@ -253,6 +263,7 @@ module_of() {
     wine)     echo windows ;;
     waydroid) echo android ;;
     darling)  echo mac ;;
+    qemu)     echo windows-pc ;;
   esac
 }
 
@@ -274,13 +285,12 @@ has_window() {
 
 # The Windows drive: where it is, and setting it up. Wine fills a new drive
 # with its own copy of a Windows folder tree, which takes about a minute.
-# Wine's own set-up may offer to download two add-ons (for .NET programs and
+# Wine's own set-up would offer to download two add-ons (for .NET programs and
 # for built-in web pages) in a window of its own; that offer is switched off
-# for this one step, so that nothing waits for an answer. The files of both
-# add-ons come with the Windows layer (personal-os-module on windows): the web
-# page engine is set up by Wine from them when a program first asks for it, and
-# Wine Mono (.NET) is set up below, by this program, when a .NET program is
-# opened.
+# for this one step, so that nothing waits for an answer. Only one of the two
+# comes with the Windows layer (personal-os-module on windows): Wine Mono
+# (.NET), which is set up below, by this program, when a .NET program is
+# opened. The web page engine is not part of the layer (see SECURITY.md).
 wine_drive() {
   printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/personal-os/wine/default"
 }
@@ -732,8 +742,10 @@ fi
 # Every program opened here is an app of its own: one that tries to take the
 # whole computer is slowed down or stopped itself, and the desktop keeps
 # answering (see personal-os-run).
+# (The virtual PC program starts its own, with an amount of memory made to fit the
+# virtual PC; a compartment of the usual size around it would only be in the way.)
 RUNNER=
-if [ "${PERSONAL_OS_NO_RUNNER:-0}" != 1 ] && command -v personal-os-run >/dev/null 2>&1; then
+if [ "${PERSONAL_OS_NO_RUNNER:-0}" != 1 ] && [ "$LAYER" != qemu ] && command -v personal-os-run >/dev/null 2>&1; then
   RUNNER="personal-os-run "
 fi
 

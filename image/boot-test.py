@@ -502,9 +502,16 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   opened "${P%.exe}-window.exe" 120 >/tmp/probe-window.txt &
   i=0
   while [ "$i" -lt 120 ] && ! grep -q '^PROBE-WINDOW' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
-  sleep 3
-  echo "a .NET program with a window, in the desktop's list of windows: $(asuser personal-os-tasks --windows 2>&1 | grep -i -e probe -e 'net program' | cut -d'|' -f1,3 | head -n 2 | tr '\n' ' ')"
-  shot apps-3b-dotnet-window
+  # looked at every second for ten seconds: how often is the window in the desktop's list of windows
+  looks=0
+  seen=0
+  while [ "$looks" -lt 10 ]; do
+    if asuser personal-os-tasks --windows 2>&1 | grep -q -i -e probe -e 'net program'; then seen=$((seen + 1)); fi
+    [ "$looks" -ne 1 ] || echo "PERSONAL-OS-PICTURE apps-3b-dotnet-window"
+    sleep 1
+    looks=$((looks + 1))
+  done
+  echo "a .NET program with a window, in the desktop's list of windows: $seen of $looks looks: $(asuser personal-os-tasks --windows 2>&1 | grep -i -e probe -e 'net program' | cut -d'|' -f1,3 | head -n 2 | tr '\n' ' ')"
   i=0
   while [ "$i" -lt 40 ] && ! grep -q 'PROBE-WINDOW closed' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
   echo "a .NET program with a window says: $(grep '^PROBE-' /tmp/probe-window.txt | tr '\n' ' ' | cut -c 1-200)"
@@ -977,6 +984,218 @@ pkill -u "$U" -f 'date [+]%s%N' 2>/dev/null
 sleep 2
 echo "the smoothness part took $(($(date +%s) - sbegan)) seconds"
 echo PERSONAL-OS-SMOOTH-END
+# The virtual PC: Windows itself, or any system on a disc, in a window of its own. A Windows
+# disc and a Windows licence are not to be had here, so this tests what does not need them,
+# with the real QEMU of this system: that the layer is refused on a small computer and
+# installs on a bigger one, that a virtual PC with all its parts (firmware with Secure Boot,
+# TPM, disk, disc, network, screen, sound) starts in an app compartment of its own, has a
+# window, is named in Apps and memory, opens no door to the network, and ends cleanly with
+# its TPM. A small disc made here stands in for the Windows disc. It is not signed, so Secure
+# Boot must refuse it, and the same disc must start on a virtual PC made without Secure Boot.
+echo PERSONAL-OS-VMPC-BEGIN
+pbegan=$(date +%s)
+PV="/home/$U/.local/share/personal-os/vm"
+# vm ARGUMENTS: the program of the layer, as the desktop user (no window may ask a question here)
+vm() { asuser env PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_FREE_MB=200000 PERSONAL_OS_STOP_WAIT=8 timeout 300 personal-os-vm "$@"; }
+# qmp NAME COMMAND [SECONDS]: a word to the control socket of a running virtual PC
+qmp() { asuser timeout 400 python3 /tmp/qmp.py "$RT/personal-os-vm/$1/qmp.sock" "$2" "${3:-}" 2>&1 | tail -n 1; }
+cat > /tmp/qmp.py <<'EOF'
+import json, socket, sys, time
+# usage: qmp.py SOCKET COMMAND [SECONDS]
+# COMMAND settle: wait until the screen has something on it and hardly changes any more (a start
+# takes long without hardware help). Any other COMMAND is sent as it is and the answer printed.
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(40)
+s.connect(sys.argv[1])
+f = s.makefile("rw")
+f.readline()
+def ask(command, arguments=None):
+    message = {"execute": command}
+    if arguments:
+        message["arguments"] = arguments
+    f.write(json.dumps(message) + "\n")
+    f.flush()
+    while True:
+        answer = json.loads(f.readline())
+        if "return" in answer or "error" in answer:
+            return answer
+ask("qmp_capabilities")
+if sys.argv[2] == "settle":
+    began = time.time()
+    last = b""
+    still = 0
+    lit = False
+    while time.time() - began < int(sys.argv[3]):
+        ask("screendump", {"filename": "/tmp/vmpc-screen.ppm"})
+        try:
+            data = open("/tmp/vmpc-screen.ppm", "rb").read()
+        except OSError:
+            data = b""
+        sample, before = data[16::97], last[16::97]
+        lit = len(data) > 1000 and any(byte > 60 for byte in data[16::499])
+        same = lit and len(sample) == len(before) and sum(1 for a, b in zip(sample, before) if a != b) * 500 < len(sample)
+        still = still + 1 if same else 0
+        last = data
+        if still >= 2:
+            print("the screen settled after %d seconds" % (time.time() - began))
+            break
+        time.sleep(4)
+    else:
+        print("the screen had not settled after %s seconds (it %s)" % (sys.argv[3], "has something on it" if lit else "is dark"))
+else:
+    print(json.dumps(ask(sys.argv[2])))
+EOF
+cat > /tmp/doors.py <<'EOF'
+import os, sys
+# the doors to the network that one process has opened: the TCP ports it listens on, and its UDP sockets
+mine = set()
+for fd in os.listdir("/proc/%s/fd" % sys.argv[1]):
+    try:
+        target = os.readlink("/proc/%s/fd/%s" % (sys.argv[1], fd))
+    except OSError:
+        continue
+    if target.startswith("socket:["):
+        mine.add(target[8:-1])
+def rows(table):
+    try:
+        text = open("/proc/net/" + table).read()
+    except OSError:
+        return []
+    return [line.split() for line in text.splitlines()[1:] if len(line.split()) > 9]
+tcp = sum(1 for table in ("tcp", "tcp6") for part in rows(table) if part[9] in mine and part[3] == "0A")
+udp = sum(1 for table in ("udp", "udp6") for part in rows(table) if part[9] in mine)
+print("listening TCP doors %d, UDP sockets %d" % (tcp, udp))
+EOF
+# mb FILE: a memory limit of a compartment in MB
+mb() { awk '{ if ($1 == "max") print "none"; else print int($1 / 1048576) }' "$1" 2>/dev/null; }
+# pcstart NAME: start it the way a menu entry does (in the background), wait for its control socket
+UP=none
+pcstart() {
+  UP=none
+  _free=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+  _force=""
+  [ "$_free" -ge 2100 ] || _force="--force"
+  asuser env PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_FREE_MB=200000 personal-os-vm start "$1" ${_force:+--force} >"/tmp/pc-start-$1.log" 2>&1 &
+  _i=0
+  while [ "$_i" -lt 90 ] && [ ! -S "$RT/personal-os-vm/$1/qmp.sock" ]; do sleep 1; _i=$((_i + 1)); done
+  [ ! -S "$RT/personal-os-vm/$1/qmp.sock" ] || UP=$_i
+  echo "[$1] memory free before the start (MB): $_free${_force:+, so it was started with --force}"
+  echo "[$1] it started: $([ "$UP" = none ] && echo "NO, no control socket after 90 seconds" || echo "yes, control socket after $UP seconds"); it said: $(tr '\n' ' ' <"/tmp/pc-start-$1.log" | cut -c 1-300)"
+}
+# pcfacts NAME: what a running virtual PC looks like from outside
+pcfacts() {
+  _q=$(pgrep -u "$U" -f "qemu-system-x86_64 -name $1 " | head -n 1)
+  echo "[$1] its QEMU program: $([ -n "$_q" ] && echo running || echo NOT RUNNING); memory in use (MB): $(awk '/^VmRSS:/ { print int($2 / 1024) }' "/proc/$_q/status" 2>/dev/null)"
+  _cg=$(sed -n 's|^0::||p' "/proc/$_q/cgroup" 2>/dev/null)
+  echo "[$1] its compartment: ${_cg##*/}; memory.high (MB) $(mb "/sys/fs/cgroup$_cg/memory.high"), memory.max (MB) $(mb "/sys/fs/cgroup$_cg/memory.max"), swap.max (MB) $(mb "/sys/fs/cgroup$_cg/memory.swap.max")"
+  echo "[$1] its status: $(qmp "$1" query-status | cut -c 1-200)"
+  echo "[$1] hardware help in use: $(qmp "$1" query-kvm | cut -c 1-100)"
+  echo "[$1] its TPM: $(qmp "$1" query-tpm | cut -c 1-300)"
+  echo "[$1] TPM programs running: $(pgrep -u "$U" -c swtpm)"
+  echo "[$1] doors to the network: $(python3 /tmp/doors.py "$_q" 2>&1 | tail -n 1)"
+  echo "[$1] how it was started: $(tr '\0' ' ' <"/proc/$_q/cmdline" 2>/dev/null | cut -c 1-1500)"
+  echo "[$1] named in Apps and memory: $(asuser personal-os-tasks --list 2>&1 | grep -i 'virtual PC' | cut -d'|' -f2-5 | tr '\n' ';')"
+  echo "[$1] its window: $(asuser personal-os-tasks --windows 2>&1 | grep -i qemu | head -n 2 | tr '\n' ';' | cut -c 1-250)"
+  echo "[$1] the list of virtual PCs: $(vm list 2>&1 | tr '\n' ';' | cut -c 1-300)"
+}
+# pcend NAME: stop it, first politely and then by force, and see what is left of it
+pcend() {
+  out=$(vm stop "$1" 2>&1); rc=$?
+  echo "[$1] stopping it politely: exit status $rc; $(printf '%s' "$out" | tail -n 1 | cut -c 1-200)"
+  out=$(vm stop "$1" --force 2>&1); rc=$?
+  echo "[$1] stopping it by force: exit status $rc; $(printf '%s' "$out" | tail -n 1 | cut -c 1-200)"
+  sleep 4
+  echo "[$1] afterwards: QEMU left $(pgrep -u "$U" -c -f "qemu-system-x86_64 -name $1 "), TPM programs left $(pgrep -u "$U" -c swtpm), files in its runtime folder: $(find "$RT/personal-os-vm/$1" -mindepth 1 2>/dev/null | wc -l), its start program left: $(pgrep -u "$U" -c -f "personal-os-vm start $1")"
+}
+echo "memory: $(free -m | sed -n 2p | tr -s ' ')"
+echo "this computer: processors with hardware help for virtual PCs: $(grep -c -w -E 'vmx|svm' /proc/cpuinfo); /dev/kvm: $(stat -c '%A %U:%G' /dev/kvm 2>&1 | cut -c 1-80); this user may use it: $(asuser sh -c 'if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo yes; else echo no; fi')"
+# the layer on a computer that is too small for it (this one has 4 GB)
+timeout 300 personal-os-module on windows-pc --yes >/tmp/pc-small.log 2>&1
+echo "turned on at 4 GB: exit status $?; it said: $(grep -v '^$' /tmp/pc-small.log | tail -n 2 | tr '\n' ' ' | cut -c 1-300)"
+echo "QEMU there after that: $(command -v qemu-system-x86_64 || echo no)"
+# and on one with more memory (only the install is told so: this test computer has no more)
+awk '/^MemTotal:/ { print "MemTotal: 8388608 kB"; next } /^MemAvailable:/ { print "MemAvailable: 6291456 kB"; next } { print }' /proc/meminfo >/tmp/meminfo-8gb
+df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
+echo "packages before: $(dpkg-query -W 2>/dev/null | wc -l)"
+t0=$(date +%s)
+PERSONAL_OS_MEMINFO=/tmp/meminfo-8gb timeout 1800 personal-os-module on windows-pc --yes >/tmp/pc-on.log 2>&1
+echo "turned on, told that the computer has 8 GB: exit status $? after $(($(date +%s) - t0)) seconds"
+grep -E '^STEP: |^personal-os-module: |^E: |^note: |^Not installed' /tmp/pc-on.log | cut -c 1-220 | head -n 16 | sed 's/^/module says: /'
+grep -E 'newly installed|Need to get|After this operation' /tmp/pc-on.log | head -n 3 | sed 's/^/apt says: /'
+df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
+echo "packages after: $(dpkg-query -W 2>/dev/null | wc -l)"
+echo "the layer now: $(personal-os-module list 2>&1 | grep '^windows-pc|')"
+echo "QEMU: $(qemu-system-x86_64 --version 2>&1 | head -n 1); swtpm: $(swtpm --version 2>&1 | head -n 1)"
+echo "firmware files: $(find /usr/share/OVMF -maxdepth 1 -type f -printf '%f ' 2>&1)"
+echo "sound systems QEMU has: $(qemu-system-x86_64 -audiodev help 2>&1 | tr '\n' ' ' | cut -c 1-200)"
+echo "screens QEMU has: $(qemu-system-x86_64 -display help 2>&1 | tr '\n' ' ' | cut -c 1-200)"
+echo "TPM cards QEMU has: $(qemu-system-x86_64 -device help 2>&1 | grep -o 'name "tpm-[a-z]*"' | tr '\n' ' ')"
+# a small disc to start from (Windows discs are not to be had here)
+timeout 600 apt-get install -y --no-install-recommends xorriso mtools grub-efi-amd64-bin grub-common >/tmp/pc-grub.log 2>&1
+echo "tools for a test disc: exit status $?"
+mkdir -p /tmp/discroot/boot/grub
+cat > /tmp/discroot/boot/grub/grub.cfg <<'GRUBCFG'
+terminal_output console
+clear
+echo "PERSONAL OS TEST DISC"
+echo ""
+echo "This virtual PC started from a disc, in a window of Personal OS."
+sleep 3600
+GRUBCFG
+timeout 300 grub-mkrescue -o /tmp/vmpc-test.iso /tmp/discroot >/tmp/pc-mkrescue.log 2>&1
+echo "the test disc: exit status $?, $(stat -c %s /tmp/vmpc-test.iso 2>/dev/null || echo 0) bytes, the launcher sees it as: $(asuser open-app --detect /tmp/vmpc-test.iso 2>&1 | tail -n 1 | cut -c 1-60)"
+chmod 644 /tmp/vmpc-test.iso 2>/dev/null
+DISC=/tmp/vmpc-test.iso
+[ -s "$DISC" ] || DISC=""
+# 1. with Secure Boot, which every virtual PC has unless it is made without: an unsigned disc must be refused
+echo "--- a virtual PC with Secure Boot, on a disc that is not signed"
+vm create sectest $DISC --disk 8 --ram 1024 --cpus 1 >/tmp/pc-create.log 2>&1
+echo "[sectest] making it: exit status $?; $(tail -n 1 /tmp/pc-create.log | cut -c 1-200)"
+echo "[sectest] its folder: $(find "$PV/sectest" -maxdepth 1 -printf '%f(%s) ' 2>/dev/null)"
+echo "[sectest] its menu entry: $(find "/home/$U/.local/share/applications" -name 'personal-os-vm-*' -printf '%f ' 2>/dev/null)"
+echo "[sectest] its settings: $(grep -v '^$' "$PV/sectest/config" 2>/dev/null | tr '\n' ' ' | cut -c 1-300)"
+pcstart sectest
+if [ "$UP" != none ]; then
+  sleep 6
+  pcfacts sectest
+  echo "[sectest] $(qmp sectest settle 150)"
+  shot vmpc-1-secure-boot
+  echo "PERSONAL-OS-TEXT vmpc-1-secure-boot"
+  sleep 8
+  pcend sectest
+fi
+# 2. the same disc on a virtual PC made without Secure Boot: it must start
+echo "--- a virtual PC without Secure Boot, on the same disc"
+vm create plaintest $DISC --disk 8 --ram 1024 --cpus 1 --no-secure-boot >/tmp/pc-create2.log 2>&1
+echo "[plaintest] making it: exit status $?; $(tail -n 1 /tmp/pc-create2.log | cut -c 1-200)"
+pcstart plaintest
+if [ "$UP" != none ]; then
+  sleep 6
+  pcfacts plaintest
+  echo "[plaintest] $(qmp plaintest settle 150)"
+  shot vmpc-2-disc-starts
+  echo "PERSONAL-OS-TEXT vmpc-2-disc-starts"
+  sleep 8
+  pcend plaintest
+fi
+# 3. taking them away, and then the layer
+out=$(vm delete sectest --yes 2>&1); rc=$?
+echo "deleting the first: exit status $rc; its folder is $([ -e "$PV/sectest" ] && echo THERE || echo gone); its menu entry is $([ -e "/home/$U/.local/share/applications/personal-os-vm-sectest.desktop" ] && echo THERE || echo gone)"
+vm delete plaintest --yes >/dev/null 2>&1
+echo "the list of virtual PCs now: $(vm list 2>&1 | tr '\n' ';' | cut -c 1-200)"
+echo "files left of them: $(find "$PV" -mindepth 1 2>/dev/null | wc -l)"
+# (nothing of them may be left running, whatever happened above)
+pkill -u "$U" -f 'qemu-system-x86_64 -name' 2>/dev/null
+pkill -u "$U" -x swtpm 2>/dev/null
+sleep 2
+t0=$(date +%s)
+timeout 900 personal-os-module off windows-pc --remove --yes >/tmp/pc-remove.log 2>&1
+echo "taking the layer away: exit status $? after $(($(date +%s) - t0)) seconds; QEMU there afterwards: $(command -v qemu-system-x86_64 || echo no)"
+df -m / | tail -n 1 | awk '{print "disk used after taking it away (MB): " $3}'
+out=$(vm create gone --disk 8 2>&1); rc=$?
+echo "a virtual PC cannot be made without the layer: exit status $rc; $(printf '%s' "$out" | tail -n 1 | cut -c 1-200)"
+echo "the virtual PC part took $(($(date +%s) - pbegan)) seconds"
+echo PERSONAL-OS-VMPC-END
 # Facts for the Mac layer. An experiment: nothing here is judged. Darling, which
 # runs programs made for Intel Macs, is not in Debian; its makers publish
 # package files with their releases. This looks at what there is, whether
@@ -1898,6 +2117,7 @@ def press_button(machine, label, near):
 def follow(machine, begin, end, limit, slow):
     """Follow a part of the checks that asks the test for things, line by line:
       PERSONAL-OS-PICTURE name                a colour picture of the screen
+      PERSONAL-OS-TEXT name                   the words on the screen, as far as they can be read
       PERSONAL-OS-KEY name                    press a key
       PERSONAL-OS-SWITCH title[|warning]      in Settings, click a switch, say yes (after the
                                               warning about memory, if one is expected) and
@@ -1917,13 +2137,16 @@ def follow(machine, begin, end, limit, slow):
         text = machine.serial_text()
         part = text.split(begin, 1)[1] if begin in text else ""
         whole = part[:part.rfind("\n") + 1]             # a line still arriving waits for its end
-        orders = re.findall(r"^PERSONAL-OS-(PICTURE|KEY|SWITCH|WIFI-CONNECT|DIAL|PRESS) ([^\r\n]+)", whole, re.M)
+        orders = re.findall(r"^PERSONAL-OS-(PICTURE|TEXT|KEY|SWITCH|WIFI-CONNECT|DIAL|PRESS) ([^\r\n]+)", whole, re.M)
         for kind, what in orders[obeyed:]:
             obeyed += 1
             what = what.strip()
             if kind == "PICTURE":
                 time.sleep(2 * slow)
                 print_picture(what, *machine.screen(what), colour=True)
+            elif kind == "TEXT":
+                time.sleep(2 * slow)
+                show_text("the screen: %s" % what, read_twice(*machine.screen(what), folder=machine.out))
             elif kind == "KEY":
                 machine.key(what)
             elif kind == "SWITCH":
@@ -2011,6 +2234,8 @@ def judge_apps(report, finished):
         window = line_of("a .NET program with a window says:")
         if "PROBE-WINDOW shown" not in window or "PROBE-WINDOW closed" not in window:
             problems.append("a .NET program could not show a window and close it")
+        elif not re.search(r"in the desktop's list of windows: [1-9]\d* of \d+ looks", line_of("a .NET program with a window, in the desktop's list")):
+            problems.append("the window of a .NET program was never in the desktop's list of windows")
     off = line_of("switched off:")
     if "exit status 0; windows|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
         problems.append("switching Windows apps off did not stop them from being used")
@@ -2130,6 +2355,92 @@ def judge_smooth(report, finished):
         if "%s: desktop still the same: yes" % what not in report:
             problems.append("the desktop did not come through a program that takes all the memory (%s)" % what)
     return problems
+
+
+def judge_vmpc(report, finished):
+    """-> the plain promises about the virtual PC layer that were not kept. Times, sizes and
+    the words on the screens are printed, not judged."""
+    problems = []
+    if not finished:
+        problems.append("the part about the virtual PC did not finish")
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    if "exit status 5" not in line_of("turned on at 4 GB:") or line_of("QEMU there after that:") != "QEMU there after that: no":
+        problems.append("the virtual PC layer was not refused on a computer with 4 GB of memory")
+    if "exit status 0" not in line_of("turned on, told that the computer has 8 GB:"):
+        problems.append("the virtual PC layer could not be turned on")
+    if not line_of("the layer now:").startswith("the layer now: windows-pc|on|"):
+        problems.append("the virtual PC layer is not on after it was turned on")
+    versions = line_of("QEMU:")
+    if "QEMU emulator version" not in versions or "TPM emulator version" not in versions:
+        problems.append("QEMU or the program for the TPM is missing after the layer was turned on")
+    firmware = line_of("firmware files:")
+    for needed in ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.ms.fd", "OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"):
+        if needed not in firmware:
+            problems.append("the firmware file %s is missing after the layer was turned on" % needed)
+    if "tpm-crb" not in line_of("TPM cards QEMU has:"):
+        problems.append("this QEMU has no TPM card of the kind that Windows 11 asks for (tpm-crb)")
+    hardware = line_of("this computer:")
+    if "No such file" not in hardware and "this user may use it: no" in hardware:
+        problems.append("the person using the desktop may not use /dev/kvm, so a virtual PC would be very slow")
+    if "exit status 0" not in line_of("tools for a test disc:") or "exit status 0" not in line_of("the test disc:"):
+        problems.append("the test disc could not be made, so the virtual PCs were not tried with one")
+    for name in ("sectest", "plaintest"):
+        def mine(start, name=name):
+            return line_of("[%s] %s" % (name, start))
+
+        if "exit status 0" not in mine("making it:"):
+            problems.append("a virtual PC could not be made (%s)" % name)
+            continue
+        if not mine("it started:").startswith("[%s] it started: yes" % name):
+            problems.append("the virtual PC %s did not start" % name)
+            continue
+        if '"status": "running"' not in mine("its status:"):
+            problems.append("the virtual PC %s was not running" % name)
+        compartment = mine("its compartment:")
+        if "app-personalos-qemu_system_x86_64-" not in compartment:
+            problems.append("the virtual PC %s did not get an app compartment of its own" % name)
+        high = re.search(r"memory\.high \(MB\) (\d+)", compartment)
+        if not high or not 1700 <= int(high.group(1)) <= 1900:
+            problems.append("the compartment of the virtual PC %s does not have room for its memory and a little more" % name)
+        if "%s (virtual PC)" % name not in mine("named in Apps and memory:"):
+            problems.append("the virtual PC %s is not named in Apps and memory" % name)
+        if "tpm-crb" not in mine("its TPM:"):
+            problems.append("the virtual PC %s has no TPM" % name)
+        if not mine("TPM programs running:").endswith(": 1"):
+            problems.append("the virtual PC %s does not have exactly one TPM program running" % name)
+        if "listening TCP doors 0" not in mine("doors to the network:"):
+            problems.append("the virtual PC %s listens on a port of this computer" % name)
+        if "exit status 0" not in mine("stopping it by force:"):
+            problems.append("the virtual PC %s could not be stopped by force" % name)
+        if "QEMU left 0, TPM programs left 0, files in its runtime folder: 0, its start program left: 0" not in mine("afterwards:"):
+            problems.append("something of the virtual PC %s was left after it was stopped" % name)
+    deleted = line_of("deleting the first:")
+    if "exit status 0" not in deleted or "its folder is gone" not in deleted or "its menu entry is gone" not in deleted:
+        problems.append("deleting a virtual PC left something of it")
+    if line_of("files left of them:") != "files left of them: 0":
+        problems.append("files of the virtual PCs were left after they were deleted")
+    removed = line_of("taking the layer away:")
+    if "exit status 0" not in removed or "QEMU there afterwards: no" not in removed:
+        problems.append("the virtual PC layer could not be taken away")
+    if "exit status 3" not in line_of("a virtual PC cannot be made without the layer:"):
+        problems.append("a virtual PC could be made, or failed in another way, without the layer")
+    return problems
+
+
+def vmpc_test(machine, slow):
+    """Windows itself in a virtual PC, on the installed system: the layer, and virtual PCs with
+    all their parts started for real (with and without Secure Boot) on a small test disc, their
+    window, their name in Apps and memory, their end. -> problems"""
+    report, finished = follow(machine, "PERSONAL-OS-VMPC-BEGIN", "PERSONAL-OS-VMPC-END", 1800 * slow, slow)
+    print("--- the virtual PC (report from inside the installed system)")
+    print(report, flush=True)
+    if not finished:
+        print_picture("vmpc-not-finished", *machine.screen("vmpc"), colour=True)
+    return judge_vmpc(report, finished)
 
 
 def smoothness_test(machine, slow):
@@ -2625,7 +2936,10 @@ def install(iso, out):
                     about_smooth = smoothness_test(machine, slow)
                     problems += about_smooth
                     if not any("did not finish" in problem for problem in about_smooth):
-                        mac_facts(machine, slow)
+                        about_pc = vmpc_test(machine, slow)
+                        problems += about_pc
+                        if not any("did not finish" in problem for problem in about_pc):
+                            mac_facts(machine, slow)
         return problems
     finally:
         machine.stop()

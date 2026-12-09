@@ -1231,7 +1231,7 @@ check build-grub-words yes "$(
   echo $ok
 )"
 check build-settings-copied yes "$(cmp -s "$REPO/image/settings.sh" "$OV/usr/share/personal-os/settings.sh" && echo yes || echo no)"
-for f in open-app personal-os-sandbox cmd mac android; do
+for f in open-app personal-os-sandbox personal-os-vm cmd mac android; do
   check "build-launcher-$f" 755 "$(stat -c %a "$OV/usr/local/bin/$f" 2>/dev/null)"
 done
 check build-audit-installed 755 "$(stat -c %a "$OV/usr/local/sbin/personal-os-audit" 2>/dev/null)"
@@ -2564,7 +2564,8 @@ a second .NET program, runs: 1
 a second .NET program took 3 seconds; the launcher said: 
 sound cards in the kernel: 1
 a Windows program plays a tone: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000 took_ms=8030
-a .NET program with a window says: PROBE-WINDOW shown PROBE-WINDOW closed
+a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown
+a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003
 switched off: exit status 0; windows|off|light|Windows apps; open-app then says: open-app: the Windows layer is switched off. Turn it on in Settings, under
 switched on again: exit status 0; windows|on|light|Windows apps
 before the click: windows|off|light|Windows apps
@@ -2606,6 +2607,7 @@ for what, old, new in (
          "PROBE-SOUND devices=0 played=no"),
         ("tone not played", "played=yes asked_ms=8000", "played=no asked_ms=8000"),
         ("no .NET window", "PROBE-WINDOW closed", "PROBE-WINDOW failed"),
+        ("window not in the list", "windows: 9 of 10 looks", "windows: 0 of 10 looks"),
         ("test program not built", "extras on the disk:",
          "the .NET test program: was not built on the test computer, so this part was not tried\nextras on the disk:"),
         ("Wi-Fi password left", "left behind: 0", "left behind: 1"),
@@ -2660,6 +2662,7 @@ no sound card: the virtual PC's sound card was not seen by the system
 no sound devices: a Windows program could not play a sound
 tone not played: a Windows program could not play a sound
 no .NET window: a .NET program could not show a window and close it
+window not in the list: the window of a .NET program was never in the desktop's list of windows
 the Windows extras: the .NET test program was not built on the test computer, so .NET and sound were not tried
 test program not built: 
 Wi-Fi password left: the Wi-Fi password was left behind in a file
@@ -2732,6 +2735,99 @@ servers down: []
 no app file: []
 unfinished: ['the part about Android apps did not finish']
 nothing: 4" "$got"
+
+# ---- 21. the boot test's judge of virtual PCs ----------------------------------------
+
+got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+one = """[{n}] making it: exit status 0; made
+[{n}] it started: yes, control socket after 3 seconds; it said: starting the virtual PC
+[{n}] its compartment: app-personalos-qemu_system_x86_64-2345.scope; memory.high (MB) 1824, memory.max (MB) 2262, swap.max (MB) 600
+[{n}] its status: {{"return": {{"status": "running", "running": true}}}}
+[{n}] its TPM: {{"return": [{{"model": "tpm-crb", "id": "tpm0"}}]}}
+[{n}] TPM programs running: 1
+[{n}] doors to the network: listening TCP doors 0, UDP sockets 0
+[{n}] named in Apps and memory: {n} (virtual PC)|400|0|running;
+[{n}] stopping it by force: exit status 0; stopped
+[{n}] afterwards: QEMU left 0, TPM programs left 0, files in its runtime folder: 0, its start program left: 0"""
+good = """this computer: processors with hardware help for virtual PCs: 0; /dev/kvm: stat: cannot statx '/dev/kvm': No such file or directory; this user may use it: no
+turned on at 4 GB: exit status 5; it said: personal-os-module: need at least 5.4 GB of memory
+QEMU there after that: no
+turned on, told that the computer has 8 GB: exit status 0 after 70 seconds
+the layer now: windows-pc|on|heavy|Windows itself, in a virtual PC
+QEMU: QEMU emulator version 10.0.13; swtpm: TPM emulator version 0.7.1
+firmware files: OVMF_CODE_4M.fd OVMF_CODE_4M.ms.fd OVMF_CODE_4M.secboot.fd OVMF_VARS_4M.fd OVMF_VARS_4M.ms.fd
+TPM cards QEMU has: name "tpm-crb" name "tpm-tis"
+tools for a test disc: exit status 0
+the test disc: exit status 0, 5000000 bytes, the launcher sees it as: disc-image
+""" + one.format(n="sectest") + "\n" + one.format(n="plaintest") + """
+deleting the first: exit status 0; its folder is gone; its menu entry is gone
+files left of them: 0
+taking the layer away: exit status 0 after 20 seconds; QEMU there afterwards: no
+a virtual PC cannot be made without the layer: exit status 3; the virtual PC layer is not on"""
+print("virtual PCs, good:", bt.judge_vmpc(good, True))
+for what, old, new in (
+        ("refused at 4 GB", "turned on at 4 GB: exit status 5", "turned on at 4 GB: exit status 0"),
+        ("QEMU there after the refusal", "QEMU there after that: no", "QEMU there after that: /usr/bin/qemu-system-x86_64"),
+        ("not turned on", "8 GB: exit status 0", "8 GB: exit status 100"),
+        ("layer not on", "windows-pc|on|", "windows-pc|off|"),
+        ("no TPM program", "swtpm: TPM emulator version 0.7.1", "swtpm: sh: swtpm: not found"),
+        ("no secure boot firmware", "OVMF_CODE_4M.secboot.fd ", ""),
+        ("no TPM card", 'name "tpm-crb" ', ""),
+        ("no hardware help for the user", "No such file or directory; this user may use it: no", "crw-rw---- root:kvm; this user may use it: no"),
+        ("no test disc", "the test disc: exit status 0", "the test disc: exit status 1"),
+        ("not made", "[sectest] making it: exit status 0", "[sectest] making it: exit status 5"),
+        ("did not start", "[plaintest] it started: yes", "[plaintest] it started: NO"),
+        ("not running", '"status": "running"', '"status": "paused"'),
+        ("no compartment", "app-personalos-qemu_system_x86_64-2345.scope", "user@1000.service"),
+        ("too little room", "memory.high (MB) 1824", "memory.high (MB) 900"),
+        ("not named", "plaintest (virtual PC)", "qemu-system-x86_64"),
+        ("no TPM", '"model": "tpm-crb"', '"model": "none"'),
+        ("two TPM programs", "TPM programs running: 1", "TPM programs running: 2"),
+        ("a door", "listening TCP doors 0", "listening TCP doors 1"),
+        ("not stopped", "stopping it by force: exit status 0", "stopping it by force: exit status 5"),
+        ("something left", "QEMU left 0", "QEMU left 1"),
+        ("delete left files", "its folder is gone", "its folder is THERE"),
+        ("files left", "files left of them: 0", "files left of them: 4"),
+        ("layer not taken away", "QEMU there afterwards: no", "QEMU there afterwards: /usr/bin/qemu-system-x86_64"),
+        ("made without the layer", "exit status 3; the virtual PC layer is not on", "exit status 0; made")):
+    assert old in good, old
+    print(what + ":", "; ".join(bt.judge_vmpc(good.replace(old, new, 1), True))[:120])
+print("unfinished:", bt.judge_vmpc(good, False))
+print("nothing:", len(bt.judge_vmpc("", False)))
+EOF
+)
+check boot-test-vmpc-parts "virtual PCs, good: []
+refused at 4 GB: the virtual PC layer was not refused on a computer with 4 GB of memory
+QEMU there after the refusal: the virtual PC layer was not refused on a computer with 4 GB of memory
+not turned on: the virtual PC layer could not be turned on
+layer not on: the virtual PC layer is not on after it was turned on
+no TPM program: QEMU or the program for the TPM is missing after the layer was turned on
+no secure boot firmware: the firmware file OVMF_CODE_4M.secboot.fd is missing after the layer was turned on
+no TPM card: this QEMU has no TPM card of the kind that Windows 11 asks for (tpm-crb)
+no hardware help for the user: the person using the desktop may not use /dev/kvm, so a virtual PC would be very slow
+no test disc: the test disc could not be made, so the virtual PCs were not tried with one
+not made: a virtual PC could not be made (sectest)
+did not start: the virtual PC plaintest did not start
+not running: the virtual PC sectest was not running
+no compartment: the virtual PC sectest did not get an app compartment of its own
+too little room: the compartment of the virtual PC sectest does not have room for its memory and a little more
+not named: the virtual PC plaintest is not named in Apps and memory
+no TPM: the virtual PC sectest has no TPM
+two TPM programs: the virtual PC sectest does not have exactly one TPM program running
+a door: the virtual PC sectest listens on a port of this computer
+not stopped: the virtual PC sectest could not be stopped by force
+something left: something of the virtual PC sectest was left after it was stopped
+delete left files: deleting a virtual PC left something of it
+files left: files of the virtual PCs were left after they were deleted
+layer not taken away: the virtual PC layer could not be taken away
+made without the layer: a virtual PC could be made, or failed in another way, without the layer
+unfinished: ['the part about the virtual PC did not finish']
+nothing: 17" "$got"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

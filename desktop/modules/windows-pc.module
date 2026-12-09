@@ -1,16 +1,32 @@
-# Personal OS app layer: a whole Windows in a window.
-# For the Windows programs that Wine cannot run: a virtual PC with a real
-# Windows in it, which you install from your own Windows licence. It needs
-# memory for two systems at once.
+# Personal OS app layer: a whole Windows (or another system) in a window.
+# For the Windows programs that Wine cannot run, and for anything else that
+# comes on a disc image: a virtual PC with its own disk, a firmware that has
+# Secure Boot and a TPM 2.0 chip (what Windows 11 asks for), made and started
+# by personal-os-vm. Windows itself is NOT part of this layer: you bring your
+# own installation disc (an .iso file) and your own licence. It needs memory
+# for two systems at once, so it is a heavy kind of app.
+# The packages: QEMU (the program that plays the computer) with its screen and
+# sound part, the disk tools, the firmware (OVMF) and the TPM emulator (swtpm).
+# All come from Debian's archive and are kept up to date with the rest of the
+# system.
 ORDER="40"
 TITLE="Windows itself, in a virtual PC"
-SUMMARY="Runs a real Windows inside a window, for the programs Wine cannot run. You bring your own Windows licence."
-STATE="planned"
-NOTE="Planned after the Android layer."
-PACKAGES=""
+SUMMARY="Runs a real Windows inside a window, for the programs Wine cannot run, or any other system that comes on a disc image (.iso). You bring your own installation disc and Windows licence; the virtual PC takes about 4 GB of memory while it runs."
+STATE="ready"
+PACKAGES="qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools"
 PROBE="qemu-system-x86_64"
 WEIGHT="heavy"
-RAM_NEED_MB="4500"
-RAM_FLOOR_MB="7000"
-DOWNLOAD_MB="30"
-DISK_MB="140"
+# Windows 11 asks for 4 GB, and the program that plays the computer takes about
+# 0.7 GB more. Below 5.5 GB in the computer the layer stays off.
+RAM_NEED_MB="4800"
+RAM_FLOOR_MB="5500"
+# apt's own numbers in a bare Debian 13 (cloud test, 9 December 2026: 142 MB to
+# fetch, 594 MB on the disk, 227 packages). On Personal OS part of that is on the
+# disk already, so these are an upper bound.
+DOWNLOAD_MB="142"
+DISK_MB="594"
+# Nothing is made for a person until they make a virtual PC, and the room one
+# needs (at least 25 GB with Windows in it; the virtual disk takes only what is
+# used) is checked by personal-os-vm when they do, so it is not asked for here.
+PER_USER_MB="0"
+COMES_FROM="QEMU, the firmware and the TPM emulator come from Debian's package sources and are kept up to date with the rest of the system. Windows does not come with it: you bring your own installation disc and licence. A Windows installed in it takes at least 25 GB of your disk."

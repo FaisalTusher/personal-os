@@ -45,6 +45,18 @@ check_lacks() { # name text regex
 
 # ---- a made-up computer ------------------------------------------------------
 
+# The programs of this computer, but not the ones the layers look for: a computer that has Wine or
+# QEMU would otherwise show a layer as installed before the test has turned it on.
+mkdir -p "$T/hostbin"
+for _d in /usr/bin /bin; do
+  for _f in "$_d"/*; do
+    case ${_f##*/} in
+      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64) ;;
+      *) [ -e "$T/hostbin/${_f##*/}" ] || ln -s "$_f" "$T/hostbin/${_f##*/}" ;;
+    esac
+  done
+done
+
 fresh() { # start over: an empty system with the layers Personal OS comes with
   rm -rf "${T:?}/root" "${T:?}/bin" "${T:?}/calls" "${T:?}/foreign" "${T:?}/fail" "${T:?}/web" "${T:?}/tools"
   mkdir -p "$T/root/usr/share/personal-os/modules" "$T/root/etc/personal-os/modules" "$T/bin" "$T/fail" "$T/web"
@@ -67,6 +79,7 @@ case " \$* " in
     case " \$* " in
       *" wine "*)       printf '#!/bin/sh\nexit 0\n' > "$T/bin/wine"; chmod +x "$T/bin/wine" ;;
       *" bigthing "*)   printf '#!/bin/sh\nexit 0\n' > "$T/bin/bigthing"; chmod +x "$T/bin/bigthing" ;;
+      *" qemu-system-x86 "*) printf '#!/bin/sh\nexit 0\n' > "$T/bin/qemu-system-x86_64"; chmod +x "$T/bin/qemu-system-x86_64" ;;
     esac
     case " \$* " in
       *" wget "*)
@@ -80,7 +93,7 @@ case " \$* " in
     [ ! -e "$T/fail/purge" ] || exit 100
     case " \$* " in
       *" wget "*)       rm -f "$T/bin/wget" ;;
-      *)                rm -f "$T/bin/wine" "$T/bin/bigthing" ;;
+      *)                rm -f "$T/bin/wine" "$T/bin/bigthing" "$T/bin/qemu-system-x86_64" ;;
     esac ;;
 esac
 exit 0
@@ -147,7 +160,7 @@ mem() { # TOTAL-MB FREE-MB
 run() { # [as-user] ARGS... -> $OUT and $RC; answers come from $ANSWER
   _uid=0
   if [ "$1" = as-user ]; then _uid=1000; shift; fi
-  OUT=$(printf '%s\n' "${ANSWER:-}" | PATH="$T/bin:/usr/bin:/bin" PERSONAL_OS_ROOT="$T/root" PERSONAL_OS_TEST_UID=$_uid \
+  OUT=$(printf '%s\n' "${ANSWER:-}" | PATH="$T/bin:$T/hostbin" PERSONAL_OS_ROOT="$T/root" PERSONAL_OS_TEST_UID=$_uid \
     PERSONAL_OS_MEMINFO="$T/meminfo" PERSONAL_OS_CMDLINE="$T/cmdline" sh "$MOD" "$@" 2>&1)
   RC=$?
 }
@@ -164,7 +177,7 @@ check list-exit 0 "$RC"
 check list "windows|off|light|Windows apps
 android|off|heavy|Android apps
 mac|planned|light|Mac apps
-windows-pc|planned|heavy|Windows itself, in a virtual PC
+windows-pc|off|heavy|Windows itself, in a virtual PC
 iphone|impossible|light|iPhone apps" "$OUT"
 run as-user show windows
 check show-exit 0 "$RC"
@@ -576,11 +589,68 @@ for f in "$REPO"/desktop/modules/*.module; do
   check "module-state-$n" 1 "$(grep -c -E '^STATE="(ready|planned|impossible)"$' "$f")"
 done
 # what is not ready says why, and installs nothing
-for n in mac windows-pc iphone; do
+for n in mac iphone; do
   f=$REPO/desktop/modules/$n.module
   check "module-not-ready-says-why-$n" 1 "$(grep -c '^NOTE="..*"$' "$f")"
   check "module-not-ready-no-packages-$n" 1 "$(grep -c '^PACKAGES=""$' "$f")"
 done
+
+# the virtual PC layer: ready, Debian's packages, a heavy kind of app that asks for its memory
+f=$REPO/desktop/modules/windows-pc.module
+check pc-file-ready 1 "$(grep -c '^STATE="ready"$' "$f")"
+check pc-file-packages 1 "$(grep -c '^PACKAGES="qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools"$' "$f")"
+check pc-file-probe 1 "$(grep -c '^PROBE="qemu-system-x86_64"$' "$f")"
+check pc-file-heavy 1 "$(grep -c '^WEIGHT="heavy"$' "$f")"
+check pc-file-no-helper 0 "$(grep -c '^HELPER=' "$f")"
+check pc-file-no-extra-downloads 0 "$(grep -c '^ADDON' "$f")"
+check pc-file-memory "4800 5500" "$(sed -n 's/^RAM_NEED_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^RAM_FLOOR_MB="\(.*\)"$/\1/p' "$f")"
+check pc-file-sizes "142 594 0" "$(sed -n 's/^DOWNLOAD_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^DISK_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^PER_USER_MB="\(.*\)"$/\1/p' "$f")"
+check pc-file-says-own-licence 1 "$(grep -c 'you bring your own installation disc and licence' "$f")"
+fresh
+run as-user show windows-pc
+check pc-show-fields "windows-pc|Windows itself, in a virtual PC|off|no|heavy|qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools||ok|no" \
+  "$(field name)|$(field title)|$(field state)|$(field installed)|$(field weight)|$(field packages)|$(field architectures)|$(field verdict)|$(field live)"
+check pc-show-memory "4800 5500" "$(field ram_need_mb) $(field ram_floor_mb)"
+run on windows-pc -y
+check pc-on-exit 0 "$RC"
+check pc-on-calls "apt-get update;apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools;apt-get clean" "$(calls)"
+check pc-on-state on "$(state_of windows-pc)"
+check_has pc-on-says-sizes "$OUT" 'about 142 MB to download, about 594 MB on the disk'
+check_lacks pc-on-says-no-own-folder "$OUT" 'Each person who uses them needs'
+check_has pc-on-says-undo "$OUT" 'sudo personal-os-module off windows-pc --remove'
+check_lacks pc-on-no-32-bit "$(calls)" 'add-architecture'
+run as-user list
+check_has pc-on-then-listed "$OUT" '^windows-pc\|on\|heavy\|Windows itself, in a virtual PC$'
+# off keeps the programs; the virtual PC program is told by the state file
+: > "$T/calls"; run off windows-pc -y
+check pc-off-exit 0 "$RC"
+check pc-off-keeps-the-packages "" "$(calls)"
+check pc-off-state off "$(state_of windows-pc)"
+run as-user list
+check_has pc-off-then-listed "$OUT" '^windows-pc\|off\|heavy\|'
+check pc-off-programs-still-there yes "$([ -x "$T/bin/qemu-system-x86_64" ] && echo yes || echo no)"
+run on windows-pc -y
+check pc-on-again-no-download "0 on" "$RC $(state_of windows-pc)"
+check pc-on-again-calls "" "$(calls)"
+# a computer that is too small: it stays off, and says why; a small one is warned
+fresh; mem 4000 3000
+run on windows-pc -y
+check pc-small-refuses 5 "$RC"
+check pc-small-refuses-changes-nothing "|none" "$(calls)|$(state_of windows-pc)"
+check_has pc-small-refuses-says "$OUT" 'need at least 5\.4 GB of memory in the computer\. This one has 3\.9 GB, so they stay off'
+fresh; mem 6000 5000
+run on windows-pc -y
+check pc-tight-warns-and-goes-on "0 on" "$RC $(state_of windows-pc)"
+check_has pc-tight-says "$OUT" 'take about 4\.7 GB of memory while they run\. This computer has 5\.9 GB in all'
+check_has pc-tight-says-little-left "$OUT" 'That leaves little for everything else'
+fresh; mem 8000 3000
+run on windows-pc -y
+check_has pc-busy-says "$OUT" 'Right now too little is free'
+# remove: packages purged
+fresh
+run on windows-pc -y
+: > "$T/calls"; run off windows-pc -y --remove
+check pc-remove-calls "apt-get purge -y qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools;apt-get autoremove -y --purge" "$(calls)"
 
 # ---- 7. a layer that a helper program sets up (Android apps) -----------------------
 
