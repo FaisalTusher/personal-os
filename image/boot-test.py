@@ -465,8 +465,190 @@ sleep 7
 shot apps-7-look
 pkill -f bin/personal-os-settings
 echo "the look helper: $(asuser personal-os-look show 2>&1 | tr '\n' ' ' | cut -c 1-200)"
+# The switch in Settings, the way a person uses it: with the pointer, the
+# question, and the window that asks for the administrator's password. The
+# programs are on the disk already, so this takes a moment.
+echo "--- the switch in Settings, clicked"
+personal-os-module off windows --yes >/dev/null 2>&1
+asuser personal-os-settings apps >/dev/null 2>&1 &
+sleep 10
+echo "before the click: $(personal-os-module list 2>&1 | head -n 1)"
+echo "PERSONAL-OS-SWITCH Windows apps"
+i=0
+while [ "$i" -lt 100 ] && ! personal-os-module list 2>/dev/null | grep -q '^windows|on|'; do sleep 2; i=$((i + 2)); done
+echo "after a click on the switch, the question and the password: $(personal-os-module list 2>&1 | head -n 1)"
+sleep 10
+shot apps-8-switch-clicked
+echo "PERSONAL-OS-KEY ret"
+sleep 3
+pkill -f bin/personal-os-settings
+# Wi-Fi. A virtual PC has none, so the kernel's own test driver makes two
+# radios that hear each other. One becomes a network with a password (run by
+# hand here, outside the system's network service, like somebody else's
+# router); the other is this computer's Wi-Fi. The test then connects the way
+# a person does: in Settings, with the pointer and the keyboard.
+echo "--- Wi-Fi through Settings, with two made-up radios"
+if modprobe mac80211_hwsim radios=2 2>/dev/null; then
+  sleep 8
+  STA=$(nmcli -t -f DEVICE,TYPE device status | awk -F: '$2 == "wifi" && $1 ~ /^wl/ { print $1 }' | sed -n 1p)
+  AP=$(nmcli -t -f DEVICE,TYPE device status | awk -F: '$2 == "wifi" && $1 ~ /^wl/ { print $1 }' | sed -n 2p)
+  echo "radios: this computer's $STA, the network's $AP"
+  apt-get install -y --no-install-recommends dnsmasq-base >/dev/null 2>&1
+  nmcli device set "$AP" managed no
+  sleep 2
+  printf '%s\n' 'network={' '  ssid="Dawn Test"' '  mode=2' '  frequency=2437' '  key_mgmt=WPA-PSK' \
+    '  proto=RSN' '  pairwise=CCMP' '  psk="sunrise-4821"' '}' > /tmp/ap.conf
+  ip link set "$AP" up
+  wpa_supplicant -B -i "$AP" -c /tmp/ap.conf -P /run/test-ap.pid >/tmp/ap.log 2>&1
+  echo "the made-up network: exit status $?; $(tail -n 1 /tmp/ap.log | cut -c 1-160)"
+  ip addr add 192.168.77.1/24 dev "$AP"
+  # it hands out addresses (and nothing else: no route, no name server); the firewall lets that in on that radio only
+  nft insert rule inet personal_os input iifname "$AP" udp dport 67 accept
+  dnsmasq --interface="$AP" --bind-interfaces --port=0 --dhcp-range=192.168.77.20,192.168.77.60,1h \
+    --dhcp-option=3 --dhcp-option=6 --pid-file=/run/test-dnsmasq.pid >/tmp/dnsmasq.log 2>&1
+  echo "its address service: exit status $?"
+  sleep 4
+  nmcli device wifi rescan ifname "$STA" >/dev/null 2>&1
+  sleep 8
+  echo "networks this computer hears: $(nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list ifname "$STA" 2>&1 | tr '\n' ';' | cut -c 1-200)"
+  asuser personal-os-settings network >/dev/null 2>&1 &
+  sleep 12
+  shot apps-9-wifi-before
+  echo "PERSONAL-OS-WIFI-CONNECT Dawn Test|sunrise-4821"
+  i=0
+  while [ "$i" -lt 100 ] && ! nmcli -t -f TYPE,STATE,CONNECTION device status | grep -q '^wifi:connected:Dawn Test$'; do sleep 2; i=$((i + 2)); done
+  echo "Wi-Fi after connecting through Settings: $(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>&1 | grep ':wifi:' | tr '\n' ' ')"
+  echo "its address: $(ip -4 -br addr show "$STA" 2>&1 | tr -s ' ')"
+  echo "saved networks: $(nmcli -t -f NAME,TYPE connection show 2>&1 | grep 802-11-wireless | tr '\n' ' ')"
+  echo "the password, as the system keeps it: $(stat -c '%a %U' "/etc/NetworkManager/system-connections/Dawn Test.nmconnection" 2>&1)"
+  echo "password files left behind: $(find "$RT" /tmp -maxdepth 1 -name 'personal-os-wifi.*' 2>/dev/null | wc -l)"
+  sleep 6
+  shot apps-10-wifi-after
+  pkill -f bin/personal-os-settings
+  nmcli connection delete "Dawn Test" >/dev/null 2>&1
+  [ ! -f /run/test-dnsmasq.pid ] || kill "$(cat /run/test-dnsmasq.pid)" 2>/dev/null
+  [ ! -f /run/test-ap.pid ] || kill "$(cat /run/test-ap.pid)" 2>/dev/null
+  sleep 1
+  modprobe -r mac80211_hwsim 2>/dev/null
+else
+  echo "Wi-Fi: the kernel's test driver (mac80211_hwsim) could not be loaded, so this part was not tried"
+fi
 echo "the apps part took $(($(date +%s) - abegan)) seconds"
 echo PERSONAL-OS-APPS-END
+# Facts for the Android layer. An experiment: nothing here is judged. Waydroid,
+# which runs Android apps, is not part of Debian 13; this tries it from its
+# makers' package source on the installed system, to learn what the layer has
+# to set up, what it downloads and how much memory it takes.
+echo PERSONAL-OS-ANDROID-BEGIN
+nbegan=$(date +%s)
+pkill -x wineserver 2>/dev/null
+ash() { printf '%s\n' "$*" | timeout 40 waydroid shell 2>/dev/null | tr -d '\r'; }
+echo "kernel $(uname -r); lockdown: $(cat /sys/kernel/security/lockdown 2>/dev/null); binderfs known to it: $(grep -c binder /proc/filesystems)"
+modinfo binder_linux 2>&1 | grep -E '^(filename|parm|signer)' | cut -c 1-170 | sed 's/^/binder: /'
+apt-get install -y --no-install-recommends gpg wget ca-certificates >/dev/null 2>&1
+N=$(mktemp -d)
+if wget -q -T 60 -O "$N/waydroid.gpg" https://repo.waydro.id/waydroid.gpg; then
+  echo "key file: $(stat -c %s "$N/waydroid.gpg") bytes, sha256 $(sha256sum "$N/waydroid.gpg" | cut -c 1-64)"
+  mkdir -m 700 "$N/gnupg"
+  gpg --no-options --batch --homedir "$N/gnupg" --show-keys --with-colons --with-fingerprint --with-subkey-fingerprint "$N/waydroid.gpg" 2>&1 |
+    grep -E '^(pub|sub|fpr|uid):' | cut -c 1-170 | sed 's/^/key: /'
+else
+  echo "key file: could not be downloaded"
+fi
+if wget -q -T 60 -O "$N/InRelease" https://repo.waydro.id/dists/trixie/InRelease; then
+  echo "source says: $(grep -E '^(Origin|Label|Suite|Codename|Date|Valid-Until|Architectures|Components):' "$N/InRelease" | tr '\n' ';')"
+else
+  echo "source says: no InRelease file for trixie"
+fi
+if wget -q -T 60 -O "$N/Packages" https://repo.waydro.id/dists/trixie/main/binary-amd64/Packages; then
+  awk '/^Package:/ {p = $2} /^Version:/ {v = $2} /^Installed-Size:/ {z = $2} /^Depends:/ {d = $0}
+       /^$/ {print "package: " p " " v " (" z " kB) " d; d = ""}' "$N/Packages" | cut -c 1-420
+else
+  echo "package: no list for trixie, amd64"
+fi
+install -m 644 "$N/waydroid.gpg" /usr/share/keyrings/waydroid.gpg 2>/dev/null
+printf 'Types: deb\nURIs: https://repo.waydro.id/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/waydroid.gpg\n' \
+  > /etc/apt/sources.list.d/waydroid.sources
+apt-get update >/tmp/wd-update.log 2>&1
+echo "reading the package lists with that source: exit status $?"
+grep -E '^(W|E):' /tmp/wd-update.log | cut -c 1-200 | head -n 4 | sed 's/^/apt says: /'
+df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
+apt-get install -y --no-install-recommends waydroid >/tmp/wd-install.log 2>&1
+echo "installing waydroid: exit status $?"
+grep -E 'newly installed|Need to get|After this operation' /tmp/wd-install.log | sed 's/^/apt says: /'
+echo "apt says: new: $(sed -n '/^The following NEW packages/,/^[0-9]* upgraded/p' /tmp/wd-install.log | grep -v -E 'upgraded|following' | tr -s ' \n' ' ' | cut -c 1-900)"
+grep -E '^(E|W):' /tmp/wd-install.log | cut -c 1-200 | head -n 6 | sed 's/^/apt says: /'
+apt-get clean
+echo "waydroid: $(waydroid --version 2>&1 | head -n 1)"
+echo "waydroid files: $(dpkg -L waydroid 2>/dev/null | grep -E 'apparmor|systemd|polkit|dbus-1|applications|nftables|net[.]sh|sysctl|modules-load|modprobe' | tr '\n' ' ')"
+echo "container service after installing: $(systemctl is-enabled waydroid-container.service 2>&1), $(systemctl is-active waydroid-container.service 2>&1)"
+NET=$(dpkg -L waydroid 2>/dev/null | grep 'waydroid-net[.]sh$' | head -n 1)
+echo "its network script: $NET; $(grep -E '^(LXC_USE_NFT|LXC_BRIDGE|LXC_ADDR|LXC_NETWORK|LXC_DHCP_RANGE)=' "$NET" 2>/dev/null | tr '\n' ';'); firewall tools here: $(command -v nft iptables iptables-legacy dnsmasq 2>/dev/null | tr '\n' ' ')"
+t0=$(date +%s)
+timeout 1800 waydroid init >/tmp/wd-init.log 2>&1
+echo "waydroid init (fetches the Android system): exit status $? after $(($(date +%s) - t0)) seconds"
+tr '\r' '\n' </tmp/wd-init.log | grep -v -E '^[[:space:]]*$|Downloading' | tail -n 8 | cut -c 1-220 | sed 's/^/init says: /'
+tr '\r' '\n' </tmp/wd-init.log | grep 'Downloading' | tail -n 1 | cut -c 1-120 | sed 's/^/init says (last download line): /'
+echo "Android system on the disk: $(du -sm /var/lib/waydroid 2>/dev/null | cut -f1) MB; $(find /var/lib/waydroid/images -maxdepth 1 -type f -printf '%f=%kkB ' 2>/dev/null)"
+df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
+echo "its settings: $(grep -E '^(system_ota|vendor_ota|images_path|vendor_type|system_datetime|vendor_datetime|arch|binder|vndbinder|hwbinder|binder_protocol|suspend_action|mount_overlays)' /var/lib/waydroid/waydroid.cfg 2>/dev/null | tr -d ' ' | tr '\n' ';' | cut -c 1-700)"
+echo "graphics settings: $(grep -h -E 'gralloc|egl|vulkan|drm_device' /var/lib/waydroid/waydroid_base.prop /var/lib/waydroid/waydroid.cfg 2>/dev/null | tr '\n' ';')"
+echo "how the container is shut in: $(grep -h -E 'apparmor|seccomp|cap[.]drop|no_new_privs|lxc[.]net[.]0[.](type|link)' /var/lib/waydroid/lxc/waydroid/config* 2>/dev/null | tr -s ' ' | tr '\n' ';' | cut -c 1-500)"
+echo "binder devices: $(find /dev -maxdepth 2 -name '*binder*' 2>/dev/null | tr '\n' ' '); modules: $(lsmod | grep -i -E '^binder|^ashmem' | awk '{print $1}' | tr '\n' ' ')"
+systemctl start waydroid-container.service
+sleep 8
+echo "container service: $(systemctl is-active waydroid-container.service 2>&1)"
+journalctl -u waydroid-container.service -b --no-pager -n 10 2>/dev/null | cut -c 1-220 | sed 's/^/container says: /'
+free -m | sed -n 2p | sed 's/^/memory (MB) before Android starts: /'
+t0=$(date +%s)
+asuser sh -c 'waydroid session start >/tmp/wd-session.log 2>&1 &'
+i=0
+up=0
+while [ "$i" -lt 480 ]; do
+  if [ "$(ash getprop sys.boot_completed | tail -n 1)" = 1 ]; then
+    up=1
+    break
+  fi
+  sleep 5
+  i=$((i + 5))
+done
+echo "Android started: $up, $(($(date +%s) - t0)) seconds after asking for it"
+echo "waydroid status: $(asuser timeout 30 waydroid status 2>&1 | tr -s ' \t' ' ' | tr '\n' ';' | cut -c 1-300)"
+echo "Android says: release $(ash getprop ro.build.version.release), system $(ash getprop ro.lineage.version | tail -n 1), programs for $(ash getprop ro.product.cpu.abilist), graphics by $(ash getprop ro.hardware.egl)"
+free -m | sed -n 2p | sed 's/^/memory (MB) with Android running: /'
+for c in $(find /sys/fs/cgroup -maxdepth 3 -name memory.current -path '*waydroid*' 2>/dev/null | head -n 3); do
+  echo "memory of the Android side: $(awk '{print int($1 / 1048576)}' "$c") MB ($c)"
+done
+asuser sh -c 'waydroid show-full-ui >/tmp/wd-ui.log 2>&1 &'
+sleep 30
+shot android-1-home
+asuser mkdir -p "/home/$U/Downloads"
+A="/home/$U/Downloads/F-Droid.apk"
+if [ "$up" = 1 ] && asuser timeout 240 wget -q -O "$A" https://f-droid.org/F-Droid.apk && [ -s "$A" ]; then
+  echo "an app from outside, F-Droid: $(stat -c %s "$A") bytes, sha256 $(sha256sum "$A" | cut -c 1-64), seen as $(asuser open-app --detect "$A" 2>&1)"
+  asuser timeout 240 waydroid app install "$A" >/tmp/wd-app.log 2>&1
+  echo "installing it into Android: exit status $?; $(tail -n 2 /tmp/wd-app.log | tr '\n' ' ' | cut -c 1-200)"
+  sleep 30
+  echo "Android's list of apps has it: $(asuser timeout 40 waydroid app list 2>/dev/null | grep -c -i 'org.fdroid.fdroid')"
+  asuser timeout 60 waydroid app launch org.fdroid.fdroid >/dev/null 2>&1
+  sleep 40
+  shot android-2-app
+  free -m | sed -n 2p | sed 's/^/memory (MB) with an Android app open: /'
+else
+  echo "an app from outside, F-Droid: not tried (Android did not start, or the file could not be downloaded)"
+fi
+echo "Android's network: $(ip -br addr show waydroid0 2>&1 | tr -s ' '); it reaches the internet: $(ash 'ping -c 1 -W 5 deb.debian.org >/dev/null 2>&1 && echo yes || echo no' | tail -n 1)"
+nft list ruleset 2>/dev/null | grep -n -i -E '^table|waydroid|masquerade' | cut -c 1-160 | head -n 14 | sed 's/^/firewall: /'
+dmesg 2>/dev/null | grep -i -E 'apparmor="DENIED"|binder|lockdown' | tail -n 10 | cut -c 1-240 | sed 's/^/kernel says: /'
+tail -n 14 /var/lib/waydroid/waydroid.log 2>/dev/null | cut -c 1-240 | sed 's/^/waydroid log: /'
+tail -n 6 /tmp/wd-session.log 2>/dev/null | cut -c 1-200 | sed 's/^/session says: /'
+echo "apparmor: $(aa-status 2>/dev/null | grep -i -E 'waydroid|lxc|android' | tr -s ' \n' ' ' | cut -c 1-300)"
+asuser timeout 60 waydroid session stop >/dev/null 2>&1
+systemctl stop waydroid-container.service
+sleep 3
+free -m | sed -n 2p | sed 's/^/memory (MB) after Android is stopped: /'
+echo "the Android part took $(($(date +%s) - nbegan)) seconds"
+echo PERSONAL-OS-ANDROID-END
 exit 0
 """
 
@@ -1082,25 +1264,108 @@ def wait_for_any(machine, words, limit):
     return text
 
 
+def nearest_button(words, label, near):
+    """-> the middle of the button with this word that stands on the same line
+    of the screen as the words in near (or closest to it), or None"""
+    anchors = find_text(words, near)
+    buttons = find_text(words, label)
+    if not anchors or not buttons:
+        return None
+    line = anchors[0][1]
+    return min(buttons, key=lambda spot: abs(spot[1] - line))
+
+
+def connect_wifi(machine, name, password, slow):
+    """In the Settings window, on its Network page: press "Connect" next to a
+    network's name, type its password, press Enter. -> what happened, in words"""
+    spot = None
+    for _ in range(6):
+        shot = machine.screen("wifi")
+        words = read_twice(*shot, folder=machine.out)
+        spot = nearest_button(words, "Connect", name)
+        if spot:
+            break
+        time.sleep(5 * slow)
+    if not spot:
+        show_text("the Network page", words)
+        return "the network '%s' with its Connect button was not found on the page" % name
+    machine.click(spot[0], spot[1], shot[0], shot[1])
+    time.sleep(4 * slow)
+    asked = machine.screen("wifi-password")
+    print_picture("apps-wifi-password", *asked, colour=True)
+    if changed(shot, asked) < 0.01:
+        return "pressing Connect did not open a window for the password"
+    machine.type(password + "\n")
+    return "pressed Connect next to '%s' and typed the password" % name
+
+
+def click_switch(machine, title, password, slow):
+    """In the Settings window, on its Apps page: click the switch at the end of
+    a row, answer the question with Enter, type the administrator's password
+    into the window that asks for it. -> what happened, in words"""
+    shot = machine.screen("switch")
+    words = read_twice(*shot, folder=machine.out)
+    rows = find_text(words, title)
+    if not rows:
+        show_text("the Apps page", words)
+        return "the row '%s' was not found in the Settings window" % title
+    # the switch stands under the "Always on" mark of the first row, level with the row's own text
+    marks = find_text(words, "Always on")
+    x = marks[0][0] + 13 if marks else int(shot[0] * 0.837)
+    y = min(spot[1] for spot in rows) + 17
+    machine.click(x, y, shot[0], shot[1])
+    time.sleep(4 * slow)
+    asked = machine.screen("switch-question")
+    print_picture("apps-switch-question", *asked, colour=True)
+    words = read_twice(*asked, folder=machine.out)
+    if not find_text(words, "Turn on") and not find_text(words, "Turn off"):
+        show_text("the screen after the click", words)
+        return "a click on the switch of '%s' brought no question" % title
+    machine.key("ret")
+    time.sleep(6 * slow)
+    wanted = machine.screen("switch-password")
+    print_picture("apps-switch-password", *wanted, colour=True)
+    words = read_twice(*wanted, folder=machine.out)
+    if not find_text(words, "Password"):
+        show_text("the screen after the question", words)
+        return "the question was answered, but no window asked for the password"
+    machine.type(password + "\n")
+    return "clicked the switch of '%s', answered the question with Enter, typed the password into its window" % title
+
+
 def follow(machine, begin, end, limit, slow):
-    """Follow a part of the checks that asks for pictures: for each line
-    "PERSONAL-OS-PICTURE name" the system sends, a colour picture of the screen
-    is printed. A key that does nothing is pressed now and then, so that the
-    screen does not lock while nobody types.
-    -> (the text between begin and end, whether end was seen)"""
+    """Follow a part of the checks that asks the test for things, line by line:
+      PERSONAL-OS-PICTURE name                a colour picture of the screen
+      PERSONAL-OS-KEY name                    press a key
+      PERSONAL-OS-SWITCH title                in Settings, click a switch and give the password
+      PERSONAL-OS-WIFI-CONNECT name|password  in Settings, connect to a network
+    Each line is obeyed once, in the order they come. A key that does nothing
+    is pressed now and then, so that the screen does not lock while nobody
+    types. -> (the text between begin and end, whether end was seen)"""
     start = time.time()
     pressed = time.time()
-    taken = set()
+    obeyed = 0
     part = ""
     while time.time() - start < limit:
         time.sleep(2)
         text = machine.serial_text()
         part = text.split(begin, 1)[1] if begin in text else ""
-        for name in re.findall(r"^PERSONAL-OS-PICTURE (\S+)", part, re.M):
-            if name not in taken:
-                taken.add(name)
+        whole = part[:part.rfind("\n") + 1]             # a line still arriving waits for its end
+        orders = re.findall(r"^PERSONAL-OS-(PICTURE|KEY|SWITCH|WIFI-CONNECT) ([^\r\n]+)", whole, re.M)
+        for kind, what in orders[obeyed:]:
+            obeyed += 1
+            what = what.strip()
+            if kind == "PICTURE":
                 time.sleep(2 * slow)
-                print_picture(name, *machine.screen(name), colour=True)
+                print_picture(what, *machine.screen(what), colour=True)
+            elif kind == "KEY":
+                machine.key(what)
+            elif kind == "SWITCH":
+                print("the test, on the Apps page: %s" % click_switch(machine, what, TEST_PASSWORD, slow), flush=True)
+            elif kind == "WIFI-CONNECT" and "|" in what:
+                name, password = what.split("|", 1)
+                print("the test, on the Network page: %s" % connect_wifi(machine, name, password, slow), flush=True)
+            pressed = time.time()
         if end in part:
             break
         if time.time() - pressed > 45:
@@ -1148,6 +1413,17 @@ def judge_apps(report, finished):
         problems.append("switching Windows apps off did not stop them from being used")
     if "exit status 0; windows|on|" not in line_of("switched on again:"):
         problems.append("Windows apps could not be switched on again")
+    if "windows|off|" not in line_of("before the click:") or \
+            "windows|on|" not in line_of("after a click on the switch, the question and the password:"):
+        problems.append("the switch in Settings, clicked, with its question and the password window, "
+                        "did not turn Windows apps on")
+    wifi = line_of("Wi-Fi after connecting through Settings:")
+    if "this part was not tried" in report:
+        pass                            # no made-up radios on this computer: said in the report, not a fault
+    elif ":wifi:connected:Dawn Test" not in wifi:
+        problems.append("connecting to a Wi-Fi network in Settings (name, password) did not work")
+    elif line_of("password files left behind:").split(":")[-1].strip() != "0":
+        problems.append("the Wi-Fi password was left behind in a file")
     return problems
 
 
@@ -1158,6 +1434,17 @@ def apps_test(machine, slow):
     print("--- the kinds of apps (report from inside the installed system)")
     print(report, flush=True)
     return judge_apps(report, finished)
+
+
+def android_facts(machine, slow):
+    """An experiment on the installed system, to learn what the Android layer
+    needs: Waydroid from its makers' source, an Android system, one app. It is
+    printed, with pictures, and not judged."""
+    report, finished = follow(machine, "PERSONAL-OS-ANDROID-BEGIN", "PERSONAL-OS-ANDROID-END", 3300 * slow, slow)
+    print("--- facts for the Android layer (an experiment on the installed system; nothing here is judged)")
+    print(report, flush=True)
+    if not finished:
+        print("(the Android part did not finish in its time)", flush=True)
 
 
 def lock_test(machine, slow):
@@ -1623,7 +1910,10 @@ def install(iso, out):
             problems.append("the wallpaper is not shown")
         if "PERSONAL-OS-TEST-END" in text:
             problems += lock_test(machine, slow)
-            problems += apps_test(machine, slow)
+            about_apps = apps_test(machine, slow)
+            problems += about_apps
+            if not any("did not finish" in problem for problem in about_apps):
+                android_facts(machine, slow)
         return problems
     finally:
         machine.stop()

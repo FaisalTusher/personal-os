@@ -25,6 +25,14 @@
     <font place="MenuItem"><name>Inter Variable</name><size>11</size></font>
     <font place="OnScreenDisplay"><name>Inter Variable</name><size>11</size></font>
   </theme>
+  <windowRules>
+    <!-- Windows programs ask to be put in the top left corner of the screen.
+         Their ordinary windows are placed like every other window instead;
+         their small question windows stay where the program put them. -->
+    <windowRule identifier="*.exe" type="normal">
+      <action name="AutoPlace" policy="cascade" />
+    </windowRule>
+  </windowRules>
   <keyboard>
     <default />
     <keybind key="W-Return">

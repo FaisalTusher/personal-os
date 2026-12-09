@@ -128,6 +128,9 @@ def on_question(info):
         if download and disk:
             parts.append("This downloads about %s and takes about %s of disk space. Everything comes from "
                          "Debian's package sources and is kept up to date with the rest of the system." % (download, disk))
+        own = size_words(info.get("per_user_mb"))
+        if own:
+            parts.append("Each person who uses them needs about %s more, in a folder of their own." % own)
         if info.get("live") == "yes":
             parts.append("This is the live session: what is installed now is kept in memory and is gone when "
                          "you switch off. It is better to install Personal OS first.")

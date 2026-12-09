@@ -2551,7 +2551,11 @@ Notepad running: 1
 7-Zip says: 7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29
 7-Zip window program running: 1
 switched off: exit status 0; windows|off|light|Windows apps; open-app then says: open-app: the Windows layer is switched off. Turn it on in Settings, under
-switched on again: exit status 0; windows|on|light|Windows apps"""
+switched on again: exit status 0; windows|on|light|Windows apps
+before the click: windows|off|light|Windows apps
+after a click on the switch, the question and the password: windows|on|light|Windows apps
+Wi-Fi after connecting through Settings: wlan0:wifi:connected:Dawn Test wlan1:wifi:unmanaged: 
+password files left behind: 0"""
 print("apps, good:", bt.judge_apps(good, True))
 for what, old, new in (
         ("was on before", "kinds of apps: windows|off|", "kinds of apps: windows|on|"),
@@ -2570,7 +2574,13 @@ for what, old, new in (
         ("7-Zip window missing", "window program running: 1", "window program running: 0"),
         ("off does not stop", "the Windows layer is switched off", "Notepad started"),
         ("off fails", "switched off: exit status 0; windows|off|", "switched off: exit status 5; windows|on|"),
-        ("on again fails", "switched on again: exit status 0; windows|on|", "switched on again: exit status 0; windows|off|")):
+        ("on again fails", "switched on again: exit status 0; windows|on|", "switched on again: exit status 0; windows|off|"),
+        ("click did nothing", "the password: windows|on|", "the password: windows|off|"),
+        ("on before the click", "before the click: windows|off|", "before the click: windows|on|"),
+        ("Wi-Fi not connected", "wlan0:wifi:connected:Dawn Test", "wlan0:wifi:disconnected:"),
+        ("Wi-Fi password left", "left behind: 0", "left behind: 1"),
+        ("no radios to try", "Wi-Fi after connecting through Settings: wlan0:wifi:connected:Dawn Test",
+         "Wi-Fi: the kernel's test driver (mac80211_hwsim) could not be loaded, so this part was not tried")):
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_apps(good.replace(old, new), True))[:105])
 # telling the screens apart by the words read from them
@@ -2606,11 +2616,16 @@ installer does not open: the 7-Zip installer (a program from outside) did not op
 off does not stop: switching Windows apps off did not stop them from being used
 off fails: switching Windows apps off did not stop them from being used
 on again fails: Windows apps could not be switched on again
+click did nothing: the switch in Settings, clicked, with its question and the password window, did not turn Windows apps on
+on before the click: the switch in Settings, clicked, with its question and the password window, did not turn Windows apps on
+Wi-Fi not connected: connecting to a Wi-Fi network in Settings (name, password) did not work
+Wi-Fi password left: the Wi-Fi password was left behind in a file
+no radios to try: 
 login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 16" "$got"
+nothing: 18" "$got"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

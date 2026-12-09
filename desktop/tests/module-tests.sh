@@ -145,10 +145,11 @@ check on-not-root 6 "$RC"
 check on-not-root-changes-nothing "|none" "$(calls)|$(state_of windows)"
 run on windows -y
 check on-exit 0 "$RC"
-check on-calls "dpkg --add-architecture i386;apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine" "$(calls)"
+check on-calls "dpkg --add-architecture i386;apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine;apt-get clean" "$(calls)"
 check on-state on "$(state_of windows)"
 check_has on-says-plan "$OUT" "Install from Debian.s archive: wine wine64 wine32:i386 fonts-wine"
-check_has on-says-sizes "$OUT" 'about 350 MB to download, about 1900 MB on the disk'
+check_has on-says-sizes "$OUT" 'about 325 MB to download, about 1750 MB on the disk'
+check_has on-says-own-folder "$OUT" 'Each person who uses them needs about 1400 MB more'
 check_has on-says-undo "$OUT" 'sudo personal-os-module off windows --remove'
 check on-steps "Allowing i386 programs|Reading the package lists|Downloading and installing (this takes a few minutes)|done" \
   "$(printf '%s\n' "$OUT" | sed -n 's/^STEP: //p' | tr '\n' '|' | sed 's/|$//')"
@@ -161,7 +162,7 @@ check on-then-shown "on yes" "$(field state) $(field installed)"
 # 32-bit programs were allowed before: that is left alone, now and when removing
 fresh; echo i386 > "$T/foreign"
 run on windows -y
-check on-arch-already-there "apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine" "$(calls)"
+check on-arch-already-there "apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine;apt-get clean" "$(calls)"
 : > "$T/calls"; run off windows -y --remove
 check_lacks off-keeps-an-arch-it-did-not-add "$(calls)" 'remove-architecture'
 
@@ -186,8 +187,15 @@ check on-install-fails-state none "$(state_of windows)"
 check_has on-install-fails-undoes-arch "$(calls)" 'dpkg --remove-architecture i386'
 fresh; echo 1500000 > "$T/freekb"; run on windows -y
 check on-disk-full 5 "$RC"
-check_has on-disk-full-says "$OUT" 'not enough free space: about 1900 MB is needed on the system drive and 1464 MB is free'
+check_has on-disk-full-says "$OUT" 'not enough free space: about 3150 MB is needed on the system drive and 1464 MB is free'
 check on-disk-full-changes-nothing "" "$(calls)"
+# room for the programs, but not for one person's Windows drive as well: still no
+fresh; echo 3200000 > "$T/freekb"; run on windows -y
+check on-disk-no-room-for-the-drive 5 "$RC"
+fresh; echo 4000000 > "$T/freekb"; run on windows -y
+check on-disk-room-for-both 0 "$RC"
+run as-user show windows
+check show-own-folder 1400 "$(field per_user_mb)"
 fresh; echo arm64 > "$T/arch"; run on windows -y
 check on-other-machine 3 "$RC"
 # a system without apt: the everyday tools are there, apt-get is not

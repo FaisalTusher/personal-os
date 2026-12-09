@@ -45,6 +45,8 @@
 #   WEIGHT                    light | heavy
 #   RAM_NEED_MB, RAM_FLOOR_MB see above
 #   DOWNLOAD_MB, DISK_MB      about how much it downloads and takes on the disk
+#   PER_USER_MB               about how much more each person who uses it needs,
+#                             in their own folder (the Windows drive, for one)
 #
 # Exit codes: 0 done, 1 "show" for a name that is not a layer, 2 bad usage,
 # 3 not possible on this computer, 4 the layer is not ready or impossible,
@@ -145,6 +147,7 @@ load() {
   M_FLOOR=$(number "$(get "$M_FILE" RAM_FLOOR_MB)" 0)
   M_DOWNLOAD=$(number "$(get "$M_FILE" DOWNLOAD_MB)" 0)
   M_DISK=$(number "$(get "$M_FILE" DISK_MB)" 0)
+  M_PERUSER=$(number "$(get "$M_FILE" PER_USER_MB)" 0)
   # Only plain package names and known architectures may reach apt and dpkg.
   M_PACKAGES=
   M_BAD=
@@ -296,7 +299,8 @@ do_show() {
   printf 'name=%s\ntitle=%s\nsummary=%s\nstate=%s\nnote=%s\n' "$M_NAME" "$M_TITLE" "$M_SUMMARY" "$(status)" "$M_NOTE"
   printf 'installed=%s\nweight=%s\npackages=%s\narchitectures=%s\n' \
     "$(if installed; then echo yes; else echo no; fi)" "$M_WEIGHT" "$M_PACKAGES" "$M_ARCHES"
-  printf 'download_mb=%s\ndisk_mb=%s\nram_need_mb=%s\nram_floor_mb=%s\n' "$M_DOWNLOAD" "$M_DISK" "$M_NEED" "$M_FLOOR"
+  printf 'download_mb=%s\ndisk_mb=%s\nper_user_mb=%s\nram_need_mb=%s\nram_floor_mb=%s\n' \
+    "$M_DOWNLOAD" "$M_DISK" "$M_PERUSER" "$M_NEED" "$M_FLOOR"
   printf 'ram_total_mb=%s\nram_free_mb=%s\nverdict=%s\n' "$V_TOTAL" "$V_FREE" "$V_VERDICT"
   printf 'live=%s\n' "$(if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then echo yes; else echo no; fi)"
   memory_words | sed 's/^/memory_words=/'
@@ -348,6 +352,10 @@ do_on() {
   done
   echo "  $_n. Install from Debian's archive: $M_PACKAGES"
   echo "     and what they need (about $M_DOWNLOAD MB to download, about $M_DISK MB on the disk)."
+  if [ "$M_PERUSER" -gt 0 ]; then
+    echo "     Each person who uses them needs about $M_PERUSER MB more, in a folder of"
+    echo "     their own that is made the first time."
+  fi
   echo
   echo "Everything comes from Debian's package sources and is updated with the rest"
   echo "of the system. Undo it later with: sudo $PROG off $M_NAME --remove"
@@ -362,8 +370,9 @@ do_on() {
   fi
   echo
   _free=$(number "$(free_mb_on_disk)" 0)
-  if [ "$M_DISK" -gt 0 ] && [ "$_free" -gt 0 ] && [ "$_free" -lt $((M_DISK + M_DISK / 10 + 200)) ]; then
-    die 5 "not enough free space: about $M_DISK MB is needed on the system drive and $_free MB is free; nothing was changed"
+  _want=$((M_DISK + M_PERUSER))
+  if [ "$_want" -gt 0 ] && [ "$_free" -gt 0 ] && [ "$_free" -lt $((_want + _want / 10 + 200)) ]; then
+    die 5 "not enough free space: about $_want MB is needed on the system drive and $_free MB is free; nothing was changed"
   fi
   confirm || die 7 "stopped; nothing was changed"
 
@@ -390,6 +399,9 @@ do_on() {
     undo_arch
     die 5 "the installation did not finish. Try again later; what was installed so far stays until you run: sudo $PROG off $M_NAME --remove"
   fi
+  # The package files that were downloaded are not needed once they are
+  # installed; apt keeps them otherwise (325 MB for the Windows layer).
+  apt_run clean >/dev/null 2>&1 || true
   if [ -n "$M_PROBE" ] && ! command -v "$M_PROBE" >/dev/null 2>&1; then
     die 5 "the packages were installed, but the program '$M_PROBE' is not there; the layer was not turned on"
   fi

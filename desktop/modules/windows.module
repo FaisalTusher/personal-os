@@ -12,8 +12,12 @@ ARCHITECTURES="i386"
 PACKAGES="wine wine64 wine32:i386 fonts-wine"
 PROBE="wine"
 WEIGHT="light"
-# Wine itself needs little; this is what a small Windows program adds.
+# Wine itself needs little; this is what a small Windows program adds
+# (measured: 221 MB with Notepad open).
 RAM_NEED_MB="300"
 RAM_FLOOR_MB="0"
-DOWNLOAD_MB="350"
-DISK_MB="1900"
+# apt's own numbers on the installed system, 9 December 2026 (248 packages),
+# and the size of one person's freshly made Windows drive.
+DOWNLOAD_MB="325"
+DISK_MB="1750"
+PER_USER_MB="1400"
