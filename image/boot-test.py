@@ -135,6 +135,10 @@ sleep 15
 echo "running calamares: $(pgrep -c -x calamares)"
 head -n 5 /tmp/install.log | sed 's/^/installer says: /'
 grep -E 'ERROR|FATAL|WARNING' /root/.cache/calamares/session.log 2>/dev/null | head -n 12 | cut -c 1-220 | sed 's/^/installer log: /'
+echo "--- start-up"
+echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
+dmesg 2>/dev/null | grep -i -E 'simple-framebuffer|simpledrm|efifb|bochs|fbcon|fb0:' | head -n 8 | cut -c 1-170 | sed 's/^/kernel: /'
+echo "start-up files on the stick: $(stat -c '%n %s' /run/live/medium/live/* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
 echo "--- the rail: its own words about the open windows and about its parts"
 # A second rail for a few seconds, telling everything it does. The one on
 # screen was counted above and writes nothing down.
@@ -250,6 +254,10 @@ for p in live-boot live-boot-initramfs-tools live-config live-config-systemd liv
 done
 echo "tools kept: $(for c in mkfs.ext4 e2fsck fsck.ext4 update-initramfs grub-install sfdisk; do command -v "$c" >/dev/null || printf 'MISSING:%s ' "$c"; done)."
 echo "an automatic clean-up would remove: $(apt-get -s autoremove 2>/dev/null | sed -n 's/^Remv \([^ ]*\).*/\1/p' | tr '\n' ' ')."
+echo "start-up files: $(stat -c '%n %s' /boot/vmlinuz-* /boot/initrd.img-* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
+echo "boot menu settings: $(grep -h -E '^GRUB_(TIMEOUT|TIMEOUT_STYLE|DISTRIBUTOR|CMDLINE_LINUX_DEFAULT|TERMINAL_OUTPUT|DEFAULT)=' /etc/default/grub /etc/default/grub.d/*.cfg 2>/dev/null | tr '\n' ' ')"
+echo "boot menu: $(grep -c '^menuentry\|^submenu' /boot/grub/grub.cfg 2>/dev/null) entries, the first: $(sed -n "s/^menuentry '\([^']*\)'.*/\1/p" /boot/grub/grub.cfg 2>/dev/null | head -n 1)"
+echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
 echo "left of the installer's own libraries (Qt, KDE): $(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'libqt*' 'qml*' 'libkf*' 'libkpmcore*' 2>/dev/null | grep -c '^installed ')"
 echo "first-start hardening: $(systemctl show -p Result --value personal-os-firstboot 2>&1) $(systemctl is-active personal-os-firstboot 2>&1); marker: $(cat /var/lib/personal-os/firstboot-done 2>&1 | head -c 40)"
 journalctl -b -u personal-os-firstboot --no-pager -o cat 2>&1 | tail -n 14 | cut -c 1-220 | sed 's/^/first start: /'
@@ -809,17 +817,46 @@ def judge(report, uefi, with_chrome, finished):
     return problems
 
 
-def wait_for_desktop(machine, limit, enter_for=0, label="starting"):
+def lit(width, height, pixels):
+    """-> the share of a picture's points that are not black (0 for no picture)"""
+    if not width or not height:
+        return 0.0
+    grey = pixels[1::3][::53]
+    return sum(1 for value in grey if value > 40) / max(1, len(grey))
+
+
+class Album:
+    """Prints the different screens a person sees on the way (boot menu,
+    start-up, login) as colour pictures: each new look once, a few at most."""
+
+    def __init__(self, name, most=4):
+        self.name, self.most, self.count, self.last = name, most, 0, None
+
+    def look(self, shot):
+        if self.count >= self.most or lit(*shot) < 0.004:
+            return
+        if self.last is not None and changed(self.last, shot) < 0.04:
+            return
+        self.count += 1
+        self.last = shot
+        print_picture("%s-%d" % (self.name, self.count), *shot, colour=True)
+
+
+def wait_for_desktop(machine, limit, enter_for=0, label="starting", album=None):
     """-> (the last picture, the seconds it took, or None if the desktop never came)"""
     start = time.time()
     shot = (0, 0, b"")
     while time.time() - start < limit:
         time.sleep(5)
+        if album:                           # the boot menu, before Enter is pressed on it
+            album.look(machine.screen(""))
         if time.time() - start < enter_for:
             machine.key("ret")              # choose the first entry of the boot menu
         shot = machine.screen(label)
         if desktop_is_up(*shot):
             return shot, time.time() - start
+        if album:
+            album.look(shot)
     return shot, None
 
 
@@ -937,7 +974,7 @@ def run(name, iso, out, with_chrome):
         slow = 1 if machine.kvm else 4
         print("hardware help for the virtual PC (KVM): %s" % ("yes" if machine.kvm else "NO, so this is slow"))
         print("Google Chrome add-on tried in this start: %s" % ("yes" if with_chrome else "no"))
-        shot, seconds = wait_for_desktop(machine, 300 * slow, 90 * slow)
+        shot, seconds = wait_for_desktop(machine, 300 * slow, 90 * slow, album=Album("start-%s" % name))
         print("desktop seen: %s" % ("yes after %d seconds" % seconds if seconds is not None else "NO"), flush=True)
         if seconds is None:
             show("the screen at the end", shot)
@@ -1258,9 +1295,11 @@ def install(iso, out):
         # boot order, so what starts now is the installed system.
         start = time.time()
         words, prompt = [], False
+        album = Album("installed-start", most=5)
         while time.time() - start < 300 * slow and not prompt:
             time.sleep(4)
             shot = machine.screen("restart")
+            album.look(shot)
             words = read_twice(*shot, folder=machine.out)
             # "login:" with its colon: the prompt, not a start-up message about logins
             prompt = any(word[0].lower().endswith("login:") for word in words)

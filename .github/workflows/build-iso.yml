@@ -2,9 +2,8 @@
 # not need a Debian computer. Run it by hand: Actions tab, "Build Personal OS
 # ISO", Run workflow. README.md has the step-by-step version.
 #
-# Status: never run. It has not built an image yet, so expect to fix something
-# on the first run. The build script it calls (image/build.sh) is tested with
-# stand-ins for live-build; the real live-build commands are not.
+# Status: in use. Every push to the branch "build-iso" builds the image here
+# and then starts and installs it in a virtual PC (image/boot-test.py).
 #
 # Safety: only someone who may change the repository can start it (with the
 # button, or by pushing to the branch "build-iso"), it can only read the
@@ -75,6 +74,7 @@ jobs:
                 live-build debootstrap squashfs-tools xorriso mtools dosfstools \
                 syslinux syslinux-utils isolinux grub-efi-amd64-bin grub-pc-bin \
                 gnupg ca-certificates sbsigntool
+              sh image/debian-facts.sh || true
               sh image/build.sh
             '
 
