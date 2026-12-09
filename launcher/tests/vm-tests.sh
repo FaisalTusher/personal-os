@@ -358,7 +358,7 @@ check create-disk-made "qcow2 64G" "$(cat "$VDIR/win/disk.qcow2")"
 check create-disk-asked "create -q -f qcow2 $VDIR/win/disk.qcow2 64G" "$(cat "$LOG/qemu-img.log")"
 check create-firmware-variables-with-the-keys "variables with the Microsoft keys" "$(cat "$VDIR/win/OVMF_VARS.fd")"
 check create-tpm-made "tpm state" "$(cat "$VDIR/win/tpm/tpm2-00.permall")"
-check create-tpm-asked "--tpm2 --tpmstate $VDIR/win/tpm --createek --create-ek-cert --create-platform-cert --lock-nvram --overwrite" "$(cat "$LOG/swtpm_setup.log")"
+check create-tpm-asked "--tpm2 --tpmstate $VDIR/win/tpm --createek --lock-nvram --overwrite" "$(cat "$LOG/swtpm_setup.log")"
 check create-folder-private "700" "$(stat -c %a "$VDIR/win")"
 check create-folder-of-all-private "700" "$(stat -c %a "$VDIR")"
 check create-tpm-folder-private "700" "$(stat -c %a "$VDIR/win/tpm")"
@@ -443,6 +443,7 @@ out=$(V create Broken2); rc=$?
 rm -f "$LOG/swtpm_setup-fails"
 check create-tpm-fails-exit 5 "$rc"
 check_has create-tpm-fails-says "$out" 'the TPM could not be set up'
+check_has create-tpm-fails-says-why "$out" 'the TPM could not be set up: swtpm_setup: made-up failure'
 check create-tpm-fails-nothing-left no "$([ -e "$VDIR/Broken2" ] && echo yes || echo no)"
 check create-fails-no-menu-entry no "$([ -e "$T/data/applications/personal-os-vm-Broken2.desktop" ] && echo yes || echo no)"
 # only what is shown
@@ -722,6 +723,9 @@ check start-real-disc-none-no-drive "0" "$(grep -c 'ide-cd' "$LOG/qemu.args")"
 timeout 25 sh "$VM" stop win --force >/dev/null 2>&1
 reap
 # the TPM does not come up: it is said, nothing runs
+# (a note about a cage, left by an earlier start, must not outlive a start that comes to nothing)
+mkdir -p "$RDIR/.private"
+printf '{\n    "child-pid": 1\n}\n' > "$RDIR/.private/win.cage.json"
 : > "$LOG/swtpm-no-socket"
 out=$(V start win); rc=$?
 rm -f "$LOG/swtpm-no-socket"

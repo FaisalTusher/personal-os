@@ -48,6 +48,8 @@
 #                             --plan, --yes, --stop and --remove.
 #   COMES_FROM                words about where the layer comes from, when
 #                             that is not Debian's archive
+#   AFTER_ON                  words for the person once the layer is on: what
+#                             to do next (Settings shows them)
 #   ARCHITECTURES             extra package architectures to switch on (i386)
 #   ADDONS                    names of extra files that Debian's archive does not
 #                             have and the layer needs (Wine's .NET runtime, say).
@@ -165,6 +167,7 @@ load() {
   M_DISK=$(number "$(get "$M_FILE" DISK_MB)" 0)
   M_PERUSER=$(number "$(get "$M_FILE" PER_USER_MB)" 0)
   M_FROM=$(get "$M_FILE" COMES_FROM)
+  M_AFTER=$(get "$M_FILE" AFTER_ON)
   # Only plain package names and known architectures may reach apt and dpkg.
   M_PACKAGES=
   M_BAD=
@@ -464,7 +467,7 @@ do_show() {
   printf 'ram_total_mb=%s\nram_free_mb=%s\nverdict=%s\n' "$V_TOTAL" "$V_FREE" "$V_VERDICT"
   printf 'live=%s\n' "$(if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then echo yes; else echo no; fi)"
   memory_words | sed 's/^/memory_words=/'
-  printf 'helper=%s\ncomes_from=%s\n' "$M_HELPER" "$M_FROM"
+  printf 'helper=%s\ncomes_from=%s\nafter_on=%s\n' "$M_HELPER" "$M_FROM" "$M_AFTER"
   printf 'file=%s\n' "$M_FILE"
 }
 

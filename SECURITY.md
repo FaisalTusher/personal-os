@@ -14,13 +14,13 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 | Installer and the first-start step | Run by the test: default answers, "Erase disk", empty virtual disk. Afterwards the live user, the automatic login, the passwordless `sudo` and polkit rule, and the installer are gone, the root password is locked, and the package sources are the https ones. **Not tried:** disk encryption, installing next to another system, manual partitioning. |
 | Login screen | Run by the test on the installed system: a wrong password is refused and the screen says so, the right one starts the desktop, and afterwards the login program is gone and the text login on the first console is off. The audit's `LOGIN` checks pass there. **Not tried:** more than one account, a locked or expired password, another keyboard layout at the login screen. |
 | Screen lock and password window | Run by the test on the installed system: the lock comes with its shortcut, stays shut for a wrong password and opens for the right one; a request for administrator rights made without a terminal waits for the password window. The lock after 5 minutes without input and the lock before sleep have not been waited for. |
-| Kinds of apps (the switch) and Settings | 522 checks with stand-ins for apt, dpkg, the network and sound tools, the session manager and the desktop's list of windows. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again; the test clicked the switches for Windows apps and for Android apps in Settings, each to the end: the question, the password window, the set-up. A Wi-Fi network with a password was joined through Settings (the network was made with the kernel's test radios). |
+| Kinds of apps (the switch) and Settings | 571 checks with stand-ins for apt, dpkg, the network and sound tools, the session manager and the desktop's list of windows. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again; the test clicked the switches for Windows apps and for Android apps in Settings, each to the end: the question, the password window, the set-up. A Wi-Fi network with a password was joined through Settings (the network was made with the kernel's test radios). |
 | Android set-up (`personal-os-add-android`) | 167 checks with stand-ins for apt, the download, systemd and Waydroid and a real gpg; thirteen deliberate breaks of its safeguards are each caught by them (three only after the tests were made stricter). On the installed system in the virtual PC the program did the set-up for real, started from the switch in Settings (twice, in two cloud runs): its own check passed (9 of 9), apt offered nothing from Waydroid's source beyond the four named packages, Android started and an app from outside opened, and the audit reported no failure with Android on. |
-| Settings, scripts, the audit tool and the build steps around live-build | 814 checks on made-up file trees and with stand-ins. |
-| Limits for apps, Apps and memory, the desktop's library | Part of the 522 checks above; 21 deliberate breaks of Apps and memory were each noticed by them. On the installed system in the virtual PC: a program started with the desktop's shortcut had a compartment of its own; a program that took all the memory it could get was held at its mark and the desktop came through; sleeping apps were stopped and went on when their window was called back; the library was in the desktop program and in nothing the desktop starts. |
+| Settings, scripts, the audit tool and the build steps around live-build | 817 checks on made-up file trees and with stand-ins. |
+| Limits for apps, Apps and memory, the desktop's library | Part of the 571 checks above; 21 deliberate breaks of Apps and memory were each noticed by them. On the installed system in the virtual PC: a program started with the desktop's shortcut had a compartment of its own; a program that took all the memory it could get was held at its mark and the desktop came through; sleeping apps were stopped and went on when their window was called back; the library was in the desktop program and in nothing the desktop starts. |
 | Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. On the image (Debian 13's apt), in the live session, it installed Chrome from Google's server and its own check passed. |
-| Windows-program sandbox | 107 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. On the installed system, with Wine itself, a Windows program could not read a file in the home folder that it had not been given, and a program in the sandbox that asked the desktop what it offers got no answer at all (the desktop's own connection is not handed in), while Notepad, an installer and the installed program ran and showed their windows. |
-| Launcher (`open-app`, `cmd`) | 211 checks, including hostile file names and the .NET set-up. The Windows and Android routes are also run for real by the cloud test; the command that starts Darling was run only against a stand-in. |
+| Windows-program sandbox | 168 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. On the installed system, with Wine itself, a Windows program could not read a file in the home folder that it had not been given, and a program in the sandbox that asked the desktop what it offers got no answer at all (the desktop's own connection is not handed in), while Notepad, an installer and the installed program ran and showed their windows. |
+| Launcher (`open-app`, `cmd`) | 238 checks, including hostile file names and the .NET set-up. The Windows and Android routes are also run for real by the cloud test; the command that starts Darling was run only against a stand-in. |
 | Cloud-build recipe (GitHub Actions) | In use. The tests check its safety rules, and 11 deliberate breaks of those rules are caught. |
 
 What a virtual PC cannot show: real Wi-Fi, sound and graphics hardware, a real
@@ -78,6 +78,7 @@ second column below.
 | Android apps | Nothing for them is on the disk until you turn them on. Then: the key of Waydroid's package source must match a fingerprint written into the set-up program; that source may deliver four named packages and nothing else; a failed step puts back what was changed; nothing from it updates by itself. The firewall lets the Android container ask this computer for an address and for names, and nothing else. | tests, `personal-os-add-android --check`, FIREWALL | `personal-os-add-android`, `/etc/apt/preferences.d/personal-os-waydroid`, `/etc/nftables.conf` |
 | Windows apps: one extra from Wine's makers | Debian has no package for the .NET runtime (Wine Mono) that many Windows programs need, so the switch program fetches one file for it when Windows apps are turned on: over https only, only from `dl.winehq.org`, and it is kept only if its SHA-256 fingerprint is the one written in the layer file; a file that does not match is thrown away, the rest of the layer still works, and the program names the missing file and how to try again. The line in the layer file is read as text and accepted only if the address, the fingerprint and the place on the disk (a file in `/usr/share/wine/mono` or `/usr/share/wine/gecko`) have exactly the expected form. Turning the layer off keeps the file; `off --remove` deletes it. Debian's Wine does not set Wine Mono up by itself (a .NET program stopped at once, with no message), so the launcher reads the header of a Windows program (only reads, never runs it) and, for a .NET program, runs Wine Mono's installer file in the person's own Windows drive, inside the same sandbox as every Windows program, once. | tests (the module checks about the extra, the launcher checks about .NET), the cloud test | `personal-os-module`, `open-app`, `/usr/share/personal-os/modules/windows.module` |
 | Windows programs | Start inside `personal-os-sandbox` (see below). The launcher refuses to run as root, and a file name can never be run as a command. | tests | `launcher/` |
+| Virtual PCs (Windows itself) | Nothing for them is installed until you turn "Windows itself, in a virtual PC" on: QEMU, its firmware and a TPM emulator, from Debian's archive. Windows is not part of it: you bring your own disc image and licence. A virtual PC has its own disk (a file in your own data folder), a firmware with Secure Boot, an emulated TPM 2.0, and no way into your files: no shared folder, no shared clipboard, no USB device handed over, no port opened on this computer. QEMU, the program that plays the computer, runs inside a safety cage (see "The cage around a virtual PC" below), in an app compartment with a memory ceiling of its own. If the cage cannot be built, nothing is started. The program refuses to run as administrator, warns (from a terminal: refuses) when less memory is free than the PC and QEMU want, and starts a PC only once; the layer itself stays off in a computer with less than 5.5 GB of memory. | tests, the cloud test | `launcher/bin/personal-os-vm`, `desktop/modules/windows-pc.module` |
 | One app and the rest | Each app runs in a compartment of its own with a ceiling for its memory (65 % of the PC's, 80 % with what it may park in the compressed store), and when memory runs out an app is ended before any part of the desktop. This guards against greedy and faulty programs, not against hostile ones (item 2d below). The file with the numbers can be changed only by the administrator; each person's own numbers count for their own apps only. | PERMS, tests | `personal-os-run`, `/etc/personal-os/apps.conf`, `/etc/systemd/system/user@.service.d/`, `/etc/default/earlyoom` |
 | Apps and memory | Works with your own rights, on your own apps, and asks for no password: it talks to your session's manager and to the desktop's list of windows. The name of an app it is given must look like a compartment's name and be in its own list, or nothing is done. | tests | `personal-os-tasks` |
 | The desktop program's library | One small library of ours is loaded into the desktop program (and into nothing else): it makes one call that newer versions of the desktop program make themselves. It is built from 50 lines that stay in the image as text, and only the administrator can change the built file. The compiler is in the image only while it is built; the build stops if the set of installed packages is not the same before and after. | PERMS, build hook | `/usr/lib/personal-os/patient-desktop.so`, `/usr/src/personal-os/patient-desktop.c`, build hook `5650`, `personal-os-desktop` |
@@ -112,17 +113,44 @@ its settings.
 
 What it does **not** stop: see "Not covered" below.
 
+### The cage around a virtual PC
+
+A virtual PC is run by QEMU, a large program that plays a whole computer, and the
+guest system inside it (Windows, say) is software you do not control. So QEMU
+runs inside `personal-os-sandbox` as well, with other doors opened and others
+shut. It sees: the system programs and libraries (read-only); an empty home
+folder and temporary folder; the PC's own disk and its firmware settings, the
+two files it changes; the installation disc and the driver disc, if attached
+(read-only); one folder with its control socket and its TPM's socket; the
+sound sockets; the screen, through the X11 helper only; the processor's
+hardware help (`/dev/kvm`) when there is one; and the network, unless the PC
+was made without a network card. It does not see: your home folder, the other
+virtual PCs, the settings of this PC and the TPM's files, the desktop's own
+connection, other running programs, your environment variables, or the
+graphics card. It has no special powers (capabilities).
+
+The first program of the cage takes no signal it has not asked for, except the
+one that cannot be refused, so a stubborn virtual PC is ended with that one and
+everything in the cage ends with it. What `personal-os-vm` has to trust about a
+running PC (the number of the cage's first program, the TPM's number) is
+written in a folder the cage does not show, so what runs in the cage cannot
+swap those numbers for others. If the cage cannot be built, nothing is
+started. `--no-sandbox` starts QEMU without a cage, with a loud warning, for a
+computer on which bubblewrap does not work (inside some containers, say).
+Limits of the cage: item 2f below.
+
 ## How to check
 
 ```sh
 # On the build computer (no ISO needed). Each ends with "N passed, 0 failed".
-sh security/tests/run-tests.sh        # 814 checks (a few less for a normal user: the firewall-syntax check needs administrator rights)
-sh launcher/tests/run-tests.sh        # 211 checks
-sh launcher/tests/sandbox-tests.sh    # 107 checks, needs bubblewrap
+sh security/tests/run-tests.sh        # 817 checks (a few less for a normal user: the firewall-syntax check needs administrator rights)
+sh launcher/tests/run-tests.sh        # 238 checks
+sh launcher/tests/sandbox-tests.sh    # 168 checks, needs bubblewrap
+sh launcher/tests/vm-tests.sh         # 434 checks (a few less without bubblewrap)
 sh launcher/tests/chrome-tests.sh     # 203 checks, needs gpg
 sh launcher/tests/android-tests.sh    # 167 checks, needs gpg
-sh desktop/tests/run-tests.sh         # 269 checks (a few less without a C compiler)
-sh desktop/tests/module-tests.sh      # 253 checks
+sh desktop/tests/run-tests.sh         # 286 checks (a few less without a C compiler)
+sh desktop/tests/module-tests.sh      # 285 checks
 python3 -I security/tests/check-workflow.py .github/workflows/build-iso.yml   # prints nothing when the cloud recipe's rules hold (needs PyYAML)
 
 # The finished ISO (build.sh does this by itself unless you pass --no-verify):
@@ -229,6 +257,40 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
    start-up script (`LD_PRELOAD`, for the desktop program alone; the cloud
    test checks that nothing the desktop starts has it), and the desktop
    starts without it if the file is missing.
+2f. **A virtual PC is a whole other computer, kept in a cage that shares this
+   one's kernel.** What the cage is for: a flaw in the hardware QEMU plays
+   reaches only what the cage shows (the PC's own disk and firmware settings),
+   not your home folder. What it does not stop:
+   (a) The kernel is shared, and so is the kernel's interface for virtual
+   machines (`/dev/kvm`), a large piece of code that the guest talks to; a
+   flaw there is not stopped by the cage. There is no system-call filter
+   around QEMU (QEMU's own, `-sandbox on`, breaks its window, so it is not
+   used).
+   (b) The window is shown through X11, and an X11 program can watch what is
+   typed into another one (item 2): a password typed into the virtual PC's
+   window can be seen by any other X11 program, and QEMU can see theirs.
+   (c) With a network card, the system in the virtual PC reaches the network
+   as a phone on the same Wi-Fi would (with this computer's address), and the
+   built-in network of QEMU also lets it reach programs that listen on this
+   computer's own `localhost`. Make a PC without the card (`--no-network`) if
+   it needs none.
+   (d) The TPM emulator (`swtpm`) runs outside the cage, with your rights; the
+   guest talks to it through a socket. A flaw in it is not stopped by the cage.
+   (e) The disk of a virtual PC is a file in your data folder and is not
+   encrypted, whatever the guest does with its own disk.
+   (f) Nothing is shared with the virtual PC: no folder, no clipboard, no USB
+   device. That is safer; it also means files go in and out over the network
+   or on a disc image.
+   (g) The system inside is a second system to keep up to date, with your
+   licence. Whatever it does on the network, including being infected, it does
+   from this computer's address.
+   (h) Without the processor's hardware help (switched off in the firmware, or
+   a computer that is itself a virtual machine without it) QEMU plays the
+   computer in software, which is far too slow for Windows.
+   (i) The names of the files a cage was given can be read in the list of
+   running programs by every user of this computer.
+   (j) Not tried: a Windows installed in it, real hardware, the sound and 3D
+   of a guest.
 3. **Android apps: what shuts them in is Waydroid's work, not ours, and has
    not been reviewed here.** The Android system runs in a container (LXC)
    with the AppArmor profile, system-call filter and no-new-privileges

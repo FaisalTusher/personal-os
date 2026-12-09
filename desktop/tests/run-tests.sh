@@ -481,6 +481,8 @@ android = s.layer("android")
 question = s.on_question(dict(android, verdict="ok"))[1]
 print("android:", android["helper"], "come from the Waydroid project" in question,
       "Debian's package sources" in question, "about 1.0 GB" in question, "about 2.2 GB" in question)
+print("after:", s.after_on_words(windows).startswith("Open a Windows program"), "disc image" in s.after_on_words(s.layer("windows-pc")),
+      s.after_on_words({}).startswith("Open a file of that kind"), s.after_on_words({"after_on": "  "}).startswith("Open a file"))
 print("busy:", s.parse_arguments(["busy", "--text", "T", "--seconds", "30"])["seconds"], s.parse_arguments(["busy"]),
       "|", s.parse_arguments(["busy", "--text", "T", "--seconds", "soon"]))
 print("refused:", s.on_question({"title": "Android apps", "verdict": "refuse", "memory_words": "They stay off."}))
@@ -511,6 +513,7 @@ again: ('Their programs are still on the disk, so nothing has to be downloaded.'
 live: True ('Turn on', False)
 heavy: Turn Android apps on? | Turn on anyway True | True
 android: personal-os-add-android True False True True
+after: True True True True
 busy: 30 busy needs --text | --seconds needs a number
 refused: ('Android apps stay off on this computer', 'They stay off.', None, True)
 terse: ['*', 'Home: upstairs', '82', 'WPA2'] ['a\\\\b', 'c']
@@ -557,6 +560,61 @@ check_has rail-settings-button "$(cat "$RAIL")" '^    "on-click": "personal-os-r
 check_has rail-network-opens-settings "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings network"$'
 check rail-no-text-tool-left 0 "$(grep -c 'nmtui' "$RAIL" "$INC/etc/skel/.config/labwc/menu.xml" | awk -F: '{n += $2} END {print n}')"
 check_has menu-settings "$(cat "$INC/etc/skel/.config/labwc/menu.xml")" '<command>personal-os-run personal-os-settings</command>'
+
+# ---- 7b. Settings: the Virtual PCs page, in a real window on a virtual screen -----------------------
+# Needs the window toolkit for Python (GTK 3) and Xvfb (a screen that is only in memory); without them
+# this part is skipped. The program that makes the virtual PCs is a made-up one that writes down how it
+# was asked.
+GUIPY=
+for _py in python3 /usr/bin/python3 /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11; do
+  if command -v "$_py" >/dev/null 2>&1 && "$_py" -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk' >/dev/null 2>&1; then
+    GUIPY=$_py
+    break
+  fi
+done
+if [ -n "$GUIPY" ] && command -v xvfb-run >/dev/null 2>&1; then
+  G=$T/gui
+  mkdir -p "$G/root/usr/share/personal-os/modules" "$G/root/etc/personal-os/modules" "$G/root/var/lib/personal-os/modules" "$G/bin" "$G/hostbin" "$G/cfg"
+  cp "$REPO"/desktop/modules/*.module "$G/root/usr/share/personal-os/modules/"
+  for _d in /usr/bin /bin; do
+    for _f in "$_d"/*; do
+      case ${_f##*/} in
+        wine|wine64|wine32|waydroid|darling|qemu-system-x86_64) ;;
+        *) [ -e "$G/hostbin/${_f##*/}" ] || ln -s "$_f" "$G/hostbin/${_f##*/}" ;;
+      esac
+    done
+  done
+  # QEMU is "there", so the layer shows as on
+  printf '#!/bin/sh\nexit 0\n' > "$G/hostbin/qemu-system-x86_64"
+  chmod +x "$G/hostbin/qemu-system-x86_64"
+  printf '#!/bin/sh\nPATH="%s/hostbin" PERSONAL_OS_ROOT="%s/root" exec sh "%s/personal-os-module" "$@"\n' "$G" "$G" "$BIN" > "$G/bin/the-module"
+  printf '#!/bin/sh\necho "wallpaper=/x.jpg"; echo "accent=#ffc23d"; echo "rail=left"\n' > "$G/bin/the-look"
+  cat > "$G/bin/personal-os-vm" <<'MADEUP'
+#!/bin/sh
+echo "$*" >> "$VM_GUI_LOG"
+case $1 in
+  list)
+    if [ -e "$VM_GUI_LOG.nolist" ]; then echo "personal-os-vm: made-up failure: no list" >&2; exit 3; fi
+    printf 'win|running|4096|2|23140|/home/user/Downloads/Win11.iso\ntest|stopped|2048|2|812|\nUbuntu-24.04|stopped|8192|4|9000|\nrubbish line\n' ;;
+  *)
+    if [ -e "$VM_GUI_LOG.fail" ]; then echo "personal-os-vm: made-up failure: $1 did not work" >&2; exit 5; fi ;;
+esac
+exit 0
+MADEUP
+  chmod +x "$G/bin/the-module" "$G/bin/the-look" "$G/bin/personal-os-vm"
+  gui=$(PERSONAL_OS_MODULE="$G/bin/the-module" PERSONAL_OS_LOOK="$G/bin/the-look" PERSONAL_OS_VM="$G/bin/personal-os-vm" \
+    PERSONAL_OS_SHARE="$REPO/desktop/data" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/settings-gui-test.py" "$BIN/personal-os-settings" "$G" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-virtual-pcs\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
+else
+  printf 'skipped: the Virtual PCs page in a window (needs GTK for Python and xvfb-run)\n'
+fi
 
 # ---- 8. the look helper, on copies of the real settings files ---------------------
 

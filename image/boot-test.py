@@ -499,7 +499,8 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   echo "a Windows program plays a tone: $(grep '^PROBE-SOUND' /tmp/tone.txt | cut -c 1-200)"
   calm
   # a window of .NET's own windowing library, the way a double-click would show it
-  opened "${P%.exe}-window.exe" 120 >/tmp/probe-window.txt &
+  # (not through "opened": its pipe keeps the words until the program has ended, by when the window is gone)
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 120 open-app "${P%.exe}-window.exe" >/tmp/probe-window.txt 2>&1 &
   i=0
   while [ "$i" -lt 120 ] && ! grep -q '^PROBE-WINDOW' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
   # looked at every second for ten seconds: how often is the window in the desktop's list of windows
@@ -512,6 +513,7 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
     looks=$((looks + 1))
   done
   echo "a .NET program with a window, in the desktop's list of windows: $seen of $looks looks: $(asuser personal-os-tasks --windows 2>&1 | grep -i -e probe -e 'net program' | cut -d'|' -f1,3 | head -n 2 | tr '\n' ' ')"
+  echo "the desktop's list of windows at that time: $(asuser personal-os-tasks --windows 2>&1 | cut -d'|' -f1,3 | head -n 6 | tr '\n' ' ' | cut -c 1-300)"
   i=0
   while [ "$i" -lt 40 ] && ! grep -q 'PROBE-WINDOW closed' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
   echo "a .NET program with a window says: $(grep '^PROBE-' /tmp/probe-window.txt | tr '\n' ' ' | cut -c 1-200)"
@@ -1192,6 +1194,20 @@ echo "the test disc: exit status $?, $(stat -c %s /tmp/vmpc-test.iso 2>/dev/null
 chmod 644 /tmp/vmpc-test.iso 2>/dev/null
 DISC=/tmp/vmpc-test.iso
 [ -s "$DISC" ] || DISC=""
+# 0. the parts, one by one (facts, not judged): if a virtual PC cannot be made, this says which part it was
+echo "--- the parts of a virtual PC, tried one by one (facts, not judged)"
+PD=$(mktemp -d /var/tmp/pcparts.XXXXXX)
+mkdir -p "$PD/a" "$PD/b" "$PD/c"
+chown -R "$U" "$PD"
+asuser swtpm_setup --tpm2 --tpmstate "$PD/a" --createek --lock-nvram --overwrite >"$PD/a.out" 2>&1
+echo "swtpm_setup without certificates: exit status $?; $(tail -n 2 "$PD/a.out" | tr '\n' ' ' | cut -c 1-300); it made: $(find "$PD/a" -type f -printf '%f ' | cut -c 1-100)"
+asuser swtpm_setup --tpm2 --tpmstate "$PD/b" --createek --create-ek-cert --create-platform-cert --lock-nvram --overwrite >"$PD/b.out" 2>&1
+echo "swtpm_setup with certificates: exit status $?; $(tail -n 3 "$PD/b.out" | tr '\n' ' ' | cut -c 1-300)"
+asuser qemu-img create -q -f qcow2 "$PD/c/disk.qcow2" 8G >"$PD/c.out" 2>&1
+echo "qemu-img: exit status $?; $(tail -n 1 "$PD/c.out" | cut -c 1-200); the file: $(find "$PD/c" -name disk.qcow2 -printf '%s bytes')"
+echo "swtpm files of the system: $(find /etc -maxdepth 1 -name 'swtpm*' -printf '%f ' 2>/dev/null); of this user: $(find "/home/$U/.config" -maxdepth 1 -name 'swtpm*' -printf '%f ' 2>/dev/null)"
+echo "what AppArmor refused meanwhile: $(dmesg 2>/dev/null | grep -i 'apparmor="DENIED"' | tail -n 3 | cut -c 1-200 | tr '\n' ';')"
+rm -rf "$PD"
 # 1. with Secure Boot, which every virtual PC has unless it is made without: an unsigned disc must be refused
 echo "--- a virtual PC with Secure Boot, on a disc that is not signed"
 vm create sectest $DISC --disk 8 --ram 1024 --cpus 1 >/tmp/pc-create.log 2>&1
@@ -1364,14 +1380,35 @@ EOF
     grep -E 'newly installed|Need to get|After this operation|^E:' "$M/install.log" | head -n 6 | sed 's/^/apt says: /'
     df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
     echo "programs with extra privileges it brings: $(find /usr/bin /usr/libexec /usr/lib -xdev \( -perm -4000 -o -perm -2000 \) -name '*darling*' 2>/dev/null | tr '\n' ' ')"
-    t0=$(date +%s)
-    echo "a Mac command says: $(asuser timeout 300 darling shell uname -a 2>&1 | tail -n 2 | tr '\n' ' ' | cut -c 1-240)"
-    echo "the first start took $(($(date +%s) - t0)) seconds"
-    echo "the Mac side calls itself: $(asuser timeout 120 darling shell sw_vers 2>&1 | tr '\n' ';' | cut -c 1-200)"
-    echo "what it sees of the home folder: $(asuser timeout 120 darling shell ls /Volumes/SystemRoot/home 2>&1 | tr '\n' ' ' | cut -c 1-160)"
+    echo "the command's file: $(find /usr/bin/darling -maxdepth 0 -printf '%M %u %g %s bytes' 2>&1 | cut -c 1-90); it belongs to the package: $(dpkg -S /usr/bin/darling 2>&1 | cut -c 1-80)"
+    echo "a kernel part: $(modinfo darling-mach 2>&1 | head -n 1 | cut -c 1-100); loaded now: $(lsmod | grep -c -i darling)"
+    echo "what the packages put on the disk: $(du -sm /usr/lib/darling /usr/libexec/darling /usr/share/darling 2>/dev/null | tr '\t\n' ' ' | cut -c 1-200)"
+    echo "its start-up units: $(dpkg -L darling-core darling-system 2>/dev/null | grep -E '\.service$|\.socket$' | tr '\n' ' ' | cut -c 1-200)"
+    # Each Mac command writes into a file of its own, with nothing tied to this
+    # shell: Darling starts a server that goes on running, and the earlier try,
+    # which read the words of the commands through a pipe, waited for that pipe
+    # to be closed and never came back.
+    mrun() {
+      _s=$1; _f=$2; shift 2
+      _t=$(date +%s)
+      asuser timeout -k 5 "$_s" "$@" >"$_f" 2>&1 </dev/null
+      _rc=$?
+      echo "(exit status $_rc after $(($(date +%s) - _t)) seconds)" >>"$_f"
+    }
+    mrun 240 "$M/uname.out" darling shell uname -a
+    echo "a Mac command says: $(tail -n 3 "$M/uname.out" | tr '\n' ' ' | cut -c 1-300)"
+    mrun 90 "$M/swvers.out" darling shell sw_vers
+    echo "the Mac side calls itself: $(tr '\n' ';' < "$M/swvers.out" | cut -c 1-240)"
+    mrun 90 "$M/ls.out" darling shell ls /Volumes/SystemRoot/home
+    echo "what it sees of the home folder: $(tr '\n' ' ' < "$M/ls.out" | cut -c 1-200)"
+    mrun 90 "$M/echo.out" darling shell echo hello
+    echo "a second command says: $(tr '\n' ' ' < "$M/echo.out" | cut -c 1-160)"
     echo "its own folder: $(du -sm "/home/$U/.darling" 2>/dev/null | cut -f1) MB"
+    echo "Mac-side programs running: $(pgrep -u "$U" -f -c darlingserver)"
     free -m | sed -n 2p | sed 's/^/memory (MB) with the Mac side started: /'
-    asuser timeout 60 darling shutdown >/dev/null 2>&1
+    mrun 30 "$M/shutdown.out" darling shutdown
+    sleep 2
+    pkill -u "$U" -f darlingserver 2>/dev/null
     dmesg 2>/dev/null | grep -i -E 'darling|apparmor="DENIED"' | tail -n 6 | cut -c 1-220 | sed 's/^/kernel says: /'
   fi
 else

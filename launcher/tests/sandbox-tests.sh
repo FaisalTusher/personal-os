@@ -443,10 +443,13 @@ PY
   check rundir-env-passed "$RT2" "$(rd --run-dir personal-os-vm/win -- sh -c 'printf "%s" "$XDG_RUNTIME_DIR"')"
   check rundir-two-folders "yes yes" "$(rd --run-dir personal-os-vm/win --run-dir personal-os-tpm/x -- sh -c \
     '[ -d "$1/personal-os-vm/win" ] && printf "yes " || printf "no "; [ -d "$1/personal-os-tpm/x" ] && printf yes || printf no' sh "$RT2")"
+  # (the folder inside win exists, so that only the form of the name can refuse it)
+  mkdir -p "$RT2/personal-os-vm/win/sub"
   for bad in '../x' 'personal-os-vm' 'personal-os-vm/' 'personal-os-vm/..' 'personal-os-vm/win/sub' 'foo/bar' '/personal-os-vm/win' \
              'personal-os-vm/.hidden' 'personal-os-vm/a b' 'personal-os-vm/missing' 'personal-os-/win' 'Personal-os-vm/win' ''; do
     check "refuse-rundir-[$bad]" 2 "$(code env XDG_RUNTIME_DIR="$RT2" "$SB" --run-dir "$bad" -- true)"
   done
+  rmdir "$RT2/personal-os-vm/win/sub"
   ln -s "$T/run-link-target" "$RT2/personal-os-vm/linked"
   check refuse-rundir-link 2 "$(code env XDG_RUNTIME_DIR="$RT2" "$SB" --run-dir personal-os-vm/linked -- true)"
   mv "$RT2/personal-os-vm" "$RT2/real-vm"
@@ -461,7 +464,7 @@ else
 fi
 
 # hardware help, and the graphics card only where it is wanted
-check kvm-not-given-by-default "no" "$("$SB" -- sh -c '[ -e /dev/kvm ] && echo yes || echo no')"
+check kvm-not-given-by-default "no" "$(env PERSONAL_OS_KVM_NODE=/dev/full "$SB" -- sh -c '[ -e /dev/kvm ] && echo yes || echo no')"
 check kvm-given-when-asked "yes" "$(env PERSONAL_OS_KVM_NODE=/dev/full "$SB" --kvm -- sh -c '[ -c /dev/kvm ] && echo yes || echo no')"
 check kvm-is-that-device "$(stat -c '%t:%T' /dev/full)" "$(env PERSONAL_OS_KVM_NODE=/dev/full "$SB" --kvm -- stat -c '%t:%T' /dev/kvm)"
 check kvm-missing-is-fine 0 "$(code env PERSONAL_OS_KVM_NODE="$T/no-such-device" "$SB" --kvm -- true)"

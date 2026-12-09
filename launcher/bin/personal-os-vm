@@ -514,11 +514,13 @@ do_create() {
     undo_create; fail 5 "the firmware settings could not be copied."
   fi
   chmod 600 "$VM/OVMF_VARS.fd"
-  if ! qemu-img create -q -f qcow2 "$VM/disk.qcow2" "${C_DISK}G" >/dev/null 2>&1; then
-    undo_create; fail 5 "the disk could not be made."
+  if ! _imgsaid=$(qemu-img create -q -f qcow2 "$VM/disk.qcow2" "${C_DISK}G" 2>&1); then
+    undo_create; fail 5 "the disk could not be made: $(printf '%s\n' "$_imgsaid" | tail -n 1 | cut -c 1-200)"
   fi
-  if ! swtpm_setup --tpm2 --tpmstate "$VM/tpm" --createek --create-ek-cert --create-platform-cert --lock-nvram --overwrite >/dev/null 2>&1; then
-    undo_create; fail 5 "the TPM could not be set up."
+  # Windows 11 asks for a TPM 2.0, not for a certificate inside it. The certificates (--create-ek-cert) need a
+  # certificate authority that only the administrator can make by default, so a normal user cannot have them.
+  if ! _tpmsaid=$(swtpm_setup --tpm2 --tpmstate "$VM/tpm" --createek --lock-nvram --overwrite 2>&1); then
+    undo_create; fail 5 "the TPM could not be set up: $(printf '%s\n' "$_tpmsaid" | tail -n 1 | cut -c 1-200)"
   fi
   if ! cfg_write; then undo_create; fail 5 "the settings could not be written."; fi
   write_menu_entry

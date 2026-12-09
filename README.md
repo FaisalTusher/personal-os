@@ -35,13 +35,13 @@ not been started on a real computer yet.**
 | Android apps (Waydroid) | Tried for real on the installed system in the virtual PC, through the switch in Settings: the warning about memory that a 4 GB computer gets, the password window, then Waydroid from its makers' package source and an Android 13 system (1 GB to download, 2.3 GB on the disk) in 58 to 76 seconds. F-Droid's app file from its makers' site, opened like a double-click, started Android, was installed and showed F-Droid itself after 35 to 43 seconds, in a window of its own among the other windows. About 1.2 GB more memory in use with that app open, and 240 MB of data for each person. Apps and memory showed Android's line and stopped Android from there. The audit reports no failure with Android on (three warnings, see SECURITY.md); switched off, Android stops and its memory is free again. **Not tried:** more than that one app, sound, the camera, real graphics hardware. Apps made only for phone processors (ARM) do not run, and there is no Google Play. |
 | Mac programs (Darling), Windows itself in a virtual PC | Not ready. They are listed in Settings as "Not ready yet"; iPhone apps as "Not possible". What the cloud test found out about Darling so far: its package file of 2023 does not install on Debian 13 (it wants libraries Debian no longer has). The release of June 2026 has 21 packages built for Ubuntu 24.04; the one that draws windows wants libraries Debian 13 does not have, the ones for command-line programs may fit, which the next run tries. |
 | Google Chrome add-on (`personal-os-add-chrome`) | 203 checks pass with stand-ins. On the image, in the live session, it installed Chrome from Google's server, Chrome showed a page, and its own check passed. |
-| Windows-program sandbox | 107 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`, and on the installed system a Windows program run by Wine could not read a file in the home folder. |
+| Windows-program sandbox | 168 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`, and on the installed system a Windows program run by Wine could not read a file in the home folder. |
 | One app cannot take the whole computer (`personal-os-run`) | Seen on the installed system in the virtual PC (4 GB, two processors): a program started with the desktop's shortcut sits in a compartment of its own. A program made to take all the memory, with data that cannot be squeezed, was slowed to a crawl at its mark: in the 150 seconds the test let it run, a clock in another app never paused for more than 24 ms (56 and 9 ms in the two runs before), a small window opened in 36 to 218 ms (41 ms on an idle PC; now and then an opening took 120 to 220 ms), at least 583 MB of the 3884 stayed free, and the desktop was untouched. Without the compartment's limits the same program was ended by the system's last resort after 14 seconds (9 to 14 seconds in the three runs), the clock paused for up to 2.3 seconds (0.9 to 2.3 in the three runs) and one small window needed 2.5 seconds. (An earlier run with higher marks, 60 and 80 per cent, let the program through: 40 MB were free when it was ended. Hence the marks of today.) Eight busy loops on the two processors, as one app: the clock paused for 17 ms at most (9 ms in the run before), a small window opened in 81 to 235 ms. |
 | Apps and memory (`personal-os-tasks`) | Seen on the installed system in the virtual PC, with a real browser and file manager: the test clicked the dial on a window's title, the window opened and knew which app was in front, and the test pressed Sleep in a row. A browser with four pages open went from 366 MB to 19 MB in memory (259 MB in the compressed store) in 1.8 seconds, and the PC had 197 MB more free (180 to 200 MB in the three runs); asleep it took no processor time, and it went on 0.4 seconds after its window was called back (0.06 to 0.4 seconds in the three runs). The file manager, which takes only 11 MB, freed about nothing by sleeping: the gain is in big apps. Make fast, Give it everything, Wake all and Close did what they say. **Not tried:** big apps, many apps at once, hours of sleep, real hardware. |
 | A patient desktop (`patient-desktop.so`) | Seen in the virtual PC: the library is in the desktop program and in nothing the desktop starts, and a terminal that was stopped on purpose kept its connection through 12000 pointer moves over its window. Without the library, in a test set-up with an older version of the desktop program, a stopped program lost its connection after 1500. |
-| Launcher (`open-app`, `cmd`, `mac`, `android`) | 211 checks pass, using stand-ins for Wine, Darling and Waydroid. The Windows and Android routes are also tried for real (see above); the Mac route is not. |
-| App-layer switch, Settings, login screen, look tools, limits for apps, Apps and memory | 522 checks pass with stand-ins (`desktop/tests/`), among them a made-up desktop that speaks the protocol for the list of windows. 21 deliberate breaks of Apps and memory were each noticed by the checks. |
-| Security settings, audit tool and image scripts | 814 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
+| Launcher (`open-app`, `cmd`, `mac`, `android`) | 238 checks pass, using stand-ins for Wine, Darling and Waydroid. The Windows and Android routes are also tried for real (see above); the Mac route is not. |
+| App-layer switch, Settings, login screen, look tools, limits for apps, Apps and memory | 571 checks pass with stand-ins (`desktop/tests/`), among them a made-up desktop that speaks the protocol for the list of windows. 21 deliberate breaks of Apps and memory were each noticed by the checks. |
+| Security settings, audit tool and image scripts | 817 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
 | Windows/macOS helper that writes the USB stick | Not written yet. Use Rufus (see "Try it"). |
 
 What "seen in the virtual PC" does not cover: real Wi-Fi, sound and graphics
@@ -213,8 +213,8 @@ same `image/build.sh`.
 
 You need a free GitHub account. The recipe `.github/workflows/build-iso.yml`
 builds the ISO on GitHub's computers, inside a Debian 13 container, and then
-tests it in a virtual PC. A run takes about a quarter of an hour: seven minutes
-for the build, eight for the tests.
+tests it in a virtual PC. A run takes about an hour and ten minutes: ten
+minutes for the build, the rest for the tests below.
 
 1. On github.com, create a new **public** repository (for example `personal-os`).
    Public, because a free private repository has only 500 MB of storage for
@@ -294,8 +294,21 @@ virtual PC (QEMU, 4 GB of memory, two processor cores):
    limits taken away, and another keeps every processor busy; a clock in
    another app and the opening of a small window show how long everything
    else had to wait. The desktop has to come through; the times are printed.
-   A last part, not judged, tries Darling's own package files to learn what a
-   layer for Mac programs would take.
+7. **Windows itself in a virtual PC, on the same system.** The layer has to
+   be refused on a computer with 4 GB and turned on when the computer is said
+   to have 8 GB (a real download from Debian); QEMU, the TPM emulator and the
+   firmware files have to be there. Then two virtual PCs are made and started
+   for real on a small test disc, one with Secure Boot and a TPM and one
+   without. Each has to get an app compartment of its own and a name in Apps
+   and memory, a TPM program that runs, and no port open on this computer; its
+   QEMU is looked at from outside: no special powers, a namespace of its own
+   for files, programs and the rest, and no sight of your files, the settings
+   of the PC, the TPM's files or the desktop's own connection. Pictures of
+   the windows are taken. Stopping one by force must leave nothing running,
+   deleting one must leave no file, and taking the layer away must take QEMU
+   away. (No Windows is started: the test disc is a small one of ours.)
+8. **Mac programs: an experiment, not judged.** Darling's own package files
+   are tried, to learn what a layer for Mac programs would take.
 
 It needs `qemu-system-x86`, `ovmf`, `tesseract-ocr` and `xorriso`. It is
 written for any Linux PC (`sudo python3 image/boot-test.py dist/NAME.iso
@@ -432,11 +445,12 @@ sh launcher/tests/run-tests.sh        # launcher, wrappers, hostile file names, 
 sh launcher/tests/sandbox-tests.sh    # the sandbox, with real bubblewrap
 sh launcher/tests/chrome-tests.sh     # the Google Chrome add-on, with real gpg
 sh launcher/tests/android-tests.sh    # the Android set-up program, with real gpg
+sh launcher/tests/vm-tests.sh         # virtual PCs and their safety cage, with real bubblewrap around a stand-in for QEMU
 sh desktop/tests/run-tests.sh         # session starter, login screen, Settings logic, look helper, limits for apps, Apps and memory, build switches
 sh desktop/tests/module-tests.sh      # the app-layer switch, with made-up apt-get and dpkg
 ```
 
-Each ends with a line like `814 passed, 0 failed`. A check whose tool is not
+Each ends with a line like `817 passed, 0 failed`. A check whose tool is not
 installed is skipped, so counts differ a little between computers (the
 firewall-syntax check needs administrator rights, and the build-refusal test is
 skipped on a Debian computer running as root, so the real build never starts by

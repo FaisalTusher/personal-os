@@ -484,6 +484,7 @@ cp "$REPO/desktop/modules/windows.module" "$T/root/etc/personal-os/modules/windo
 run as-user show windows
 check windows-file-addons "MONO" "$(field addons)"
 check_has windows-file-says-origin "$(field comes_from)" "One extra that Debian does not have"
+check_has windows-show-after-on "$(field after_on)" '^Open a Windows program \(an \.exe or \.msi file\) from the file manager'
 run on windows -y
 check windows-file-accepted "0 on" "$RC $(state_of windows)"
 check windows-file-fetches "wget https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi" "$(fetches)"
@@ -611,6 +612,8 @@ run as-user show windows-pc
 check pc-show-fields "windows-pc|Windows itself, in a virtual PC|off|no|heavy|qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools||ok|no" \
   "$(field name)|$(field title)|$(field state)|$(field installed)|$(field weight)|$(field packages)|$(field architectures)|$(field verdict)|$(field live)"
 check pc-show-memory "4800 5500" "$(field ram_need_mb) $(field ram_floor_mb)"
+check_has pc-show-after-on "$(field after_on)" 'bring your own installation disc .an \.iso file. and licence'
+check_has pc-show-after-on-says-how "$(field after_on)" 'Open the disc image from the file manager.*personal-os-vm open FILE\.iso'
 run on windows-pc -y
 check pc-on-exit 0 "$RC"
 check pc-on-calls "apt-get update;apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools;apt-get clean" "$(calls)"
@@ -676,6 +679,13 @@ fresh; helper
 run as-user show android
 check helper-shown "personal-os-add-android|off|no|heavy" "$(field helper)|$(field state)|$(field installed)|$(field weight)"
 check_has helper-shown-origin "$(field comes_from)" 'come from the Waydroid project.s servers, not from Debian'
+check_has helper-shown-after-on "$(field after_on)" '^Open an \.apk file from the file manager'
+# every layer that can be turned on says what to do next
+for f in "$REPO"/desktop/modules/*.module; do
+  if grep -q '^STATE="ready"$' "$f"; then
+    check "after-on-in-$(basename "$f" .module)" 1 "$(grep -c '^AFTER_ON="[^"]\{20,\}"$' "$f")"
+  fi
+done
 run on android -y
 check helper-on-exit 0 "$RC"
 check helper-on-calls "helper --plan;helper --yes" "$(calls)"

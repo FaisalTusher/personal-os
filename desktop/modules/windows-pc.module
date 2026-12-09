@@ -29,4 +29,5 @@ DISK_MB="594"
 # needs (at least 25 GB with Windows in it; the virtual disk takes only what is
 # used) is checked by personal-os-vm when they do, so it is not asked for here.
 PER_USER_MB="0"
+AFTER_ON="Windows itself does not come with this: you bring your own installation disc (an .iso file) and licence. Open the disc image from the file manager and a virtual PC is made and started from it. Afterwards it has its own entry in the app menu, called 'NAME (virtual PC)'. From a terminal: personal-os-vm open FILE.iso. Shut Windows down from its own Start menu."
 COMES_FROM="QEMU, the firmware and the TPM emulator come from Debian's package sources and are kept up to date with the rest of the system. Windows does not come with it: you bring your own installation disc and licence. A Windows installed in it takes at least 25 GB of your disk."
