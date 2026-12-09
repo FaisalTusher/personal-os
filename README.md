@@ -1,11 +1,14 @@
 # Personal OS
 
 A small, hardened PC operating system based on Debian 13 ("trixie"). It runs
-Linux apps directly, and is designed to open Windows apps (Wine), Mac
-command-line tools (Darling) and Android apps (Waydroid) from one desktop. It
-targets 4 GB of RAM, installs on any 64-bit PC (with the Mac limits below), and
-every optional part is a module you can leave out or add. iPhone and iPad apps
-cannot run; the Android or web version of the same app is the alternative.
+Linux apps directly and Windows apps through Wine, and is designed to open
+Android apps (Waydroid) and Mac command-line tools (Darling) from the same
+desktop. Each kind of app is a switch in Settings: off until you turn it on,
+with a warning first when a kind needs more memory than the PC comfortably
+has. It targets 4 GB of RAM, installs on any 64-bit PC (with the Mac limits
+below), and every optional part can be left out or changed. iPhone and iPad
+apps cannot run on any PC; the Android or web version of the same app is the
+alternative. No system runs every program of another one: see "Kinds of apps".
 
 The design is written down in the project's blueprint, a separate private
 document that is not part of this repository.
@@ -22,29 +25,72 @@ not been started on a real computer yet.**
 
 | Part | State |
 |---|---|
-| **The ISO** | Built on GitHub's computers from this repository, about 880 MB. `image/verify-iso.sh` passes on it (checksum, boot files, the audit of the file system inside). |
-| Starting from the ISO (live session) | Seen in the virtual PC, 4 GB of memory: starts with UEFI and Secure Boot switched on (kernel lockdown active) and with an old-style BIOS; the desktop is there 20 to 25 seconds after switching on; about 480 MB of memory in use with a terminal open; `personal-os-audit` reports no failure; the update servers answer; Chromium shows a page; a program in the sandbox cannot see the home folder. |
-| Installer (Calamares) | Seen in the virtual PC with the default answers and "Erase disk" on an empty 24 GB disk: the installation takes about two minutes, the PC restarts from the disk with Secure Boot on, and after the text login the desktop starts. On that installed system the live user, the automatic login, the passwordless `sudo` and the installer are gone, the root password is locked, the audit reports no failure (one warning: the disk is not encrypted), 2.1 GB of the disk is used and about 500 MB of memory. A program that asks for administrator rights gets the password window, and the screen lock locks with its shortcut, stays shut for a wrong password and opens for the right one. **Not tried:** installing next to Windows, manual partitioning, disk encryption. |
+| **The ISO** | Built on GitHub's computers from this repository, about 940 MB. `image/verify-iso.sh` passes on it (checksum, boot files, the audit of the file system inside). |
+| Starting from the ISO (live session) | Seen in the virtual PC, 4 GB of memory: starts with UEFI and Secure Boot switched on (kernel lockdown active) and with an old-style BIOS; the boot menu says Personal OS and a start-up picture shows instead of text; the desktop is there 22 to 25 seconds after switching on; about 465 MB of memory in use with a terminal open; `personal-os-audit` reports no failure; the update servers answer; Chromium shows a page; a program in the sandbox cannot see the home folder. |
+| Installer (Calamares) | Seen in the virtual PC with the default answers and "Erase disk" on an empty 24 GB disk: the installation takes about two minutes and the PC restarts from the disk with Secure Boot on. On that installed system the live user, the automatic login, the passwordless `sudo` and the installer are gone, the root password is locked, the audit reports no failure (one warning: the disk is not encrypted), 2.1 GB of the disk is used and about 500 MB of memory. A program that asks for administrator rights gets the password window, and the screen lock locks with its shortcut, stays shut for a wrong password and opens for the right one. **Not tried:** installing next to Windows, manual partitioning, disk encryption. |
+| Start-up picture and login screen | Seen in the virtual PC: an installed system shows the Personal OS picture from the first moment and then its own login screen. The test types a wrong password (refused, and the screen says so), then the right one, and the desktop is there five seconds later. If the login screen cannot start, a text login takes its place. The firmware's own list of boot entries still says "debian": Debian's signed boot loader looks for its files under that name. The boot menu of an installed system is hidden (hold Shift to see it); its entry reads "Personal OS GNU/Linux". |
 | Desktop ("Dawn": the rail at the left, launcher, wallpaper, window theme, lock screen, icons) | Seen on the image in the virtual PC; the test prints pictures of it into the build log. |
+| Settings (Apps, Network, Sound and screen, Look, About) | Seen on the installed system in the virtual PC (pictures in the build log). SETTINGS_TESTED |
+| Windows apps (Wine) | Tried for real on the installed system in the virtual PC: turning them on took 38 seconds (325 MB to download, 1.75 GB on the disk, plus 1.4 GB for each person's Windows drive), a 64-bit and a 32-bit Windows program ran, Notepad opened, 7-Zip 24.09 was fetched from its makers' site, installed by its own installer and opened, and a Windows program could not read a file in the home folder. Switched off, they cannot be started; switched on again, they can. About 220 MB of memory for the Windows side with Notepad open. **Not tried:** large programs (office suites, games), sound, printing, anything on real hardware. |
+| Android apps (Waydroid), Mac programs (Darling), Windows itself in a virtual PC | Not ready. They are listed in Settings as "Not ready yet"; iPhone apps as "Not possible". |
 | Google Chrome add-on (`personal-os-add-chrome`) | 203 checks pass with stand-ins. On the image, in the live session, it installed Chrome from Google's server, Chrome showed a page, and its own check passed. |
-| Windows-program sandbox | 102 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`. Not tried with Wine itself. |
-| Launcher (`open-app`, `cmd`, `mac`, `android`) | Written. 109 checks pass, using stand-ins for Wine, Darling and Waydroid. The real programs have not been tried. |
-| Security settings, audit tool and image scripts | 766 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
-| Wine, Darling, Waydroid modules | Not in the base image yet (later milestones). |
+| Windows-program sandbox | 102 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`, and on the installed system a Windows program run by Wine could not read a file in the home folder. |
+| Launcher (`open-app`, `cmd`, `mac`, `android`) | 142 checks pass, using stand-ins for Wine, Darling and Waydroid. The Windows route is also tried for real (see above); the Mac and Android routes are not. |
+| App-layer switch, Settings, login screen and look tools | 298 checks pass with stand-ins (`desktop/tests/`). |
+| Security settings, audit tool and image scripts | 805 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
 | Windows/macOS helper that writes the USB stick | Not written yet. Use Rufus (see "Try it"). |
-| Start-up screen and login | No picture while starting: the kernel's text messages show, and an installed system asks for name and password at a text prompt before the desktop starts. The start-up menu and the firmware's boot entry say "Debian"; that name has to stay, because Debian's signed boot loader looks for its files under it. |
-| Network and settings windows | None yet. The network button opens a text tool (`nmtui`) in a terminal. |
 
 What "seen in the virtual PC" does not cover: real Wi-Fi, sound and graphics
 hardware, a real PC's Secure Boot, laptops' sleep and battery, and anything
 that needs a second system on the same disk.
 
+## Kinds of apps
+
+Each kind of app is a layer with a switch: Settings, then Apps (or
+`sudo personal-os-module on NAME`). A layer that was never turned on takes no
+disk space. Turning one on downloads it, after a list of what will change and
+your password. Switched off again, it takes no memory and its files cannot be
+opened; its programs stay on the disk for next time unless you tick "Also take
+their programs off the disk".
+
+| Kind | State | What runs it | Weight |
+|---|---|---|---|
+| Linux apps | always on | the system itself | |
+| Windows apps (`.exe`, `.msi`) | ready | Wine, inside the Personal OS sandbox | light: about 300 MB of memory for a small program |
+| Android apps (`.apk`) | not ready | Waydroid: a whole Android system in a container | heavy: about 2 GB |
+| Mac programs | not ready | Darling; today that means command-line programs | light |
+| Windows itself, in a virtual PC | not ready | a real Windows with your own licence, for what Wine cannot run | heavy: about 4.5 GB |
+| iPhone and iPad apps | not possible | nothing can: they need Apple's processors and system | |
+
+Before a **heavy** kind is turned on, and again before one of its apps starts,
+the memory of this PC is looked at:
+
+- with less memory than the layer's floor (3 GB for Android apps), it stays
+  off and says why;
+- with not much more memory than it needs, or with too little free right now,
+  a warning says how much it takes, how much the PC has, and that the PC may
+  become slow or stop answering; you can go on anyway;
+- a **light** kind is turned on without questions about memory.
+
+The numbers stand in small text files, one per kind, in
+`/usr/share/personal-os/modules`; a file of the same name in
+`/etc/personal-os/modules` replaces one of them.
+
+What no layer can do: a program that needs a Windows kernel driver (some
+anti-cheat and copy-protection systems, some banking tools) does not run under
+Wine; Android apps that insist on a certified phone, or that exist only for
+phone processors, do not run in Waydroid; macOS itself may only be run on
+Apple's computers.
+
 ## What is in this folder
 
 ```
 launcher/       open-app, the Windows-program sandbox, command wrappers, and their tests
+desktop/        the session starter, login screen, Settings, the app-layer switch
+                (personal-os-module) and its layer files, the look helper, and their tests
 image/          live-build configuration, build.sh, run-vm.sh, verify-iso.sh, check-packages.sh,
-                boot-test.py (starts and installs the image in a virtual PC), art/ (draws the pictures)
+                boot-test.py (starts and installs the image in a virtual PC), art/ (draws the pictures),
+                bootloaders/ (the boot menus of the stick)
 security/       audit tool, first-start hardening, and their tests
 .github/        the cloud-build recipe (workflows/build-iso.yml)
 SECURITY.md     what is hardened, how to check it, what is not covered
@@ -126,20 +172,30 @@ for the build, eight for the tests.
 After the build, `image/boot-test.py` starts the new ISO three times in a
 virtual PC (QEMU, 4 GB of memory, two processor cores):
 
-1. **UEFI with Secure Boot on.** It waits for the desktop, opens the launcher
-   and the file manager (pictures go into the log), opens a terminal with the
-   desktop's own shortcut and runs checks inside the system: who is logged in,
-   which desktop programs run, memory, the security audit, the update servers,
-   the browser, the sandbox, whether the installer opens.
+1. **UEFI with Secure Boot on.** It watches for the start-up picture, waits
+   for the desktop, opens the launcher and the file manager (pictures go into
+   the log), opens a terminal with the desktop's own shortcut and runs checks
+   inside the system: who is logged in, which desktop programs run, memory,
+   the security audit, the update servers, the browser, the sandbox, whether
+   the installer opens, what the start-up files hold.
 2. **Old-style BIOS.** The same checks, and the Google Chrome add-on is
    installed and started.
 3. **Installation.** On a PC with an empty disk it starts the installer,
    reads its window, clicks through the pages with the default answers and
-   "Erase disk", makes an account, waits for the end, lets the PC restart from
-   the disk, logs in at the text prompt, and checks the installed system from
+   "Erase disk", makes an account, waits for the end and lets the PC restart
+   from the disk. At the login screen it types a wrong password, which must
+   be refused, then the right one, and checks the installed system from
    inside. Then it asks for administrator rights the way a desktop program
    does and expects the password window, and it works the screen lock with
    the keyboard: lock, a wrong password, the right one.
+4. **Kinds of apps, on that installed system.** It turns Windows apps on with
+   the program the switch in Settings uses (a real download from Debian),
+   sets up the Windows drive, runs a 64-bit and a 32-bit Windows program,
+   checks that a Windows program cannot read a file in the home folder, opens
+   Notepad, fetches 7-Zip from its makers' site, runs its installer and the
+   installed program, and switches the layer off and on again. Pictures of
+   the Settings pages and of the Windows programs go into the log.
+   CLOUD_TESTED_MORE
 
 It needs `qemu-system-x86`, `ovmf`, `tesseract-ocr` and `xorriso`. It is
 written for any Linux PC (`sudo python3 image/boot-test.py dist/NAME.iso
@@ -157,6 +213,9 @@ sudo env WITH_BROWSER=0 EXTRA_PACKAGES="bluez libspa-0.2-bluetooth" sh image/bui
 |---|---|
 | `EXTRA_PACKAGES="a b"` | more Debian packages in the image (plain names only; see "Adding things" below) |
 | `WITH_BROWSER=0` | leave out the web browser (default: Chromium is included) |
+| `WITH_SPLASH=0` | no start-up picture: the kernel's text messages show while the system starts |
+| `WITH_LOGIN_SCREEN=0` | no graphical login screen: an installed system asks for name and password at a text prompt, then starts the desktop |
+| `WITH_BOOT_MENU=0` | keep Debian's own boot menus (names and picture) on the stick |
 | `KEEP_DOCS=1` | keep manual pages and package documentation (default: removed to save space) |
 | `DEBIAN_SNAPSHOT=20261201T000000Z` | build from snapshot.debian.org, so the same package versions can be fetched again |
 | `SIGNING_KEY=KEYID` | sign `SHA256SUMS` with this GnuPG key |
@@ -233,8 +292,9 @@ You can also install packages in a running system with `sudo apt install ...`.
 **Live session login:** the account is `user` and the password is `live`. You
 are logged in automatically and `sudo` asks for nothing. The live session does
 not lock its screen by itself; if you lock it (Windows key + L, or the power
-button of the rail), it asks for `live`. An installed system locks after
-5 minutes without input and asks for your own password.
+button of the rail), it asks for `live`. An installed system starts at its
+login screen, locks after 5 minutes without input, and asks for your own
+password both times.
 
 **Keys:** Windows key + D opens the launcher, + E the file manager, + Enter a
 terminal, + L locks the screen. Ctrl + Alt + Delete offers lock, log out,
@@ -271,9 +331,11 @@ sh security/tests/run-tests.sh        # audit, first-start step, build script, i
 sh launcher/tests/run-tests.sh        # launcher, wrappers, hostile file names, root refusal
 sh launcher/tests/sandbox-tests.sh    # the sandbox, with real bubblewrap
 sh launcher/tests/chrome-tests.sh     # the Google Chrome add-on, with real gpg
+sh desktop/tests/run-tests.sh         # session starter, login screen, Settings logic, look helper, build switches
+sh desktop/tests/module-tests.sh      # the app-layer switch, with made-up apt-get and dpkg
 ```
 
-Each ends with a line like `766 passed, 0 failed`. A check whose tool is not
+Each ends with a line like `805 passed, 0 failed`. A check whose tool is not
 installed is skipped, so counts differ a little between computers (the
 firewall-syntax check needs administrator rights, and the build-refusal test is
 skipped on a Debian computer running as root, so the real build never starts by
@@ -295,22 +357,55 @@ android    # shell in the Android container (Waydroid)
 
 `open-app` picks the layer from the file type: Linux programs run directly,
 Windows programs (`.exe`, `.msi`, `.bat`) go to Wine inside the sandbox, Mac
-and Android files go to their layers. `--share DIR` lets a Windows program use
-one more folder (for example an installer that needs the files next to it);
-`--no-sandbox` switches the protection off. `--share` refuses wide folders such
-as your whole home folder. `open-app` and `cmd` refuse to run as root.
+and Android files go to their layers. A file whose layer is off is not opened:
+from the file manager, Settings opens at the Apps page with a note about the
+file; in a terminal, a line says which switch to turn on. `--share DIR` lets a
+Windows program use one more folder (for example an installer that needs the
+files next to it); `--no-sandbox` switches the protection off. `--share`
+refuses wide folders such as your whole home folder. `open-app` and `cmd`
+refuse to run as root.
 
-Exit codes: 0 done, 2 bad usage or missing file, 3 layer not installed, 4 file
-type not supported yet, 5 not enough free memory (or the Android container did
-not start), 6 refused to run as root.
+Windows programs live in your Windows drive, a folder of your own
+(`~/.local/share/personal-os/wine/default`, about 1.4 GB when new). It is made
+the first time, or with `open-app --prepare-windows`. A Windows program sees
+that drive and the file it was started with, not the rest of your home folder.
+
+Exit codes: 0 done, 2 bad usage or missing file, 3 layer not installed or
+switched off, 4 file type not supported yet, 5 not enough free memory (or the
+Android container did not start, or the Windows drive could not be made),
+6 refused to run as root.
 
 ## Customizing
 
-Today, customizing means choosing build options (above) or editing files in
-`image/config/` and rebuilding: package lists (`package-lists/*.list.chroot`),
-settings files (`includes.chroot/`), build hooks (`hooks/live/`), and
-`image/settings.sh` (names, mirrors, kernel options). The module system for
-Wine, Darling and Waydroid comes in later milestones.
+Three levels, from the quickest to the deepest.
+
+**In the running system, for one person.** Settings, then Look: the wallpaper,
+the one bright colour of the desktop, and the side the rail sits at (the same
+from a terminal: `personal-os-look wallpaper FILE`, `personal-os-look accent
+'#5aa9ff'`, `personal-os-look rail right`). Everything else about the desktop
+is in plain files in `~/.config` that are yours to edit: `labwc/rc.xml` (keys,
+window rules), `labwc/menu.xml` (the right-click menu), `waybar/config` and
+`waybar/style.css` (the rail), `fuzzel/fuzzel.ini` (the launcher),
+`gtk-3.0/gtk.css` (how programs look).
+
+**In the running system, for everyone on the PC** (as administrator):
+
+| What | File |
+|---|---|
+| The login screen: its picture, the clock, what a session starts | `/etc/personal-os/greeter.conf` |
+| The login screen's colours and sizes | `/etc/personal-os/greeter.css` (replaces the built-in style sheet) |
+| A kind of app: its packages, memory numbers, wording | `/etc/personal-os/modules/NAME.module` (replaces the file of that name in `/usr/share/personal-os/modules`) |
+| The start-up picture | the folder `/usr/share/plymouth/themes/personal-os`, then `sudo update-initramfs -u` |
+| What new accounts start with | `/etc/skel/.config` |
+
+**In the image.** Build options (above) leave parts out. Beyond that, edit
+files in `image/config/` and rebuild: package lists
+(`package-lists/*.list.chroot`), settings files (`includes.chroot/`), build
+hooks (`hooks/live/`), and `image/settings.sh` (names, mirrors, kernel
+options, the words that switch the start-up picture on). The stick's boot
+menus are in `image/bootloaders/`, and `image/art/make-art.py` draws every
+picture (mark, wallpaper, start-up picture, icons) again from its own numbers,
+so a different colour or mark is one edit and one run.
 
 **Google Chrome** is an add-on for the running system, not part of the image:
 `sudo personal-os-add-chrome` shows what it will change, checks Google's

@@ -12,11 +12,13 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 | Secure Boot | In the virtual PC, with Secure Boot switched on and the firmware's standard keys, the live session and the installed system both start, and the kernel reports its lockdown mode as active. A real PC's firmware has not been tried (item 15 below). |
 | The audit on a running system | Run by the test inside the live session and inside the installed system: no `FAIL` in either. The warnings are the expected ones (item 7 below; "the disk is not encrypted" on the installed system). |
 | Installer and the first-start step | Run by the test: default answers, "Erase disk", empty virtual disk. Afterwards the live user, the automatic login, the passwordless `sudo` and polkit rule, and the installer are gone, the root password is locked, and the package sources are the https ones. **Not tried:** disk encryption, installing next to another system, manual partitioning. |
+| Login screen | Run by the test on the installed system: a wrong password is refused and the screen says so, the right one starts the desktop, and afterwards the login program is gone and the text login on the first console is off. The audit's `LOGIN` checks pass there. **Not tried:** more than one account, a locked or expired password, another keyboard layout at the login screen. |
 | Screen lock and password window | Run by the test on the installed system: the lock comes with its shortcut, stays shut for a wrong password and opens for the right one; a request for administrator rights made without a terminal waits for the password window. The lock after 5 minutes without input and the lock before sleep have not been waited for. |
-| Settings, scripts, the audit tool and the build steps around live-build | 766 checks on made-up file trees and with stand-ins (764 as a normal user). |
+| Kinds of apps (the switch) and Settings | 298 checks with stand-ins for apt, dpkg, the network and sound tools. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again. SWITCH_TESTED |
+| Settings, scripts, the audit tool and the build steps around live-build | 805 checks on made-up file trees and with stand-ins. |
 | Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. On the image (Debian 13's apt), in the live session, it installed Chrome from Google's server and its own check passed. |
-| Windows-program sandbox | 102 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. **Not yet tried with Wine itself.** |
-| Launcher (`open-app`, `cmd`) | 109 checks, including hostile file names. The commands that start Wine, Darling and Waydroid were run only against stand-ins. |
+| Windows-program sandbox | 102 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. On the installed system, with Wine itself, a Windows program could not read a file in the home folder that it had not been given, while Notepad, an installer and the installed program ran. |
+| Launcher (`open-app`, `cmd`) | 142 checks, including hostile file names. The Windows route is also run for real by the cloud test; the commands that start Darling and Waydroid were run only against stand-ins. |
 | Cloud-build recipe (GitHub Actions) | In use. The tests check its safety rules, and 11 deliberate breaks of those rules are caught. |
 
 What a virtual PC cannot show: real Wi-Fi, sound and graphics hardware, a real
@@ -67,7 +69,10 @@ second column below.
 | Installer | The account password must be at least 8 characters long and pass the usual weakness check against a word list (the word list has to be in the image, or the check would refuse every password). The tools an installation runs are in the image. The installer's names and pictures are complete (it does not start otherwise). Its first page has no link buttons: the installer runs as administrator, and so would a browser opened from it. | INSTALLER | `/etc/calamares/`, build hooks `5150` and `5160` |
 | Who may change the settings | The sudo rules, the firewall file, the kernel settings, the update settings, the launcher and audit programs and the session start-up script can be changed only by the administrator; `/etc/shadow` is not readable by everyone; nothing under `/etc` or `/usr` is writable by everyone. | PERMS | audit, tests |
 | What updates by itself | Only Debian's security archive (and Google's source, if you add Chrome). Any other origin that has been added is shown. The timers that start the updates must be switched on. A package source may not be marked as allowed to be unsigned in any spelling, and apt must check which https server it talks to. | UPDATES, APT | audit, tests (the reading of apt's files is compared with apt's own) |
-| Desktop | No graphical login screen (one less program to attack): the desktop starts when you log in on the first text console. An installed system locks the screen after 5 minutes without input; the live session does not lock by itself (item 7 below). | not audited | `/etc/profile.d/personal-os-session.sh`, `~/.config/labwc/autostart` |
+| Login | An installed system asks for a name and password on its own login screen; nobody is logged in automatically. The screen is a small program of ours that runs as the account `_greetd`, which owns nothing, alone on the display (inside `cage`); it hands what you type to the system's password check (PAM, through `greetd`) and never stores or prints it. If it cannot start, a text login takes its place. The live session has no login screen (item 7 below). | LOGIN, PERMS | `/etc/greetd/config.toml`, `personal-os-greeter`, `personal-os-greeter-session`, build hook `5600` |
+| Desktop | An installed system locks the screen after 5 minutes without input; the live session does not lock by itself (item 7 below). | not audited | `personal-os-desktop`, `~/.config/labwc/autostart` |
+| Kinds of apps | Nothing for Windows, Android or Mac programs is installed until you turn that kind on. The switch program runs as administrator only through the password window (asked every time, never remembered), shows what it will change first, reads its layer files as text and never runs them, hands only plain package names to apt, and installs from Debian's signed archive. The layer files and the rule for the password window can be changed only by the administrator. | PERMS, tests | `personal-os-module`, `/usr/share/personal-os/modules`, `/usr/share/polkit-1/actions/org.personal-os.policy` |
+| Wi-Fi passwords | Settings gives a Wi-Fi password to the network service in a file that only you can read and that is deleted at once, never on a command line (other programs can read command lines). The network service keeps it in a file only the administrator can read. | tests | `personal-os-settings` |
 | Windows programs | Start inside `personal-os-sandbox` (see below). The launcher refuses to run as root, and a file name can never be run as a command. | tests | `launcher/` |
 | Download and build | Packages come from Debian over signed apt. Each image gets SHA-256 checksums and, if the builder sets `SIGNING_KEY`, a GnuPG signature. The build runs only on Debian 13. `verify-iso.sh` checks the result. | `verify-iso.sh` | `image/build.sh`, `image/verify-iso.sh` |
 | Extra packages | `EXTRA_PACKAGES` accepts plain package names only (lower-case letters, digits, `+`, `-`, `.`), and the build checks each one against Debian's package list before it starts. The packages themselves are **not reviewed**; `verify-iso.sh` still fails an image that contains one of the forbidden network services above. | PACKAGES, SERVICES | `image/build.sh`, `image/check-packages.sh` |
@@ -149,11 +154,27 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
    add-on examples in the README (`EXTRA_PACKAGES`) were checked by hand
    against Debian's package web pages, which is weaker.
 2. **The sandbox limits files, not the rest.** The kernel is shared (a kernel
-   bug can let a program out, and there is no system-call filter yet). On X11,
-   Windows programs can watch the keys typed into other X11 programs and see
-   their windows. The network is shared unless you ask otherwise. Hardware
-   details can be read. A program can damage its own Windows drive and the
-   folders you share. **Wine is not a security boundary.**
+   bug can let a program out, and there is no system-call filter yet). Windows
+   programs are shown through X11 here (Wine's most complete way to draw
+   windows), and one X11 program can watch the keys typed into another, see
+   its window and send it clicks and keys. That reaches other Windows
+   programs, the installer while it is open, and any other program that still
+   uses X11; programs that draw through Wayland themselves (the terminal, the
+   file manager, Settings, the password window) are out of its reach. X11_FACT
+   The network is shared unless you ask otherwise. Hardware details can be
+   read. A program can damage its own Windows drive and the folders you
+   share. **Wine is not a security boundary.**
+2a. **Turning Windows apps on adds a lot of software**: about 250 packages,
+   among them a 32-bit copy of many system libraries (most Windows programs
+   and installers are still 32-bit). All of it comes from Debian's archive and
+   gets the same automatic security updates, but it is more code that can
+   have faults. It is only there once you turn the switch on, and "Also take
+   their programs off the disk" removes it again.
+2b. **The login screen is new and little tried.** It is about 600 lines of
+   our own, run without administrator rights; the password check itself is
+   Debian's (PAM, greetd). It has been tried in the virtual PC with one
+   account. There is no lock-out after many wrong passwords, only the short
+   pause the system adds after each one.
 3. **Mac and Android layers are not sandboxed by this work.** Darling and
    Waydroid each need their own review. Treat Android apps like apps you
    installed on a phone from outside the store.
@@ -207,10 +228,10 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     Firmware"; Intel and AMD graphics) and CPU security fixes arrive that way.
     You cannot inspect it.
 12. **What the test in the virtual PC does not exercise.** It runs the audit
-    on the running system, starts the desktop without a login screen and
-    works the installer, but several paths stay untried: the installer's
-    other choices (item 6), sleep and wake-up, more than one user, and
-    everything that needs real hardware.
+    on the running system, logs in at the login screen, works the installer
+    and runs a few Windows programs, but several paths stay untried: the
+    installer's other choices (item 6), sleep and wake-up, more than one
+    user, large Windows programs, and everything that needs real hardware.
 13. **Extra packages are not reviewed.** `EXTRA_PACKAGES` (and `apt install` on a
     running system) can add anything in Debian. The audit still fails an image
     that contains a forbidden network service, but it does not judge other
@@ -282,6 +303,9 @@ sets were one-time checks done by hand and are not part of the repository.
 | Ping | Answered, limited to 10 a second | Delete the two `echo-request` lines in `nftables.conf` |
 | A blocked kernel module or file system | Blocked | Delete its line in `personal-os-hardening.conf` and restart |
 | Screen lock | After 5 minutes | Edit `~/.config/labwc/autostart` |
+| Login screen | Our graphical one | Build with `WITH_LOGIN_SCREEN=0` for a text login, or on a running system `sudo systemctl disable greetd` |
+| Start-up picture | Shown | Build with `WITH_SPLASH=0`, or take `splash` out of `/etc/default/grub.d/50-personal-os.cfg` and run `sudo update-grub` |
+| Kinds of apps | All off until turned on in Settings | The files in `/usr/share/personal-os/modules`; your own versions go in `/etc/personal-os/modules` |
 | Automatic updates | Security archive only | Edit `52personal-os-unattended` |
 | Documentation and manual pages | Left out to save space | Build with `KEEP_DOCS=1` |
 | Bluetooth | Not installed | Build with `EXTRA_PACKAGES="bluez libspa-0.2-bluetooth"` (README, "Adding things") |

@@ -447,6 +447,43 @@ if asuser timeout 180 wget -q -O "$Z" https://www.7-zip.org/a/7z2409-x64.exe && 
 else
   echo "7-Zip installer: could not be downloaded, so this part was not tried"
 fi
+# Facts for later work, printed and not judged: what a Windows program has
+# for sound and 3D, what the sandbox hands it of the desktop, and which
+# programs of the desktop still show their windows through X11 (those are the
+# ones a Windows program could watch).
+echo "--- facts: sound, 3D and the screen for Windows programs"
+for a in x86_64 i386; do
+  d=/usr/lib/$a-linux-gnu/wine/$a-unix
+  missing=
+  for f in winepulse.so winealsa.so winex11.so winewayland.so opengl32.so winevulkan.so; do
+    if [ -f "$d/$f" ]; then
+      for lib in $(ldd "$d/$f" 2>/dev/null | awk '/not found/ {print $1}'); do missing="$missing $f:$lib"; done
+    else
+      missing="$missing $f:absent"
+    fi
+  done
+  echo "wine's $a side lacks:${missing:- nothing}"
+done
+echo "3D drivers: 64-bit $(find /usr/lib/x86_64-linux-gnu/dri -name '*.so' 2>/dev/null | wc -l), 32-bit $(find /usr/lib/i386-linux-gnu/dri -name '*.so' 2>/dev/null | wc -l); Vulkan drivers: $(find /usr/share/vulkan/icd.d -name '*.json' 2>/dev/null | wc -l)"
+# shellcheck disable=SC2016  # the variables are for the shell that runs as the user
+echo "sound service of this user: $(asuser sh -c 'for s in pulse/native pipewire-0; do [ -S "$XDG_RUNTIME_DIR/$s" ] && printf "%s " "$s"; done')"
+# shellcheck disable=SC2016
+echo "what a Windows program is handed: $(inwin sh -c 'for s in pulse/native pipewire-0 wayland-0 bus; do [ -S "$XDG_RUNTIME_DIR/$s" ] && printf "%s " "$s"; done; printf "display %s" "$DISPLAY"')"
+calm
+apt-get install -y --no-install-recommends x11-utils wayland-utils >/dev/null 2>&1
+echo "what a program in the sandbox may ask of the desktop: $(asuser timeout 30 personal-os-sandbox -- wayland-info 2>/dev/null | sed -n "s/.*interface: '\([a-z0-9_]*\)'.*/\1/p" | grep -E 'screencopy|virtual_keyboard|virtual_pointer|data_control|foreign_toplevel|layer_shell|security_context|input_inhibit|export_dmabuf|gamma_control|output_power|session_lock' | tr '\n' ' ')"
+asuser pcmanfm >/dev/null 2>&1 &
+asuser personal-os-settings about >/dev/null 2>&1 &
+asuser setsid sh -c 'pkexec true >/dev/null 2>&1; exit 0' &
+asuser chromium --no-first-run about:blank >/dev/null 2>&1 &
+sleep 16
+echo "open now: $(pgrep -c -x pcmanfm) file manager, $(pgrep -c -f bin/personal-os-settings) Settings, $(pgrep -c -x pkexec) password window, $(pgrep -c -x chromium) browser processes"
+echo "windows shown through X11 right now: $(asuser xwininfo -root -tree 2>/dev/null | sed -n 's/^ *0x[0-9a-f]* "[^"]*": ("\([^"]*\)" "\([^"]*\)").*/\2/p' | sort -u | tr '\n' ' ')"
+pkill -x pkexec
+pkill -x chromium
+pkill -x pcmanfm
+pkill -f bin/personal-os-settings
+sleep 3
 echo "--- off and on again"
 personal-os-module off windows --yes >/dev/null 2>&1
 echo "switched off: exit status $?; $(personal-os-module list 2>&1 | head -n 1); open-app then says: $(asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" 2>&1 | tail -n 1 | cut -c 1-110)"
