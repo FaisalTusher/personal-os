@@ -1,0 +1,58 @@
+#!/bin/sh
+# Personal OS: Debian's plymouth hook for the start-up files, with a longer
+# list of graphics drivers to leave out.
+#
+# Whenever the start-up files (the initramfs) are made, the hook of the
+# plymouth package copies every graphics driver into them, so that the
+# start-up picture can appear early. The drivers of the large graphics chips
+# (AMD, Intel, Nvidia) bring tens of megabytes of firmware with them, which
+# every start would have to read from the disk or the USB stick first. With
+# this file in the place of Debian's hook, Debian's hook still does all its
+# work, but is told to leave those drivers out: the picture then appears as
+# soon as the full driver has loaded from the system itself, as the screen
+# did before there was a picture. The small drivers (virtual machines, simple
+# chips) stay in.
+#
+# How it is put in place: when the image is built, Debian's hook is moved
+# aside with dpkg-divert (so updates of the plymouth package keep going to
+# the moved file) and this file takes its name:
+#     /usr/share/initramfs-tools/hooks/plymouth          this file
+#     /usr/share/personal-os/initramfs/plymouth.debian   Debian's hook
+# To go back to Debian's behaviour:
+#     sudo rm /usr/share/initramfs-tools/hooks/plymouth
+#     sudo dpkg-divert --rename --remove /usr/share/initramfs-tools/hooks/plymouth
+#     sudo update-initramfs -u
+#
+# If Debian's hook ever changes so that the list cannot be lengthened, it is
+# run unchanged, and the start-up files are simply larger.
+
+ORIG=${PERSONAL_OS_PLYMOUTH_HOOK:-/usr/share/personal-os/initramfs/plymouth.debian}
+# Folder names under the kernel's graphics drivers, and the drivers' own names.
+LEAVE_OUT="amd amdgpu i915 xe nouveau radeon"
+
+if [ ! -f "$ORIG" ]; then
+  # The plymouth package is not installed (any more): nothing to do.
+  exit 0
+fi
+case "${1:-}" in
+  prereqs) exec sh "$ORIG" prereqs ;;
+esac
+
+tmp=$(mktemp 2>/dev/null) || tmp=
+rc=0
+if [ -n "$tmp" ] &&
+   sed "s/^MODULES_EXCLUDE=\"\\(.*\\)\"[[:space:]]*\$/MODULES_EXCLUDE=\"\\1 $LEAVE_OUT\"/" "$ORIG" > "$tmp" &&
+   grep -q "^MODULES_EXCLUDE=\".* $LEAVE_OUT\"\$" "$tmp"; then
+  sh "$tmp" "$@" || rc=$?
+else
+  echo "W: personal-os: could not lengthen the list of graphics drivers to leave out; the start-up files will be larger." >&2
+  sh "$ORIG" "$@" || rc=$?
+fi
+[ -z "$tmp" ] || rm -f "$tmp"
+
+# Our own picture, also when another package's logo was copied over it.
+theme=/usr/share/plymouth/themes/personal-os
+if [ "$rc" -eq 0 ] && [ -n "${DESTDIR:-}" ] && [ -d "$DESTDIR$theme" ] && [ -f "$theme/watermark.png" ]; then
+  cp "$theme/watermark.png" "$DESTDIR$theme/watermark.png" 2>/dev/null || true
+fi
+exit "$rc"

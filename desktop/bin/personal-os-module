@@ -1,0 +1,477 @@
+#!/bin/sh
+# personal-os-module - turn the kinds of apps this computer can run on and off.
+#
+# Linux programs always run. Each other kind (Windows, Android, Mac) is an
+# "app layer": a set of packages that is only on the disk, and only usable,
+# after it has been turned on here or in Settings, under Apps.
+#
+# Usage: personal-os-module list
+#        personal-os-module show NAME        everything about one layer, as name=value lines
+#        sudo personal-os-module on NAME [-y]
+#        sudo personal-os-module off NAME [-y] [--remove]
+#
+#   list        one line per layer: name|state|weight|title
+#   show        its settings, its state and what this computer's memory says
+#   on          download and install the layer, then mark it as on
+#   off         stop its running parts and mark it as off; open-app then
+#               refuses to use it. With --remove its packages are taken off
+#               the disk as well. Your own files (a Windows drive, say) stay.
+#   -y, --yes   do not ask before changing things
+#
+# States: on, off (not on this computer yet, or switched off), planned (not
+# ready in this version), impossible (cannot be done on a PC at all).
+#
+# Memory. A layer says how much memory apps of its kind need on top of the
+# desktop (RAM_NEED_MB) and below how much total memory it stays off
+# (RAM_FLOOR_MB). For a "heavy" layer this computer's memory is checked when
+# it is turned on:
+#   - less total memory than the floor: the layer is not turned on;
+#   - not much more total memory than it needs, or too little free right now:
+#     a warning that the PC may become slow or hang, and a question.
+# A "light" layer is turned on without questions about memory.
+#
+# The layers are described by small files, one each, named NAME.module:
+#   /usr/share/personal-os/modules   the ones Personal OS comes with
+#   /etc/personal-os/modules         yours; a file of the same name replaces
+#                                    the one above
+# They are read as text, never run. Lines look like KEY="value":
+#   ORDER                     a number; lower ones come first in lists
+#   TITLE, SUMMARY            words for people
+#   STATE                     ready | planned | impossible
+#   NOTE                      why, for planned and impossible
+#   PACKAGES                  Debian package names (name or name:architecture)
+#   ARCHITECTURES             extra package architectures to switch on (i386)
+#   PROBE                     the command that exists when the layer is installed
+#   WEIGHT                    light | heavy
+#   RAM_NEED_MB, RAM_FLOOR_MB see above
+#   DOWNLOAD_MB, DISK_MB      about how much it downloads and takes on the disk
+#
+# Exit codes: 0 done, 1 "show" for a name that is not a layer, 2 bad usage,
+# 3 not possible on this computer, 4 the layer is not ready or impossible,
+# 5 not enough memory or disk space, or a download or apt problem, 6 not run
+# as root, 7 you answered no.
+#
+# The variables PERSONAL_OS_ROOT, PERSONAL_OS_TEST_UID, PERSONAL_OS_MEMINFO
+# and PERSONAL_OS_CMDLINE exist for the tests; they only move the files,
+# pretend to be root, or fake the memory and the kernel command line.
+#
+# Status: tests/module-tests.sh covers every step with made-up apt-get and
+# dpkg programs. Turning the Windows layer on is also tried for real by the
+# cloud build's install test.
+
+set -u
+umask 022
+LC_ALL=C
+export LC_ALL
+
+PROG=personal-os-module
+ROOT=${PERSONAL_OS_ROOT:-}
+RUN_UID=${PERSONAL_OS_TEST_UID:-$(id -u)}
+MEMINFO=${PERSONAL_OS_MEMINFO:-/proc/meminfo}
+CMDLINE=${PERSONAL_OS_CMDLINE:-/proc/cmdline}
+OURS=$ROOT/usr/share/personal-os/modules
+THEIRS=$ROOT/etc/personal-os/modules
+STATE_DIR=$ROOT/var/lib/personal-os/modules
+# Memory the desktop and a web browser want for themselves, in MB: a heavy
+# layer that leaves less than this is warned about.
+REST_MB=2000
+ASSUME_YES=0
+REMOVE=0
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { _rc=$1; shift; say "$*"; exit "$_rc"; }
+step() { printf 'STEP: %s\n' "$*"; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+# ---- reading a layer's file ---------------------------------------------------
+
+# file_of NAME -> the file that describes the layer (yours before ours)
+file_of() {
+  case $1 in
+    ''|*[!a-z0-9-]*) return 1 ;;
+  esac
+  if [ -f "$THEIRS/$1.module" ]; then
+    printf '%s\n' "$THEIRS/$1.module"
+  elif [ -f "$OURS/$1.module" ]; then
+    printf '%s\n' "$OURS/$1.module"
+  else
+    return 1
+  fi
+}
+
+# get FILE KEY -> the value of KEY="value" (the file is read as text)
+get() {
+  sed -n "s/^$2=\"\\(.*\\)\"[[:space:]]*\$/\\1/p" "$1" | head -n 1
+}
+
+# number VALUE DEFAULT -> VALUE if it is a plain number, else DEFAULT
+number() {
+  case $1 in
+    ''|*[!0-9]*) printf '%s\n' "$2" ;;
+    *)           printf '%s\n' "$1" ;;
+  esac
+}
+
+names() {
+  for _d in "$OURS" "$THEIRS"; do
+    for _f in "$_d"/*.module; do
+      [ -f "$_f" ] || continue
+      _n=${_f##*/}
+      printf '%s\n' "${_n%.module}"
+    done
+  done | LC_ALL=C sort -u
+}
+
+# load NAME -> the layer's settings in M_... variables (after checking them)
+load() {
+  M_FILE=$(file_of "$1") || return 1
+  M_NAME=$1
+  M_TITLE=$(get "$M_FILE" TITLE)
+  [ -n "$M_TITLE" ] || M_TITLE=$1
+  M_SUMMARY=$(get "$M_FILE" SUMMARY)
+  M_STATE=$(get "$M_FILE" STATE)
+  case $M_STATE in
+    ready|planned|impossible) ;;
+    *) M_STATE=planned ;;
+  esac
+  M_NOTE=$(get "$M_FILE" NOTE)
+  M_PROBE=$(get "$M_FILE" PROBE)
+  case $M_PROBE in
+    *[!A-Za-z0-9._+-]*) M_PROBE= ;;
+  esac
+  M_WEIGHT=$(get "$M_FILE" WEIGHT)
+  [ "$M_WEIGHT" = heavy ] || M_WEIGHT=light
+  M_NEED=$(number "$(get "$M_FILE" RAM_NEED_MB)" 0)
+  M_FLOOR=$(number "$(get "$M_FILE" RAM_FLOOR_MB)" 0)
+  M_DOWNLOAD=$(number "$(get "$M_FILE" DOWNLOAD_MB)" 0)
+  M_DISK=$(number "$(get "$M_FILE" DISK_MB)" 0)
+  # Only plain package names and known architectures may reach apt and dpkg.
+  M_PACKAGES=
+  M_BAD=
+  for _p in $(get "$M_FILE" PACKAGES); do
+    if printf '%s\n' "$_p" | grep -Eq '^[a-z0-9][a-z0-9+.-]+(:(amd64|i386|all))?$'; then
+      M_PACKAGES="$M_PACKAGES $_p"
+    else
+      M_BAD="$M_BAD $_p"
+    fi
+  done
+  M_PACKAGES=${M_PACKAGES# }
+  M_ARCHES=
+  for _a in $(get "$M_FILE" ARCHITECTURES); do
+    case $_a in
+      i386) M_ARCHES="$M_ARCHES $_a" ;;
+      *)    M_BAD="$M_BAD architecture:$_a" ;;
+    esac
+  done
+  M_ARCHES=${M_ARCHES# }
+  return 0
+}
+
+# status -> on | off | planned | impossible, for the loaded layer
+status() {
+  case $M_STATE in
+    planned|impossible) printf '%s\n' "$M_STATE"; return ;;
+  esac
+  _mark=$(cat "$STATE_DIR/$M_NAME" 2>/dev/null)
+  if [ "$_mark" != off ] && [ -n "$M_PROBE" ] && command -v "$M_PROBE" >/dev/null 2>&1; then
+    echo on
+  else
+    echo off
+  fi
+}
+
+# installed -> true if the layer's program is on the disk (on or switched off)
+installed() {
+  [ -n "$M_PROBE" ] && command -v "$M_PROBE" >/dev/null 2>&1
+}
+
+# ---- memory -------------------------------------------------------------------
+
+mem_mb() { awk -v key="$1:" '$1 == key { print int($2 / 1024); exit }' "$MEMINFO" 2>/dev/null; }
+
+# verdict -> sets V_TOTAL, V_FREE and V_VERDICT for the loaded layer:
+#   ok       nothing to say
+#   refuse   less total memory than the layer's floor: it stays off
+#   tight    it fits, but leaves little for everything else
+#   busy     enough in total, but too little is free right now
+#   tight+busy
+verdict() {
+  V_TOTAL=$(number "$(mem_mb MemTotal)" 0)
+  V_FREE=$(number "$(mem_mb MemAvailable)" 0)
+  V_VERDICT=ok
+  [ "$V_TOTAL" -gt 0 ] || return 0
+  if [ "$M_FLOOR" -gt 0 ] && [ "$V_TOTAL" -lt "$M_FLOOR" ]; then
+    V_VERDICT=refuse
+    return 0
+  fi
+  [ "$M_WEIGHT" = heavy ] || return 0
+  _t=
+  if [ "$V_TOTAL" -lt $((M_NEED + REST_MB)) ]; then _t=tight; fi
+  if [ "$V_FREE" -lt "$M_NEED" ]; then
+    if [ -n "$_t" ]; then _t=tight+busy; else _t=busy; fi
+  fi
+  [ -z "$_t" ] || V_VERDICT=$_t
+}
+
+# gb MB -> "3.8 GB" (or "512 MB" below one)
+gb() {
+  if [ "$1" -lt 1000 ]; then
+    printf '%s MB' "$1"
+  else
+    awk -v m="$1" 'BEGIN { printf "%.1f GB", m / 1024 }'
+  fi
+}
+
+memory_words() {
+  case $V_VERDICT in
+    refuse)
+      printf '%s need at least %s of memory in the computer. This one has %s, so they stay off: turning them on would only make the PC hang.\n' \
+        "$M_TITLE" "$(gb "$M_FLOOR")" "$(gb "$V_TOTAL")" ;;
+    tight|tight+busy|busy)
+      printf '%s take about %s of memory while they run. This computer has %s in all, and %s of it is free right now.\n' \
+        "$M_TITLE" "$(gb "$M_NEED")" "$(gb "$V_TOTAL")" "$(gb "$V_FREE")"
+      case $V_VERDICT in
+        tight*) printf 'That leaves little for everything else: the PC can become slow, or hang, while they run.\n' ;;
+      esac
+      case $V_VERDICT in
+        *busy) printf 'Right now too little is free: close other programs before you start one of these apps.\n' ;;
+      esac ;;
+  esac
+}
+
+# ---- small helpers for on and off -----------------------------------------------
+
+need_root() {
+  [ "$RUN_UID" = 0 ] || die 6 "this changes the system; run it with sudo: sudo $PROG $*"
+}
+
+need_apt() {
+  for _c in apt-get dpkg dpkg-query; do
+    command -v "$_c" >/dev/null 2>&1 || die 3 "$_c is not available; this program is for Debian-based systems"
+  done
+}
+
+apt_run() { DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+
+confirm() {
+  [ "$ASSUME_YES" = 1 ] && return 0
+  printf 'Go ahead? [y/N] '
+  _ans=
+  read -r _ans || _ans=
+  case $_ans in
+    y|Y|yes|YES|Yes) return 0 ;;
+  esac
+  return 1
+}
+
+free_mb_on_disk() {
+  df -Pk "${ROOT:-/}" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'
+}
+
+set_mark() {
+  mkdir -p "$STATE_DIR" || die 5 "cannot make $STATE_DIR"
+  if ! printf '%s\n' "$2" > "$STATE_DIR/$1.new.$$" || ! mv -f "$STATE_DIR/$1.new.$$" "$STATE_DIR/$1"; then
+    rm -f "$STATE_DIR/$1.new.$$"
+    die 5 "cannot write $STATE_DIR/$1"
+  fi
+}
+
+have_arch() {
+  [ "$(dpkg --print-architecture 2>/dev/null)" = "$1" ] ||
+    dpkg --print-foreign-architectures 2>/dev/null | grep -qx "$1"
+}
+
+# ---- the commands -----------------------------------------------------------------
+
+do_list() {
+  for _n in $(names); do
+    load "$_n" || continue
+    printf '%s %s|%s|%s|%s\n' "$(number "$(get "$M_FILE" ORDER)" 50)" "$_n" "$(status)" "$M_WEIGHT" "$M_TITLE"
+  done | LC_ALL=C sort -n -s -k 1,1 | cut -d' ' -f2-
+}
+
+do_show() {
+  load "$1" || { say "there is no app layer called '$1'. See: $PROG list"; exit 1; }
+  verdict
+  printf 'name=%s\ntitle=%s\nsummary=%s\nstate=%s\nnote=%s\n' "$M_NAME" "$M_TITLE" "$M_SUMMARY" "$(status)" "$M_NOTE"
+  printf 'installed=%s\nweight=%s\npackages=%s\narchitectures=%s\n' \
+    "$(if installed; then echo yes; else echo no; fi)" "$M_WEIGHT" "$M_PACKAGES" "$M_ARCHES"
+  printf 'download_mb=%s\ndisk_mb=%s\nram_need_mb=%s\nram_floor_mb=%s\n' "$M_DOWNLOAD" "$M_DISK" "$M_NEED" "$M_FLOOR"
+  printf 'ram_total_mb=%s\nram_free_mb=%s\nverdict=%s\n' "$V_TOTAL" "$V_FREE" "$V_VERDICT"
+  printf 'live=%s\n' "$(if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then echo yes; else echo no; fi)"
+  memory_words | sed 's/^/memory_words=/'
+  printf 'file=%s\n' "$M_FILE"
+}
+
+do_on() {
+  load "$1" || die 2 "there is no app layer called '$1'. See: $PROG list"
+  case $M_STATE in
+    impossible) die 4 "$M_TITLE cannot be turned on. ${M_NOTE:-No PC can run them.}" ;;
+    planned)    die 4 "$M_TITLE are not ready in this version of Personal OS. ${M_NOTE}" ;;
+  esac
+  [ -z "$M_BAD" ] || die 2 "$M_FILE names things this program does not accept:$M_BAD"
+  [ -n "$M_PACKAGES" ] || die 2 "$M_FILE names no packages"
+  need_root "on $1"
+  need_apt
+  _arch=$(dpkg --print-architecture 2>/dev/null)
+  [ "$_arch" = amd64 ] || die 3 "app layers are offered for 64-bit PCs (amd64) only; this computer reports '${_arch:-unknown}'"
+
+  verdict
+  if [ "$V_VERDICT" = refuse ]; then
+    memory_words >&2
+    die 5 "not turned on. (The limit is RAM_FLOOR_MB in $M_FILE.)"
+  fi
+
+  if installed && [ "$(cat "$STATE_DIR/$M_NAME" 2>/dev/null)" = off ]; then
+    # Its programs are still on the disk: only the switch was off.
+    if [ "$V_VERDICT" != ok ]; then
+      memory_words
+      confirm || die 7 "stopped; nothing was changed"
+    fi
+    set_mark "$M_NAME" on
+    step "done"
+    echo "$M_TITLE are on again."
+    return 0
+  fi
+
+  _live=0
+  if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then _live=1; fi
+  echo "$PROG will change this computer as follows:"
+  echo
+  _n=1
+  for _a in $M_ARCHES; do
+    if ! have_arch "$_a"; then
+      echo "  $_n. Let the package system install programs of the '$_a' kind too"
+      echo "     (many Windows programs and installers are 32-bit and need them)."
+      _n=$((_n + 1))
+    fi
+  done
+  echo "  $_n. Install from Debian's archive: $M_PACKAGES"
+  echo "     and what they need (about $M_DOWNLOAD MB to download, about $M_DISK MB on the disk)."
+  echo
+  echo "Everything comes from Debian's package sources and is updated with the rest"
+  echo "of the system. Undo it later with: sudo $PROG off $M_NAME --remove"
+  if [ "$_live" = 1 ]; then
+    echo
+    echo "This is the live session: what is installed now is kept in memory and is"
+    echo "gone when you switch off. Install Personal OS first, then turn this on."
+  fi
+  if [ "$V_VERDICT" != ok ]; then
+    echo
+    memory_words
+  fi
+  echo
+  _free=$(number "$(free_mb_on_disk)" 0)
+  if [ "$M_DISK" -gt 0 ] && [ "$_free" -gt 0 ] && [ "$_free" -lt $((M_DISK + M_DISK / 10 + 200)) ]; then
+    die 5 "not enough free space: about $M_DISK MB is needed on the system drive and $_free MB is free; nothing was changed"
+  fi
+  confirm || die 7 "stopped; nothing was changed"
+
+  _added=
+  for _a in $M_ARCHES; do
+    if ! have_arch "$_a"; then
+      step "Allowing $_a programs"
+      dpkg --add-architecture "$_a" || die 5 "could not switch on the $_a architecture; nothing else was changed"
+      _added="$_added $_a"
+    fi
+  done
+  undo_arch() {
+    for _a in $_added; do dpkg --remove-architecture "$_a" 2>/dev/null || true; done
+    [ -z "$_added" ] || apt_run update >/dev/null 2>&1 || true
+  }
+  step "Reading the package lists"
+  if ! apt_run update; then
+    undo_arch
+    die 5 "could not read Debian's package lists (is the network up?); nothing was installed"
+  fi
+  step "Downloading and installing (this takes a few minutes)"
+  # shellcheck disable=SC2086  # a list of checked package names
+  if ! apt_run install -y --no-install-recommends $M_PACKAGES; then
+    undo_arch
+    die 5 "the installation did not finish. Try again later; what was installed so far stays until you run: sudo $PROG off $M_NAME --remove"
+  fi
+  if [ -n "$M_PROBE" ] && ! command -v "$M_PROBE" >/dev/null 2>&1; then
+    die 5 "the packages were installed, but the program '$M_PROBE' is not there; the layer was not turned on"
+  fi
+  mkdir -p "$STATE_DIR"
+  printf '%s\n' "$_added" > "$STATE_DIR/$M_NAME.architectures"
+  set_mark "$M_NAME" on
+  step "done"
+  echo "$M_TITLE are on."
+}
+
+do_off() {
+  load "$1" || die 2 "there is no app layer called '$1'. See: $PROG list"
+  [ -z "$M_BAD" ] || die 2 "$M_FILE names things this program does not accept:$M_BAD"
+  need_root "off $1"
+  if [ "$REMOVE" = 1 ]; then
+    need_apt
+    echo "$PROG will stop $M_TITLE and take their programs off the disk:"
+    echo "  $M_PACKAGES"
+    echo "and what was installed only for them. Your own files stay where they are."
+  else
+    echo "$PROG will stop $M_TITLE and switch them off. Their programs stay on"
+    echo "the disk (use --remove to free the space) but will not be used."
+  fi
+  confirm || die 7 "stopped; nothing was changed"
+
+  step "Stopping what is running"
+  case $M_NAME in
+    windows)
+      # Wine's background service; with it every Windows program ends.
+      pkill -x wineserver 2>/dev/null || true
+      pkill -x wineserver64 2>/dev/null || true ;;
+  esac
+  set_mark "$M_NAME" off
+
+  if [ "$REMOVE" = 1 ] && [ -n "$M_PACKAGES" ]; then
+    step "Removing the programs"
+    # shellcheck disable=SC2086  # a list of checked package names
+    apt_run purge -y $M_PACKAGES || die 5 "apt could not remove the packages; the layer is switched off, its programs are still on the disk"
+    apt_run autoremove -y --purge || say "note: the clean-up after removing did not finish (apt autoremove)"
+    # only the architectures this program switched on itself
+    _ours=
+    if [ -f "$STATE_DIR/$M_NAME.architectures" ]; then
+      read -r _ours < "$STATE_DIR/$M_NAME.architectures" || true
+    fi
+    for _a in $_ours; do
+      case $_a in
+        i386) dpkg --remove-architecture "$_a" 2>/dev/null || say "note: other $_a programs are still installed, so that kind stays allowed" ;;
+      esac
+    done
+    rm -f "$STATE_DIR/$M_NAME.architectures"
+  fi
+  step "done"
+  echo "$M_TITLE are off."
+}
+
+# ---- main -------------------------------------------------------------------------
+
+CMD=${1-}
+[ -n "$CMD" ] || { usage; exit 2; }
+shift
+NAME=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -y|--yes)  ASSUME_YES=1 ;;
+    --remove)  REMOVE=1 ;;
+    -h|--help) usage; exit 0 ;;
+    -*)        say "unknown option: $1"; usage; exit 2 ;;
+    *)
+      [ -z "$NAME" ] || { say "one layer at a time"; exit 2; }
+      NAME=$1 ;;
+  esac
+  shift
+done
+
+case $CMD in
+  list)
+    do_list ;;
+  show|on|off)
+    [ -n "$NAME" ] || { say "'$CMD' needs the name of a layer. See: $PROG list"; exit 2; }
+    "do_$CMD" "$NAME" ;;
+  -h|--help|help)
+    usage; exit 0 ;;
+  *)
+    say "unknown command: $CMD"; usage; exit 2 ;;
+esac

@@ -1,0 +1,15 @@
+# Personal OS app layer: Android apps.
+# Android apps run in a container that holds a whole Android system
+# (Waydroid). That system takes memory whether one app runs or ten.
+ORDER="20"
+TITLE="Android apps"
+SUMMARY="Runs Android apps (.apk files) in an Android system of their own. Apps made only for phone processors, and apps that check for a certified phone (many banking apps), do not work."
+STATE="planned"
+NOTE="Waydroid, which runs them, is not part of Debian 13. Adding it safely from its makers' own package source is the next step."
+PACKAGES=""
+PROBE="waydroid"
+WEIGHT="heavy"
+RAM_NEED_MB="2000"
+RAM_FLOOR_MB="3000"
+DOWNLOAD_MB="1200"
+DISK_MB="3500"

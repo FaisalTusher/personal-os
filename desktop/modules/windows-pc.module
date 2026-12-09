@@ -1,0 +1,16 @@
+# Personal OS app layer: a whole Windows in a window.
+# For the Windows programs that Wine cannot run: a virtual PC with a real
+# Windows in it, which you install from your own Windows licence. It needs
+# memory for two systems at once.
+ORDER="40"
+TITLE="Windows itself, in a virtual PC"
+SUMMARY="Runs a real Windows inside a window, for the programs Wine cannot run. You bring your own Windows licence."
+STATE="planned"
+NOTE="Planned after the Android layer."
+PACKAGES=""
+PROBE="qemu-system-x86_64"
+WEIGHT="heavy"
+RAM_NEED_MB="4500"
+RAM_FLOOR_MB="7000"
+DOWNLOAD_MB="30"
+DISK_MB="140"

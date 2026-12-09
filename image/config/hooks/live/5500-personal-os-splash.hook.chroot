@@ -5,7 +5,12 @@
 # installed, so the start-up files (the initramfs) made while installing do
 # not have them yet. They are made again here, and then looked at: the build
 # stops if the picture is not in them, or if the drivers of the large
-# graphics chips are (see /etc/initramfs-tools/hooks/zz-personal-os-splash).
+# graphics chips are.
+#
+# Those drivers are kept out by /usr/share/personal-os/initramfs/plymouth-hook
+# (it says why), which takes the place of Debian's plymouth hook here: Debian's
+# hook is moved aside with dpkg-divert, so that updates of the plymouth
+# package go to the moved file and leave ours where it is.
 # Left out of the build with WITH_SPLASH=0.
 set -eu
 
@@ -22,7 +27,19 @@ for so in /usr/lib/*/plymouth/two-step.so; do
   if [ -e "$so" ]; then found=yes; fi
 done
 [ "$found" = yes ] || stop "the drawing method the theme uses (two-step, package plymouth-themes) is missing."
-[ -x /etc/initramfs-tools/hooks/zz-personal-os-splash ] || stop "the hook that keeps the start-up files small is missing or cannot run."
+debians=/usr/share/initramfs-tools/hooks/plymouth
+kept=/usr/share/personal-os/initramfs/plymouth.debian
+ours=/usr/share/personal-os/initramfs/plymouth-hook
+[ -x "$ours" ] || stop "the hook that keeps the start-up files small ($ours) is missing or cannot run."
+if [ ! -e "$kept" ]; then
+  [ -f "$debians" ] || stop "the plymouth package's hook ($debians) is not there."
+  dpkg-divert --local --rename --divert "$kept" --add "$debians" >/dev/null ||
+    stop "could not move the plymouth package's hook aside."
+fi
+[ -f "$kept" ] || stop "the plymouth package's hook was not moved to $kept."
+grep -q '^MODULES_EXCLUDE="' "$kept" ||
+  stop "the plymouth package's hook no longer has its list of drivers to leave out (MODULES_EXCLUDE); $ours has to be adapted."
+install -m 0755 "$ours" "$debians" || stop "could not put our hook in place of the plymouth package's."
 theme=$(plymouth-set-default-theme 2>/dev/null || true)
 [ "$theme" = personal-os ] || stop "the start-up picture's theme is '$theme', not personal-os (/etc/plymouth/plymouthd.conf)."
 
@@ -35,8 +52,11 @@ for ini in /boot/initrd.img-*; do
   list=$(lsinitramfs "$ini")
   printf '%s\n' "$list" | grep -q 'themes/personal-os/watermark.png' ||
     stop "the start-up picture is not in $ini."
-  if printf '%s\n' "$list" | grep -Eq 'drivers/gpu/drm/(amd|i915|xe|nouveau|radeon)/|firmware/(amdgpu|radeon|i915|xe|nvidia)/'; then
-    stop "$ini still holds drivers or firmware of the large graphics chips."
+  big=$(printf '%s\n' "$list" | grep -E 'drivers/gpu/drm/(amd|i915|xe|nouveau|radeon)/|firmware/(amdgpu|radeon|i915|xe|nvidia)/' || true)
+  if [ -n "$big" ]; then
+    echo "personal-os: the first of them:" >&2
+    printf '%s\n' "$big" | head -n 6 >&2
+    stop "$ini still holds $(printf '%s\n' "$big" | wc -l) files of drivers or firmware of the large graphics chips."
   fi
   echo "personal-os: $ini: $(($(stat -c %s "$ini") / 1048576)) MB, with the start-up picture and $(printf '%s\n' "$list" | grep -c 'drivers/gpu/drm/') small graphics driver files."
 done

@@ -188,7 +188,7 @@ stage() {
   if [ "$WITH_SPLASH" != 1 ]; then
     rm -rf "$inc/etc/plymouth" "$inc/usr/share/plymouth" \
       "$inc/etc/systemd/system/plymouth-quit.service.d" \
-      "$inc/etc/initramfs-tools/hooks/zz-personal-os-splash"
+      "$inc/usr/share/personal-os/initramfs"
     rm -f "$cfg/hooks/live/5500-personal-os-splash.hook.chroot"
   fi
   if [ "$WITH_LOGIN_SCREEN" != 1 ]; then
@@ -225,6 +225,11 @@ stage() {
   for f in "$REPO"/desktop/bin/*; do
     if [ -f "$f" ]; then cp "$f" "$inc/usr/local/bin/"; fi
   done
+  # The kinds of apps the system can be made to run, one small file each
+  # (see personal-os-module). A file of the same name in
+  # /etc/personal-os/modules replaces one of these.
+  mkdir -p "$inc/usr/share/personal-os/modules" "$inc/etc/personal-os/modules"
+  cp "$REPO"/desktop/modules/*.module "$inc/usr/share/personal-os/modules/"
   mkdir -p "$inc/etc/personal-os"
   cp "$REPO/desktop/data/greeter.css" "$inc/usr/share/personal-os/greeter.css"
   cp "$REPO/desktop/data/greeter.conf" "$inc/etc/personal-os/greeter.conf"
@@ -241,8 +246,8 @@ stage() {
   chmod 0755 "$inc"/usr/local/bin/* "$inc"/usr/local/sbin/*
   chmod 0755 "$inc/usr/share/calamares/helpers/calamares-sources-final"
   chmod 0755 "$inc/etc/skel/.config/labwc/autostart"
-  if [ -f "$inc/etc/initramfs-tools/hooks/zz-personal-os-splash" ]; then
-    chmod 0755 "$inc/etc/initramfs-tools/hooks/zz-personal-os-splash"
+  if [ -f "$inc/usr/share/personal-os/initramfs/plymouth-hook" ]; then
+    chmod 0755 "$inc/usr/share/personal-os/initramfs/plymouth-hook"
   fi
   chmod 0440 "$inc/etc/sudoers.d/10-personal-os"
   chmod 0755 "$cfg"/hooks/live/*personal-os*.hook.chroot

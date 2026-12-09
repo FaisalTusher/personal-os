@@ -281,26 +281,61 @@ check splash-theme-pictures "" "$missing"
 check splash-ring-frames 30 "$(find "$TH" -name 'throbber-*.png' | wc -l)"
 check_has issue-has-our-name "$(head -n 1 "$INC/etc/issue")" '^Personal OS '
 
-# the hook that trims the start-up files, run against a made-up tree
-H=$INC/etc/initramfs-tools/hooks/zz-personal-os-splash
-check splash-hook-runs-after-plymouth plymouth "$(sh "$H" prereqs)"
-mk=$T/initrd
-for d in amd/amdgpu i915 xe nouveau radeon bochs virtio tiny; do
-  mkdir -p "$mk/usr/lib/modules/6.12.1/kernel/drivers/gpu/drm/$d"
-  : > "$mk/usr/lib/modules/6.12.1/kernel/drivers/gpu/drm/$d/driver.ko.xz"
-done
-mkdir -p "$mk/usr/lib/modules/6.12.1/kernel/drivers/net" && : > "$mk/usr/lib/modules/6.12.1/kernel/drivers/net/e1000.ko.xz"
-for d in amdgpu radeon i915 xe nvidia iwlwifi rtl_nic; do
-  mkdir -p "$mk/usr/lib/firmware/$d" && : > "$mk/usr/lib/firmware/$d/blob.bin"
-done
-ln -s usr/lib "$mk/lib"
-DESTDIR=$mk sh "$H"
-check splash-hook-exit 0 "$?"
-check splash-hook-keeps-small-drivers "bochs tiny virtio" "$(find "$mk/usr/lib/modules/6.12.1/kernel/drivers/gpu/drm" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
-check splash-hook-keeps-other-firmware "iwlwifi rtl_nic" "$(find "$mk/usr/lib/firmware" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
-check splash-hook-keeps-other-modules 1 "$(find "$mk/usr/lib/modules" -name 'e1000.ko.xz' | wc -l)"
-DESTDIR=$T/does-not-exist sh "$H"; check splash-hook-no-tree-is-fine 0 "$?"
-env -u DESTDIR sh "$H"; check splash-hook-no-destdir-is-fine 0 "$?"
+# the hook that keeps the large graphics drivers out of the start-up files:
+# Debian's own hook, run with a longer list of drivers to leave out
+H=$INC/usr/share/personal-os/initramfs/plymouth-hook
+# a made-up hook in the shape of Debian's (read from the real one on 9 December 2026)
+cat > "$T/debians-hook" <<EOF
+#!/bin/sh
+set -e
+PREREQ=""
+prereqs()
+{
+	echo "\${PREREQ}"
+}
+case "\${1}" in
+	prereqs)
+		prereqs
+		exit 0
+		;;
+esac
+THEMES="/usr/share/plymouth/themes"
+mkdir -p "\${DESTDIR}/\${THEMES}/personal-os"
+echo "another package's logo" > "\${DESTDIR}/\${THEMES}/personal-os/watermark.png"
+# add drm modules
+MODULES_EXCLUDE="mga r128 savage sis tdfx via panfrost"
+echo "leaving out: \$MODULES_EXCLUDE" > "$T/hook-ran"
+[ ! -e "$T/hook-must-fail" ] || exit 7
+EOF
+hook() { # [ARGS] -> $RC; what the made-up hook saw is in $T/hook-ran
+  rm -f "$T/hook-ran"; rm -rf "$T/initrd"; mkdir -p "$T/initrd"
+  OUT=$(DESTDIR=$T/initrd PERSONAL_OS_PLYMOUTH_HOOK=$T/debians-hook sh "$H" "$@" 2>&1); RC=$?
+}
+hook
+check splash-hook-exit 0 "$RC"
+check splash-hook-longer-list "leaving out: mga r128 savage sis tdfx via panfrost amd amdgpu i915 xe nouveau radeon" "$(cat "$T/hook-ran")"
+check splash-hook-leaves-debians-alone 1 "$(grep -c '^MODULES_EXCLUDE="mga r128 savage sis tdfx via panfrost"$' "$T/debians-hook")"
+# the theme folder of the real system is not on a test machine, so the picture step is tried on its own tree below
+check splash-hook-says-nothing "" "$OUT"
+hook prereqs
+check splash-hook-prereqs "0||no" "$RC|$OUT|$([ -e "$T/hook-ran" ] && echo yes || echo no)"
+: > "$T/hook-must-fail"; hook
+check splash-hook-passes-failure-on 7 "$RC"
+rm -f "$T/hook-must-fail"
+# Debian's hook without the list (a future change): run as it is, and say so
+sed -i 's/^MODULES_EXCLUDE=.*/EXCLUDED_NOW_ELSEWHERE=1/; s/leaving out: .*" >/ran unchanged" >/' "$T/debians-hook"
+hook
+check splash-hook-unknown-shape "0 ran unchanged" "$RC $(cat "$T/hook-ran")"
+check_has splash-hook-unknown-shape-says "$OUT" 'could not lengthen the list of graphics drivers'
+# no plymouth package (any more): nothing happens, and nothing fails
+OUT=$(DESTDIR=$T/initrd PERSONAL_OS_PLYMOUTH_HOOK=$T/not-there sh "$H" 2>&1); check splash-hook-without-plymouth "0|" "$?|$OUT"
+OUT=$(PERSONAL_OS_PLYMOUTH_HOOK=$T/not-there sh "$H" prereqs 2>&1); check splash-hook-without-plymouth-prereqs "0|" "$?|$OUT"
+check_has splash-hook-our-picture-wins "$(cat "$H")" '^  cp "\$theme/watermark.png" "\$DESTDIR\$theme/watermark.png"'
+# the build puts it in place of Debian's hook with dpkg-divert, and checks the result
+B5=$REPO/image/config/hooks/live/5500-personal-os-splash.hook.chroot
+check_has splash-build-moves-debians-hook "$(cat "$B5")" '^  dpkg-divert --local --rename --divert "\$kept" --add "\$debians" >/dev/null \|\|$'
+check_has splash-build-checks-the-shape "$(cat "$B5")" "grep -q '\^MODULES_EXCLUDE=\"' \"\\\$kept\""
+check_has splash-build-looks-at-the-result "$(cat "$B5")" 'still holds .* files of drivers or firmware of the large graphics chips'
 
 # ---- 5. the name in the start-up menu ----------------------------------------
 
@@ -347,11 +382,11 @@ for f in package-lists/splash.list.chroot package-lists/login.list.chroot hooks/
          includes.chroot_after_packages/usr/share/plymouth/themes/personal-os/watermark.png; do
   check "stage-all-has-${f##*/}" yes "$([ -s "$A/$f" ] && echo yes || echo no)"
 done
-check stage-all-programs-can-run "" "$(find "$I/usr/local/bin" "$I/etc/initramfs-tools/hooks" "$A/hooks/live" -type f ! -perm -0111 -name '*personal-os*' | head -n 3)"
+check stage-all-programs-can-run "" "$(find "$I/usr/local/bin" "$I/usr/share/personal-os/initramfs" "$A/hooks/live" -type f ! -perm -0111 \( -name '*personal-os*' -o -name 'plymouth-hook' \) | head -n 3)"
 check_has stage-all-quiet-start "$(cat "$I/etc/default/grub.d/50-personal-os.cfg")" ' quiet splash loglevel=3"$'
 S=nosplash; stage S=nosplash WITH_SPLASH=0
 check stage-nosplash-exit 0 "$?"
-check stage-nosplash-leaves-out "" "$(find "$T/nosplash/config" -name 'splash.list.chroot' -o -name '*plymouth*' -o -name '*personal-os-splash*' | head -n 3)"
+check stage-nosplash-leaves-out "" "$(find "$T/nosplash/config" -name 'splash.list.chroot' -o -name '*plymouth*' -o -name '*personal-os-splash*' -o -name 'initramfs' | head -n 3)"
 check stage-nosplash-no-quiet-words 0 "$(grep -c 'splash\|quiet' "$T/nosplash/config/includes.chroot_after_packages/etc/default/grub.d/50-personal-os.cfg")"
 check stage-nosplash-keeps-login yes "$([ -s "$T/nosplash/config/package-lists/login.list.chroot" ] && echo yes || echo no)"
 S=nologin; stage S=nologin WITH_LOGIN_SCREEN=0

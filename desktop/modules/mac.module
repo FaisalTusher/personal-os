@@ -1,0 +1,13 @@
+# Personal OS app layer: Mac apps.
+ORDER="30"
+TITLE="Mac apps"
+SUMMARY="Runs some programs made for Intel Macs through Darling. Today that means command-line programs; very few Mac programs with windows work."
+STATE="planned"
+NOTE="Darling is not part of Debian and has to be checked and packaged first."
+PACKAGES=""
+PROBE="darling"
+WEIGHT="light"
+RAM_NEED_MB="300"
+RAM_FLOOR_MB="0"
+DOWNLOAD_MB="0"
+DISK_MB="0"

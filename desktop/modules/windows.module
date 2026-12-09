@@ -1,0 +1,19 @@
+# Personal OS app layer: Windows apps.
+# Wine translates what a Windows program asks of Windows into what Linux
+# offers; there is no Windows on the disk. It comes from Debian's archive and
+# is updated with the rest of the system. Many Windows programs and most
+# installers are still 32-bit, so the 32-bit side is installed as well.
+# Programs are started inside the Personal OS sandbox (see open-app).
+ORDER="10"
+TITLE="Windows apps"
+SUMMARY="Runs many programs made for Windows (.exe and .msi files) through Wine. Not every program works: some games and the newest office suites do not."
+STATE="ready"
+ARCHITECTURES="i386"
+PACKAGES="wine wine64 wine32:i386 fonts-wine"
+PROBE="wine"
+WEIGHT="light"
+# Wine itself needs little; this is what a small Windows program adds.
+RAM_NEED_MB="300"
+RAM_FLOOR_MB="0"
+DOWNLOAD_MB="350"
+DISK_MB="1900"
