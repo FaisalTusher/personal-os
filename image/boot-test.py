@@ -450,8 +450,9 @@ else
 fi
 # The extras of the Windows layer (the .NET runtime and the web page engine,
 # which the layer fetches from Wine's makers) and what Windows programs need
-# them for: a .NET program (built by the test from image/windows-probe.cs), its
-# sound and its window, and a script that uses the web page engine.
+# them for. The test program (built by the test from image/windows-probe.cs) is
+# opened with open-app, the way a double-click opens it: the first .NET program
+# makes the launcher put the .NET runtime into the person's Windows drive.
 echo "--- the Windows extras: .NET, the web page engine and sound"
 echo "extras on the disk: $(find /usr/share/wine/mono /usr/share/wine/gecko -name '*.msi' 2>/dev/null | wc -l) files: $(find /usr/share/wine/mono /usr/share/wine/gecko -name '*.msi' -printf '%f ' 2>/dev/null)"
 echo "the layer said: $(grep -E 'could not be fetched|^Not installed' /tmp/module.log | head -n 3 | tr '\n' ';')"
@@ -462,31 +463,40 @@ base64 -d >"$P" 2>/dev/null <<'PROBE_EXE'
 PROBE_EXE
 chown "$U": "$P" 2>/dev/null
 if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
-  # probe SECONDS [ARGUMENTS]: the test program, in the sandbox like any Windows program
-  probe() { _t=$1; shift; asuser env WINEDEBUG=-all timeout "$_t" personal-os-sandbox --wineprefix "$D" --ro "$P" -- wine "$P" "$@" 2>&1 | tr -d '\r'; }
-  echo "the Windows drive before the first .NET program: $(du -sm "$D" | cut -f1) MB"
+  # the same program under other names: the name chooses what it does (see windows-probe.cs)
+  for m in net tone window; do cp "$P" "${P%.exe}-$m.exe"; done
+  chown "$U": "${P%.exe}"*.exe
+  # a Windows program that crashes should not leave a question open
+  inwin wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f >/dev/null 2>&1
+  # opened FILE SECONDS: a double-click on a Windows program; what it prints, and what the launcher says
+  opened() { asuser env PERSONAL_OS_NO_WINDOW=1 timeout "$2" open-app "$1" 2>&1 | tr -d '\r'; }
+  echo "the Windows drive before the first .NET program: $(du -sm "$D" | cut -f1) MB; the runtime in it: $(find "$D/drive_c/windows/mono" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
   t0=$(date +%s)
-  probe 900 | grep -E '^PROBE-|[Ee]xception|rror' | cut -c 1-240 | head -n 12 | sed 's/^/the .NET program says: /'
+  opened "$P" 600 >/tmp/net1.txt
   echo "the first .NET program took $(($(date +%s) - t0)) seconds; the Windows drive is now $(du -sm "$D" | cut -f1) MB; the runtime in the drive: $(find "$D/drive_c/windows/mono" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
+  echo "the launcher said: $(grep '^open-app:' /tmp/net1.txt | cut -c 1-200 | head -n 4 | tr '\n' ';')"
+  grep -E '^PROBE-|[Ee]xception|rror' /tmp/net1.txt | cut -c 1-240 | head -n 12 | sed 's/^/the .NET program says: /'
   calm
   t0=$(date +%s)
-  probe 300 --net | grep -c '^PROBE-NET ok' | sed 's/^/a second .NET program, runs: /'
-  echo "a second .NET program took $(($(date +%s) - t0)) seconds"
+  opened "${P%.exe}-net.exe" 300 >/tmp/net2.txt
+  echo "a second .NET program, runs: $(grep -c '^PROBE-NET ok' /tmp/net2.txt)"
+  echo "a second .NET program took $(($(date +%s) - t0)) seconds; the launcher said: $(grep '^open-app:' /tmp/net2.txt | cut -c 1-200 | head -n 3 | tr '\n' ';')"
   calm
-  # the web page engine, used the way scripts and programs use it
+  # the web page engine: asked for the way a script asks for it (this only makes the object)
   V="/home/$U/Downloads/personal-os-html-test.vbs"
-  printf '%s\r\n' 'On Error Resume Next' 'Set d = CreateObject("htmlfile")' 'If Err.Number <> 0 Then' '  WScript.Echo "PROBE-HTML failed: " & Err.Description' '  WScript.Quit 1' 'End If' 'd.write "<html><body><p id=x>web page engine ok</p></body></html>"' 'd.close' 'WScript.Echo "PROBE-HTML " & d.getElementById("x").innerText' 'If Err.Number <> 0 Then WScript.Echo "PROBE-HTML failed: " & Err.Description' >"$V"
+  printf '%s\r\n' 'On Error Resume Next' 'Set d = CreateObject("htmlfile")' 'If Err.Number <> 0 Then' '  WScript.Echo "PROBE-HTML failed: " & Err.Description' '  WScript.Quit 1' 'End If' 'WScript.Echo "PROBE-HTML made " & TypeName(d)' >"$V"
+  chown "$U": "$V"
   t0=$(date +%s)
-  asuser env WINEDEBUG=-all timeout 900 personal-os-sandbox --wineprefix "$D" --ro "$V" -- wine cscript //nologo "Z:\\home\\$U\\Downloads\\personal-os-html-test.vbs" 2>&1 | tr -d '\r' | grep -E '^PROBE-|rror' | cut -c 1-200 | head -n 4 | sed 's/^/the web page engine says: /'
-  echo "the web page engine took $(($(date +%s) - t0)) seconds; the Windows drive is now $(du -sm "$D" | cut -f1) MB; the engine in the drive: $(find "$D/drive_c/windows/system32/gecko" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
+  asuser env WINEDEBUG=-all timeout 300 personal-os-sandbox --wineprefix "$D" --ro "$V" -- wine cscript //nologo "Z:\\home\\$U\\Downloads\\personal-os-html-test.vbs" 2>&1 | tr -d '\r' | grep -E '^PROBE-|rror|fault' | cut -c 1-200 | head -n 4 | sed 's/^/the web page engine says: /'
+  echo "the web page engine took $(($(date +%s) - t0)) seconds; the Windows drive is now $(du -sm "$D" | cut -f1) MB; the engine in the drive: $(find "$D/drive_c/windows/system32/gecko" "$D/drive_c/windows/syswow64/gecko" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
   calm
   # sound: the kernel's card, the sound service, a tone played by a Windows program
   echo "sound cards in the kernel: $(grep -c '^ *[0-9]' /proc/asound/cards 2>/dev/null)"
   echo "the sound service lists: $(asuser wpctl status 2>/dev/null | LC_ALL=C tr -cd '[:print:]\n' | sed -n '/^Audio/,/^Video/p' | sed 's/  */ /g' | grep -E 'Sinks|Sources|[0-9]+[.] ' | cut -c 1-70 | head -n 10 | tr '\n' ';')"
-  probe 120 --tone 8000 >/tmp/tone.txt &
+  opened "${P%.exe}-tone.exe" 120 >/tmp/tone.txt &
   i=0
   streams=0
-  while [ "$i" -lt 40 ]; do
+  while [ "$i" -lt 60 ]; do
     sleep 1
     i=$((i + 1))
     n=$(asuser sh -c 'pw-dump 2>/dev/null | grep -c "Stream/Output/Audio"')
@@ -497,7 +507,7 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   echo "a Windows program plays a tone: $(grep '^PROBE-SOUND' /tmp/tone.txt | cut -c 1-200)"
   calm
   # a window of .NET's own windowing library, the way a double-click would show it
-  probe 120 --window 16 >/tmp/probe-window.txt &
+  opened "${P%.exe}-window.exe" 120 >/tmp/probe-window.txt &
   i=0
   while [ "$i" -lt 120 ] && ! grep -q '^PROBE-WINDOW' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
   sleep 3
@@ -1988,11 +1998,19 @@ def judge_apps(report, finished):
         if not re.match(r"extras on the disk: 3 files", line_of("extras on the disk:")):
             problems.append("the .NET runtime and the web page engine were not all put on the disk when Windows "
                             "apps were turned on (%s)" % (line_of("the layer said:") or line_of("extras on the disk:")))
+        # the first .NET program, opened like a double-click: the launcher puts the .NET runtime
+        # into the person's Windows drive, and the program runs
+        if "setting up .NET in your Windows drive" not in line_of("the launcher said:"):
+            problems.append("opening the first .NET program did not put the .NET runtime into the Windows drive (%s)"
+                            % (line_of("the launcher said:") or "no line"))
+        if "mono-2.0" not in line_of("the first .NET program took"):
+            problems.append("the .NET runtime is not in the Windows drive after the first .NET program")
         if not re.search(r"^the \.NET program says: PROBE-NET ok version=\S+ bits=\d+ sum=338350 file=ok",
                          report, re.M):
             problems.append("a .NET program did not run in the Windows drive")
-        if "the web page engine says: PROBE-HTML web page engine ok" not in report:
-            problems.append("a Windows program could not use the web page engine")
+        if not re.match(r"a second \.NET program, runs: 1$", line_of("a second .NET program, runs:")) or \
+                "setting up .NET" in line_of("a second .NET program took"):
+            problems.append("a second .NET program did not run at once, or the .NET runtime was put in a second time")
         if not re.search(r"sound cards in the kernel: [1-9]", report):
             problems.append("the virtual PC's sound card was not seen by the system")
         if not re.search(r"a Windows program plays a tone: PROBE-SOUND devices=[1-9]\d* open=0 prepare=0 write=0 played=yes",

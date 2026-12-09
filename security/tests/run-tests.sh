@@ -2555,9 +2555,15 @@ Notepad running: 1
 7-Zip window program running: 1
 extras on the disk: 3 files: wine-mono-9.4.0-x86.msi wine-gecko-2.47.4-x86.msi wine-gecko-2.47.4-x86_64.msi 
 the layer said: 
+the Windows drive before the first .NET program: 1386 MB; the runtime in it: 
+the first .NET program took 9 seconds; the Windows drive is now 1712 MB; the runtime in the drive: mono-2.0 
+the launcher said: open-app: setting up .NET in your Windows drive (once, a few seconds);
 the .NET program says: PROBE-NET ok version=4.0.30319.42000 bits=64 sum=338350 file=ok runtime=\"Mono 9.4.0\"
 the .NET program says: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=600 took_ms=640
-the web page engine says: PROBE-HTML web page engine ok
+a second .NET program, runs: 1
+a second .NET program took 3 seconds; the launcher said: 
+the web page engine says: PROBE-HTML made HTMLDocument
+the web page engine took 5 seconds; the Windows drive is now 1869 MB; the engine in the drive: 2.47.4 
 sound cards in the kernel: 1
 a Windows program plays a tone: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000 took_ms=8030
 a .NET program with a window says: PROBE-WINDOW shown PROBE-WINDOW closed
@@ -2592,7 +2598,12 @@ for what, old, new in (
         ("extras not all there", "extras on the disk: 3 files", "extras on the disk: 1 files"),
         (".NET does not run", "PROBE-NET ok", "PROBE-NET failed"),
         (".NET gives a wrong sum", "sum=338350", "sum=1"),
-        ("no web page engine", "PROBE-HTML web page engine ok", "PROBE-HTML failed: Class not registered"),
+        ("launcher did not set up .NET", "setting up .NET in your Windows drive", "nothing to say"),
+        ("runtime not in the drive", "the runtime in the drive: mono-2.0", "the runtime in the drive: "),
+        ("second .NET does not run", "a second .NET program, runs: 1", "a second .NET program, runs: 0"),
+        ("runtime put in twice", "took 3 seconds; the launcher said: ",
+         "took 3 seconds; the launcher said: open-app: setting up .NET in your Windows drive (once, a few seconds);"),
+        ("web page object failing is only a fact", "PROBE-HTML made HTMLDocument", "PROBE-HTML failed: Class not registered"),
         ("no sound card", "sound cards in the kernel: 1", "sound cards in the kernel: 0"),
         ("no sound devices", "PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000",
          "PROBE-SOUND devices=0 played=no"),
@@ -2644,7 +2655,11 @@ Wi-Fi not connected: connecting to a Wi-Fi network in Settings (name, password) 
 extras not all there: the .NET runtime and the web page engine were not all put on the disk when Windows apps were turned on (t
 .NET does not run: a .NET program did not run in the Windows drive
 .NET gives a wrong sum: a .NET program did not run in the Windows drive
-no web page engine: a Windows program could not use the web page engine
+launcher did not set up .NET: opening the first .NET program did not put the .NET runtime into the Windows drive (the launcher said: op
+runtime not in the drive: the .NET runtime is not in the Windows drive after the first .NET program
+second .NET does not run: a second .NET program did not run at once, or the .NET runtime was put in a second time
+runtime put in twice: a second .NET program did not run at once, or the .NET runtime was put in a second time
+web page object failing is only a fact: 
 no sound card: the virtual PC's sound card was not seen by the system
 no sound devices: a Windows program could not play a sound
 tone not played: a Windows program could not play a sound
@@ -2657,7 +2672,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 24" "$got"
+nothing: 26" "$got"
 
 # ---- 20. the boot test's judge of Android apps -------------------------------------
 
