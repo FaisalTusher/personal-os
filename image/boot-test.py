@@ -685,8 +685,16 @@ def read_words(table, scale=1):
         if len(part) < 12 or part[0] != "5" or not part[11].strip():
             continue
         x, y, w, h = (int(part[i]) // scale for i in (6, 7, 8, 9))
-        words.append((part[11].strip(), x, y, w, h, (part[2], part[3], part[4])))
+        words.append((part[11].strip(), x, y, w, h, (scale, part[2], part[3], part[4])))
     return words
+
+
+def read_twice(width, height, pixels, folder=None):
+    """-> the words of a screen picture read at two magnifications, one list after
+    the other. Small letters such as a button's are sometimes read wrongly at
+    one size and rightly at the other ("Canc" for "Cancel" stopped a whole
+    test once), so what is looked for is looked for in both readings."""
+    return read_screen(width, height, pixels, folder, 3) + read_screen(width, height, pixels, folder, 2)
 
 
 def plain(text):
@@ -960,17 +968,57 @@ def run(name, iso, out, with_chrome):
         machine.stop()
 
 
-# What tells the installer's pages apart, in the order the pages come.
-PAGE_MARKS = ("Welcome to", "Region", "Type here to test", "storage device", "Erase disk", "Encrypt system",
-              "What is your name", "overview of what will happen", "Install now", "All done",
-              "Installation Failed")
+# What tells the installer's pages apart, in the order the pages come: for
+# each a few phrases that stand on it and on no other. Reading one is enough.
+PAGES = (
+    ("welcome", ("Welcome to", "ask you some questions")),
+    ("locale", ("Region", "system language will be set")),
+    ("keyboard", ("Type here to test", "Keyboard model", "Switch Keyboard")),
+    ("storage", ("Select storage device", "Manual partitioning")),
+    ("erase chosen", ("Encrypt system",)),
+    ("users", ("What is your name", "name do you want to use", "name of this computer", "Choose a password")),
+    ("summary", ("overview of what will happen", "start the install procedure")),
+    ("confirm", ("Install now",)),
+    ("done", ("All done", "has been installed on your computer")),
+    ("failed", ("Installation Failed",)),
+)
+# The "Erase disk" choice of the storage page: its title, or its second line.
+ERASE_WORDS = ("Erase disk", "delete all data", "currently present on the selected")
+# Once it is chosen, the page offers encryption and shows the disk "After:".
+ERASE_SIGNS = ("Encrypt system", "After", "ext4", "FAT32")
+
+BUTTONS = ("back", "next", "cancel", "install", "done")
+
+
+def button_spots(words, height):
+    """-> {"next": [(x, y), ...], ...}: where the installer's buttons are. A button
+    is a word in the lower part of the screen that begins like a button's
+    label (the reader drops a last letter or two now and then), and only the
+    lowest row of such words counts: the summary page has the word "Install"
+    in its text too, a little higher."""
+    found = []
+    for text, x, y, w, h, _ in words:
+        word = plain(text)
+        if y < height * 0.6 or len(word) < 3:
+            continue
+        for label in BUTTONS:
+            if word.startswith(label) or (label.startswith(word) and len(word) >= max(3, len(label) - 2)):
+                found.append((label, (x + w // 2, y + h // 2)))
+    if not found:
+        return {}
+    row = max(spot[1] for _, spot in found)
+    spots = {}
+    for label, spot in found:
+        if abs(spot[1] - row) <= 15:
+            spots.setdefault(label, []).append(spot)
+    return spots
 
 
 WAYS = ("a click", "the keyboard (Alt and its first letter)", "two clicks")
 
 # Parts of the sentence on the installer's slide (image/config/includes.chroot/
 # etc/calamares/branding/personal-os/show.qml); any one of them is enough.
-SLIDE_WORDS = ("being put on", "this computer", "few minutes", "need to do anything")
+SLIDE_WORDS = ("being put on", "takes a few minutes", "need to do anything")
 
 
 def press(machine, label, spot, shot, tries):
@@ -992,46 +1040,46 @@ def operate_installer(machine, slow):
     account = False
     installing = finished = None
     next_button = None                      # where "Next" was: "Install" and "Done" take its place
-    summary = PAGE_MARKS.index("overview of what will happen")
-    storage = PAGE_MARKS.index("storage device")
-    last_marks, last_change, looks = None, time.time(), 0
+    names = [name for name, _ in PAGES]
+    last_flags, last_change, looks = None, time.time(), 0
     last_try = tries = 0
     words = []
     while True:
         time.sleep(3)
         now = time.time()
         shot = machine.screen("")
-        words = read_screen(*shot, folder=machine.out)
-        marks = tuple(bool(find_text(words, mark)) for mark in PAGE_MARKS)
-        if marks != last_marks:
+        words = read_twice(*shot, folder=machine.out)
+        flags = tuple(any(find_text(words, phrase) for phrase in phrases) for _, phrases in PAGES)
+        on = dict(zip(names, flags))
+        if flags != last_flags:
             looks += 1
-            last_marks, last_change, tries = marks, now, 0
+            last_flags, last_change, tries = flags, now, 0
             if looks <= 16:
                 machine.screen("installer-%02d" % looks)
                 show_text("installer, look %d" % looks, words)
                 print_picture("installer-%02d" % looks, *shot, colour=True)
-        if find_text(words, "Installation Failed"):
+        buttons = button_spots(words, shot[1])
+        if on["failed"]:
             return ["the installer says: Installation Failed (its messages are in the report below)"], None
-        if find_text(words, "All done"):
+        if on["done"]:
             finished = finished or now
             if now - finished > 90 * slow:
                 print("the Done button could not be clicked; the virtual PC is restarted instead", flush=True)
                 machine.command("system_reset")
                 return [], (finished - installing if installing else None)
-            # "Done" is also a word of the page's heading; the button is the lowest.
-            buttons = sorted(find_text(words, "Done") + ([next_button] if next_button else []),
-                             key=lambda spot: spot[1])
-            if buttons:
-                press(machine, "Done", buttons[-1], shot, tries)
+            # "Done" stands where "Cancel" stood, at the right of the bottom row.
+            spots = buttons.get("done", []) or ([next_button] if next_button else [])
+            if spots:
+                press(machine, "Done", max(spots), shot, tries)
                 tries += 1
             continue
         if finished:                                        # the window is gone: restarting
             return [], (finished - installing if installing else None)
-        if find_text(words, "Install now"):
+        if on["confirm"]:
             machine.click(*find_text(words, "Install now")[-1], *shot[:2])
             installing = installing or now
             continue
-        if installing and marks[summary] and now - installing > 20:
+        if installing and on["summary"] and now - installing > 20:
             installing = None                               # the click on "Install" did not take
         if installing:
             # The page shown while copying: has its slide (a picture and a
@@ -1043,13 +1091,13 @@ def operate_installer(machine, slow):
                 return ["the installation did not finish in %d minutes" % ((now - installing) / 60)], None
             continue
         if now - last_change > 240 * slow:
-            show_text("the installer's page that did not go on", words)
+            show_text("the installer's page that did not go on", words, most=60)
             print("where its words are (x, y, width, height):")
-            for word in words[:90]:
+            for word in words[:140]:
                 print("    %-24s %4d %4d %4d %3d" % (word[0][:24], word[1], word[2], word[3], word[4]))
             print_picture("installer-stuck", *shot)
             return ["the installer stayed on one page (its text is above)"], None
-        if find_text(words, "What is your name") and not account:
+        if on["users"] and not account:
             # The name box has the cursor when this page opens. Tab goes on to
             # the login name and the computer's name (both filled in from the
             # name), then to the password and its repeat.
@@ -1059,37 +1107,39 @@ def operate_installer(machine, slow):
             show_text("the account page after typing", read_screen(*machine.screen("installer-account"),
                                                                     folder=machine.out))
             continue
-        if marks[storage] and find_text(words, "Erase disk") and not any(
-                find_text(words, sign) for sign in ("Encrypt system", "After", "ext4", "FAT32")):
-            # Not chosen yet: once it is, the page offers "Encrypt system" and
-            # shows the disk "After:" the change, with its new parts.
-            if now - last_try > 6:
+        if on["storage"] and not any(find_text(words, sign) for sign in ERASE_SIGNS):
+            # "Erase disk" is not chosen yet. Its title or its second line is
+            # clicked; either chooses it.
+            erase = [spot for phrase in ERASE_WORDS for spot in find_text(words, phrase)]
+            if erase and now - last_try > 6:
                 last_try = now
-                press(machine, "Erase disk", find_text(words, "Erase disk")[0], shot, tries)
+                press(machine, "Erase disk", erase[0], shot, tries)
                 tries += 1
-            continue
-        cancel = find_text(words, "Cancel")
-        if not cancel:
-            continue
-        row = max(spot[1] for spot in cancel)               # the buttons stand in the lowest row
-        for label in ("Install", "Next"):
-            buttons = [spot for spot in find_text(words, label) if abs(spot[1] - row) <= 15]
-            if buttons:
-                press(machine, label, buttons[-1], shot, tries)
+            if erase or now - last_change < 60:
+                continue
+        for label in ("install", "next"):
+            if buttons.get(label):
+                press(machine, label.capitalize(), buttons[label][-1], shot, tries)
                 tries += 1
-                if label == "Install":
+                if label == "install":
                     installing = now
                 else:
-                    next_button = buttons[-1]
+                    next_button = buttons[label][-1]
                 break
         else:
-            # The button's word was not read. It stands where "Next" stood; on
-            # the summary page it is "Install".
-            if next_button and now - last_change > 12 and now - last_try > 12:
+            # No button that goes on was read. It stands where "Next" stood (on
+            # the summary page it is "Install"); if that place is not known
+            # either, the keyboard does it: Alt and the button's first letter.
+            if now - last_change > 12 and now - last_try > 12:
                 last_try = now
-                press(machine, "Install" if marks[summary] else "Next", next_button, shot, tries)
+                label = "Install" if on["summary"] else "Next"
+                if next_button:
+                    press(machine, label, next_button, shot, tries)
+                else:
+                    print("installer: no button was read; pressing Alt and \"%s\"" % label[0], flush=True)
+                    machine.key("alt-" + label[0].lower())
                 tries += 1
-                if marks[summary]:
+                if on["summary"]:
                     installing = now
 
 
@@ -1202,7 +1252,7 @@ def install(iso, out):
         while time.time() - start < 300 * slow and not prompt:
             time.sleep(4)
             shot = machine.screen("restart")
-            words = read_screen(*shot, folder=machine.out)
+            words = read_twice(*shot, folder=machine.out)
             # "login:" with its colon: the prompt, not a start-up message about logins
             prompt = any(word[0].lower().endswith("login:") for word in words)
             if not prompt and time.time() - start > 120 * slow and desktop_is_up(*shot):

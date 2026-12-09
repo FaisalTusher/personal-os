@@ -2187,9 +2187,10 @@ NEXT, ERASE = (830, 647), (375, 367)
 
 class Installer:
     """a made-up installer: the pages in order, and what a click or typing does"""
-    def __init__(self, read_button=True, fail=False, deaf=False, hidden=(), needs=None, slide=True):
+    def __init__(self, read_button=True, fail=False, deaf=False, hidden=(), needs=None, slide=True, cancel="Cancel"):
         self.page, self.erase, self.typed, self.clicks, self.looks = "welcome", False, "", [], 0
         self.slide = slide                  # is the page shown while copying drawn, or empty?
+        self.cancel = cancel                # how the reader spells the Cancel button
         self.read_button, self.fail, self.deaf, self.hidden, self.out = read_button, fail, deaf, hidden, None
         self.needs = needs                  # the only way buttons react to, if any
     def screen(self, label):
@@ -2238,9 +2239,15 @@ class Installer:
         if button and (self.read_button or button == "Next") and self.page not in self.hidden:
             row += line(button, 800, 640, "b")
         if self.page != "done":
-            row += line("Cancel", 900, 640, "b")
+            row += line(self.cancel, 900, 640, "b")
         where = 360 if self.page == "partition" else 300
         return SIDE + line(body, 100, where, "m") + row
+
+# the button finder: the start of a label is enough, only in the lowest row of the lower part
+screen = (line("Install Personal OS on new ext4", 390, 620, "t") + line("Back", 760, 660, "b") + line("Insta", 830, 660, "b")
+          + line("Canc", 900, 661, "b") + line("Install", 300, 380, "s") + line("Ne", 100, 660, "x") + line("Nextcloud", 100, 300, "y"))
+print("buttons:", sorted(bt.button_spots(screen, 800).items()), bt.button_spots(line("Install", 300, 380, "s"), 800),
+      sorted(bt.button_spots(line("Nex", 800, 700, "b") + line("Done", 900, 705, "b"), 800)))
 
 clock = [0.0]
 bt.time.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
@@ -2253,9 +2260,13 @@ for name, options in (("plain", {}), ("button word not read", {"read_button": Fa
                       ("buttons want two clicks", {"needs": "two clicks"}),
                       ("buttons want the keyboard", {"needs": "keyboard"}),
                       ("empty slide", {"slide": False}),
+                      ("Cancel read as Canc", {"cancel": "Canc"}),
+                      ("no button is ever read", {"read_button": False, "cancel": "x",
+                                                  "hidden": ("welcome", "locale", "keyboard", "partition", "users")}),
                       ("fails", {"fail": True}), ("clicks do nothing", {"deaf": True})):
     installer = Installer(**options)
     bt.read_screen = lambda *a, **k: installer.words()
+    bt.read_twice = lambda *a, **k: installer.words()
     clock[0] = 0.0
     with contextlib.redirect_stdout(io.StringIO()):
         problems, took = bt.operate_installer(installer, 1)
@@ -2365,12 +2376,15 @@ EOF
 )
   check boot-test-install-parts "5 ('Erase', 10, 20, 50, 15) [(57, 27)] [(85, 27), (220, 52)] []
 ['Erase disk.', 'Erase', 'disk', 'login:']
+buttons: [('back', [(790, 667)]), ('cancel', [(930, 668)]), ('install', [(860, 667)])] {} ['done', 'next']
 plain: ok | copying took 66 | typed True | slide seen | next x7 erase x1
 button word not read: ok | copying took 51 | typed True | slide seen | next x7 erase x1
 Next not read on two pages: ok | copying took 39 | typed True | slide seen | next x7 erase x1
 buttons want two clicks: ok | copying took 3 | typed True | slide not seen | next x14 key x8 erase x2
 buttons want the keyboard: ok | copying took 30 | typed True | slide seen | next x7 key x7 erase x1
 empty slide: ok | copying took 66 | typed True | slide not seen | next x7 erase x1
+Cancel read as Canc: ok | copying took 66 | typed True | slide seen | next x7 erase x1
+no button is ever read: ok | copying took 3 | typed True | slide not seen | key x6 erase x1 system_reset x1
 fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | slide seen | next x6 erase x1
 clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | slide not seen | next x54 key x27
 installed, good: []
