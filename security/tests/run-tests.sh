@@ -2553,6 +2553,14 @@ Notepad running: 1
 7-Zip installed without questions: exit status 0
 7-Zip says: 7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29
 7-Zip window program running: 1
+extras on the disk: 3 files: wine-mono-9.4.0-x86.msi wine-gecko-2.47.4-x86.msi wine-gecko-2.47.4-x86_64.msi 
+the layer said: 
+the .NET program says: PROBE-NET ok version=4.0.30319.42000 bits=64 sum=338350 file=ok runtime=\"Mono 9.4.0\"
+the .NET program says: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=600 took_ms=640
+the web page engine says: PROBE-HTML web page engine ok
+sound cards in the kernel: 1
+a Windows program plays a tone: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000 took_ms=8030
+a .NET program with a window says: PROBE-WINDOW shown PROBE-WINDOW closed
 switched off: exit status 0; windows|off|light|Windows apps; open-app then says: open-app: the Windows layer is switched off. Turn it on in Settings, under
 switched on again: exit status 0; windows|on|light|Windows apps
 before the click: windows|off|light|Windows apps
@@ -2581,6 +2589,17 @@ for what, old, new in (
         ("click did nothing", "the password: windows|on|", "the password: windows|off|"),
         ("on before the click", "before the click: windows|off|", "before the click: windows|on|"),
         ("Wi-Fi not connected", "wlan0:wifi:connected:Dawn Test", "wlan0:wifi:disconnected:"),
+        ("extras not all there", "extras on the disk: 3 files", "extras on the disk: 1 files"),
+        (".NET does not run", "PROBE-NET ok", "PROBE-NET failed"),
+        (".NET gives a wrong sum", "sum=338350", "sum=1"),
+        ("no web page engine", "PROBE-HTML web page engine ok", "PROBE-HTML failed: Class not registered"),
+        ("no sound card", "sound cards in the kernel: 1", "sound cards in the kernel: 0"),
+        ("no sound devices", "PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000",
+         "PROBE-SOUND devices=0 played=no"),
+        ("tone not played", "played=yes asked_ms=8000", "played=no asked_ms=8000"),
+        ("no .NET window", "PROBE-WINDOW closed", "PROBE-WINDOW failed"),
+        ("test program not built", "extras on the disk:",
+         "the .NET test program: was not built on the test computer, so this part was not tried\nextras on the disk:"),
         ("Wi-Fi password left", "left behind: 0", "left behind: 1"),
         ("no radios to try", "Wi-Fi after connecting through Settings: wlan0:wifi:connected:Dawn Test",
          "Wi-Fi: the kernel's test driver (mac80211_hwsim) could not be loaded, so this part was not tried")):
@@ -2622,13 +2641,23 @@ on again fails: Windows apps could not be switched on again
 click did nothing: the switch in Settings, clicked, with its question and the password window, did not turn Windows apps on
 on before the click: the switch in Settings, clicked, with its question and the password window, did not turn Windows apps on
 Wi-Fi not connected: connecting to a Wi-Fi network in Settings (name, password) did not work
+extras not all there: the .NET runtime and the web page engine were not all put on the disk when Windows apps were turned on (t
+.NET does not run: a .NET program did not run in the Windows drive
+.NET gives a wrong sum: a .NET program did not run in the Windows drive
+no web page engine: a Windows program could not use the web page engine
+no sound card: the virtual PC's sound card was not seen by the system
+no sound devices: a Windows program could not play a sound
+tone not played: a Windows program could not play a sound
+no .NET window: a .NET program could not show a window and close it
+the Windows extras: the .NET test program was not built on the test computer, so .NET, the web page engine and sound were not tried
+test program not built: 
 Wi-Fi password left: the Wi-Fi password was left behind in a file
 no radios to try: 
 login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 18" "$got"
+nothing: 24" "$got"
 
 # ---- 20. the boot test's judge of Android apps -------------------------------------
 

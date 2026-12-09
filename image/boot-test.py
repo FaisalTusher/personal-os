@@ -41,6 +41,7 @@ where it runs after the image is made; it works on any Linux PC that has those.
 """
 
 import base64
+import hashlib
 import itertools
 import json
 import os
@@ -386,7 +387,7 @@ df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
 t0=$(date +%s)
 timeout 1800 personal-os-module on windows --yes >/tmp/module.log 2>&1
 echo "turning Windows apps on: exit status $? after $(($(date +%s) - t0)) seconds"
-grep -E '^STEP: |^personal-os-module: |^E: ' /tmp/module.log | cut -c 1-220 | head -n 14 | sed 's/^/module says: /'
+grep -E '^STEP: |^personal-os-module: |^E: |^note: |^Not installed' /tmp/module.log | cut -c 1-220 | head -n 22 | sed 's/^/module says: /'
 grep -E 'newly installed|Need to get|After this operation' /tmp/module.log | head -n 3 | sed 's/^/apt says: /'
 echo "kinds of apps now: $(personal-os-module list 2>&1 | head -n 1)"
 echo "wine: $(asuser env WINEDEBUG=-all wine --version 2>&1 | tail -n 1); 32-bit programs allowed: $(dpkg --print-foreign-architectures | tr '\n' ' ')"
@@ -446,6 +447,68 @@ if asuser timeout 180 wget -q -O "$Z" https://www.7-zip.org/a/7z2409-x64.exe && 
   calm
 else
   echo "7-Zip installer: could not be downloaded, so this part was not tried"
+fi
+# The extras of the Windows layer (the .NET runtime and the web page engine,
+# which the layer fetches from Wine's makers) and what Windows programs need
+# them for: a .NET program (built by the test from image/windows-probe.cs), its
+# sound and its window, and a script that uses the web page engine.
+echo "--- the Windows extras: .NET, the web page engine and sound"
+echo "extras on the disk: $(find /usr/share/wine/mono /usr/share/wine/gecko -name '*.msi' 2>/dev/null | wc -l) files: $(find /usr/share/wine/mono /usr/share/wine/gecko -name '*.msi' -printf '%f ' 2>/dev/null)"
+echo "the layer said: $(grep -E 'could not be fetched|^Not installed' /tmp/module.log | head -n 3 | tr '\n' ';')"
+P="/home/$U/Downloads/personal-os-probe.exe"
+asuser mkdir -p "/home/$U/Downloads"
+base64 -d >"$P" 2>/dev/null <<'PROBE_EXE'
+@PROBE_EXE@
+PROBE_EXE
+chown "$U": "$P" 2>/dev/null
+if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
+  # probe SECONDS [ARGUMENTS]: the test program, in the sandbox like any Windows program
+  probe() { _t=$1; shift; asuser env WINEDEBUG=-all timeout "$_t" personal-os-sandbox --wineprefix "$D" --ro "$P" -- wine "$P" "$@" 2>&1 | tr -d '\r'; }
+  echo "the Windows drive before the first .NET program: $(du -sm "$D" | cut -f1) MB"
+  t0=$(date +%s)
+  probe 900 | grep -E '^PROBE-|[Ee]xception|rror' | cut -c 1-240 | head -n 12 | sed 's/^/the .NET program says: /'
+  echo "the first .NET program took $(($(date +%s) - t0)) seconds; the Windows drive is now $(du -sm "$D" | cut -f1) MB; the runtime in the drive: $(find "$D/drive_c/windows/mono" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
+  calm
+  t0=$(date +%s)
+  probe 300 --net | grep -c '^PROBE-NET ok' | sed 's/^/a second .NET program, runs: /'
+  echo "a second .NET program took $(($(date +%s) - t0)) seconds"
+  calm
+  # the web page engine, used the way scripts and programs use it
+  V="/home/$U/Downloads/personal-os-html-test.vbs"
+  printf '%s\r\n' 'On Error Resume Next' 'Set d = CreateObject("htmlfile")' 'If Err.Number <> 0 Then' '  WScript.Echo "PROBE-HTML failed: " & Err.Description' '  WScript.Quit 1' 'End If' 'd.write "<html><body><p id=x>web page engine ok</p></body></html>"' 'd.close' 'WScript.Echo "PROBE-HTML " & d.getElementById("x").innerText' 'If Err.Number <> 0 Then WScript.Echo "PROBE-HTML failed: " & Err.Description' >"$V"
+  t0=$(date +%s)
+  asuser env WINEDEBUG=-all timeout 900 personal-os-sandbox --wineprefix "$D" --ro "$V" -- wine cscript //nologo "Z:\\home\\$U\\Downloads\\personal-os-html-test.vbs" 2>&1 | tr -d '\r' | grep -E '^PROBE-|rror' | cut -c 1-200 | head -n 4 | sed 's/^/the web page engine says: /'
+  echo "the web page engine took $(($(date +%s) - t0)) seconds; the Windows drive is now $(du -sm "$D" | cut -f1) MB; the engine in the drive: $(find "$D/drive_c/windows/system32/gecko" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
+  calm
+  # sound: the kernel's card, the sound service, a tone played by a Windows program
+  echo "sound cards in the kernel: $(grep -c '^ *[0-9]' /proc/asound/cards 2>/dev/null)"
+  echo "the sound service lists: $(asuser wpctl status 2>/dev/null | LC_ALL=C tr -cd '[:print:]\n' | sed -n '/^Audio/,/^Video/p' | sed 's/  */ /g' | grep -E 'Sinks|Sources|[0-9]+[.] ' | cut -c 1-70 | head -n 10 | tr '\n' ';')"
+  probe 120 --tone 8000 >/tmp/tone.txt &
+  i=0
+  streams=0
+  while [ "$i" -lt 40 ]; do
+    sleep 1
+    i=$((i + 1))
+    n=$(asuser sh -c 'pw-dump 2>/dev/null | grep -c "Stream/Output/Audio"')
+    [ "${n:-0}" -gt "$streams" ] && streams=$n
+    grep -q '^PROBE-SOUND' /tmp/tone.txt 2>/dev/null && break
+  done
+  echo "streams of Windows programs in the sound service while a tone played: $streams"
+  echo "a Windows program plays a tone: $(grep '^PROBE-SOUND' /tmp/tone.txt | cut -c 1-200)"
+  calm
+  # a window of .NET's own windowing library, the way a double-click would show it
+  probe 120 --window 16 >/tmp/probe-window.txt &
+  i=0
+  while [ "$i" -lt 120 ] && ! grep -q '^PROBE-WINDOW' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
+  sleep 3
+  echo "a .NET program with a window, in the desktop's list of windows: $(asuser personal-os-tasks --windows 2>&1 | grep -i -e probe -e 'net program' | cut -d'|' -f1,3 | head -n 2 | tr '\n' ' ')"
+  shot apps-3b-dotnet-window
+  i=0
+  while [ "$i" -lt 40 ] && ! grep -q 'PROBE-WINDOW closed' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
+  echo "a .NET program with a window says: $(grep '^PROBE-' /tmp/probe-window.txt | tr '\n' ' ' | cut -c 1-200)"
+  calm
+else
+  echo "the .NET test program: was not built on the test computer, so this part was not tried"
 fi
 # Facts for later work, printed and not judged: what a Windows program has
 # for sound and 3D, what the sandbox hands it of the desktop, and which
@@ -1043,11 +1106,42 @@ sleep 1
 exit 0
 """
 
+# The disk the checks script comes on. It holds the script, which has the test
+# program of the Windows layer inside it (as text), so it has room to spare.
+SCRIPT_DISK = 131072
+
 KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "tab"}
 
 
 def guest_script(with_chrome):
     return GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no")
+
+
+def build_probe(out):
+    """Build the test program of the Windows layer (image/windows-probe.cs) with the
+    C# compiler of this computer; it is not part of the image. -> (the program as
+    text in base64, or "" if it could not be built; a line that says what happened)"""
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows-probe.cs")
+    exe = os.path.join(out, "personal-os-probe.exe")
+    try:
+        done = subprocess.run(["mcs", "-nologo", "-optimize+", "-target:exe", "-out:" + exe,
+                               "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll", source],
+                              capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as err:
+        return "", "the .NET test program was not built here (%s)" % err
+    if done.returncode != 0 or not os.path.isfile(exe):
+        return "", "the .NET test program was not built here: %s" % (done.stdout + done.stderr).strip()[:400]
+    with open(exe, "rb") as fh:
+        data = fh.read()
+    return base64.encodebytes(data).decode(), "the .NET test program: %d bytes, sha256 %s" % (
+        len(data), hashlib.sha256(data).hexdigest())
+
+
+def install_script(out):
+    """The checks script for the install test, with the test program of the Windows layer in it"""
+    text, said = build_probe(out)
+    print(said, flush=True)
+    return INSTALL_SCRIPT.replace("@PROBE_EXE@", text.strip())
 
 
 def keyname(ch):
@@ -1083,7 +1177,7 @@ class Machine:
         disk = os.path.join(out, name + "-checks.img")
         with open(disk, "wb") as fh:
             data = script.encode()
-            fh.write(data + b"\n" * (65536 - len(data)))
+            fh.write(data + b"\n" * (SCRIPT_DISK - len(data)))
         accel = "kvm:tcg" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
         cmd = ["qemu-system-x86_64", "-name", name, "-m", "4096", "-smp", "2", "-cpu", "max",
                "-display", "none", "-vga", "std", "-nic", "user,model=virtio-net-pci",
@@ -1096,6 +1190,10 @@ class Machine:
                     "-device", "ide-hd,drive=hd,bus=ide.0,bootindex=0",
                     "-device", "ide-cd,drive=cd,bus=ide.1,bootindex=1",
                     "-device", "qemu-xhci", "-device", "usb-tablet",
+                    # a sound card that plays into nowhere, so that the sound service, and Windows
+                    # programs through it, have something real to talk to
+                    "-audiodev", "none,id=snd0", "-device", "intel-hda",
+                    "-device", "hda-duplex,audiodev=snd0",
                     "-qmp", "unix:%s,server=on,wait=off" % esc(self.qmp_path)]
         else:
             # With -kernel, QEMU itself takes the first place in the boot order.
@@ -1881,6 +1979,28 @@ def judge_apps(report, finished):
             problems.append("7-Zip, installed by its own installer, did not run")
         if not re.match(r"7-Zip window program running: [1-9]", line_of("7-Zip window program running:")):
             problems.append("7-Zip's window program did not start")
+    if "not tried" in line_of("the .NET test program:"):
+        print("the Windows extras: the .NET test program was not built on the test computer, so .NET, "
+              "the web page engine and sound were not tried", flush=True)
+    else:
+        # the layer fetched the .NET runtime and the web page engine from their makers; the
+        # test program then used each of them, and sound, for real
+        if not re.match(r"extras on the disk: 3 files", line_of("extras on the disk:")):
+            problems.append("the .NET runtime and the web page engine were not all put on the disk when Windows "
+                            "apps were turned on (%s)" % (line_of("the layer said:") or line_of("extras on the disk:")))
+        if not re.search(r"^the \.NET program says: PROBE-NET ok version=\S+ bits=\d+ sum=338350 file=ok",
+                         report, re.M):
+            problems.append("a .NET program did not run in the Windows drive")
+        if "the web page engine says: PROBE-HTML web page engine ok" not in report:
+            problems.append("a Windows program could not use the web page engine")
+        if not re.search(r"sound cards in the kernel: [1-9]", report):
+            problems.append("the virtual PC's sound card was not seen by the system")
+        if not re.search(r"a Windows program plays a tone: PROBE-SOUND devices=[1-9]\d* open=0 prepare=0 write=0 played=yes",
+                         report):
+            problems.append("a Windows program could not play a sound")
+        window = line_of("a .NET program with a window says:")
+        if "PROBE-WINDOW shown" not in window or "PROBE-WINDOW closed" not in window:
+            problems.append("a .NET program could not show a window and close it")
     off = line_of("switched off:")
     if "exit status 0; windows|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
         problems.append("switching Windows apps off did not stop them from being used")
@@ -2378,7 +2498,7 @@ def install(iso, out):
     disk = os.path.join(out, "install-disk.img")
     with open(disk, "wb") as fh:
         fh.truncate(24 * 1024 ** 3)
-    machine = Machine("install", iso, out, "uefi", INSTALL_SCRIPT, target=disk)
+    machine = Machine("install", iso, out, "uefi", install_script(out), target=disk)
     try:
         slow = 1 if machine.kvm else 4
         print("hardware help for the virtual PC (KVM): %s" % ("yes" if machine.kvm else "NO, so this is slow"))

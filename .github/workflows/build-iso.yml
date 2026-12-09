@@ -111,12 +111,15 @@ jobs:
       # once the old BIOS way, and run checks inside the running system. Then
       # install it on an empty virtual disk with its own installer, restart
       # from that disk and check the installed system.
+      # (The Mono C# compiler is for the test only: it builds image/windows-probe.cs,
+      # a small .NET program that the test runs on Windows apps. It is not in the image.)
       - name: Start the image in a virtual PC
         if: always()
         run: |
           ls dist/*.iso >/dev/null 2>&1 || { echo "No image to test."; exit 0; }
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends qemu-system-x86 ovmf xorriso tesseract-ocr
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends qemu-system-x86 ovmf xorriso tesseract-ocr \
+            mono-mcs libmono-system-windows-forms4.0-cil libmono-system-drawing4.0-cil
           sudo GITHUB_ACTIONS=true python3 image/boot-test.py dist/*.iso boot-test
 
       - name: Keep the pictures of the test
