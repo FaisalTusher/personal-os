@@ -70,7 +70,10 @@ ANDROID = os.environ.get("PERSONAL_OS_ANDROID_CGROUP", "/sys/fs/cgroup/lxc.paylo
 # Names people know for the programs the desktop itself starts.
 TITLES = {"chromium": "Web browser", "google_chrome": "Google Chrome", "foot": "Terminal", "pcmanfm": "Files",
           "personal_os_settings": "Settings", "personal_os_tasks": "Apps and memory",
-          "personal_os_install": "Install Personal OS", "waydroid": "Android window"}
+          "personal_os_install": "Install Personal OS"}
+# The Android system's own helpers on this side (its session, the commands
+# that open its windows): they belong to the one line Android has in the list.
+ANDROID_HELPERS = ("waydroid",)
 # Parts of Wine itself, which are not the Windows program a person started.
 WINE_PARTS = ("wineserver.exe", "services.exe", "explorer.exe", "winedevice.exe", "plugplay.exe", "svchost.exe",
               "rpcss.exe", "start.exe", "conhost.exe", "wineboot.exe", "winemenubuilder.exe")
@@ -115,6 +118,21 @@ def stat_value(path, key):
 
 def megabytes(count):
     return int(count / 1048576 + 0.5)
+
+
+def taken(folder):
+    """-> the bytes of memory a compartment really takes: what the kernel
+    counts for it, less the copies of files it only keeps for speed and
+    lets go of the moment anything else needs the room. (Without those, a
+    terminal in which a big file was copied would read as hundreds of MB.)"""
+    current = read_number(os.path.join(folder, "memory.current"))
+    stat = {}
+    for line in read_text(os.path.join(folder, "memory.stat")).splitlines():
+        part = line.split()
+        if len(part) == 2 and part[1].isdigit():
+            stat[part[0]] = int(part[1])
+    copies = max(0, stat.get("file", 0) - stat.get("shmem", 0))
+    return max(0, current - copies)
 
 
 def size_words(megs):
@@ -286,11 +304,13 @@ def apps():
         if not pids:
             continue                    # the app has ended; its folder is about to go
         name = match.group(1).lower()
+        if name in ANDROID_HELPERS:
+            continue
         weight = read_number(os.path.join(folder, "cpu.weight"))
         sleeping = stat_value(os.path.join(folder, "cgroup.events"), "frozen") == 1
         found.append({
             "unit": unit, "name": name, "title": title_of(name, command_lines(pids, 12)),
-            "memory": megabytes(read_number(os.path.join(folder, "memory.current"))),
+            "memory": megabytes(taken(folder)),
             "stored": megabytes(read_number(os.path.join(folder, "memory.swap.current"))),
             "cpu_usec": stat_value(os.path.join(folder, "cpu.stat"), "usage_usec"),
             "sleeping": sleeping,
@@ -308,11 +328,10 @@ def find(unit):
 def android():
     """-> what the Android system takes while it runs, as one more line for
     the list ({"unit": "android", ...}, memory and stored in MB), or None"""
-    current = read_number(os.path.join(ANDROID, "memory.current"))
-    if not current:
+    if not read_number(os.path.join(ANDROID, "memory.current")):
         return None
     return {"unit": "android", "name": "android", "title": "Android (the system and all its apps)",
-            "memory": megabytes(current), "stored": megabytes(read_number(os.path.join(ANDROID, "memory.swap.current"))),
+            "memory": megabytes(taken(ANDROID)), "stored": megabytes(read_number(os.path.join(ANDROID, "memory.swap.current"))),
             "cpu_usec": stat_value(os.path.join(ANDROID, "cpu.stat"), "usage_usec"),
             "sleeping": False, "resting": False, "fast": False, "own": False, "pids": []}
 
@@ -572,7 +591,7 @@ def windows_of(desk, app, names=None):
 
 def strangers(desk, everyone):
     """-> the windows that belong to none of these apps, as far as names can tell"""
-    names = set()
+    names = set(ANDROID_HELPERS)        # an Android app's window ("waydroid.its.name") is Android's
     for app in everyone:
         names |= app_names(app)
     return [window for window in desk.windows.values() if not is_of(window, names)]
@@ -581,13 +600,14 @@ def strangers(desk, everyone):
 def start_watcher():
     """While an app sleeps, something has to wake it when its window is
     called back from the rail: this program again, as a small service of
-    the session. It starts with the first sleep and stays until log-out.
+    the session. It starts with the first sleep and stays until log-out
+    (should something end it before, the session manager starts it again).
     -> whether it runs"""
     if manager("is-active", "--quiet", WATCHER)[0] == 0:
         return True
     if not shutil.which("systemd-run"):
         return False
-    command = ["systemd-run", "--user", "--quiet", "--collect", "--unit=" + WATCHER, "--property=Restart=on-failure",
+    command = ["systemd-run", "--user", "--quiet", "--collect", "--unit=" + WATCHER, "--property=Restart=always", "--property=RestartSec=1",
                "--description=Wakes sleeping apps when their window is called back"]
     for name in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PATH"):
         if os.environ.get(name):

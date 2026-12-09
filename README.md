@@ -30,15 +30,18 @@ not been started on a real computer yet.**
 | Installer (Calamares) | Seen in the virtual PC with the default answers and "Erase disk" on an empty 24 GB disk: the installation takes about two minutes and the PC restarts from the disk with Secure Boot on. On that installed system the live user, the automatic login, the passwordless `sudo` and the installer are gone, the root password is locked, the audit reports no failure (one warning: the disk is not encrypted), 2.1 GB of the disk is used and about 500 MB of memory. A program that asks for administrator rights gets the password window, and the screen lock locks with its shortcut, stays shut for a wrong password and opens for the right one. **Not tried:** installing next to Windows, manual partitioning, disk encryption. |
 | Start-up picture and login screen | Seen in the virtual PC: an installed system shows the Personal OS picture from the first moment and then its own login screen. The test types a wrong password (refused, and the screen says so), then the right one, and the desktop is there five seconds later. If the login screen cannot start, a text login takes its place. The firmware's own list of boot entries still says "debian": Debian's signed boot loader looks for its files under that name. The boot menu of an installed system is hidden (hold Shift to see it); its entry reads "Personal OS GNU/Linux". |
 | Desktop ("Dawn": the rail at the left, launcher, wallpaper, window theme, lock screen, icons) | Seen on the image in the virtual PC; the test prints pictures of it into the build log. |
-| Settings (Apps, Network, Sound and screen, Look, About) | Seen on the installed system in the virtual PC (pictures in the build log). The test joined a Wi-Fi network with a password through the Network page and the password window; that network was made with the kernel's test radios, not a real Wi-Fi card. The password ended up in a file only the administrator can read, and none was left behind elsewhere. A click on the Windows switch brought its question. The pages Sound and screen, Look and About were only looked at. |
-| Windows apps (Wine) | Tried for real on the installed system in the virtual PC: turning them on took 38 seconds (325 MB to download, 1.75 GB on the disk, plus 1.4 GB for each person's Windows drive), a 64-bit and a 32-bit Windows program ran, Notepad opened, 7-Zip 24.09 was fetched from its makers' site, installed by its own installer and opened, and a Windows program could not read a file in the home folder. Switched off, they cannot be started; switched on again, they can. About 220 MB of memory for the Windows side with Notepad open. **Not tried:** large programs (office suites, games), sound, printing, anything on real hardware. |
-| Android apps (Waydroid) | Tried on the installed system in the virtual PC with typed commands: Waydroid from its makers' package source, an Android 13 system (2.3 GB on the disk), Android up 33 seconds after asking, F-Droid's app file from its makers' site installed and opened. About 0.9 GB more memory in use with Android started and 1.2 GB with that app open. The switch in Settings and the program behind it (`personal-os-add-android`, 167 checks with stand-ins) have **not yet done a real set-up**; that is the next cloud run. Apps made only for phone processors (ARM) do not run, and there is no Google Play. |
-| Mac programs (Darling), Windows itself in a virtual PC | Not ready. They are listed in Settings as "Not ready yet"; iPhone apps as "Not possible". |
+| Settings (Apps, Network, Sound and screen, Look, About) | Seen on the installed system in the virtual PC (pictures in the build log). The test joined a Wi-Fi network with a password through the Network page and the password window; that network was made with the kernel's test radios, not a real Wi-Fi card. The password ended up in a file only the administrator can read, and none was left behind elsewhere. The switches for Windows apps and for Android apps were clicked by the test, each to the end: the question (for Android with the warning about memory), the password window, the set-up. The pages Sound and screen, Look and About were only looked at. |
+| Windows apps (Wine) | Tried for real on the installed system in the virtual PC: turning them on took 33 to 50 seconds (275 packages, 405 MB to download, 2.1 GB on the disk, plus 1.4 GB for each person's Windows drive), a 64-bit and a 32-bit Windows program ran, Notepad opened, 7-Zip 24.09 was fetched from its makers' site, installed by its own installer and opened, and a Windows program could not read a file in the home folder nor ask anything of the desktop (it is shown through the X11 helper only). Switched off, they cannot be started; switched on again, they can. About 220 to 260 MB of memory for the Windows side with Notepad open. The 3D drivers and the OpenGL library for 32-bit programs and the Vulkan drivers are installed (the test counts them). **Not tried:** large programs (office suites, games), any program that draws in 3D, sound, printing, anything on real hardware. |
+| Android apps (Waydroid) | Tried for real on the installed system in the virtual PC, through the switch in Settings: the warning about memory that a 4 GB computer gets, the password window, then Waydroid from its makers' package source and an Android 13 system (1 GB to download, 2.3 GB on the disk) in 58 to 76 seconds. F-Droid's app file from its makers' site, opened like a double-click, started Android, was installed and showed F-Droid itself after 35 to 43 seconds, in a window of its own among the other windows. About 1.2 GB more memory in use with that app open, and 240 MB of data for each person. Apps and memory showed Android's line and stopped Android from there. The audit reports no failure with Android on (three warnings, see SECURITY.md); switched off, Android stops and its memory is free again. **Not tried:** more than that one app, sound, the camera, real graphics hardware. Apps made only for phone processors (ARM) do not run, and there is no Google Play. |
+| Mac programs (Darling), Windows itself in a virtual PC | Not ready. They are listed in Settings as "Not ready yet"; iPhone apps as "Not possible". What the cloud test found out about Darling so far: its package file of 2023 does not install on Debian 13 (it wants libraries Debian no longer has). The release of June 2026 has 21 packages built for Ubuntu 24.04; the one that draws windows wants libraries Debian 13 does not have, the ones for command-line programs may fit, which the next run tries. |
 | Google Chrome add-on (`personal-os-add-chrome`) | 203 checks pass with stand-ins. On the image, in the live session, it installed Chrome from Google's server, Chrome showed a page, and its own check passed. |
-| Windows-program sandbox | 102 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`, and on the installed system a Windows program run by Wine could not read a file in the home folder. |
-| Launcher (`open-app`, `cmd`, `mac`, `android`) | 166 checks pass, using stand-ins for Wine, Darling and Waydroid. The Windows route is also tried for real (see above); the Mac route is not. |
-| App-layer switch, Settings, login screen and look tools | 334 checks pass with stand-ins (`desktop/tests/`). |
-| Security settings, audit tool and image scripts | 807 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
+| Windows-program sandbox | 107 checks pass with the real sandbox program (bubblewrap). On the image a shell started in it and saw neither the home folder nor `/etc/shadow`, and on the installed system a Windows program run by Wine could not read a file in the home folder. |
+| One app cannot take the whole computer (`personal-os-run`) | Seen on the installed system in the virtual PC (4 GB, two processors): a program started with the desktop's shortcut sits in a compartment of its own. A program made to take all the memory, with data that cannot be squeezed, was slowed to a crawl at its mark: in the 150 seconds the test let it run, a clock in another app never paused for more than 56 ms, a small window opened as fast as on an idle PC (24 to 49 ms), 398 MB of the 3884 stayed free, and the desktop was untouched. Without the compartment's limits the same program was ended by the system's last resort after 9 seconds, and the clock paused for 1 to 1.7 seconds. (An earlier run with higher marks, 60 and 80 per cent, let the program through: 40 MB were free when it was ended. Hence the marks of today.) Eight busy loops on the two processors, as one app: the clock paused for 9 ms at most. |
+| Apps and memory (`personal-os-tasks`) | Seen on the installed system in the virtual PC, with a real browser and file manager: the test clicked the dial on a window's title, the window opened and knew which app was in front, and the test pressed Sleep in a row. A browser with four pages open went from 349 MB to 19 MB in memory (250 MB in the compressed store) in one second, and the PC had 180 to 200 MB more free; asleep it took no processor time, and it went on less than 0.2 seconds after its window was called back. Make fast, Give it everything, Wake all and Close did what they say. **Not tried:** big apps, many apps at once, hours of sleep, real hardware. |
+| A patient desktop (`patient-desktop.so`) | Seen in the virtual PC: the library is in the desktop program and in nothing the desktop starts, and a terminal that was stopped on purpose kept its connection through 12000 pointer moves over its window. Without the library, in a test set-up with an older version of the desktop program, a stopped program lost its connection after 1500. |
+| Launcher (`open-app`, `cmd`, `mac`, `android`) | 184 checks pass, using stand-ins for Wine, Darling and Waydroid. The Windows and Android routes are also tried for real (see above); the Mac route is not. |
+| App-layer switch, Settings, login screen, look tools, limits for apps, Apps and memory | 442 checks pass with stand-ins (`desktop/tests/`), among them a made-up desktop that speaks the protocol for the list of windows. 21 deliberate breaks of Apps and memory were each noticed by the checks. |
+| Security settings, audit tool and image scripts | 814 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
 | Windows/macOS helper that writes the USB stick | Not written yet. Use Rufus (see "Try it"). |
 
 What "seen in the virtual PC" does not cover: real Wi-Fi, sound and graphics
@@ -82,6 +85,75 @@ anti-cheat and copy-protection systems, some banking tools) does not run under
 Wine; Android apps that insist on a certified phone, or that exist only for
 phone processors, do not run in Waydroid; macOS itself may only be run on
 Apple's computers.
+
+
+## Apps and memory
+
+**One app cannot take the whole computer.** Every program started from the
+launcher, the rail, the desktop's menu, a shortcut or by opening a file runs
+in a compartment of its own (`personal-os-run`):
+
+- an app that grows past 55 % of the PC's memory is slowed down and its memory
+  squeezed, and at 65 % the app is stopped; with the 15 % it may park in the
+  compressed store, one app takes 80 % at the very most, whatever it does
+  (a program written to take everything was slowed so much at its mark that
+  it had not reached the 65 % after two and a half minutes);
+- when the kernel has to end a process of an app for its memory, the rest of
+  the app goes on: a web browser loses one page, not all of them;
+- apps share the processor evenly, and the desktop itself (windows, the rail,
+  the launcher) is served before any of them;
+- if memory runs out all the same, the biggest program is ended before the PC
+  stops answering, and never the desktop.
+
+The numbers are yours: `/etc/personal-os/apps.conf` for everybody on the PC,
+`~/.config/personal-os/apps.conf` for yourself (they count for apps started
+afterwards). Programs started from a terminal belong to that terminal's
+compartment.
+
+**The dial.** On the rail, and at the left of every window's title, a small
+dial opens *Apps and memory*: every app with the memory and the share of the
+processor it takes, the biggest first. The dial on the rail turns yellow when
+memory gets short and red when it is nearly gone. (From a terminal:
+`personal-os-tasks --list`, and `--help` for the rest.)
+
+| Button | What it does |
+|---|---|
+| **Sleep** | The app's windows are put away, the app stops where it is, and its memory is squeezed into the compressed store, which gives most of it to the apps you are using. Click the app in the rail, or Wake, and it goes on where it was. |
+| **Make fast** | Eight times the usual weight when programs compete for the processor, and no slowing down before the app's memory ceiling. |
+| **Give it everything** | Opened from a window's dial, the list knows which app is in front: that one is made fast and every other app is put to sleep. *Wake all* brings them back. |
+| **Close** | Asks the app to end. If it does not answer, the button becomes *Close now*, which ends it without asking. |
+| **Stop** (Android only) | While the Android system runs it has one line for all Android apps together. It cannot sleep; Stop closes it, and the next Android app starts it again. |
+
+What to know before relying on it:
+
+- **A sleeping app is still in the computer's memory**, squeezed. It is gone
+  if the PC is switched off or restarted: this is not the kind of hibernation
+  that writes to the disk. Save your work first.
+- How much comes back depends on the app. Measured in the virtual PC, a
+  browser with four pages open: 349 MB counted for it before, 19 MB asleep,
+  and 180 to 200 MB more free for the rest (the difference were copies of
+  files, which the kernel lets go of anyway when room is needed).
+- The list shows what an app really takes: what the kernel counts for it,
+  less such copies of files.
+- While it sleeps, an app does nothing at all: downloads and sound stop, a web
+  page may have to reconnect afterwards, and what was copied in it cannot be
+  pasted elsewhere until it wakes.
+- If memory runs out completely, a sleeping app can be the one that is ended.
+- **An app is only stopped when its windows could be put away first.** A
+  stopped program does not answer the desktop, and the desktop would end its
+  connection after enough pointer movement over its window. Which windows
+  are an app's is told by names; when that fails the app *rests* instead: it
+  keeps running with a tenth of its usual weight at the processor, and its
+  memory is squeezed once.
+- Two copies of the same program are told apart by name only, so putting one
+  to sleep puts the windows of both away (the other keeps running; click it
+  in the rail).
+- An app that is stopped for taking too much memory just disappears, as an
+  app that crashes does. Nothing tells you why yet.
+- Android cannot sleep: it is the Waydroid project's container, which only
+  the administrator could stop in its tracks. Stop it when you need its
+  memory (about 1.2 GB with one app open).
+- The desktop itself and the system's own services are not in the list.
 
 ## What is in this folder
 
@@ -208,6 +280,20 @@ virtual PC (QEMU, 4 GB of memory, two processor cores):
    to start, install it and show it. The audit is run with Android on, and
    the layer is switched off again. If the Waydroid project's servers do not
    answer, this part says so and does not count against the image.
+6. **Greedy apps and sleeping apps, on the same system.** The desktop's
+   library for slow programs has to be in the desktop program and nowhere
+   else, and a terminal that is stopped on purpose has to keep its connection
+   while the pointer is moved 12000 times over its window. A browser and the
+   file manager are started the way the rail starts them; the browser is put
+   to sleep, its window is called back the way a click in the rail does it,
+   and it has to go on. The test clicks the dial on a window's title, which
+   has to open Apps and memory, and presses Sleep in a row there. Then a
+   program takes all the memory it can get, once as an app and once with the
+   limits taken away, and another keeps every processor busy; a clock in
+   another app and the opening of a small window show how long everything
+   else had to wait. The desktop has to come through; the times are printed.
+   A last part, not judged, tries Darling's own package files to learn what a
+   layer for Mac programs would take.
 
 It needs `qemu-system-x86`, `ovmf`, `tesseract-ocr` and `xorriso`. It is
 written for any Linux PC (`sudo python3 image/boot-test.py dist/NAME.iso
@@ -344,11 +430,11 @@ sh launcher/tests/run-tests.sh        # launcher, wrappers, hostile file names, 
 sh launcher/tests/sandbox-tests.sh    # the sandbox, with real bubblewrap
 sh launcher/tests/chrome-tests.sh     # the Google Chrome add-on, with real gpg
 sh launcher/tests/android-tests.sh    # the Android set-up program, with real gpg
-sh desktop/tests/run-tests.sh         # session starter, login screen, Settings logic, look helper, build switches
+sh desktop/tests/run-tests.sh         # session starter, login screen, Settings logic, look helper, limits for apps, Apps and memory, build switches
 sh desktop/tests/module-tests.sh      # the app-layer switch, with made-up apt-get and dpkg
 ```
 
-Each ends with a line like `807 passed, 0 failed`. A check whose tool is not
+Each ends with a line like `814 passed, 0 failed`. A check whose tool is not
 installed is skipped, so counts differ a little between computers (the
 firewall-syntax check needs administrator rights, and the build-refusal test is
 skipped on a Debian computer running as root, so the real build never starts by
@@ -356,8 +442,9 @@ accident). Tools the tests use when present: `bubblewrap`, `python3` (with
 PyYAML for the cloud recipe rules), `xmllint` (`libxml2-utils`),
 `desktop-file-validate` (`desktop-file-utils`), `visudo` (`sudo`), `nft`
 (`nftables`), `xorriso`, `squashfs-tools`, `gpg`, `systemd-analyze`,
-`qemu-system-x86_64`, `tesseract`. All shell scripts are POSIX shell and pass
-`shellcheck`.
+`qemu-system-x86_64`, `tesseract`, `gcc` (it builds the desktop's small
+library and tries it against stand-ins). All shell scripts are POSIX shell and
+pass `shellcheck`.
 
 ## The launcher
 
@@ -406,7 +493,9 @@ from a terminal: `personal-os-look wallpaper FILE`, `personal-os-look accent
 is in plain files in `~/.config` that are yours to edit: `labwc/rc.xml` (keys,
 window rules), `labwc/menu.xml` (the right-click menu), `waybar/config` and
 `waybar/style.css` (the rail), `fuzzel/fuzzel.ini` (the launcher),
-`gtk-3.0/gtk.css` (how programs look).
+`gtk-3.0/gtk.css` (how programs look). Android apps each get a window of their
+own; for the one big Android screen instead:
+`waydroid prop set persist.waydroid.multi_windows false`.
 
 **In the running system, for everyone on the PC** (as administrator):
 
@@ -415,6 +504,7 @@ window rules), `labwc/menu.xml` (the right-click menu), `waybar/config` and
 | The login screen: its picture, the clock, what a session starts | `/etc/personal-os/greeter.conf` |
 | The login screen's colours and sizes | `/etc/personal-os/greeter.css` (replaces the built-in style sheet) |
 | A kind of app: its packages, memory numbers, wording | `/etc/personal-os/modules/NAME.module` (replaces the file of that name in `/usr/share/personal-os/modules`) |
+| How much of the PC one app may take | `/etc/personal-os/apps.conf` (each person's own numbers: `~/.config/personal-os/apps.conf`) |
 | The start-up picture | the folder `/usr/share/plymouth/themes/personal-os`, then `sudo update-initramfs -u` |
 | What new accounts start with | `/etc/skel/.config` |
 

@@ -342,6 +342,17 @@ android_ready() {
   android_running && [ -n "$(android_packages)" ]
 }
 
+# android_start: ask for the Android system, in the background. It gets a
+# compartment of its own: without that it would live and end with whichever
+# app happened to ask for it first (the file manager, say).
+android_start() {
+  if [ "${PERSONAL_OS_NO_RUNNER:-0}" != 1 ] && command -v personal-os-run >/dev/null 2>&1; then
+    personal-os-run waydroid session start >/dev/null 2>&1 &
+  else
+    waydroid session start >/dev/null 2>&1 &
+  fi
+}
+
 # android_wait SECONDS: wait until Android is up and can list its apps
 android_wait() {
   i=0
@@ -366,7 +377,7 @@ ensure_android() {
     say "starting the Android system (about half a minute)..."
   fi
   if ! android_running; then
-    waydroid session start >/dev/null 2>&1 &
+    android_start
   fi
   _up=0
   if android_wait "$_wait"; then _up=1; fi
@@ -383,7 +394,7 @@ ensure_android() {
       sleep "${PERSONAL_OS_ANDROID_STEP:-2}"
       i=$((i + 2))
     done
-    waydroid session start >/dev/null 2>&1 &
+    android_start
     _up=0
     if android_wait "$_wait"; then _up=1; fi
   fi

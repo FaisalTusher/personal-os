@@ -825,7 +825,7 @@ EOF
 out=$(tasks --sleep app-personalos-chromium-2101.scope); rc=$?
 check tasks-sleep "0|asleep; about 0 MB of memory freed" "$rc|$out"
 check tasks-sleep-puts-the-window-away-first "set_minimized chromium-browser;stopped app-personalos-chromium-2101.scope;" "$(asked)"
-check tasks-sleep-order "systemctl --user is-active --quiet personal-os-tasks-watch.service;systemd-run --user --quiet --collect --unit=personal-os-tasks-watch.service --property=Restart=on-failure PYTHON $TASKS --watch;systemctl --user freeze app-personalos-chromium-2101.scope;systemctl --user set-property --runtime app-personalos-chromium-2101.scope MemorySwapMax=infinity;" "$(tcalls)"
+check tasks-sleep-order "systemctl --user is-active --quiet personal-os-tasks-watch.service;systemd-run --user --quiet --collect --unit=personal-os-tasks-watch.service --property=Restart=always --property=RestartSec=1 PYTHON $TASKS --watch;systemctl --user freeze app-personalos-chromium-2101.scope;systemctl --user set-property --runtime app-personalos-chromium-2101.scope MemorySwapMax=infinity;" "$(tcalls)"
 check_has tasks-watcher-knows-the-desktop "$(cat "$S/calls")" "^systemd-run .* --setenv=WAYLAND_DISPLAY=$DESK --setenv=XDG_RUNTIME_DIR=$K/run --setenv=PATH="
 check tasks-sleep-asks-the-kernel-for-all-of-it "$((1412 * 1048576)) swappiness=200" "$(cat "$S/cg/app-personalos-chromium-2101.scope/memory.reclaim")"
 check_has tasks-sleeping-in-the-list "$(tasks --list)" '^app-personalos-chromium-2101\.scope\|Web browser\|1412\|96\|sleeping$'
@@ -955,14 +955,29 @@ echo "$R/root" > "$K/root"
 # apps; it can be stopped, and none of the other words touch it
 newapps
 mkdir -p "$K/android"
-echo $((1024 * 1048576)) > "$K/android/memory.current"; echo $((80 * 1048576)) > "$K/android/memory.swap.current"
+# (2659 MB counted by the kernel, 1500 of them copies of files, of which 65 are shared memory and no copies)
+echo $((2659 * 1048576)) > "$K/android/memory.current"; echo $((80 * 1048576)) > "$K/android/memory.swap.current"
+printf 'anon %s\nfile %s\nkernel 1000\nshmem %s\n' $((1100 * 1048576)) $((1500 * 1048576)) $((65 * 1048576)) > "$K/android/memory.stat"
 printf 'usage_usec 900\n' > "$K/android/cpu.stat"
 printf '#!/bin/sh\necho "android $*" >> "%s/current-calls"\n' "$K" > "$K/bin/android"; chmod +x "$K/bin/android"
 out=$(env PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_APPLICATIONS="$K/apps" PERSONAL_OS_ANDROID_CGROUP="$K/android" python3 "$TASKS" --list)
 check tasks-android-line "app-personalos-chromium-2101.scope|Web browser|1412|96|running
-android|Android (the system and all its apps)|1024|80|running
+android|Android (the system and all its apps)|1224|80|running
 app-personalos-personal_os_sandbox-2410.scope|7zFM.exe (Windows)|318|12|fast" "$(printf '%s\n' "$out" | head -n 3)"
 check tasks-no-android-line 0 "$(tasks --list | grep -c '^android|')"
+# Android's own helpers on this side (its session, the commands that open
+# its windows) are no apps of their own, and an Android app's window is no
+# stranger: a program without a window is still stopped while one is open
+mkapp waydroid 2700 30 0 0 100 'python3|/usr/bin/waydroid|session|start'
+check tasks-android-helpers-not-listed 0 "$(tasks --list | grep -c 'waydroid')"
+desk 'chromium:New_Tab:front' 'waydroid.org.fdroid.fdroid:F-Droid:shown'
+out=$(tasks --sleep app-personalos-personal_os_sandbox-2410.scope)
+check tasks-android-window-is-no-stranger "asleep; about 0 MB of memory freed|1" "$out|$(frozen personal_os_sandbox-2410)"
+nodesk
+# what an app takes: the kernel's count less the copies of files it keeps for speed
+newapps
+printf 'anon %s\nfile %s\nshmem %s\n' $((20 * 1048576)) $((30 * 1048576)) $((6 * 1048576)) > "$S/cg/app-personalos-foot-2333.scope/memory.stat"
+check_has tasks-file-copies-not-counted "$(tasks --list)" '^app-personalos-foot-2333\.scope\|Terminal\|14\|0\|running$'
 out=$(env PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_ANDROID_CGROUP="$K/android" python3 "$TASKS" --stop-android; echo "rc=$?")
 check tasks-stop-android "Android is stopped
 rc=0|android --stop" "$out|$(cat "$K/current-calls")"

@@ -505,6 +505,15 @@ check android-own-choice-kept "session start;app install $T/game.apk;app launch 
 android_fresh; rm -f "$AS/own-windows"; : > "$AS/prop-fails"
 aopen >/dev/null 2>&1
 check android-choice-refused "session start;prop set persist.waydroid.multi_windows true;app install $T/game.apk;app launch org.example.game;" "$(android_calls)"
+# with the program that gives every app a compartment of its own at hand,
+# Android's session gets one too (and is not part of whichever app asked)
+mkdir -p "$T/android-run"
+cp "$AND/waydroid" "$AND/personal-os-sandbox" "$T/android-run/"
+printf '#!/bin/sh\necho "in a compartment: $*" >> "%s/calls"\nexec "$@"\n' "$AS" > "$T/android-run/personal-os-run"
+chmod +x "$T/android-run/personal-os-run"
+android_fresh
+env PATH="$T/android-run:/usr/bin:/bin" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/game.apk" >/dev/null 2>&1
+check android-session-in-its-own-compartment "in a compartment: waydroid session start;session start;app install $T/game.apk;app launch org.example.game;" "$(android_calls)"
 # it never comes up
 android_fresh; : > "$AS/never-starts"
 out=$(aopen PERSONAL_OS_ANDROID_WAIT=6 2>&1); rc=$?

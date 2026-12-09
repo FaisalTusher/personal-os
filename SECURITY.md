@@ -14,12 +14,13 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 | Installer and the first-start step | Run by the test: default answers, "Erase disk", empty virtual disk. Afterwards the live user, the automatic login, the passwordless `sudo` and polkit rule, and the installer are gone, the root password is locked, and the package sources are the https ones. **Not tried:** disk encryption, installing next to another system, manual partitioning. |
 | Login screen | Run by the test on the installed system: a wrong password is refused and the screen says so, the right one starts the desktop, and afterwards the login program is gone and the text login on the first console is off. The audit's `LOGIN` checks pass there. **Not tried:** more than one account, a locked or expired password, another keyboard layout at the login screen. |
 | Screen lock and password window | Run by the test on the installed system: the lock comes with its shortcut, stays shut for a wrong password and opens for the right one; a request for administrator rights made without a terminal waits for the password window. The lock after 5 minutes without input and the lock before sleep have not been waited for. |
-| Kinds of apps (the switch) and Settings | 298 checks with stand-ins for apt, dpkg, the network and sound tools. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again; a click on the switch in Settings brought its question; a Wi-Fi network with a password was joined through Settings (the network was made with the kernel's test radios). **Not yet seen to the end:** the click, the password window and the switch program in one go. |
-| Android set-up (`personal-os-add-android`) | 167 checks with stand-ins for apt, the download, systemd and Waydroid and a real gpg; thirteen deliberate breaks of its safeguards are each caught by them (three only after the tests were made stricter). The steps it takes were tried by typed commands on the installed system in the virtual PC (Android started, an app from outside opened). **The program itself has not yet done a real set-up.** |
-| Settings, scripts, the audit tool and the build steps around live-build | 807 checks on made-up file trees and with stand-ins. |
+| Kinds of apps (the switch) and Settings | 442 checks with stand-ins for apt, dpkg, the network and sound tools, the session manager and the desktop's list of windows. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again; the test clicked the switches for Windows apps and for Android apps in Settings, each to the end: the question, the password window, the set-up. A Wi-Fi network with a password was joined through Settings (the network was made with the kernel's test radios). |
+| Android set-up (`personal-os-add-android`) | 167 checks with stand-ins for apt, the download, systemd and Waydroid and a real gpg; thirteen deliberate breaks of its safeguards are each caught by them (three only after the tests were made stricter). On the installed system in the virtual PC the program did the set-up for real, started from the switch in Settings (twice, in two cloud runs): its own check passed (9 of 9), apt offered nothing from Waydroid's source beyond the four named packages, Android started and an app from outside opened, and the audit reported no failure with Android on. |
+| Settings, scripts, the audit tool and the build steps around live-build | 814 checks on made-up file trees and with stand-ins. |
+| Limits for apps, Apps and memory, the desktop's library | Part of the 442 checks above; 21 deliberate breaks of Apps and memory were each noticed by them. On the installed system in the virtual PC: a program started with the desktop's shortcut had a compartment of its own; a program that took all the memory it could get was held at its mark and the desktop came through; sleeping apps were stopped and went on when their window was called back; the library was in the desktop program and in nothing the desktop starts. |
 | Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. On the image (Debian 13's apt), in the live session, it installed Chrome from Google's server and its own check passed. |
-| Windows-program sandbox | 102 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. On the installed system, with Wine itself, a Windows program could not read a file in the home folder that it had not been given, while Notepad, an installer and the installed program ran. |
-| Launcher (`open-app`, `cmd`) | 142 checks, including hostile file names. The Windows route is also run for real by the cloud test; the commands that start Darling and Waydroid were run only against stand-ins. |
+| Windows-program sandbox | 107 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. On the installed system, with Wine itself, a Windows program could not read a file in the home folder that it had not been given, and a program in the sandbox that asked the desktop what it offers got no answer at all (the desktop's own connection is not handed in), while Notepad, an installer and the installed program ran and showed their windows. |
+| Launcher (`open-app`, `cmd`) | 184 checks, including hostile file names. The Windows and Android routes are also run for real by the cloud test; the command that starts Darling was run only against a stand-in. |
 | Cloud-build recipe (GitHub Actions) | In use. The tests check its safety rules, and 11 deliberate breaks of those rules are caught. |
 
 What a virtual PC cannot show: real Wi-Fi, sound and graphics hardware, a real
@@ -76,6 +77,9 @@ second column below.
 | Wi-Fi passwords | Settings gives a Wi-Fi password to the network service in a file that only you can read and that is deleted at once, never on a command line (other programs can read command lines). The network service keeps it in a file only the administrator can read. | tests | `personal-os-settings` |
 | Android apps | Nothing for them is on the disk until you turn them on. Then: the key of Waydroid's package source must match a fingerprint written into the set-up program; that source may deliver four named packages and nothing else; a failed step puts back what was changed; nothing from it updates by itself. The firewall lets the Android container ask this computer for an address and for names, and nothing else. | tests, `personal-os-add-android --check`, FIREWALL | `personal-os-add-android`, `/etc/apt/preferences.d/personal-os-waydroid`, `/etc/nftables.conf` |
 | Windows programs | Start inside `personal-os-sandbox` (see below). The launcher refuses to run as root, and a file name can never be run as a command. | tests | `launcher/` |
+| One app and the rest | Each app runs in a compartment of its own with a ceiling for its memory (65 % of the PC's, 80 % with what it may park in the compressed store), and when memory runs out an app is ended before any part of the desktop. This guards against greedy and faulty programs, not against hostile ones (item 2d below). The file with the numbers can be changed only by the administrator; each person's own numbers count for their own apps only. | PERMS, tests | `personal-os-run`, `/etc/personal-os/apps.conf`, `/etc/systemd/system/user@.service.d/`, `/etc/default/earlyoom` |
+| Apps and memory | Works with your own rights, on your own apps, and asks for no password: it talks to your session's manager and to the desktop's list of windows. The name of an app it is given must look like a compartment's name and be in its own list, or nothing is done. | tests | `personal-os-tasks` |
+| The desktop program's library | One small library of ours is loaded into the desktop program (and into nothing else): it makes one call that newer versions of the desktop program make themselves. It is built from 50 lines that stay in the image as text, and only the administrator can change the built file. The compiler is in the image only while it is built; the build stops if the set of installed packages is not the same before and after. | PERMS, build hook | `/usr/lib/personal-os/patient-desktop.so`, `/usr/src/personal-os/patient-desktop.c`, build hook `5650`, `personal-os-desktop` |
 | Download and build | Packages come from Debian over signed apt. Each image gets SHA-256 checksums and, if the builder sets `SIGNING_KEY`, a GnuPG signature. The build runs only on Debian 13. `verify-iso.sh` checks the result. | `verify-iso.sh` | `image/build.sh`, `image/verify-iso.sh` |
 | Extra packages | `EXTRA_PACKAGES` accepts plain package names only (lower-case letters, digits, `+`, `-`, `.`), and the build checks each one against Debian's package list before it starts. The packages themselves are **not reviewed**; `verify-iso.sh` still fails an image that contains one of the forbidden network services above. | PACKAGES, SERVICES | `image/build.sh`, `image/check-packages.sh` |
 | Cloud build | The recipe can only be started by a person, can only read the repository, uses no secrets and only GitHub's own actions, and hands what you type to the build as environment variables, never inside a script. It runs inside a Debian 13 container, so the build still happens on Debian 13. | tests | `.github/workflows/build-iso.yml`, `security/tests/check-workflow.py` |
@@ -93,6 +97,12 @@ other wide folders. It also refuses the hidden folders of your home folder
 program that may change those can plant a start-up file or talk to the desktop,
 and so get out for good. `--no-network` cuts off the network.
 
+A program in the sandbox reaches the screen through the X11 helper only. The
+desktop's own connection (Wayland) is not handed in: on this desktop that
+connection lets a program ask for pictures of the screen, a keyboard and a
+pointer of its own, the clipboard and the list of windows. (`--wayland` hands
+it in all the same, for a program that cannot use X11.)
+
 With a Windows drive, only one sandbox may use the drive at a time (a second
 copy of Wine's background service would overwrite the first one's settings),
 and the sandbox stays until every Windows program in it has ended, so that a
@@ -105,10 +115,13 @@ What it does **not** stop: see "Not covered" below.
 
 ```sh
 # On the build computer (no ISO needed). Each ends with "N passed, 0 failed".
-sh security/tests/run-tests.sh        # 766 checks (764 for a normal user: the firewall-syntax check needs administrator rights)
-sh launcher/tests/run-tests.sh        # 109 checks
-sh launcher/tests/sandbox-tests.sh    # 102 checks, needs bubblewrap
+sh security/tests/run-tests.sh        # 814 checks (a few less for a normal user: the firewall-syntax check needs administrator rights)
+sh launcher/tests/run-tests.sh        # 184 checks
+sh launcher/tests/sandbox-tests.sh    # 107 checks, needs bubblewrap
 sh launcher/tests/chrome-tests.sh     # 203 checks, needs gpg
+sh launcher/tests/android-tests.sh    # 167 checks, needs gpg
+sh desktop/tests/run-tests.sh         # 269 checks (a few less without a C compiler)
+sh desktop/tests/module-tests.sh      # 173 checks
 python3 -I security/tests/check-workflow.py .github/workflows/build-iso.yml   # prints nothing when the cloud recipe's rules hold (needs PyYAML)
 
 # The finished ISO (build.sh does this by itself unless you pass --no-verify):
@@ -160,18 +173,21 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
    programs are shown through X11 here (Wine's most complete way to draw
    windows), and one X11 program can watch the keys typed into another, see
    its window and send it clicks and keys. That reaches other Windows
-   programs, the installer while it is open, and any other program that still
+   programs, the installer while it is open, and any other program that
    uses X11; programs that draw through Wayland themselves are out of its
-   reach. **Which of the desktop's own programs still use X11 has not been
-   established** (the browser and the password window are the ones that
-   matter most; the cloud test prints the list from its next run on). The
-   sandbox also hands a Windows program the desktop's own Wayland connection;
-   whether a program that speaks Wayland itself could use it to take pictures
-   of the screen or send keys on this desktop is not established either.
+   reach. In the cloud test the file manager, Settings, the password window
+   and the browser were all Wayland programs: with them open, the list of
+   X11 windows was empty. (The browser follows the kind of session,
+   `/etc/chromium.d/personal-os-wayland`; started by hand from a place that
+   does not say what the session is, it falls back to X11.) The desktop's own
+   Wayland connection is no longer handed into the sandbox; with it, a
+   program could have asked this desktop for pictures of the screen and for
+   a keyboard and pointer of its own (the cloud test saw the desktop offer
+   those to a program in the sandbox, and offer nothing since).
    The network is shared unless you ask otherwise. Hardware details can be
    read. A program can damage its own Windows drive and the folders you
    share. **Wine is not a security boundary.**
-2a. **Turning Windows apps on adds a lot of software**: about 250 packages,
+2a. **Turning Windows apps on adds a lot of software**: about 270 packages,
    among them a 32-bit copy of many system libraries (most Windows programs
    and installers are still 32-bit). All of it comes from Debian's archive and
    gets the same automatic security updates, but it is more code that can
@@ -182,12 +198,44 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
    Debian's (PAM, greetd). It has been tried in the virtual PC with one
    account. There is no lock-out after many wrong passwords, only the short
    pause the system adds after each one.
+2c. **Linux programs are not shut in at all.** A program you install from
+   Debian or start from your home folder runs with your rights: it reads your
+   files, and on this desktop it can also ask for pictures of the screen,
+   type and click by itself, read the clipboard, and list, put away or close
+   other windows. The desktop program (labwc) offers those services to every
+   program that connects, and they are what the rail and Apps and memory are
+   built on. So the sandbox above protects you from Windows programs, and the
+   Android container from Android apps; from a Linux program only its source
+   does. Flatpak is not installed.
+2d. **The limits for apps guard against greedy and faulty programs, not
+   against hostile ones.** A program can start another outside its own
+   compartment, and a person's own settings file can lift the limits for
+   that person's apps. One of your own programs can also put your other apps
+   to sleep, as Apps and memory does. What the limits promise: an app that
+   takes too much is slowed and then ended itself, and the desktop is the
+   last thing to go. An app that is ended that way just disappears; nothing
+   tells you why yet. A sleeping app is still in memory and is lost when the
+   computer is switched off; if memory runs out completely, a sleeping app
+   can be the one that is ended.
+2e. **A piece of our own code runs inside the desktop program.**
+   `patient-desktop.so` (50 lines, in the image as text) replaces one call:
+   it lets the desktop keep up to one megabyte, not 4096 bytes, for a program
+   that is slow to read, where the desktop would otherwise end that
+   program's connection and with it, usually, the program. Newer versions of
+   the desktop program do the same themselves. A program that never reads can
+   therefore make the desktop hold one megabyte for it, where it held four
+   kilobytes before. The library is loaded by a setting of the session's
+   start-up script (`LD_PRELOAD`, for the desktop program alone; the cloud
+   test checks that nothing the desktop starts has it), and the desktop
+   starts without it if the file is missing.
 3. **Android apps: what shuts them in is Waydroid's work, not ours, and has
    not been reviewed here.** The Android system runs in a container (LXC)
    with the AppArmor profile, system-call filter and no-new-privileges
    setting that Waydroid ships. It shares the kernel, uses the kernel's
    binder driver (Debian's own signed module, loaded only once Android apps
-   are turned on), draws through the desktop's Wayland connection, plays
+   are turned on), draws through the desktop's Wayland connection (which
+   offers it what item 2c lists; whether an Android app can get at that
+   connection past Android's own rules has not been looked at), plays
    sound, and reaches the network through this computer (its traffic leaves
    with this computer's address, and it can reach other devices on your
    network as a phone on the same Wi-Fi could). It sees its own data folder
@@ -324,8 +372,11 @@ put into the scripts one at a time and the tests had to fail each time: 14 in
 the audit and first-start tools, about ten in the sandbox, and 18 in the build
 script, the package check and the firmware list. One test that could not fail
 was found and fixed on the way, and all 18 were caught after that. The cloud
-recipe's rules have 11 such breaks built into the test suite. The first three
-sets were one-time checks done by hand and are not part of the repository.
+recipe's rules have 11 such breaks built into the test suite. Later came 13
+in the Android set-up program (three were only caught after its tests were
+made stricter) and 21 in Apps and memory (all caught). Apart from the cloud
+recipe's, these were one-time checks done by hand and are not part of the
+repository.
 
 ## Decisions you may change
 

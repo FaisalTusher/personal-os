@@ -691,111 +691,6 @@ echo "after switching off: Android running $(pgrep -c -f 'lxc-start.*waydroid'),
 free -m | sed -n 2p | sed 's/^/memory (MB) after switching off: /'
 echo "the Android part took $(($(date +%s) - nbegan)) seconds"
 echo PERSONAL-OS-ANDROID-END
-# Facts for the Mac layer. An experiment: nothing here is judged. Darling, which
-# runs programs made for Intel Macs, is not in Debian; its makers publish
-# package files with their releases. This looks at what there is, whether
-# those packages fit Debian 13, and whether a Mac command then runs.
-echo PERSONAL-OS-MAC-BEGIN
-mbegan=$(date +%s)
-M=$(mktemp -d)
-if wget -q -T 60 -O "$M/releases.json" 'https://api.github.com/repos/darlinghq/darling/releases?per_page=4'; then
-  python3 - "$M/releases.json" > "$M/assets.txt" <<'EOF'
-import json, sys
-shown = False
-for release in json.load(open(sys.argv[1])):
-    files = [a for a in release.get("assets", [])]
-    print("release: %s, published %s, %d files: %s" % (release.get("tag_name"), (release.get("published_at") or "")[:10], len(files),
-          " ".join("%s=%dMB" % (a["name"], a["size"] // 1048576) for a in files)[:600]), file=sys.stderr)
-    # package files, or (the newer releases) one zip file that holds them
-    wanted = [a for a in files if a["name"].endswith(".deb") or ("deb" in a["name"].lower() and a["name"].endswith(".zip"))]
-    if wanted and not shown:
-        shown = True
-        for a in wanted:
-            print(a["browser_download_url"])
-EOF
-  echo "files to fetch from the newest release that has packages: $(wc -l < "$M/assets.txt")"
-else
-  echo "the list of Darling's releases could not be read"
-  : > "$M/assets.txt"
-fi 2>&1 | cut -c 1-700
-if [ -s "$M/assets.txt" ]; then
-  mkdir -p "$M/fetched" "$M/debs"
-  n=0
-  while read -r url; do
-    case $url in
-      https://github.com/darlinghq/darling/releases/download/*) ;;
-      *) continue ;;
-    esac
-    timeout 600 wget -q -T 60 -P "$M/fetched" "$url" && n=$((n + 1))
-  done < "$M/assets.txt"
-  echo "downloaded: $n files, $(du -sm "$M/fetched" | cut -f1) MB"
-  # Unpack zip files (their names are read first, nothing is run), and take
-  # the packages made for the system closest to this one.
-  python3 - "$M/fetched" "$M/debs" <<'EOF'
-import os, re, shutil, sys, zipfile
-fetched, debs = sys.argv[1], sys.argv[2]
-found = []
-for name in sorted(os.listdir(fetched)):
-    path = os.path.join(fetched, name)
-    if name.endswith(".deb"):
-        found.append((name, path, None))
-    elif name.endswith(".zip"):
-        try:
-            box = zipfile.ZipFile(path)
-        except zipfile.BadZipFile:
-            print("zip file that cannot be read: %s" % name)
-            continue
-        inside = [i for i in box.infolist() if not i.is_dir()]
-        print("in %s: %d files: %s" % (name, len(inside), " ".join(i.filename for i in inside)[:900]))
-        found += [(os.path.basename(i.filename), box, i) for i in inside if i.filename.endswith(".deb")]
-order = ["trixie", "debian13", "debian-13", "bookworm", "debian12", "debian-12", "noble", "24.04", "jammy", "22.04"]
-tags = {}
-for name, source, item in found:
-    tag = next((t for t in order if t in name.lower() or (item is not None and t in item.filename.lower())), "")
-    tags.setdefault(tag, []).append((name, source, item))
-best = next((t for t in order if t in tags), "")
-print("packages for: %s; taking those for: %s" % (", ".join("%s (%d)" % (t or "no system named", len(v)) for t, v in tags.items()), best or "no system named"))
-for name, source, item in tags.get(best, []):
-    if "dbgsym" in name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+._~-]*\.deb", name):
-        continue
-    target = os.path.join(debs, name)
-    if item is None:
-        shutil.copy(source, target)
-    else:
-        with source.open(item) as src, open(target, "wb") as dst:
-            shutil.copyfileobj(src, dst)
-EOF
-  echo "package files to try: $(find "$M/debs" -name '*.deb' | wc -l), $(du -sm "$M/debs" | cut -f1) MB"
-  for f in "$M"/debs/*.deb; do
-    [ -f "$f" ] || continue
-    echo "package file: ${f##*/}: $(dpkg-deb -f "$f" Package Version Architecture Installed-Size 2>/dev/null | tr '\n' ' ' | cut -c 1-160)"
-    echo "  needs: $(dpkg-deb -f "$f" Depends Pre-Depends 2>/dev/null | tr '\n' ' ' | cut -c 1-300)"
-  done 2>&1 | head -n 40
-  apt-get install --simulate --no-install-recommends "$M"/debs/*.deb >"$M/simulate.log" 2>&1
-  echo "would they install on this system: exit status $?"
-  grep -E '^E:|Depends:|but it is not|unmet|newly installed' "$M/simulate.log" | head -n 14 | cut -c 1-220 | sed 's/^/apt says: /'
-  if grep -q 'newly installed' "$M/simulate.log" && ! grep -q '^E:' "$M/simulate.log"; then
-    df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
-    timeout 900 apt-get install -y --no-install-recommends "$M"/debs/*.deb >"$M/install.log" 2>&1
-    echo "installing Darling: exit status $?"
-    grep -E 'newly installed|Need to get|After this operation|^E:' "$M/install.log" | head -n 6 | sed 's/^/apt says: /'
-    df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
-    echo "programs with extra privileges it brings: $(find /usr/bin /usr/libexec /usr/lib -xdev \( -perm -4000 -o -perm -2000 \) -name '*darling*' 2>/dev/null | tr '\n' ' ')"
-    t0=$(date +%s)
-    echo "a Mac command says: $(asuser timeout 300 darling shell uname -a 2>&1 | tail -n 2 | tr '\n' ' ' | cut -c 1-240)"
-    echo "the first start took $(($(date +%s) - t0)) seconds"
-    echo "the Mac side calls itself: $(asuser timeout 120 darling shell sw_vers 2>&1 | tr '\n' ';' | cut -c 1-200)"
-    echo "what it sees of the home folder: $(asuser timeout 120 darling shell ls /Volumes/SystemRoot/home 2>&1 | tr '\n' ' ' | cut -c 1-160)"
-    echo "its own folder: $(du -sm "/home/$U/.darling" 2>/dev/null | cut -f1) MB"
-    free -m | sed -n 2p | sed 's/^/memory (MB) with the Mac side started: /'
-    asuser timeout 60 darling shutdown >/dev/null 2>&1
-    dmesg 2>/dev/null | grep -i -E 'darling|apparmor="DENIED"' | tail -n 6 | cut -c 1-220 | sed 's/^/kernel says: /'
-  fi
-else
-  echo "no package files to try"
-fi
-echo "the Mac part took $(($(date +%s) - mbegan)) seconds"
-echo PERSONAL-OS-MAC-END
 # One greedy app must not take the whole computer. Programs that try to take
 # all the memory, then all the processor, are
 # started the way the launcher starts an app (personal-os-run), and while
@@ -1017,6 +912,129 @@ pkill -u "$U" -f 'date [+]%s%N' 2>/dev/null
 sleep 2
 echo "the smoothness part took $(($(date +%s) - sbegan)) seconds"
 echo PERSONAL-OS-SMOOTH-END
+# Facts for the Mac layer. An experiment: nothing here is judged. Darling, which
+# runs programs made for Intel Macs, is not in Debian; its makers publish
+# package files with their releases. This looks at what there is, whether
+# those packages fit Debian 13, and whether a Mac command then runs.
+echo PERSONAL-OS-MAC-BEGIN
+mbegan=$(date +%s)
+M=$(mktemp -d)
+if wget -q -T 60 -O "$M/releases.json" 'https://api.github.com/repos/darlinghq/darling/releases?per_page=4'; then
+  python3 - "$M/releases.json" > "$M/assets.txt" <<'EOF'
+import json, sys
+shown = False
+for release in json.load(open(sys.argv[1])):
+    files = [a for a in release.get("assets", [])]
+    print("release: %s, published %s, %d files: %s" % (release.get("tag_name"), (release.get("published_at") or "")[:10], len(files),
+          " ".join("%s=%dMB" % (a["name"], a["size"] // 1048576) for a in files)[:600]), file=sys.stderr)
+    # package files, or (the newer releases) one zip file that holds them
+    wanted = [a for a in files if a["name"].endswith(".deb") or ("deb" in a["name"].lower() and a["name"].endswith(".zip"))]
+    if wanted and not shown:
+        shown = True
+        for a in wanted:
+            print(a["browser_download_url"])
+EOF
+  echo "files to fetch from the newest release that has packages: $(wc -l < "$M/assets.txt")"
+else
+  echo "the list of Darling's releases could not be read"
+  : > "$M/assets.txt"
+fi 2>&1 | cut -c 1-700
+if [ -s "$M/assets.txt" ]; then
+  mkdir -p "$M/fetched" "$M/debs"
+  n=0
+  while read -r url; do
+    case $url in
+      https://github.com/darlinghq/darling/releases/download/*) ;;
+      *) continue ;;
+    esac
+    timeout 600 wget -q -T 60 -P "$M/fetched" "$url" && n=$((n + 1))
+  done < "$M/assets.txt"
+  echo "downloaded: $n files, $(du -sm "$M/fetched" | cut -f1) MB"
+  # Unpack zip files (their names are read first, nothing is run), and take
+  # the packages made for the system closest to this one.
+  python3 - "$M/fetched" "$M/debs" <<'EOF'
+import os, re, shutil, sys, zipfile
+fetched, debs = sys.argv[1], sys.argv[2]
+found = []
+for name in sorted(os.listdir(fetched)):
+    path = os.path.join(fetched, name)
+    if name.endswith(".deb"):
+        found.append((name, path, None))
+    elif name.endswith(".zip"):
+        try:
+            box = zipfile.ZipFile(path)
+        except zipfile.BadZipFile:
+            print("zip file that cannot be read: %s" % name)
+            continue
+        inside = [i for i in box.infolist() if not i.is_dir()]
+        print("in %s: %d files: %s" % (name, len(inside), " ".join(i.filename for i in inside)[:900]))
+        found += [(os.path.basename(i.filename), box, i) for i in inside if i.filename.endswith(".deb")]
+order = ["trixie", "debian13", "debian-13", "bookworm", "debian12", "debian-12", "noble", "24.04", "jammy", "22.04"]
+tags = {}
+for name, source, item in found:
+    tag = next((t for t in order if t in name.lower() or (item is not None and t in item.filename.lower())), "")
+    tags.setdefault(tag, []).append((name, source, item))
+best = next((t for t in order if t in tags), "")
+print("packages for: %s; taking those for: %s" % (", ".join("%s (%d)" % (t or "no system named", len(v)) for t, v in tags.items()), best or "no system named"))
+for name, source, item in tags.get(best, []):
+    if "dbgsym" in name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+._~-]*\.deb", name):
+        continue
+    target = os.path.join(debs, name)
+    if item is None:
+        shutil.copy(source, target)
+    else:
+        with source.open(item) as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+EOF
+  echo "package files to try: $(find "$M/debs" -name '*.deb' | wc -l), $(du -sm "$M/debs" | cut -f1) MB"
+  for f in "$M"/debs/*.deb; do
+    [ -f "$f" ] || continue
+    echo "package file: ${f##*/}: $(dpkg-deb -f "$f" Package Version Architecture Installed-Size 2>/dev/null | tr '\n' ' ' | cut -c 1-160)"
+    echo "  needs: $(dpkg-deb -f "$f" Depends Pre-Depends 2>/dev/null | tr '\n' ' ' | cut -c 1-300)"
+  done 2>&1 | head -n 40
+  apt-get install --simulate --no-install-recommends "$M"/debs/*.deb >"$M/simulate.log" 2>&1
+  echo "would they all install on this system: exit status $?"
+  grep -E '^E:|Depends:|but it is not|unmet|newly installed' "$M/simulate.log" | head -n 10 | cut -c 1-220 | sed 's/^/apt says: /'
+  # Packages that want something this system does not have are left out, and
+  # then those that wanted them, until what is left fits (or nothing is).
+  mkdir -p "$M/left-out"
+  round=0
+  while [ "$round" -lt 8 ] && grep -q '^E:' "$M/simulate.log" && [ -n "$(find "$M/debs" -name '*.deb' | head -n 1)" ]; do
+    round=$((round + 1))
+    names=$(sed -n 's/^ *\([a-z0-9][a-z0-9+.-]*\) : Depends: .*/\1/p' "$M/simulate.log" | sort -u)
+    [ -n "$names" ] || break
+    for name in $names; do
+      for f in "$M/debs/${name}"_*.deb; do
+        if [ -f "$f" ]; then mv "$f" "$M/left-out/"; fi
+      done
+    done
+    apt-get install --simulate --no-install-recommends "$M"/debs/*.deb >"$M/simulate.log" 2>&1
+  done
+  echo "left out because this system lacks what they need: $(find "$M/left-out" -name '*.deb' -exec basename {} \; | sed 's/_.*//' | sort | tr '\n' ' ')"
+  echo "what is left: $(find "$M/debs" -name '*.deb' -exec basename {} \; | sed 's/_.*//' | sort | tr '\n' ' ')"
+  grep -E '^E:|newly installed|Need to get|After this operation' "$M/simulate.log" | head -n 6 | cut -c 1-220 | sed 's/^/apt says about the rest: /'
+  if grep -q 'newly installed' "$M/simulate.log" && ! grep -q '^E:' "$M/simulate.log"; then
+    df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
+    timeout 900 apt-get install -y --no-install-recommends "$M"/debs/*.deb >"$M/install.log" 2>&1
+    echo "installing Darling: exit status $?"
+    grep -E 'newly installed|Need to get|After this operation|^E:' "$M/install.log" | head -n 6 | sed 's/^/apt says: /'
+    df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
+    echo "programs with extra privileges it brings: $(find /usr/bin /usr/libexec /usr/lib -xdev \( -perm -4000 -o -perm -2000 \) -name '*darling*' 2>/dev/null | tr '\n' ' ')"
+    t0=$(date +%s)
+    echo "a Mac command says: $(asuser timeout 300 darling shell uname -a 2>&1 | tail -n 2 | tr '\n' ' ' | cut -c 1-240)"
+    echo "the first start took $(($(date +%s) - t0)) seconds"
+    echo "the Mac side calls itself: $(asuser timeout 120 darling shell sw_vers 2>&1 | tr '\n' ';' | cut -c 1-200)"
+    echo "what it sees of the home folder: $(asuser timeout 120 darling shell ls /Volumes/SystemRoot/home 2>&1 | tr '\n' ' ' | cut -c 1-160)"
+    echo "its own folder: $(du -sm "/home/$U/.darling" 2>/dev/null | cut -f1) MB"
+    free -m | sed -n 2p | sed 's/^/memory (MB) with the Mac side started: /'
+    asuser timeout 60 darling shutdown >/dev/null 2>&1
+    dmesg 2>/dev/null | grep -i -E 'darling|apparmor="DENIED"' | tail -n 6 | cut -c 1-220 | sed 's/^/kernel says: /'
+  fi
+else
+  echo "no package files to try"
+fi
+echo "the Mac part took $(($(date +%s) - mbegan)) seconds"
+echo PERSONAL-OS-MAC-END
 # (the last words have to leave through the serial port before this ends: in
 # one run the end of the line above never arrived, and the test waited)
 sleep 4
@@ -2474,8 +2492,10 @@ def install(iso, out):
                 about_android = android_test(machine, slow)
                 problems += about_android
                 if not any("did not finish" in problem for problem in about_android):
-                    if mac_facts(machine, slow):
-                        problems += smoothness_test(machine, slow)
+                    about_smooth = smoothness_test(machine, slow)
+                    problems += about_smooth
+                    if not any("did not finish" in problem for problem in about_smooth):
+                        mac_facts(machine, slow)
         return problems
     finally:
         machine.stop()

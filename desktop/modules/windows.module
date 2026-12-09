@@ -4,10 +4,9 @@
 # is updated with the rest of the system. Many Windows programs and most
 # installers are still 32-bit, so the 32-bit side is installed as well, with
 # the 3D drivers and libraries that 32-bit programs need and the Vulkan
-# drivers that newer games draw through. (Seen in the cloud test: with them,
-# 13 32-bit 3D drivers and 7 Vulkan drivers where there had been none. The
-# 32-bit OpenGL and Vulkan libraries themselves were still missing then; they
-# are the last three names in the list, not yet seen in a test.)
+# drivers that newer games draw through. (Counted in the cloud test: 13
+# 32-bit 3D drivers, 7 Vulkan drivers and the 32-bit OpenGL library, where
+# there had been none. No program that draws in 3D has been run yet.)
 # Programs are started inside the Personal OS sandbox (see open-app).
 ORDER="10"
 TITLE="Windows apps"
@@ -21,9 +20,8 @@ WEIGHT="light"
 # (measured: 221 to 261 MB with Notepad open).
 RAM_NEED_MB="300"
 RAM_FLOOR_MB="0"
-# apt's own numbers on the installed system, 9 December 2026 (269 packages,
-# before the last three names were added), and the size of one person's
-# freshly made Windows drive.
+# apt's own numbers on the installed system, 9 December 2026 (275 packages),
+# and the size of one person's freshly made Windows drive.
 DOWNLOAD_MB="405"
 DISK_MB="2150"
 PER_USER_MB="1400"
