@@ -141,7 +141,7 @@ dmesg 2>/dev/null | grep -i -E 'simple-framebuffer|simpledrm|efifb|bochs|fbcon|f
 echo "start-up files on the stick: $(stat -c '%n %s' /run/live/medium/live/* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
 echo "login manager: $(systemctl is-active greetd 2>&1); text login on the first console: $(systemctl is-active getty@tty1 2>&1)"
 lsinitramfs /run/live/medium/live/initrd.img >/tmp/initrd.list 2>/dev/null
-echo "start-up files hold: our picture $(grep -c 'themes/personal-os/watermark.png' /tmp/initrd.list), the big graphics drivers $(grep -c -E 'drivers/gpu/drm/(amd|i915|xe|nouveau|radeon)/' /tmp/initrd.list), their firmware $(grep -c -E 'firmware/(amdgpu|radeon|i915|xe|nvidia)/' /tmp/initrd.list); other graphics drivers $(grep -c 'drivers/gpu/drm/' /tmp/initrd.list)"
+echo "start-up files hold: our picture $(grep -c 'themes/personal-os/watermark.png' /tmp/initrd.list), drivers that should stay out $(grep -c -E 'drivers/gpu/drm/(amd|xe)/|/kvmgt\.ko|firmware/(xe|nvidia)/' /tmp/initrd.list); graphics drivers in all $(grep -c 'drivers/gpu/drm/.*\.ko' /tmp/initrd.list), early ones for Intel, Radeon and Nvidia $(grep -c -E 'drivers/gpu/drm/(i915|radeon|nouveau)/.*\.ko' /tmp/initrd.list)"
 echo "start-up picture: $(systemctl is-active plymouth-start 2>&1); it stays until the next screen draws: $(systemctl cat plymouth-quit 2>/dev/null | grep -c 'retain-splash')"
 journalctl -b -u plymouth-start -u plymouth-quit --no-pager -o cat 2>&1 | tail -n 4 | cut -c 1-200 | sed 's/^/start-up picture says: /'
 echo "--- the rail: its own words about the open windows and about its parts"
@@ -271,7 +271,7 @@ echo "sessions: $(loginctl list-sessions --no-legend 2>&1 | tr -s ' ' | tr '\n' 
 for ini in /boot/initrd.img-*; do
   [ -f "$ini" ] && lsinitramfs "$ini" >/tmp/initrd.list 2>/dev/null
 done
-echo "start-up files hold: our picture $(grep -c 'themes/personal-os/watermark.png' /tmp/initrd.list), the big graphics drivers $(grep -c -E 'drivers/gpu/drm/(amd|i915|xe|nouveau|radeon)/' /tmp/initrd.list), their firmware $(grep -c -E 'firmware/(amdgpu|radeon|i915|xe|nvidia)/' /tmp/initrd.list); other graphics drivers $(grep -c 'drivers/gpu/drm/' /tmp/initrd.list)"
+echo "start-up files hold: our picture $(grep -c 'themes/personal-os/watermark.png' /tmp/initrd.list), drivers that should stay out $(grep -c -E 'drivers/gpu/drm/(amd|xe)/|/kvmgt\.ko|firmware/(xe|nvidia)/' /tmp/initrd.list); graphics drivers in all $(grep -c 'drivers/gpu/drm/.*\.ko' /tmp/initrd.list), early ones for Intel, Radeon and Nvidia $(grep -c -E 'drivers/gpu/drm/(i915|radeon|nouveau)/.*\.ko' /tmp/initrd.list)"
 echo "start-up picture: $(systemctl is-active plymouth-start 2>&1); it stays until the next screen draws: $(systemctl cat plymouth-quit 2>/dev/null | grep -c 'retain-splash')"
 journalctl -b -u plymouth-start -u plymouth-quit --no-pager -o cat 2>&1 | tail -n 4 | cut -c 1-200 | sed 's/^/start-up picture says: /'
 echo "left of the installer's own libraries (Qt, KDE): $(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'libqt*' 'qml*' 'libkf*' 'libkpmcore*' 2>/dev/null | grep -c '^installed ')"
@@ -799,7 +799,7 @@ def judge(report, uefi, with_chrome, finished):
                    "sandbox: inside-ok",
                    # the live session logs its user in by itself; the login screen is for installed systems
                    "login manager: inactive", "text login on the first console: active",
-                   "start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;",
+                   "start-up files hold: our picture 1, drivers that should stay out 0;",
                    "start-up picture: active; it stays until the next screen draws: 1"):
         if wanted not in report:
             problems.append("not seen: " + wanted)
@@ -1260,7 +1260,7 @@ def judge_installed(report, finished):
                    "sandbox: inside-ok", "installer in the menus: 0",
                    "firewall=active", "apparmor=active", "updates=enabled", "timers=active active",
                    "login manager: active; its screen still running: 0; text login on the first console: inactive",
-                   "start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;",
+                   "start-up files hold: our picture 1, drivers that should stay out 0;",
                    "start-up picture: active; it stays until the next screen draws: 1"):
         if wanted not in report:
             problems.append("not seen: " + wanted)

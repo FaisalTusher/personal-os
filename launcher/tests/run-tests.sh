@@ -97,9 +97,16 @@ done
 mkfake_sandbox() { # DIR
   {
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/sandbox.log"\n' "$T"
+    # like the real one: the Windows drive is made, and named to the program
+    printf 'if [ "$1" = --wineprefix ]; then mkdir -p "$2"; WINEPREFIX=$2; export WINEPREFIX; fi\n'
     printf 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
   } > "$1/personal-os-sandbox"
-  chmod +x "$1/personal-os-sandbox"
+  # Wine's first-time set-up: fills the drive, and writes down how it was asked to
+  {
+    printf '#!/bin/sh\nprintf "%%s|%%s|%%s\\n" "$*" "${WINEDLLOVERRIDES:-}" "${WINEDEBUG:-}" >> "%s/wineboot.log"\n' "$T"
+    printf '[ -e "%s/wineboot-fails" ] && exit 1\n: > "$WINEPREFIX/system.reg"\n' "$T"
+  } > "$1/wineboot"
+  chmod +x "$1/personal-os-sandbox" "$1/wineboot"
 }
 mkfake_sandbox "$FAKE"
 WITH="$FAKE:/usr/bin:/bin"
@@ -240,6 +247,90 @@ check run-sandbox-args \
   "$(cat "$T/sandbox.log" 2>/dev/null)"
 PATH=$WITH "$OA" "$T/macprog"
 check run-darling "$T/macprog" "$(cat "$T/darling.log" 2>/dev/null)"
+
+# ---- the Windows drive is set up once, quietly ------------------------------
+DRIVE=$HOME/.local/share/personal-os/wine/default
+# the run above was the first: Wine's set-up ran before the program, with its
+# download offers switched off for that step
+check drive-set-up-first "--init|mscoree=d;mshtml=d|-all" "$(cat "$T/wineboot.log" 2>/dev/null)"
+check drive-is-there yes "$([ -f "$DRIVE/system.reg" ] && echo yes || echo no)"
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
+check drive-set-up-only-once 1 "$(wc -l < "$T/wineboot.log" | tr -d ' ')"
+# asked for by itself (Settings does, right after Windows apps are turned on)
+rm -rf "$DRIVE" "$T/wineboot.log"
+out=$(PATH=$WITH "$OA" --prepare-windows 2>&1)
+check prepare-exit 0 "$?"
+check prepare-ran "--init|mscoree=d;mshtml=d|-all" "$(cat "$T/wineboot.log" 2>/dev/null)"
+case $out in *"Your Windows drive is ready."*) check prepare-says ok ok ;; *) check prepare-says "ready" "$out" ;; esac
+out=$(PATH=$WITH "$OA" --prepare-windows 2>&1)
+check prepare-again "0 1" "$? $(wc -l < "$T/wineboot.log" | tr -d ' ')"
+check prepare-as-root 6 "$(code env PATH="$WITH" PERSONAL_OS_TEST_UID=0 "$OA" --prepare-windows)"
+check prepare-no-sandbox 3 "$(code env PATH="$WITH_NOSB" "$OA" --prepare-windows)"
+if ! PATH=$WITHOUT command -v wine >/dev/null 2>&1; then
+  check prepare-no-wine 3 "$(code env PATH="$WITHOUT" "$OA" --prepare-windows)"
+fi
+# the set-up fails: the program is not started on half a drive
+rm -rf "$DRIVE" "$T/wine.log"; : > "$T/wineboot-fails"
+check drive-set-up-fails 5 "$(code env PATH="$WITH" PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/app.exe")"
+check drive-set-up-fails-no-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+check prepare-fails 5 "$(code env PATH="$WITH" "$OA" --prepare-windows)"
+rm -f "$T/wineboot-fails"
+# Wine is told to keep its notes to itself, unless you ask for them
+printf '#!/bin/sh\nprintf "%%s" "${WINEDEBUG:-unset}" > "%s/winedebug.log"\n' "$T" > "$FAKE/wine"
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
+check wine-quiet-by-default "-all" "$(cat "$T/winedebug.log")"
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo WINEDEBUG=+relay "$OA" "$T/app.exe"
+check wine-notes-when-asked "+relay" "$(cat "$T/winedebug.log")"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/wine.log"\n' "$T" > "$FAKE/wine"
+
+# ---- a kind of app that is switched off is not used -----------------------------
+OFFROOT=$T/offroot
+mkdir -p "$OFFROOT/var/lib/personal-os/modules"
+echo off > "$OFFROOT/var/lib/personal-os/modules/windows"
+rm -f "$T/wine.log"
+out=$(PATH=$WITH PERSONAL_OS_ROOT=$OFFROOT PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
+check off-exit 3 "$?"
+case $out in *"Windows layer is switched off. Turn it on in Settings, under Apps"*) check off-says ok ok ;; *) check off-says "switched off" "$out" ;; esac
+check off-no-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+check off-dry-run 3 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" --dry-run "$T/app.exe")"
+check off-prepare 3 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" --prepare-windows)"
+echo on > "$OFFROOT/var/lib/personal-os/modules/windows"
+check on-again-runs 0 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/app.exe")"
+# other kinds are not touched by the Windows switch
+echo off > "$OFFROOT/var/lib/personal-os/modules/windows"
+check off-windows-leaves-mac 0 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" "$T/macprog")"
+check off-windows-leaves-linux 0 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" --dry-run "$T/prog")"
+
+# ---- started from the file manager: windows instead of messages --------------------
+# (PERSONAL_OS_WINDOW=1 stands for "no terminal"; the stand-in for Settings
+# writes down how it was called and answers as told.)
+WIN=$T/fake-window
+mkdir -p "$WIN"
+cp "$FAKE"/* "$WIN/"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/settings.log"\nexit "$(cat "%s/settings-answer" 2>/dev/null || echo 0)"\n' "$T" "$T" > "$WIN/personal-os-settings"
+chmod +x "$WIN/personal-os-settings"
+WITHWIN="$WIN:/usr/bin:/bin"
+rm -f "$T/settings.log" "$T/wine.log"
+PATH=$WITHWIN PERSONAL_OS_WINDOW=1 DISPLAY=:0 PERSONAL_OS_ROOT=$OFFROOT PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check window-off-opens-settings "apps --want windows --file $T/app.exe" "$(cat "$T/settings.log" 2>/dev/null)"
+check window-off-no-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+# memory is short: a question; "start anyway" starts, anything else does not
+rm -f "$T/settings.log" "$T/wine.log"; echo 0 > "$T/settings-answer"
+PATH=$WITHWIN PERSONAL_OS_WINDOW=1 DISPLAY=:0 PERSONAL_OS_MEMINFO=$T/low-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check window-low-memory-asks 0 "$?"
+case $(cat "$T/settings.log" 2>/dev/null) in
+  "ask --warning --title Memory is short --text Only "*" MB of memory is free"*"may become slow, or hang"*"--ok Start anyway --cancel Do not start") check window-low-memory-words ok ok ;;
+  *) check window-low-memory-words "the question" "$(cat "$T/settings.log" 2>/dev/null)" ;;
+esac
+check window-low-memory-yes-runs "$T/app.exe" "$(cat "$T/wine.log" 2>/dev/null)"
+rm -f "$T/wine.log"; echo 1 > "$T/settings-answer"
+check window-low-memory-no 5 "$(code env PATH="$WITHWIN" PERSONAL_OS_WINDOW=1 DISPLAY=:0 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/app.exe")"
+check window-low-memory-no-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+# with a terminal, or without a desktop, it stays a message
+rm -f "$T/settings.log"
+check terminal-stays-message 5 "$(code env PATH="$WITHWIN" PERSONAL_OS_NO_WINDOW=1 DISPLAY=:0 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/app.exe")"
+check no-desktop-stays-message 5 "$(code env -u DISPLAY -u WAYLAND_DISPLAY PATH="$WITHWIN" PERSONAL_OS_WINDOW=1 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/app.exe")"
+check no-window-was-asked no "$([ -e "$T/settings.log" ] && echo yes || echo no)"
 
 # ---- hostile file names ----------------------------------------------------
 # A file name must never be run as a command. The fake Wine writes the first

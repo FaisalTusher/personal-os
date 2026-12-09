@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Which apps run, the network, sound, the look of the desktop
+Exec=personal-os-settings
+Icon=personal-os-settings
+Terminal=false
+Categories=Settings;
+Keywords=apps;windows;android;wifi;network;sound;volume;brightness;wallpaper;colour;color;
+StartupWMClass=personal-os-settings

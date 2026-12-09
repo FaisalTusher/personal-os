@@ -1,0 +1,34 @@
+#!/bin/sh
+# Personal OS build hook: make sure the desktop's own programs can start, so
+# that a missing piece stops the build and not somebody's first click.
+set -eu
+
+stop() {
+  echo "personal-os: $*" >&2
+  exit 1
+}
+
+for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox; do
+  [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
+done
+for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
+         /usr/share/applications/personal-os-settings.desktop /usr/share/personal-os/mark.png; do
+  [ -s "$f" ] || stop "$f is not in the image."
+done
+
+# Settings is a Python program that uses the GTK toolkit.
+python3 -c 'import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Pango", "1.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango' ||
+  stop "Python cannot load the GTK toolkit (packages python3-gi and gir1.2-gtk-3.0)."
+python3 /usr/local/bin/personal-os-settings --help >/dev/null || stop "the Settings program does not run."
+
+# The kinds of apps: the list can be read, and nothing is on that was not asked for.
+layers=$(personal-os-module list) || stop "personal-os-module cannot list the kinds of apps."
+[ "$(printf '%s\n' "$layers" | wc -l)" -ge 4 ] || stop "the list of app kinds is too short: $layers"
+if printf '%s\n' "$layers" | grep -q '|on|'; then
+  stop "a kind of app is already on in the image: $(printf '%s\n' "$layers" | grep '|on|' | tr '\n' ' ')"
+fi

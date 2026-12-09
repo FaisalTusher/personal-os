@@ -3,15 +3,21 @@
 # list of graphics drivers to leave out.
 #
 # Whenever the start-up files (the initramfs) are made, the hook of the
-# plymouth package copies every graphics driver into them, so that the
-# start-up picture can appear early. The drivers of the large graphics chips
-# (AMD, Intel, Nvidia) bring tens of megabytes of firmware with them, which
-# every start would have to read from the disk or the USB stick first. With
-# this file in the place of Debian's hook, Debian's hook still does all its
-# work, but is told to leave those drivers out: the picture then appears as
-# soon as the full driver has loaded from the system itself, as the screen
-# did before there was a picture. The small drivers (virtual machines, simple
-# chips) stay in.
+# plymouth package copies every graphics driver there is into them, so that
+# the start-up picture can appear early. For the newer AMD chips alone that
+# is some 80 MB of firmware, which every start would have to read from the
+# disk or the USB stick first. With this file in the place of Debian's hook,
+# Debian's hook still does all its work, but is told to leave the folders of
+# the large drivers out. The small drivers (virtual machines, simple chips)
+# stay in.
+#
+# Three of the large drivers come in all the same, and are meant to: Debian's
+# own "kms" hook adds the ones for Intel graphics (i915), older AMD cards
+# (radeon) and Nvidia cards (nouveau) by name, with only the firmware they
+# ask for. That is some 30 MB, and on most laptops it is what lets the
+# picture appear in the first second. What stays out is the driver for newer
+# AMD chips (amdgpu) and Intel's newest (xe): on those the picture appears a
+# few seconds later, when the driver has loaded from the system itself.
 #
 # How it is put in place: when the image is built, Debian's hook is moved
 # aside with dpkg-divert (so updates of the plymouth package keep going to

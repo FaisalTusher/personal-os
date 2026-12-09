@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Personal OS: what the password window says when Settings asks for the
+     administrator's rights, and for which programs it may ask. Both always
+     need the password of an administrator (auth_admin); nothing here is
+     allowed without it. -->
+<policyconfig>
+  <vendor>Personal OS</vendor>
+  <action id="org.personal-os.module">
+    <description>Turn a kind of app on or off</description>
+    <message>Your password is needed to change which kinds of apps this computer can run</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-module</annotate>
+  </action>
+  <action id="org.personal-os.audit">
+    <description>Check this computer's security settings</description>
+    <message>Your password is needed to look at this computer's security settings</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/sbin/personal-os-audit</annotate>
+  </action>
+</policyconfig>

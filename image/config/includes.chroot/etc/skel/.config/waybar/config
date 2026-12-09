@@ -5,7 +5,7 @@
   "margin-left": 10,
   "spacing": 0,
   "modules-left": [],
-  "modules-center": ["custom/orb", "custom/files", "custom/web", "custom/terminal", "wlr/taskbar", "network", "pulseaudio", "battery", "clock#hour", "clock#minute", "custom/power"],
+  "modules-center": ["custom/orb", "custom/files", "custom/web", "custom/terminal", "wlr/taskbar", "network", "pulseaudio", "battery", "custom/settings", "clock#hour", "clock#minute", "custom/power"],
   "modules-right": [],
   "custom/orb": {
     "format": " ",
@@ -49,19 +49,25 @@
     "tooltip-format": "{ifname}  {ipaddr}",
     "tooltip-format-wifi": "{essid}  {signalStrength}%",
     "tooltip-format-disconnected": "No network",
-    "on-click": "foot -e nmtui"
+    "on-click": "personal-os-settings network"
   },
   "pulseaudio": {
     "format": " ",
     "format-muted": " ",
-    "tooltip-format": "Volume {volume}%  (scroll to change, click to mute)",
-    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+    "tooltip-format": "Volume {volume}%  (scroll to change, click to mute, right-click for more)",
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    "on-click-right": "personal-os-settings sound"
   },
   "battery": {
     "format": " ",
     "format-charging": " ",
     "tooltip-format": "Battery {capacity}%",
     "states": { "warning": 20, "critical": 10 }
+  },
+  "custom/settings": {
+    "format": " ",
+    "tooltip-format": "Settings",
+    "on-click": "personal-os-settings"
   },
   "clock#hour": {
     "format": "{:%H}",

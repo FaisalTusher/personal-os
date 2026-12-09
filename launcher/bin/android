@@ -4,7 +4,7 @@
 # Waydroid only opens this shell for the administrator, so sudo asks for your
 # password first.
 if ! command -v waydroid >/dev/null 2>&1; then
-  echo "android: the Android layer is not installed. Add it in Settings, under Modules." >&2
+  echo "android: the Android layer is not installed. Turn it on in Settings, under Apps." >&2
   exit 3
 fi
 if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then

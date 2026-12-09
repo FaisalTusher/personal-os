@@ -13,7 +13,7 @@ window#waybar { background: transparent; }
   border-radius: 30px;
   padding: 9px 0;
 }
-#custom-orb, #custom-files, #custom-web, #custom-terminal, #custom-power,
+#custom-orb, #custom-files, #custom-web, #custom-terminal, #custom-power, #custom-settings,
 #network, #pulseaudio, #battery {
   min-width: 42px;
   min-height: 42px;
@@ -30,7 +30,8 @@ window#waybar { background: transparent; }
 #custom-web { background-image: url("/usr/share/personal-os/shell/web.png"); }
 #custom-terminal { background-image: url("/usr/share/personal-os/shell/terminal.png"); }
 #custom-power { background-image: url("/usr/share/personal-os/shell/power.png"); }
-#custom-files:hover, #custom-web:hover, #custom-terminal:hover, #custom-power:hover,
+#custom-settings { background-image: url("/usr/share/personal-os/shell/settings.png"); background-size: 22px; min-height: 36px; }
+#custom-files:hover, #custom-web:hover, #custom-terminal:hover, #custom-power:hover, #custom-settings:hover,
 #network:hover, #pulseaudio:hover, #battery:hover { background-color: #262a3d; }
 #taskbar { margin: 8px 0 0 0; padding: 8px 0 0 0; border-top: 1px solid #2e3348; }
 #taskbar button { min-width: 42px; min-height: 42px; margin: 2px 8px; padding: 0; border-radius: 21px; background: transparent; box-shadow: none; }

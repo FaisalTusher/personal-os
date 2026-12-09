@@ -335,7 +335,8 @@ check_has splash-hook-our-picture-wins "$(cat "$H")" '^  cp "\$theme/watermark.p
 B5=$REPO/image/config/hooks/live/5500-personal-os-splash.hook.chroot
 check_has splash-build-moves-debians-hook "$(cat "$B5")" '^  dpkg-divert --local --rename --divert "\$kept" --add "\$debians" >/dev/null \|\|$'
 check_has splash-build-checks-the-shape "$(cat "$B5")" "grep -q '\^MODULES_EXCLUDE=\"' \"\\\$kept\""
-check_has splash-build-looks-at-the-result "$(cat "$B5")" 'still holds .* files of drivers or firmware of the large graphics chips'
+check_has splash-build-looks-at-the-result "$(cat "$B5")" 'files of graphics drivers that should have stayed out'
+check_has splash-build-limits-the-size "$(cat "$B5")" 'if \[ "\$mb" -gt 125 \]; then'
 
 # ---- 5. the name in the start-up menu ----------------------------------------
 

@@ -2,9 +2,13 @@
 # Personal OS desktop start-up: runs once when the desktop starts.
 # This is your own copy: add or remove lines freely.
 
-# Wallpaper. To use your own picture, change the path after "-i". The colour
-# after "-c" shows while the picture loads, or if it cannot be read.
-swaybg -c '#10131c' -i /usr/share/personal-os/wallpaper.jpg -m fill >/dev/null 2>&1 &
+# Wallpaper: the picture chosen in Settings, under Look (or with
+# "personal-os-look wallpaper FILE"); the Personal OS picture otherwise.
+if command -v personal-os-look >/dev/null 2>&1; then
+  personal-os-look start
+else
+  swaybg -c '#10131c' -i /usr/share/personal-os/wallpaper.jpg -m fill >/dev/null 2>&1 &
+fi
 
 # The standard folders (Documents, Downloads, Pictures, ...) in your home
 # folder, made once.

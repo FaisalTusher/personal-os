@@ -319,6 +319,13 @@ mutated login-screen-as-nobody-named    LOGIN "the login screen runs as 'nobody 
 mutated login-settings-writable         PERMS '/etc/greetd/config.toml can be changed' m_login_perm
 mutated login-style-writable            PERMS 'greeter.css can be changed' m_login_css
 mutated login-conf-writable             PERMS 'greeter.conf can be changed' m_login_conf
+# what a kind of app is made of, and what the password window may be asked for
+m_layer_perm()    { chmod 0666 "$M/usr/share/personal-os/modules/windows.module"; }
+m_layer_own()     { printf 'TITLE="x"\n' > "$M/etc/personal-os/modules/extra.module"; chmod 0606 "$M/etc/personal-os/modules/extra.module"; }
+m_policy_perm()   { chmod 0646 "$M/usr/share/polkit-1/actions/org.personal-os.policy"; }
+mutated layer-file-writable             PERMS 'windows.module can be changed' m_layer_perm
+mutated layer-own-file-writable         PERMS 'extra.module can be changed' m_layer_own
+mutated policy-writable                 PERMS 'org.personal-os.policy can be changed' m_policy_perm
 run_audit --profile overlay --root "$OV"
 check_has login-good-no-auto "$OUT" '^PASS +LOGIN +nobody is logged in automatically'
 check_has login-good-account "$OUT" '^PASS +LOGIN +the login screen runs as the account _greetd'
@@ -1704,7 +1711,7 @@ check_has guard-hook-checks-helper "$(cat "$GUARD")" '^owned /usr/share/calamare
 
 # ---- 16. desktop and firewall details found by running the real programs ----------
 
-check_has desktop-background-colour-has-hash "$(cat "$OV/etc/skel/.config/labwc/autostart")" "^swaybg -c '#[0-9a-f]{6}' "
+check_has desktop-background-colour-has-hash "$(cat "$OV/etc/skel/.config/labwc/autostart")" "^ *swaybg -c '#[0-9a-f]{6}' "
 check_has desktop-keeps-x11-helper "$(tr -d ' \n' < "$OV/etc/skel/.config/labwc/rc.xml")" '<core>.*<xwaylandPersistence>yes</xwaylandPersistence>.*</core>'
 
 # Scroll bars are always shown: set for programs started from the desktop
@@ -1718,7 +1725,9 @@ done
 # ---- the look ("Dawn"): wallpaper, rail, window theme, icons, names ---------------
 AUTOSTART=$OV/etc/skel/.config/labwc/autostart
 WALL=$OV/usr/share/personal-os/wallpaper.jpg
-check_has look-wallpaper-line "$(cat "$AUTOSTART")" "^swaybg -c '#[0-9a-f]{6}' -i /usr/share/personal-os/wallpaper\.jpg -m fill "
+check_has look-wallpaper-line "$(cat "$AUTOSTART")" "^ *swaybg -c '#[0-9a-f]{6}' -i /usr/share/personal-os/wallpaper\.jpg -m fill "
+# the picture chosen in Settings comes first; the line above is what is left without that helper
+check_has look-wallpaper-chosen-first "$(cat "$AUTOSTART")" '^  personal-os-look start$'
 check look-wallpaper-is-jpeg ffd8ff "$(od -An -tx1 -N3 "$WALL" 2>/dev/null | tr -d ' \n')"
 check look-wallpaper-is-small yes "$([ "$(wc -c < "$WALL")" -lt 400000 ] && echo yes || echo no)"
 
@@ -2157,7 +2166,7 @@ chromium page: <html><head></head><body><p>page-ok</p></body></html>
 sandbox: inside-ok 
 running calamares: 1
 login manager: inactive; text login on the first console: active
-start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0; other graphics drivers 61
+start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0"""
 chrome = good + """
@@ -2187,7 +2196,7 @@ for what, report, uefi, with_chrome, finished in (
         ("login screen in the live session", good.replace("login manager: inactive", "login manager: active"), True, False, True),
         ("no text login in the live session", good.replace("console: active", "console: inactive"), True, False, True),
         ("picture not in the start-up files", good.replace("our picture 1", "our picture 0"), True, False, True),
-        ("big drivers in the start-up files", good.replace("drivers 0, their firmware 0", "drivers 14, their firmware 212"), True, False, True),
+        ("big drivers in the start-up files", good.replace("should stay out 0", "should stay out 14"), True, False, True),
         ("picture gives way to text", good.replace("screen draws: 1", "screen draws: 0"), True, False, True),
         ("no start-up picture program", good.replace("start-up picture: active", "start-up picture: inactive"), True, False, True),
         ("chrome missing", good, False, True, True),
@@ -2230,8 +2239,8 @@ rail other words:
 locked: the live session locked its screen, and its password is public
 login screen in the live session: not seen: login manager: inactive
 no text login in the live session: not seen: text login on the first console: active
-picture not in the start-up files: not seen: start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;
-big drivers in the start-up files: not seen: start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;
+picture not in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
+big drivers in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
 picture gives way to text: not seen: start-up picture: active; it stays until the next screen draws: 1
 no start-up picture program: not seen: start-up picture: active; it stays until the next screen draws: 1
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
@@ -2388,7 +2397,7 @@ apt-get update: exit status 0 after 1 tries
 chromium page: <html><head></head><body><p>page-ok</p></body></html>
 sandbox: inside-ok 
 login manager: active; its screen still running: 0; text login on the first console: inactive
-start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0; other graphics drivers 61
+start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0 after 85 seconds of checks
 password window open (a request is waiting): 1"""
@@ -2422,7 +2431,7 @@ for what, old, new in (
         ("login screen left running", "still running: 0", "still running: 2"),
         ("text login beside the login screen", "first console: inactive", "first console: active"),
         ("picture not in the start-up files", "our picture 1", "our picture 0"),
-        ("big drivers in the start-up files", "drivers 0, their firmware 0", "drivers 14, their firmware 212"),
+        ("big drivers in the start-up files", "should stay out 0", "should stay out 14"),
         ("audit", "WARN  DISK", "FAIL  DISK")):
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_installed(good.replace(old, new), True))[:110])
@@ -2506,8 +2515,8 @@ no updates: not seen: updates=enabled
 no login manager: not seen: login manager: active; its screen still running: 0; text login on the first console: inactive
 login screen left running: not seen: login manager: active; its screen still running: 0; text login on the first console: inactive
 text login beside the login screen: not seen: login manager: active; its screen still running: 0; text login on the first console: inactive
-picture not in the start-up files: not seen: start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;
-big drivers in the start-up files: not seen: start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;
+picture not in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
+big drivers in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
 audit: audit: FAIL DISK the system disk is not encrypted
 unfinished: the checks inside the installed system did not finish
 lock, works: ok | passwords tried: [False, True]

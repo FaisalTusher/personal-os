@@ -230,6 +230,12 @@ stage() {
   # /etc/personal-os/modules replaces one of these.
   mkdir -p "$inc/usr/share/personal-os/modules" "$inc/etc/personal-os/modules"
   cp "$REPO"/desktop/modules/*.module "$inc/usr/share/personal-os/modules/"
+  # The Settings window: how it looks, its entry in the list of programs, and
+  # what the password window says when it asks for the administrator.
+  cp "$REPO/desktop/data/settings.css" "$inc/usr/share/personal-os/settings.css"
+  cp "$REPO/desktop/data/personal-os-settings.desktop" "$inc/usr/share/applications/"
+  mkdir -p "$inc/usr/share/polkit-1/actions"
+  cp "$REPO/desktop/data/org.personal-os.policy" "$inc/usr/share/polkit-1/actions/org.personal-os.policy"
   mkdir -p "$inc/etc/personal-os"
   cp "$REPO/desktop/data/greeter.css" "$inc/usr/share/personal-os/greeter.css"
   cp "$REPO/desktop/data/greeter.conf" "$inc/etc/personal-os/greeter.conf"

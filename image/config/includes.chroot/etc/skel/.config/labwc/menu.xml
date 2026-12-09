@@ -8,8 +8,8 @@
     <item label="Files">
       <action name="Execute"><command>pcmanfm</command></action>
     </item>
-    <item label="Network">
-      <action name="Execute"><command>foot -e nmtui</command></action>
+    <item label="Settings">
+      <action name="Execute"><command>personal-os-settings</command></action>
     </item>
     <item label="Install Personal OS">
       <action name="Execute"><command>personal-os-install</command></action>

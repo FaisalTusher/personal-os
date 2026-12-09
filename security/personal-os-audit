@@ -573,11 +573,15 @@ check_perms() {
   for f in /etc/sudoers /etc/nftables.conf /etc/profile.d/personal-os-session.sh \
            /usr/share/personal-os/settings.sh /etc/systemd/system/personal-os-firstboot.service \
            /etc/greetd/config.toml /etc/personal-os/greeter.conf /etc/personal-os/greeter.css \
-           /usr/share/personal-os/greeter.css /etc/systemd/system/greetd.service.d/personal-os.conf; do
+           /usr/share/personal-os/greeter.css /etc/systemd/system/greetd.service.d/personal-os.conf \
+           /usr/share/polkit-1/actions/org.personal-os.policy /usr/share/personal-os/initramfs/plymouth-hook; do
     perm_one "$f"
   done
+  # The last two: whoever can change what a kind of app is made of decides
+  # what the administrator installs when it is turned on.
   for d in /etc/sudoers.d /usr/local/bin /usr/local/sbin /etc/apt/apt.conf.d /etc/sysctl.d \
-           /etc/modprobe.d /etc/polkit-1/rules.d /etc/profile.d; do
+           /etc/modprobe.d /etc/polkit-1/rules.d /etc/profile.d \
+           /usr/share/personal-os/modules /etc/personal-os/modules; do
     for f in "$(p "$d")"/*; do
       [ -e "$f" ] || continue
       perm_one "$d/${f##*/}"

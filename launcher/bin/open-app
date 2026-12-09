@@ -4,10 +4,18 @@
 # Plain POSIX sh on purpose: it needs nothing but the tools every Debian
 # system has.
 #
-# Exit codes: 0 done, 2 bad usage or missing file, 3 layer not installed,
-#             4 type not supported (yet), 5 not enough free memory, the
-#             Android container did not start, or another Windows program is
-#             still running in the Windows drive, 6 refused to run as root.
+# Exit codes: 0 done, 2 bad usage or missing file, 3 layer not installed or
+#             switched off, 4 type not supported (yet), 5 not enough free
+#             memory, the Android container did not start, the Windows drive
+#             could not be prepared, or another Windows program is still
+#             running in the Windows drive, 6 refused to run as root.
+#
+# Which kinds of apps are on is decided in Settings, under Apps, or with
+# personal-os-module; a kind that is switched off there is not used here.
+#
+# When this is started from the file manager there is no terminal to print
+# to, so what would be a message becomes a window: the Apps page of Settings
+# when the kind of app is off, a question when memory is short.
 #
 # Windows programs are started inside personal-os-sandbox, which hides the
 # rest of your files from them (see that program for what it does and does not
@@ -16,7 +24,7 @@
 #
 # Status: file-type detection, command selection, the sandbox wrapping and the
 # refusal to run as root are covered by tests/run-tests.sh. The commands handed
-# to Wine, Darling and Waydroid have not been run against the real programs yet.
+# to Darling and Waydroid have not been run against the real programs yet.
 
 set -u
 
@@ -50,6 +58,10 @@ Mac (Darling) or Android (Waydroid).
   --share DIR    let a Windows program read and change the folder DIR
                  (repeat for more folders)
   --no-sandbox   run a Windows program without the sandbox (risky)
+
+$PROG --prepare-windows
+                 set up your Windows drive now (it is otherwise set up the
+                 first time a Windows program is opened; about a minute)
 EOF
 }
 
@@ -232,6 +244,54 @@ plan() {
   return 0
 }
 
+# module_of LAYER -> the name the layer has in Settings and personal-os-module
+module_of() {
+  case $1 in
+    wine)     echo windows ;;
+    waydroid) echo android ;;
+    darling)  echo mac ;;
+  esac
+}
+
+# switched_off LAYER -> true if the layer was switched off (its programs may
+# still be on the disk)
+switched_off() {
+  _m=$(module_of "$1")
+  [ -n "$_m" ] || return 1
+  [ "$(cat "${PERSONAL_OS_ROOT:-}/var/lib/personal-os/modules/$_m" 2>/dev/null)" = off ]
+}
+
+# has_window -> true when there is no terminal to print to, but a desktop and
+# the Settings program to show a window with
+has_window() {
+  [ "${PERSONAL_OS_NO_WINDOW:-0}" != 1 ] || return 1
+  if [ "${PERSONAL_OS_WINDOW:-0}" != 1 ] && [ -t 2 ]; then return 1; fi
+  [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && command -v personal-os-settings >/dev/null 2>&1
+}
+
+# The Windows drive: where it is, and setting it up. Wine fills a new drive
+# with its own copy of a Windows folder tree, which takes about a minute.
+# While it does, it would offer to download two add-ons (for .NET programs
+# and for built-in web pages) in a window of its own; that offer is switched
+# off for this one step, so that nothing waits for an answer.
+wine_drive() {
+  printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/personal-os/wine/default"
+}
+
+prepare_windows() {
+  _drive=$(wine_drive)
+  if [ -f "$_drive/system.reg" ]; then return 0; fi
+  say "setting up your Windows drive (once, about a minute): $_drive"
+  WINEDLLOVERRIDES='mscoree=d;mshtml=d' WINEDEBUG=${WINEDEBUG:--all} \
+    "$SBX" --wineprefix "$_drive" -- wineboot --init
+  _rc=$?
+  if [ ! -f "$_drive/system.reg" ]; then
+    say "the Windows drive could not be set up (wineboot ended with status $_rc)."
+    return 1
+  fi
+  return 0
+}
+
 # Free-memory floor per layer, in MB. Rough starting values, to be measured.
 min_mb() {
   case $1 in
@@ -253,6 +313,13 @@ check_memory() {
   have=$(avail_mb)
   [ -n "$have" ] || return 0
   if [ "$have" -lt "$need" ]; then
+    if has_window; then
+      # No terminal to say it on: ask in a window, and go on only on a yes.
+      personal-os-settings ask --warning --title "Memory is short" \
+        --text "Only ${have} MB of memory is free, and the ${LAYERNAME} wants about ${need} MB. The PC may become slow, or hang, if this is started now. Closing other programs first helps." \
+        --ok "Start anyway" --cancel "Do not start" && return 0
+      return 1
+    fi
     say "low memory: ${have} MB free, about ${need} MB recommended for the ${LAYERNAME}. Close some apps first, or use --force."
     return 1
   fi
@@ -280,8 +347,10 @@ ensure_android() {
 # ---- main ----------------------------------------------------------------
 
 FILE=
+PREPARE=0
 while [ $# -gt 0 ]; do
   case $1 in
+    --prepare-windows) PREPARE=1 ;;
     --dry-run)    DRY=1 ;;
     --detect)     DETECT_ONLY=1 ;;
     --force)      FORCE=1 ;;
@@ -298,6 +367,25 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$PREPARE" -eq 1 ]; then
+  if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+    say "refusing to set up a Windows drive for root. Log in as a normal user and try again."
+    exit 6
+  fi
+  if ! command -v wine >/dev/null 2>&1 || switched_off wine; then
+    say "Windows apps are not on. Turn them on in Settings, under Apps (or: sudo personal-os-module on windows)."
+    exit 3
+  fi
+  if ! command -v "$SBX" >/dev/null 2>&1; then
+    say "the sandbox ($SBX) is not installed, so the Windows drive was not set up."
+    exit 3
+  fi
+  if [ -z "${HOME:-}" ]; then say "HOME is not set, so there is no place for the Windows drive."; exit 2; fi
+  prepare_windows || exit 5
+  echo "Your Windows drive is ready."
+  exit 0
+fi
 
 if [ -z "$FILE" ]; then usage; exit 2; fi
 
@@ -324,8 +412,23 @@ if ! plan "$KIND" "$ABS"; then
   exit 4
 fi
 
-if [ -n "$REQCMD" ] && ! command -v "$REQCMD" >/dev/null 2>&1; then
-  say "the ${LAYERNAME} is not installed. Add it in Settings, under Modules."
+if [ -n "$REQCMD" ] && [ "$LAYER" != core ]; then
+  _why=
+  if ! command -v "$REQCMD" >/dev/null 2>&1; then
+    _why="the ${LAYERNAME} is not installed. Turn it on in Settings, under Apps (or: sudo personal-os-module on $(module_of "$LAYER"))."
+  elif switched_off "$LAYER"; then
+    _why="the ${LAYERNAME} is switched off. Turn it on in Settings, under Apps (or: sudo personal-os-module on $(module_of "$LAYER"))."
+  fi
+  if [ -n "$_why" ]; then
+    if [ "$DRY" -eq 0 ] && has_window; then
+      # No terminal to say it on: show the page where it can be turned on.
+      exec personal-os-settings apps --want "$(module_of "$LAYER")" --file "$ABS"
+    fi
+    say "$_why"
+    exit 3
+  fi
+elif [ -n "$REQCMD" ] && ! command -v "$REQCMD" >/dev/null 2>&1; then
+  say "the ${LAYERNAME} is not installed."
   exit 3
 fi
 
@@ -341,7 +444,7 @@ if [ "$SANDBOX" -eq 1 ]; then
       say "HOME is not set, so there is no place for the Windows drive."
       exit 2
     fi
-    WINEDRIVE=${XDG_DATA_HOME:-$HOME/.local/share}/personal-os/wine/default
+    WINEDRIVE=$(wine_drive)
     # A program that lives in the Windows drive can be reached already. Sharing
     # its file a second time, read-only, would only stop it from updating or
     # removing itself.
@@ -373,6 +476,16 @@ fi
 
 if [ "$LAYER" = waydroid ]; then
   ensure_android || exit 5
+fi
+
+if [ "$LAYER" = wine ]; then
+  # Wine's own notes about what it has not implemented fill a screen for
+  # every program; ask for them with WINEDEBUG when something does not work.
+  : "${WINEDEBUG:=-all}"
+  export WINEDEBUG
+  if [ "$NOSANDBOX" -eq 0 ]; then
+    prepare_windows || exit 5
+  fi
 fi
 
 # shellcheck disable=SC2086
