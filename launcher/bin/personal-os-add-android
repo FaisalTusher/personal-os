@@ -81,6 +81,10 @@ SERVICE=waydroid-container.service
 # The container tools bring a network service of their own (a bridge, a name
 # service, firewall rules). Waydroid has its own; this one is not needed.
 UNNEEDED="lxc-net.service lxc.service"
+# They also bring a helper that runs with the administrator's rights for
+# ordinary users who make containers of their own. Waydroid, which is run by
+# the administrator, does not use it, so it loses that right.
+SETUID_HELPERS="/usr/libexec/lxc/lxc-user-nic /usr/lib/x86_64-linux-gnu/lxc/lxc-user-nic"
 
 ROOT=${PERSONAL_OS_ROOT:-}
 RUN_UID=${PERSONAL_OS_TEST_UID:-$(id -u)}
@@ -341,6 +345,15 @@ quiet_extras() {
     svc disable --now "$_u" >/dev/null 2>&1 || true
   done
   svc mask lxc-net.service >/dev/null 2>&1 || true
+  for _f in $SETUID_HELPERS; do
+    [ -u "$ROOT$_f" ] || continue
+    # recorded with the package system, so that an update of the package keeps it
+    if [ -z "$ROOT" ] && command -v dpkg-statoverride >/dev/null 2>&1; then
+      dpkg-statoverride --update --add root root 0755 "$_f" >/dev/null 2>&1 || chmod u-s "$_f" 2>/dev/null || true
+    else
+      chmod u-s "$ROOT$_f" 2>/dev/null || true
+    fi
+  done
 }
 
 # Started only if it is not running: a restart would end an Android session
@@ -531,6 +544,11 @@ EOF
   esac
   rm -f "$ROOT$PIN" "$ROOT$SOURCES" "$ROOT$KEYRING"
   svc unmask lxc-net.service >/dev/null 2>&1 || true
+  if [ -z "$ROOT" ] && command -v dpkg-statoverride >/dev/null 2>&1; then
+    for _f in $SETUID_HELPERS; do
+      dpkg-statoverride --remove "$_f" >/dev/null 2>&1 || true
+    done
+  fi
   apt_run update >/dev/null 2>&1 || say "note: could not refresh the package lists just now; run 'sudo apt-get update' later"
   step "done"
   echo

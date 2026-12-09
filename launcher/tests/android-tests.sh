@@ -83,7 +83,7 @@ check swap-pin-changed-one-line 1 "$(grep -c "^PINNED_FPR=$FPR_A\$" "$GOOD")"
 # ---- stand-ins ------------------------------------------------------------------
 
 mkdir -p "$T/base" "$T/bin" "$T/stand" "$T/tmp" "$T/home"
-for c in awk cat cmp cp cut date df dirname env find grep head id install ln mkdir mktemp mv rm sed sort tail tr wc; do
+for c in awk cat chmod cmp cp cut date df dirname env find grep head id install ln mkdir mktemp mv rm sed sort tail tr wc; do
   # the plain system tool, not a wrapper that happens to come first in PATH
   if [ -x "/usr/bin/$c" ]; then p=/usr/bin/$c; elif [ -x "/bin/$c" ]; then p=/bin/$c; else p=$(command -v "$c"); fi
   ln -sf "$p" "$T/base/$c"
@@ -340,6 +340,11 @@ check install-armoured-key-stored-binary no "$(grep -q 'BEGIN PGP' "$KEYFILE" &&
 reset; : > "$FAKE_STATE/active-waydroid-container.service"
 add --yes </dev/null >/dev/null 2>&1
 check install-running-service-left-alone no "$(grep -q 'systemctl start' "$FAKE_SVCLOG" && echo yes || echo no)"
+
+# the container tools' helper for ordinary users loses its administrator's right
+reset; mkdir -p "$R/usr/libexec/lxc"; echo helper > "$R/usr/libexec/lxc/lxc-user-nic"; chmod 4755 "$R/usr/libexec/lxc/lxc-user-nic"
+add --yes </dev/null >/dev/null 2>&1
+check install-setuid-helper-tamed 755 "$(stat -c %a "$R/usr/libexec/lxc/lxc-user-nic")"
 
 # asking first; the plan
 reset

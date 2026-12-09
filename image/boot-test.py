@@ -484,6 +484,7 @@ pkill -x chromium
 pkill -x pcmanfm
 pkill -f bin/personal-os-settings
 sleep 3
+echo "password window gone with the request: $(pgrep -c -x pkexec) request(s) left"
 echo "--- off and on again"
 personal-os-module off windows --yes >/dev/null 2>&1
 echo "switched off: exit status $?; $(personal-os-module list 2>&1 | head -n 1); open-app then says: $(asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" 2>&1 | tail -n 1 | cut -c 1-110)"
@@ -594,13 +595,14 @@ sleep 9
 t0=$(date +%s)
 echo "PERSONAL-OS-SWITCH Android apps|warning"
 i=0
-while [ "$i" -lt 80 ] && ! pgrep -f 'personal-os-module on android' >/dev/null; do sleep 2; i=$((i + 2)); done
-if pgrep -f 'personal-os-module on android' >/dev/null; then
+# (the switch program itself, not the password window that waits before it)
+while [ "$i" -lt 80 ] && ! pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on android' >/dev/null; do sleep 2; i=$((i + 2)); done
+if pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on android' >/dev/null; then
   echo "the switch in Settings started the set-up: 1"
   sleep 20
   shot android-1-working
   i=0
-  while [ "$i" -lt 2400 ] && pgrep -f 'personal-os-module on android' >/dev/null; do sleep 5; i=$((i + 5)); done
+  while [ "$i" -lt 2400 ] && pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on android' >/dev/null; do sleep 5; i=$((i + 5)); done
   echo "turning Android apps on: finished $(($(date +%s) - t0)) seconds after the click"
   sleep 8
   shot android-1-turned-on
