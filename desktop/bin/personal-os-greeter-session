@@ -1,0 +1,71 @@
+#!/bin/sh
+# personal-os-greeter-session - what the login manager (greetd) starts on the
+# first console of an installed system: the Personal OS login screen, alone
+# on the screen.
+#
+# The login screen (personal-os-greeter) is a small window program; "cage"
+# shows exactly one window, full screen, and nothing else: no desktop, no
+# menus, no other program can be started from it. Both run as the system
+# account _greetd, which owns nothing and may do nothing; checking the
+# password and starting your session is done by greetd itself.
+#
+# If the login screen cannot start (a damaged file, a graphics problem), the
+# text login that comes with greetd takes its place, so there is always a way
+# in. What went wrong is written to the system journal:
+#     journalctl -t personal-os-login
+#
+# Settings: /etc/greetd/config.toml starts this program;
+# /etc/personal-os/greeter.conf and greeter.css change how the screen looks.
+
+PROG=personal-os-greeter-session
+PATH=/usr/local/bin:/usr/bin:/bin
+export PATH
+
+KEYBOARD=${PERSONAL_OS_KEYBOARD_FILE:-/etc/default/keyboard}
+if [ -r "$KEYBOARD" ]; then
+  # shellcheck source=/dev/null
+  . "$KEYBOARD"
+  [ -z "${XKBLAYOUT:-}" ]  || export XKB_DEFAULT_LAYOUT="$XKBLAYOUT"
+  [ -z "${XKBMODEL:-}" ]   || export XKB_DEFAULT_MODEL="$XKBMODEL"
+  [ -z "${XKBVARIANT:-}" ] || export XKB_DEFAULT_VARIANT="$XKBVARIANT"
+  [ -z "${XKBOPTIONS:-}" ] || export XKB_DEFAULT_OPTIONS="$XKBOPTIONS"
+fi
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GDK_BACKEND=wayland
+# The login screen has no use for these, and they would only slow it down.
+export NO_AT_BRIDGE=1
+export GTK_A11Y=none
+
+TEXT_LOGIN=${PERSONAL_OS_TEXT_LOGIN:-/usr/sbin/agreety}
+log=${XDG_RUNTIME_DIR:-/tmp}/personal-os-greeter.log
+
+# The login screen leaves this file behind when a login has worked and the
+# session is about to start. Then nothing else may be started here, whatever
+# the status the window program ends with.
+mark=${XDG_RUNTIME_DIR:-/tmp}/personal-os-greeter.done
+rm -f "$mark"
+
+if command -v cage >/dev/null 2>&1 && command -v personal-os-greeter >/dev/null 2>&1; then
+  cage -s -d -- personal-os-greeter >"$log" 2>&1
+  rc=$?
+  if [ -e "$mark" ]; then
+    rm -f "$mark"
+    exit 0
+  fi
+  # 0 without the file: the computer is shutting down, or the screen was closed.
+  [ "$rc" -eq 0 ] && exit 0
+  if command -v logger >/dev/null 2>&1; then
+    logger -t personal-os-login "the login screen ended with status $rc; the text login takes over. Its last words:"
+    tail -n 25 "$log" 2>/dev/null | logger -t personal-os-login
+  fi
+else
+  if command -v logger >/dev/null 2>&1; then
+    logger -t personal-os-login "cage or personal-os-greeter is not installed; using the text login"
+  fi
+fi
+
+if [ -x "$TEXT_LOGIN" ]; then
+  exec "$TEXT_LOGIN" --cmd personal-os-desktop
+fi
+printf '%s: neither the login screen nor the text login could start\n' "$PROG" >&2
+exit 1

@@ -306,6 +306,31 @@ mutated perms-link-to-loose-file        PERMS '/usr/local/bin/extra-tool can be 
 mutated perms-kernel-settings-writable  PERMS '90-personal-os-hardening.conf can be changed' m_perm_sysctl
 mutated perms-session-script-writable   PERMS 'personal-os-session.sh can be changed' m_perm_session
 
+# the login screen: no automatic login, no rights for the screen, settings only root can change
+m_login_auto()    { printf '\n[initial_session]\ncommand = "personal-os-desktop"\nuser = "tester"\n' >> "$M/etc/greetd/config.toml"; }
+m_login_root()    { sed -i 's/^user = "_greetd"$/user = "root"/' "$M/etc/greetd/config.toml"; }
+m_login_nouser()  { sed -i '/^user = "_greetd"$/d' "$M/etc/greetd/config.toml"; }
+m_login_perm()    { chmod 0666 "$M/etc/greetd/config.toml"; }
+m_login_css()     { chmod 0664 "$M/usr/share/personal-os/greeter.css"; }
+m_login_conf()    { chmod 0646 "$M/etc/personal-os/greeter.conf"; }
+mutated login-automatic                 LOGIN 'logged in automatically, without a password' m_login_auto
+mutated login-screen-as-root            LOGIN "the login screen runs as 'root'" m_login_root
+mutated login-screen-as-nobody-named    LOGIN "the login screen runs as 'nobody named'" m_login_nouser
+mutated login-settings-writable         PERMS '/etc/greetd/config.toml can be changed' m_login_perm
+mutated login-style-writable            PERMS 'greeter.css can be changed' m_login_css
+mutated login-conf-writable             PERMS 'greeter.conf can be changed' m_login_conf
+run_audit --profile overlay --root "$OV"
+check_has login-good-no-auto "$OUT" '^PASS +LOGIN +nobody is logged in automatically'
+check_has login-good-account "$OUT" '^PASS +LOGIN +the login screen runs as the account _greetd'
+check_has login-good-not-live "$OUT" '^PASS +LOGIN +the login screen stays out of the live session'
+rm -rf "$T/m"; cp -R "$OV" "$T/m"; chmod -R u+rwX "$T/m"; rm -rf "$T/m/etc/greetd"
+run_audit --profile overlay --root "$T/m"
+check_has login-none-is-skipped "$OUT" '^SKIP +LOGIN +no login screen in this system'
+check login-none-exit 0 "$RC"
+rm -rf "$T/m"; cp -R "$OV" "$T/m"; chmod -R u+rwX "$T/m"; rm -f "$T/m/etc/systemd/system/greetd.service.d/personal-os.conf"
+run_audit --profile overlay --root "$T/m"
+check_has login-in-live-session-warned "$OUT" '^WARN +LOGIN +nothing keeps the login screen out of the live session'
+
 # sudo ignores files with a dot or a ~ in the name
 m_sudo_dotname()  { printf 'Defaults passwd_tries=3\n' > "$M/etc/sudoers.d/20-extra.conf"; }
 m_sudo_tilde()    { printf 'Defaults passwd_tries=3\n' > "$M/etc/sudoers.d/20-extra~"; }
@@ -1326,7 +1351,10 @@ for f in "$OV"/usr/local/bin/* "$OV"/usr/local/sbin/* "$OV"/etc/skel/.config/lab
          "$OV"/etc/skel/.config/labwc/environment "$OV"/etc/profile.d/*.sh \
          "$T"/work/config/hooks/live/*.hook.chroot; do
   [ -f "$f" ] || continue
-  check "shell-syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)"
+  case $(head -n 1 "$f") in
+    *python3*) check "python-syntax-${f##*/}" "" "$(python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f" 2>&1 | tail -n 1)" ;;
+    *)         check "shell-syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)" ;;
+  esac
 done
 
 # hooks stop on the first error, and every hook has a shebang
@@ -1917,7 +1945,7 @@ check lock-screen-lines-wellformed "" "$(grep -v '^#' "$LOCK" | grep -v '^$' | g
 check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" "^swayidle -w timeout 300 swaylock -f -c [0-9a-f]{6} before-sleep swaylock -f -c [0-9a-f]{6}\$"
 # menu entries and icons: this system's own (/usr/local/share) before Debian's,
 # unless something (Flatpak, say) has already set the list
-check_has desktop-own-entries-first "$(cat "$OV/etc/profile.d/personal-os-session.sh")" '^  export XDG_DATA_DIRS="\$\{XDG_DATA_DIRS:-/usr/local/share:/usr/share\}"$'
+check_has desktop-own-entries-first "$(cat "$OV/usr/local/bin/personal-os-desktop")" '^export XDG_DATA_DIRS="\$\{XDG_DATA_DIRS:-/usr/local/share:/usr/share\}"$'
 # the password prompt program: in the package list, and started with the desktop
 check desktop-password-prompt-listed 1 "$(grep -cx lxpolkit "$REPO"/image/config/package-lists/personal-os.list.chroot)"
 check_has desktop-password-prompt-started "$(cat "$AUTOSTART")" '^lxpolkit >/dev/null 2>&1 &$'
@@ -1930,7 +1958,10 @@ LOOKHOOK=$T/work/config/hooks/live/5160-personal-os-installer-look.hook.chroot
 check installer-look-hook-staged yes "$([ -x "$LOOKHOOK" ] && echo yes || echo no)"
 BRAND=$OV/etc/calamares/branding/personal-os
 check_has installer-brand-name "$(cat "$BRAND/branding.desc")" '^    productName: +Personal OS$'
-check_has installer-brand-keeps-efi-name "$(cat "$BRAND/branding.desc")" '^    bootloaderEntryName: +Debian$'
+# The installed system is called Personal OS; the boot loader's folder on the
+# EFI partition is kept "debian" by the hook below and by the start-up menu's
+# settings, not by this name any more.
+check_has installer-brand-system-name "$(cat "$BRAND/branding.desc")" '^    bootloaderEntryName: +Personal OS$'
 check installer-brand-no-link "" "$(grep -E '^ +[a-zA-Z]+Url:' "$BRAND/branding.desc" | grep -v '""$')"
 missing=
 for f in logo.png welcome.png slide1.png show.qml; do [ -s "$BRAND/$f" ] || missing="$missing $f"; done
@@ -1965,6 +1996,8 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / true 2>/dev/null; the
     cp -R "$BRAND" "$T/cal/branding/personal-os"
     printf '# Debian settings\n---\nsequence:\n- show:\n  - welcome\n- exec:\n  - partition\n  - a-new-debian-step\nbranding: debian\nprompt-install: false\n' > "$T/cal/settings.conf"
     printf '%s\n' '---' 'showSupportUrl:         true' 'showKnownIssuesUrl:     true' 'showReleaseNotesUrl:    true' 'requirements:' '    requiredStorage:    15' > "$T/cal/modules/welcome.conf"
+    # as Debian 13 ships it (read from a real image on 9 December 2026)
+    printf '%s\n' '---' 'efiBootLoader: "grub"' 'kernel: "/vmlinuz-linux"' 'timeout: "10"' 'grubInstall: "grub-install"' 'grubMkconfig: "grub-mkconfig"' 'grubCfg: "/boot/grub/grub.cfg"' 'installEFIFallback: true' > "$T/cal/modules/bootloader.conf"
   }
   lookhook() { bwrap --ro-bind / / --bind "$T/caletc" /etc --dev /dev sh "$LOOKHOOK" >"$T/look.out" 2>&1; }
   mkcal; lookhook
@@ -1973,8 +2006,21 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / true 2>/dev/null; the
   check installer-look-keeps-debians-steps 1 "$(grep -c 'a-new-debian-step' "$T/cal/settings.conf")"
   check installer-look-no-links "false false false" "$(sed -n 's/^show[A-Za-z]*Url: *//p' "$T/cal/modules/welcome.conf" | tr '\n' ' ' | sed 's/ $//')"
   check installer-look-keeps-requirements 1 "$(grep -c 'requiredStorage:    15' "$T/cal/modules/welcome.conf")"
+  check installer-look-efi-folder-stays-debian 'efiBootloaderId: "debian"' "$(grep '^efiBootloaderId' "$T/cal/modules/bootloader.conf")"
+  check installer-look-keeps-debians-boot-settings 7 "$(grep -c -E '^(efiBootLoader|kernel|timeout|grubInstall|grubMkconfig|grubCfg|installEFIFallback):' "$T/cal/modules/bootloader.conf")"
+  check installer-look-boot-settings-still-yaml ok "$(python3 - "$T/cal/modules/bootloader.conf" <<'EOF'
+import re, sys
+keys = [m.group(1) for line in open(sys.argv[1]) if (m := re.match(r"^([A-Za-z]+): \S", line))]
+print("ok" if len(keys) == 8 and len(set(keys)) == 8 else "keys: %s" % keys)
+EOF
+)"
   mkcal; lookhook; lookhook
-  check installer-look-twice-is-fine "0 1" "$? $(grep -c '^branding: personal-os$' "$T/cal/settings.conf")"
+  check installer-look-twice-is-fine "0 1 1" "$? $(grep -c '^branding: personal-os$' "$T/cal/settings.conf") $(grep -c '^efiBootloaderId: "debian"$' "$T/cal/modules/bootloader.conf")"
+  mkcal; echo 'efiBootloaderId: "something-else"' >> "$T/cal/modules/bootloader.conf"; lookhook
+  check installer-look-efi-folder-set-right "0 1" "$? $(grep -c '^efiBootloaderId: "debian"$' "$T/cal/modules/bootloader.conf")"
+  mkcal; rm -f "$T/cal/modules/bootloader.conf"; lookhook
+  check installer-look-no-boot-settings-stops 1 "$?"
+  check_has installer-look-no-boot-settings-says "$(cat "$T/look.out")" 'boot loader settings .* are not in the image'
   mkcal; sed -i '/^branding:/d' "$T/cal/settings.conf"; lookhook
   check installer-look-no-branding-line-stops 1 "$?"
   check_has installer-look-no-branding-line-says "$(cat "$T/look.out")" 'could not set the installer.s branding'
@@ -2110,6 +2156,9 @@ apt-get update: exit status 0 after 1 tries
 chromium page: <html><head></head><body><p>page-ok</p></body></html>
 sandbox: inside-ok 
 running calamares: 1
+login manager: inactive; text login on the first console: active
+start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0; other graphics drivers 61
+start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0"""
 chrome = good + """
 add-chrome: exit status 0
@@ -2135,6 +2184,12 @@ for what, report, uefi, with_chrome, finished in (
         ("rail part not made", good + "\nrail problem: [warning] module wlr/taskbar: no protocol", True, False, True),
         ("rail other words", good + "\nrail problem: [error] Can't open RFKILL control device\nrail: Task (1) setting app_id to foot", True, False, True),
         ("locked", good.replace("screen locked: 0", "screen locked: 1"), True, False, True),
+        ("login screen in the live session", good.replace("login manager: inactive", "login manager: active"), True, False, True),
+        ("no text login in the live session", good.replace("console: active", "console: inactive"), True, False, True),
+        ("picture not in the start-up files", good.replace("our picture 1", "our picture 0"), True, False, True),
+        ("big drivers in the start-up files", good.replace("drivers 0, their firmware 0", "drivers 14, their firmware 212"), True, False, True),
+        ("picture gives way to text", good.replace("screen draws: 1", "screen draws: 0"), True, False, True),
+        ("no start-up picture program", good.replace("start-up picture: active", "start-up picture: inactive"), True, False, True),
         ("chrome missing", good, False, True, True),
         ("chrome failed", chrome.replace("add-chrome: exit status 0", "add-chrome: exit status 5"), False, True, True)):
     print(what + ":", "; ".join(bt.judge(report, uefi, with_chrome, finished)))
@@ -2173,6 +2228,12 @@ rail part fails: the rail cannot show its part \"clock#hour\"
 rail part not made: the rail cannot show its part \"wlr/taskbar\"
 rail other words: 
 locked: the live session locked its screen, and its password is public
+login screen in the live session: not seen: login manager: inactive
+no text login in the live session: not seen: text login on the first console: active
+picture not in the start-up files: not seen: start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;
+big drivers in the start-up files: not seen: start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;
+picture gives way to text: not seen: start-up picture: active; it stays until the next screen draws: 1
+no start-up picture program: not seen: start-up picture: active; it stays until the next screen draws: 1
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
 chrome failed: not seen: add-chrome: exit status 0
 False True True" "$got"
@@ -2326,6 +2387,9 @@ WARN  DISK  the system disk is not encrypted
 apt-get update: exit status 0 after 1 tries
 chromium page: <html><head></head><body><p>page-ok</p></body></html>
 sandbox: inside-ok 
+login manager: active; its screen still running: 0; text login on the first console: inactive
+start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0; other graphics drivers 61
+start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0 after 85 seconds of checks
 password window open (a request is waiting): 1"""
 print("installed, good:", bt.judge_installed(good, True))
@@ -2354,6 +2418,11 @@ for what, old, new in (
         ("no password window", "is waiting): 1", "is waiting): 0"),
         ("firewall off", "firewall=active", "firewall=inactive"),
         ("no updates", "updates=enabled", "updates=disabled"),
+        ("no login manager", "login manager: active", "login manager: inactive"),
+        ("login screen left running", "still running: 0", "still running: 2"),
+        ("text login beside the login screen", "first console: inactive", "first console: active"),
+        ("picture not in the start-up files", "our picture 1", "our picture 0"),
+        ("big drivers in the start-up files", "drivers 0, their firmware 0", "drivers 14, their firmware 212"),
         ("audit", "WARN  DISK", "FAIL  DISK")):
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_installed(good.replace(old, new), True))[:110])
@@ -2434,6 +2503,11 @@ no password prompt program: not seen: running the password prompt program: 1
 no password window: not seen: password window open (a request is waiting): 1
 firewall off: not seen: firewall=active
 no updates: not seen: updates=enabled
+no login manager: not seen: login manager: active; its screen still running: 0; text login on the first console: inactive
+login screen left running: not seen: login manager: active; its screen still running: 0; text login on the first console: inactive
+text login beside the login screen: not seen: login manager: active; its screen still running: 0; text login on the first console: inactive
+picture not in the start-up files: not seen: start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;
+big drivers in the start-up files: not seen: start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;
 audit: audit: FAIL DISK the system disk is not encrypted
 unfinished: the checks inside the installed system did not finish
 lock, works: ok | passwords tried: [False, True]

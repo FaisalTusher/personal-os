@@ -1,0 +1,585 @@
+#!/usr/bin/python3
+"""personal-os-greeter - the Personal OS login screen.
+
+It shows who can log in, takes the password and hands it to greetd, the
+program that checks it (through PAM, like every other login on the system)
+and then starts the desktop for that person. This program never sees whether
+a password is right; it only passes on greetd's answer. It runs as the
+system account _greetd, alone on the screen (see personal-os-greeter-session).
+
+Usage: personal-os-greeter [options]
+  --demo          no greetd: the password "demo" is accepted (for looking at
+                  the screen and for the tests)
+  --window        an ordinary window instead of the whole screen
+  --print-users   print the accounts the screen would offer, and stop
+  -h, --help
+
+What can be changed without touching this program:
+  /etc/personal-os/greeter.conf   wallpaper=FILE   the picture behind the screen
+                                  session=COMMAND  what a login starts
+                                  clock=yes|no     the time in the corner
+  /etc/personal-os/greeter.css    colours and shapes (replaces
+                                  /usr/share/personal-os/greeter.css)
+
+Exit codes: 0 a session is starting, 2 bad usage, 3 greetd cannot be reached
+or the toolkit is missing (the text login then takes over).
+"""
+import json
+import os
+import pwd
+import queue
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+PROG = "personal-os-greeter"
+CONF = os.environ.get("PERSONAL_OS_GREETER_CONF", "/etc/personal-os/greeter.conf")
+CSS_FILES = (os.environ.get("PERSONAL_OS_GREETER_CSS", "/etc/personal-os/greeter.css"),
+             "/usr/share/personal-os/greeter.css")
+MARK = "/usr/share/personal-os/mark.png"
+DEFAULTS = {"wallpaper": "/usr/share/personal-os/wallpaper.jpg", "session": "personal-os-desktop", "clock": "yes"}
+# What the desktop is told about itself; pam_systemd reads the first of them.
+SESSION_ENV = ["XDG_SESSION_TYPE=wayland", "XDG_CURRENT_DESKTOP=labwc:wlroots", "XDG_SESSION_DESKTOP=personal-os"]
+LIMIT = 1 << 20     # no message from greetd is anywhere near this long
+# Left behind when a session is about to start, for personal-os-greeter-session:
+# whatever happens to this program or its window afterwards, the login worked
+# and the text login must not take over.
+DONE_MARK = "personal-os-greeter.done"
+
+
+def leave_mark():
+    folder = os.environ.get("XDG_RUNTIME_DIR", "")
+    if folder and os.path.isdir(folder):
+        try:
+            with open(os.path.join(folder, DONE_MARK), "w", encoding="ascii"):
+                pass
+        except OSError:
+            pass
+
+
+def read_conf(path=None):
+    """-> the settings: the defaults, changed by plain name=value lines"""
+    conf = dict(DEFAULTS)
+    try:
+        with open(path or CONF, encoding="utf-8") as lines:
+            for line in lines:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                name, value = line.split("=", 1)
+                name, value = name.strip().lower(), value.strip().strip('"')
+                if name in conf and value:
+                    conf[name] = value
+    except OSError:
+        pass
+    return conf
+
+
+def login_range(path="/etc/login.defs"):
+    """-> (lowest, highest) number of an ordinary person's account"""
+    low, high = 1000, 60000
+    try:
+        with open(path, encoding="utf-8") as lines:
+            for line in lines:
+                words = line.split()
+                if len(words) == 2 and words[1].isdigit():
+                    if words[0] == "UID_MIN":
+                        low = int(words[1])
+                    elif words[0] == "UID_MAX":
+                        high = int(words[1])
+    except OSError:
+        pass
+    return low, high
+
+
+def people(entries=None, limits=None):
+    """-> [(login name, name to show), ...]: the accounts of people, which are
+    the ones in the ordinary number range that have a real shell"""
+    low, high = limits or login_range()
+    found = []
+    for entry in (pwd.getpwall() if entries is None else entries):
+        shell = entry.pw_shell.rsplit("/", 1)[-1]
+        if not low <= entry.pw_uid <= high or shell in ("nologin", "false", "sync", ""):
+            continue
+        shown = entry.pw_gecos.split(",", 1)[0].strip() or entry.pw_name
+        found.append((entry.pw_name, shown))
+    return sorted(found, key=lambda person: person[1].lower())
+
+
+class Greetd:
+    """A connection to greetd. Every message is JSON text, sent after its
+    length as a 32-bit number in this machine's byte order."""
+
+    def __init__(self, path):
+        self.path = path
+        self.sock = None
+
+    def open(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(180)
+        self.sock.connect(self.path)
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def _read(self, count):
+        data = b""
+        while len(data) < count:
+            piece = self.sock.recv(count - len(data))
+            if not piece:
+                raise OSError("greetd closed the connection")
+            data += piece
+        return data
+
+    def call(self, message):
+        data = json.dumps(message).encode()
+        self.sock.sendall(struct.pack("=I", len(data)) + data)
+        (size,) = struct.unpack("=I", self._read(4))
+        if size > LIMIT:
+            raise OSError("greetd sent a message of %d bytes" % size)
+        reply = json.loads(self._read(size).decode())
+        if not isinstance(reply, dict):
+            raise OSError("greetd sent something that is not a message")
+        return reply
+
+
+class DemoGreetd:
+    """Stands in for greetd with --demo: one question, and "demo" is right."""
+
+    def __init__(self):
+        self.asked = False
+
+    def open(self):
+        self.asked = False
+
+    def close(self):
+        pass
+
+    def call(self, message):
+        kind = message.get("type")
+        if kind == "create_session":
+            self.asked = True
+            return {"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password: "}
+        if kind == "post_auth_message_response" and self.asked:
+            time.sleep(0.6)
+            if message.get("response") == "demo":
+                return {"type": "success"}
+            return {"type": "error", "error_type": "auth_error", "description": "pam_authenticate: AUTH_ERR"}
+        return {"type": "success"}
+
+
+def conversation(greetd, username, answer):
+    """One login attempt. answer(kind, text) is called for each thing greetd
+    says: for a question ("secret": typed unseen, "visible": typed in the open)
+    it returns the reply, or None to give up; for a notice ("info", "error")
+    its result is ignored. -> (True, "") when greetd is ready to start the
+    session, else (False, why), where why is "wrong" for a refused password."""
+    reply = greetd.call({"type": "create_session", "username": username})
+    for _ in range(24):
+        kind = reply.get("type")
+        if kind == "success":
+            return True, ""
+        if kind == "error":
+            why = "wrong" if reply.get("error_type") == "auth_error" else str(reply.get("description", ""))[:200]
+            try:
+                greetd.call({"type": "cancel_session"})
+            except (OSError, ValueError):
+                pass
+            return False, why or "refused"
+        if kind != "auth_message":
+            return False, "greetd sent an answer this program does not know (%s)" % str(kind)[:40]
+        sort, text = reply.get("auth_message_type"), str(reply.get("auth_message", ""))
+        if sort in ("secret", "visible"):
+            response = answer(sort, text)
+            if response is None:
+                try:
+                    greetd.call({"type": "cancel_session"})
+                except (OSError, ValueError):
+                    pass
+                return False, "stopped"
+            reply = greetd.call({"type": "post_auth_message_response", "response": response})
+        else:
+            answer("error" if sort == "error" else "info", text)
+            reply = greetd.call({"type": "post_auth_message_response"})
+    try:
+        greetd.call({"type": "cancel_session"})
+    except (OSError, ValueError):
+        pass
+    return False, "greetd asked too many questions"
+
+
+def start_session(greetd, command):
+    """-> "" when greetd has taken the order to start the session, else why not"""
+    reply = greetd.call({"type": "start_session", "cmd": command.split(), "env": SESSION_ENV})
+    if reply.get("type") == "success":
+        return ""
+    return str(reply.get("description", "greetd refused to start the session"))[:200]
+
+
+def css_text(conf):
+    """-> the style sheet, with the wallpaper's address filled in"""
+    text = ""
+    for path in CSS_FILES:
+        try:
+            with open(path, encoding="utf-8") as sheet:
+                text = sheet.read()
+            break
+        except OSError:
+            continue
+    wallpaper = conf["wallpaper"]
+    if os.path.isfile(wallpaper) and '"' not in wallpaper and "\\" not in wallpaper and "\n" not in wallpaper:
+        address = "file://" + wallpaper
+    else:
+        address = ""
+    return text.replace("@WALLPAPER@", address)
+
+
+class Screen:
+    """The window and what happens in it."""
+
+    def __init__(self, gtk, glib, gdk, pixbuf, greetd, conf, whole_screen, demo):
+        self.Gtk, self.GLib = gtk, glib
+        self.greetd, self.conf, self.demo = greetd, conf, demo
+        self.status = 3
+        self.busy = False
+        self.replies = queue.Queue()
+        self.waiting = False            # the worker waits for an answer typed by the person
+        self.first_secret = None
+        self.people = people()
+        self.user = self.people[0][0] if self.people else ""
+        self.armed = None               # the power button that was pressed once
+
+        provider = gtk.CssProvider()
+        try:
+            provider.load_from_data(css_text(conf).encode())
+            gtk.StyleContext.add_provider_for_screen(gdk.Screen.get_default(), provider,
+                                                     gtk.STYLE_PROVIDER_PRIORITY_USER + 10)
+        except glib.Error as problem:
+            print("%s: the style sheet was not used: %s" % (PROG, problem), file=sys.stderr)
+
+        window = gtk.Window(title="Log in")
+        window.set_name("login")
+        window.set_default_size(1280, 800)
+        window.connect("destroy", lambda *_: gtk.main_quit())
+        window.connect("key-press-event", self.on_key)
+        self.window = window
+
+        overlay = gtk.Overlay()
+        window.add(overlay)
+
+        card = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)
+        card.set_name("card")
+        card.set_halign(gtk.Align.CENTER)
+        card.set_valign(gtk.Align.CENTER)
+        overlay.add(card)
+
+        self.avatar = gtk.Label(label="")
+        self.avatar.set_name("avatar")
+        self.avatar.set_halign(gtk.Align.CENTER)
+        card.pack_start(self.avatar, False, False, 0)
+        self.who = gtk.Label(label="")
+        self.who.set_name("who")
+        card.pack_start(self.who, False, False, 0)
+        self.prompt = gtk.Label(label="Password")
+        self.prompt.set_name("prompt")
+        card.pack_start(self.prompt, False, False, 0)
+        self.entry = gtk.Entry()
+        self.entry.set_name("secret")
+        self.entry.set_visibility(False)
+        self.entry.set_input_purpose(gtk.InputPurpose.PASSWORD)
+        self.entry.set_alignment(0.5)
+        self.entry.set_max_length(512)
+        self.entry.connect("activate", self.on_go)
+        card.pack_start(self.entry, False, False, 0)
+        self.go = gtk.Button(label="Log in")
+        self.go.set_name("go")
+        self.go.connect("clicked", self.on_go)
+        card.pack_start(self.go, False, False, 0)
+        self.message = gtk.Label(label="")
+        self.message.set_name("message")
+        self.message.set_line_wrap(True)
+        self.message.set_max_width_chars(44)
+        self.message.set_justify(gtk.Justification.CENTER)
+        card.pack_start(self.message, False, False, 0)
+
+        self.switcher = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        self.switcher.set_name("people")
+        self.switcher.set_halign(gtk.Align.CENTER)
+        card.pack_start(self.switcher, False, False, 0)
+        if len(self.people) > 1:
+            for name, shown in self.people[:8]:
+                button = gtk.Button(label=shown)
+                button.connect("clicked", self.on_person, name)
+                self.switcher.pack_start(button, False, False, 0)
+
+        brand = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
+        brand.set_name("brand")
+        brand.set_halign(gtk.Align.START)
+        brand.set_valign(gtk.Align.START)
+        try:
+            brand.pack_start(gtk.Image.new_from_pixbuf(pixbuf.Pixbuf.new_from_file_at_scale(MARK, 34, 34, True)),
+                             False, False, 0)
+        except glib.Error:
+            pass
+        brand.pack_start(gtk.Label(label="Personal OS"), False, False, 0)
+        overlay.add_overlay(brand)
+
+        times = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)
+        times.set_name("times")
+        times.set_halign(gtk.Align.START)
+        times.set_valign(gtk.Align.END)
+        self.clock = gtk.Label(label="")
+        self.clock.set_name("clock")
+        self.clock.set_halign(gtk.Align.START)
+        self.date = gtk.Label(label="")
+        self.date.set_name("date")
+        self.date.set_halign(gtk.Align.START)
+        times.pack_start(self.clock, False, False, 0)
+        times.pack_start(self.date, False, False, 0)
+        if conf["clock"].lower() not in ("no", "0", "off", "false"):
+            overlay.add_overlay(times)
+            self.tick()
+            glib.timeout_add_seconds(10, self.tick)
+
+        corner = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        corner.set_name("corner")
+        corner.set_halign(gtk.Align.END)
+        corner.set_valign(gtk.Align.END)
+        self.power = {}
+        for label, order in (("Restart", "reboot"), ("Shut down", "poweroff")):
+            button = gtk.Button(label=label)
+            button.connect("clicked", self.on_power, label, order)
+            corner.pack_start(button, False, False, 0)
+            self.power[order] = button
+        overlay.add_overlay(corner)
+
+        self.show_person()
+        if not self.people:
+            self.say("No account to log in with was found on this computer.")
+            self.entry.set_sensitive(False)
+            self.go.set_sensitive(False)
+        window.show_all()
+        if len(self.people) < 2:
+            self.switcher.hide()
+        if whole_screen:
+            window.fullscreen()
+        self.entry.grab_focus()
+
+    # ---- small helpers ----------------------------------------------------
+
+    def tick(self):
+        now = time.localtime()
+        self.clock.set_text(time.strftime("%H:%M", now))
+        self.date.set_text(time.strftime("%A, %d %B", now).replace(" 0", " "))
+        return True
+
+    def say(self, text, calm=False):
+        context = self.message.get_style_context()
+        if calm:
+            context.add_class("calm")
+        else:
+            context.remove_class("calm")
+        self.message.set_text(text)
+
+    def show_person(self):
+        shown = dict(self.people).get(self.user, self.user)
+        self.who.set_text(shown)
+        self.avatar.set_text((shown.strip()[:1] or "?").upper())
+        self.ask_for("secret", "Password")
+
+    def ask_for(self, sort, text):
+        text = text.strip().rstrip(":").strip() or "Password"
+        self.prompt.set_text(text[:80])
+        self.entry.set_visibility(sort == "visible")
+        self.entry.set_text("")
+
+    def set_busy(self, busy):
+        self.busy = busy
+        self.entry.set_sensitive(not busy)
+        self.go.set_sensitive(not busy)
+        self.switcher.set_sensitive(not busy)
+        if not busy:
+            self.entry.grab_focus()
+
+    # ---- what the person does --------------------------------------------
+
+    def on_key(self, _window, event):
+        if event.keyval == 0xff1b:      # Escape: start over
+            if self.waiting:
+                self.waiting = False
+                self.replies.put(None)
+            elif not self.busy:
+                self.entry.set_text("")
+                self.say("")
+            return True
+        return False
+
+    def on_person(self, _button, name):
+        if self.busy:
+            return
+        self.user = name
+        self.say("")
+        self.show_person()
+        self.entry.grab_focus()
+
+    def on_go(self, *_):
+        text = self.entry.get_text()
+        if self.waiting:
+            # an answer to a further question of greetd
+            self.waiting = False
+            self.entry.set_text("")
+            self.set_busy(True)
+            self.replies.put(text)
+            return
+        if self.busy or not self.user:
+            return
+        if not text:
+            self.say("Type your password first.")
+            return
+        self.entry.set_text("")
+        self.first_secret = text
+        self.say("Checking...", calm=True)
+        self.set_busy(True)
+        threading.Thread(target=self.work, args=(self.user,), daemon=True).start()
+
+    def on_power(self, button, label, order):
+        if self.armed != order:
+            # A second press within a few seconds does it; one stray click does not.
+            for other_order, other in self.power.items():
+                other.set_label("Restart" if other_order == "reboot" else "Shut down")
+            self.armed = order
+            button.set_label("%s: press again" % label)
+            self.GLib.timeout_add_seconds(5, self.disarm, order, label)
+            return
+        self.armed = None
+        self.say("%s..." % ("Restarting" if order == "reboot" else "Shutting down"), calm=True)
+        if self.demo:
+            print("would run: systemctl %s" % order)
+            return
+        try:
+            done = subprocess.run(["systemctl", order], capture_output=True, text=True, timeout=30, check=False)
+            if done.returncode != 0:
+                self.say("That did not work: %s" % (done.stderr.strip().splitlines() or ["no reason given"])[-1][:160])
+        except (OSError, subprocess.SubprocessError) as problem:
+            self.say("That did not work: %s" % str(problem)[:160])
+
+    def disarm(self, order, label):
+        if self.armed == order:
+            self.armed = None
+            self.power[order].set_label(label)
+        return False
+
+    # ---- the login itself, away from the window's own thread --------------
+
+    def answer(self, sort, text):
+        """Called by the worker for everything greetd says."""
+        if sort in ("info", "error"):
+            self.GLib.idle_add(self.say, text.strip()[:200], sort == "info")
+            return None
+        if sort == "secret" and self.first_secret is not None:
+            secret, self.first_secret = self.first_secret, None
+            return secret
+        self.GLib.idle_add(self.question, sort, text)
+        return self.replies.get()
+
+    def question(self, sort, text):
+        self.waiting = True
+        self.ask_for(sort, text)
+        self.set_busy(False)
+        return False
+
+    def work(self, username):
+        why = ""
+        ready = False
+        try:
+            self.greetd.open()
+            ready, why = conversation(self.greetd, username, self.answer)
+            if ready:
+                self.GLib.idle_add(self.say, "Welcome.", True)
+                why = start_session(self.greetd, self.conf["session"])
+                ready = not why
+        except (OSError, ValueError) as problem:
+            ready, why = False, "The login service did not answer (%s)." % str(problem)[:120]
+        finally:
+            self.first_secret = None
+            self.greetd.close()
+        self.GLib.idle_add(self.done, ready, why)
+
+    def done(self, ready, why):
+        self.waiting = False
+        if ready:
+            self.status = 0
+            if self.demo:
+                print("would start: %s" % self.conf["session"])
+            else:
+                leave_mark()
+            self.Gtk.main_quit()
+            return False
+        if why == "wrong":
+            self.say("That password is not right. Try again.")
+        elif why == "stopped":
+            self.say("")
+        else:
+            self.say(why if why.endswith(".") else "Could not log in: %s" % why)
+        self.show_person_keep_message()
+        self.set_busy(False)
+        return False
+
+    def show_person_keep_message(self):
+        text = self.message.get_text()
+        calm = self.message.get_style_context().has_class("calm")
+        self.show_person()
+        self.say(text, calm)
+
+
+def main(arguments):
+    demo, whole_screen = False, True
+    for word in arguments:
+        if word == "--demo":
+            demo = True
+        elif word == "--window":
+            whole_screen = False
+        elif word == "--print-users":
+            for name, shown in people():
+                print("%s|%s" % (name, shown))
+            return 0
+        elif word in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        else:
+            print("%s: unknown option: %s" % (PROG, word), file=sys.stderr)
+            return 2
+    where = os.environ.get("GREETD_SOCK", "")
+    if not demo and not where:
+        print("%s: GREETD_SOCK is not set: this program is started by greetd (or with --demo)" % PROG, file=sys.stderr)
+        return 3
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+    except (ImportError, ValueError) as problem:
+        print("%s: the window toolkit is missing: %s" % (PROG, problem), file=sys.stderr)
+        return 3
+    if not Gtk.init_check(None)[0]:
+        print("%s: no screen to show the login on" % PROG, file=sys.stderr)
+        return 3
+    settings = Gtk.Settings.get_default()
+    if settings is not None:
+        settings.set_property("gtk-application-prefer-dark-theme", True)
+    screen = Screen(Gtk, GLib, Gdk, GdkPixbuf, DemoGreetd() if demo else Greetd(where), read_conf(), whole_screen, demo)
+    Gtk.main()
+    return screen.status
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,46 @@
+#!/bin/sh
+# Personal OS: keep the start-up files small and the start-up picture ours.
+#
+# Runs whenever the start-up files (the initramfs) are made, after the hook of
+# the plymouth package. That hook copies every graphics driver into the
+# start-up files so that the picture can appear early. The drivers of the
+# large graphics chips (AMD, Intel, Nvidia) bring tens of megabytes of
+# firmware with them, which every start would have to read from the disk or
+# the USB stick first. They are taken out again here: the picture is drawn
+# through the screen the firmware has already set up, and the full driver
+# loads a moment later from the system itself, as it did before there was a
+# picture. The small drivers (virtual machines, simple chips) stay.
+#
+# Nothing here may stop the start-up files from being made: every step is
+# allowed to fail.
+
+PREREQ="plymouth"
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+  prereqs) prereqs; exit 0 ;;
+esac
+
+[ -n "${DESTDIR:-}" ] && [ -d "$DESTDIR" ] || exit 0
+
+# Our own picture, also when another package's logo was copied over it.
+theme=/usr/share/plymouth/themes/personal-os
+if [ -d "$DESTDIR$theme" ] && [ -f "$theme/watermark.png" ]; then
+  cp "$theme/watermark.png" "$DESTDIR$theme/watermark.png" 2>/dev/null || true
+fi
+
+for top in "$DESTDIR/usr/lib/modules" "$DESTDIR/lib/modules"; do
+  [ -d "$top" ] || continue
+  for drm in "$top"/*/kernel/drivers/gpu/drm; do
+    [ -d "$drm" ] || continue
+    for big in amd i915 xe nouveau radeon; do
+      rm -rf "${drm:?}/$big" 2>/dev/null || true
+    done
+  done
+done
+for top in "$DESTDIR/usr/lib/firmware" "$DESTDIR/lib/firmware"; do
+  [ -d "$top" ] || continue
+  for big in amdgpu radeon i915 xe nvidia nouveau; do
+    rm -rf "${top:?}/$big" 2>/dev/null || true
+  done
+done
+exit 0

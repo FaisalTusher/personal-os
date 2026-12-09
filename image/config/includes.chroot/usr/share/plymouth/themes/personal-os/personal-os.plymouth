@@ -1,0 +1,57 @@
+# Personal OS: the picture shown while the system starts and shuts down.
+# The mark with the name (watermark.png) over a turning ring (throbber-*.png)
+# on the system's dark blue. To change it, replace the pictures in this
+# folder, or name another theme in /etc/plymouth/plymouthd.conf; then run
+# "sudo update-initramfs -u" so that the start-up files take the change.
+[Plymouth Theme]
+Name=Personal OS
+Description=The Personal OS mark over a turning ring.
+ModuleName=two-step
+
+[two-step]
+ImageDir=/usr/share/plymouth/themes/personal-os
+DialogHorizontalAlignment=.5
+DialogVerticalAlignment=.78
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.382
+HorizontalAlignment=.5
+VerticalAlignment=.78
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.42
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x10131c
+BackgroundEndColor=0x10131c
+ProgressBarBackgroundColor=0x2e3348
+ProgressBarForegroundColor=0xffc23d
+MessageBelowAnimation=true
+
+[boot-up]
+UseEndAnimation=false
+
+[shutdown]
+UseEndAnimation=false
+
+[reboot]
+UseEndAnimation=false
+
+[updates]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Installing updates...
+SubTitle=Do not turn off your computer
+
+[system-upgrade]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Upgrading the system...
+SubTitle=Do not turn off your computer
+
+[firmware-upgrade]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Upgrading firmware...
+SubTitle=Do not turn off your computer

@@ -74,7 +74,6 @@ jobs:
                 live-build debootstrap squashfs-tools xorriso mtools dosfstools \
                 syslinux syslinux-utils isolinux grub-efi-amd64-bin grub-pc-bin \
                 gnupg ca-certificates sbsigntool
-              sh image/debian-facts.sh || true
               sh image/build.sh
             '
 

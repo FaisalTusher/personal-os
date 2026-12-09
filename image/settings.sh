@@ -29,5 +29,11 @@ IMAGE_MIRROR_SECURITY="https://deb.debian.org/debian-security/"
 # menu and (through /etc/default/grub.d) for installed systems.
 KERNEL_PARAMS="apparmor=1 security=apparmor init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 randomize_kstack_offset=on vsyscall=none"
 
+# Words for a quiet start behind the start-up picture; left out when the image
+# is built with WITH_SPLASH=0: no start-up messages unless something is
+# badly wrong, and the picture. Press Esc during start-up to see the
+# messages instead.
+SPLASH_PARAMS="quiet splash loglevel=3"
+
 # Words the audit treats as a failure if it finds them on a kernel command line.
 FORBIDDEN_PARAMS="mitigations=off nokaslr norandmaps nopti pti=off nosmep nosmap apparmor=0 init_on_alloc=0 spectre_v2=off spec_store_bypass_disable=off l1tf=off mds=off tsx_async_abort=off"

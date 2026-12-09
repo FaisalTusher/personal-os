@@ -571,7 +571,9 @@ perm_one() { # PATH-INSIDE-THE-TREE
 check_perms() {
   permbad=0
   for f in /etc/sudoers /etc/nftables.conf /etc/profile.d/personal-os-session.sh \
-           /usr/share/personal-os/settings.sh /etc/systemd/system/personal-os-firstboot.service; do
+           /usr/share/personal-os/settings.sh /etc/systemd/system/personal-os-firstboot.service \
+           /etc/greetd/config.toml /etc/personal-os/greeter.conf /etc/personal-os/greeter.css \
+           /usr/share/personal-os/greeter.css /etc/systemd/system/greetd.service.d/personal-os.conf; do
     perm_one "$f"
   done
   for d in /etc/sudoers.d /usr/local/bin /usr/local/sbin /etc/apt/apt.conf.d /etc/sysctl.d \
@@ -654,6 +656,36 @@ check_services() {
     pass SERVICES "Ctrl+Alt+Delete on a text console does not restart the computer"
   else
     fail SERVICES "Ctrl+Alt+Delete on a text console restarts the computer (anyone at the keyboard can do it, even when the screen is locked)"
+  fi
+}
+
+# ---- the login screen -------------------------------------------------------
+
+# The login manager's settings decide who gets in without a password and what
+# rights the screen that asks for it has.
+check_login() {
+  _g=$(p /etc/greetd/config.toml)
+  if [ ! -f "$_g" ]; then
+    skip LOGIN "no login screen in this system (the text login starts the desktop)"
+    return 0
+  fi
+  if grep -Eq '^[[:space:]]*\[initial_session\]' "$_g"; then
+    fail LOGIN "somebody is logged in automatically, without a password ([initial_session] in /etc/greetd/config.toml)"
+  else
+    pass LOGIN "nobody is logged in automatically: the login screen asks for a password"
+  fi
+  _u=$(sed -n '/^\[default_session\]/,/^\[/s/^[[:space:]]*user[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$_g" | head -n 1)
+  case $_u in
+    root|'')
+      fail LOGIN "the login screen runs as '${_u:-nobody named}' (/etc/greetd/config.toml); it should run as an account without rights, such as _greetd" ;;
+    *)
+      pass LOGIN "the login screen runs as the account $_u, not as the administrator" ;;
+  esac
+  _l=$(p /etc/systemd/system/greetd.service.d/personal-os.conf)
+  if grep -qx 'ConditionKernelCommandLine=!boot=live' "$_l" 2>/dev/null; then
+    pass LOGIN "the login screen stays out of the live session"
+  else
+    warn LOGIN "nothing keeps the login screen out of the live session (/etc/systemd/system/greetd.service.d/personal-os.conf)"
   fi
 }
 
@@ -852,6 +884,7 @@ check_misc_files
 check_polkit
 check_perms
 check_installer
+check_login
 
 if is_image; then
   check_packages

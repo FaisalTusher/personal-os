@@ -92,6 +92,11 @@ wireplumber
 alsa-ucm-conf
 # The screen-brightness keys of a laptop keyboard call this (45 kB).
 brightnessctl
+# Personal OS's own windows (the login screen, Settings) are written in
+# Python with the GTK 3 toolkit, which the file manager and the rail use
+# already. These two packages connect the two (Python itself comes along).
+python3-gi
+gir1.2-gtk-3.0
 
 # Network
 network-manager

@@ -1,0 +1,52 @@
+#!/bin/sh
+# personal-os-desktop - start the Personal OS desktop for the person who has
+# just logged in.
+#
+# The login screen starts it after a correct password, and so does a text
+# login on the first console when there is no login screen (see
+# /etc/profile.d/personal-os-session.sh). It tells the desktop the keyboard
+# layout chosen at install time and where the system keeps its own menu
+# entries and icons, and then becomes the desktop: when the desktop ends, the
+# session ends.
+#
+# Exit codes: 3 the desktop program (labwc) is not installed, 6 refused to
+# run as the administrator; otherwise the desktop's own.
+
+PROG=personal-os-desktop
+
+if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+  printf '%s: refusing to start a desktop for the administrator account. Log in as a normal user.\n' "$PROG" >&2
+  exit 6
+fi
+if ! command -v labwc >/dev/null 2>&1; then
+  printf '%s: the desktop program (labwc) is not installed\n' "$PROG" >&2
+  exit 3
+fi
+
+# Keyboard layout chosen at install time (/etc/default/keyboard).
+KEYBOARD=${PERSONAL_OS_KEYBOARD_FILE:-/etc/default/keyboard}
+if [ -r "$KEYBOARD" ]; then
+  # shellcheck source=/dev/null
+  . "$KEYBOARD"
+  [ -z "${XKBLAYOUT:-}" ]  || export XKB_DEFAULT_LAYOUT="$XKBLAYOUT"
+  [ -z "${XKBMODEL:-}" ]   || export XKB_DEFAULT_MODEL="$XKBMODEL"
+  [ -z "${XKBVARIANT:-}" ] || export XKB_DEFAULT_VARIANT="$XKBVARIANT"
+  [ -z "${XKBOPTIONS:-}" ] || export XKB_DEFAULT_OPTIONS="$XKBOPTIONS"
+fi
+export XDG_SESSION_TYPE=wayland
+# Where programs look for menu entries and icons. When this is not set, the
+# standard order is the same, but the rail then looks in /usr/share first and
+# shows Debian's entries and icons where this system has its own.
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export XDG_CURRENT_DESKTOP=labwc:wlroots
+
+if [ "${PERSONAL_OS_DRY_RUN:-0}" = 1 ]; then
+  printf 'layout=%s variant=%s data=%s\n' "${XKB_DEFAULT_LAYOUT:-}" "${XKB_DEFAULT_VARIANT:-}" "$XDG_DATA_DIRS"
+  exit 0
+fi
+
+# Messages from the desktop go to the system journal (journalctl -t labwc).
+if command -v systemd-cat >/dev/null 2>&1; then
+  exec systemd-cat -t labwc labwc
+fi
+exec labwc

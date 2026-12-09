@@ -18,10 +18,14 @@ strings:
     shortVersion:        1
     versionedName:       Personal OS
     shortVersionedName:  Personal OS
-    # The name of the start-up entry, and of its folder on the EFI partition.
-    # It has to stay "Debian": the signed boot loader that Secure Boot
-    # accepts looks for its settings in the folder EFI/debian.
-    bootloaderEntryName: Debian
+    # The name the installer shows for the new system on its disk page, and
+    # writes into the start-up menu's settings. The folder on the EFI
+    # partition is a different matter: it has to stay "debian", because the
+    # signed boot loader that Secure Boot accepts looks for its settings
+    # there. That is fixed in the installer's bootloader settings
+    # (efiBootloaderId, set by the image's installer hook) and in
+    # /etc/default/grub.d/60-personal-os-menu.cfg.
+    bootloaderEntryName: Personal OS
     productUrl:          ""
     supportUrl:          ""
     knownIssuesUrl:      ""

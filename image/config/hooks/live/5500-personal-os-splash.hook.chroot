@@ -1,0 +1,43 @@
+#!/bin/sh
+# Personal OS build hook: put the start-up picture into the start-up files.
+#
+# The picture's files are copied into the image after the packages are
+# installed, so the start-up files (the initramfs) made while installing do
+# not have them yet. They are made again here, and then looked at: the build
+# stops if the picture is not in them, or if the drivers of the large
+# graphics chips are (see /etc/initramfs-tools/hooks/zz-personal-os-splash).
+# Left out of the build with WITH_SPLASH=0.
+set -eu
+
+stop() {
+  echo "personal-os: $*" >&2
+  exit 1
+}
+
+[ -x /usr/sbin/plymouthd ] || stop "the start-up picture's program (plymouth) is not installed."
+[ -s /usr/share/plymouth/themes/personal-os/personal-os.plymouth ] || stop "the start-up picture's theme is not in the image."
+[ -s /usr/share/plymouth/themes/personal-os/watermark.png ] || stop "the start-up picture itself (watermark.png) is not in the image."
+found=no
+for so in /usr/lib/*/plymouth/two-step.so; do
+  if [ -e "$so" ]; then found=yes; fi
+done
+[ "$found" = yes ] || stop "the drawing method the theme uses (two-step, package plymouth-themes) is missing."
+[ -x /etc/initramfs-tools/hooks/zz-personal-os-splash ] || stop "the hook that keeps the start-up files small is missing or cannot run."
+theme=$(plymouth-set-default-theme 2>/dev/null || true)
+[ "$theme" = personal-os ] || stop "the start-up picture's theme is '$theme', not personal-os (/etc/plymouth/plymouthd.conf)."
+
+update-initramfs -u -k all
+
+seen=0
+for ini in /boot/initrd.img-*; do
+  [ -f "$ini" ] || continue
+  seen=1
+  list=$(lsinitramfs "$ini")
+  printf '%s\n' "$list" | grep -q 'themes/personal-os/watermark.png' ||
+    stop "the start-up picture is not in $ini."
+  if printf '%s\n' "$list" | grep -Eq 'drivers/gpu/drm/(amd|i915|xe|nouveau|radeon)/|firmware/(amdgpu|radeon|i915|xe|nvidia)/'; then
+    stop "$ini still holds drivers or firmware of the large graphics chips."
+  fi
+  echo "personal-os: $ini: $(($(stat -c %s "$ini") / 1048576)) MB, with the start-up picture and $(printf '%s\n' "$list" | grep -c 'drivers/gpu/drm/') small graphics driver files."
+done
+[ "$seen" = 1 ] || stop "no start-up files (/boot/initrd.img-*) were found to look at."

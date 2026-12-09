@@ -139,15 +139,11 @@ echo "--- start-up"
 echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
 dmesg 2>/dev/null | grep -i -E 'simple-framebuffer|simpledrm|efifb|bochs|fbcon|fb0:' | head -n 8 | cut -c 1-170 | sed 's/^/kernel: /'
 echo "start-up files on the stick: $(stat -c '%n %s' /run/live/medium/live/* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
-echo "--- facts for the next step"
-echo "fact: kernel settings: $(grep -E '^(# )?CONFIG_(DRM_SIMPLEDRM|SYSFB_SIMPLEFB|FB_EFI|FB_VESA|DRM_BOCHS|MAC80211_HWSIM|ANDROID_BINDER_IPC|ANDROID_BINDERFS|ANDROID_BINDER_DEVICES|PSI|PSI_DEFAULT_DISABLED|KVM|USER_NS|MEMCG)[ =]' "/boot/config-$(uname -r)" 2>&1 | tr '\n' ' ')"
-for f in bootloader displaymanager grubcfg plymouthcfg services-systemd initramfscfg; do
-  echo "fact: installer settings $f: $(grep -v '^ *#' "/etc/calamares/modules/$f.conf" 2>&1 | grep -v '^ *$' | tr '\n' '|' | cut -c 1-700)"
-done
-echo "fact: installer order: $(sed -n '/^sequence:/,$p' /etc/calamares/settings.conf 2>/dev/null | grep -v '^ *#' | tr -s ' \n' ' ' | cut -c 1-900)"
-echo "fact: python $(python3 --version 2>&1 | head -c 40); gi $(dpkg-query -W -f='${db:Status-Status}' python3-gi 2>&1 | head -c 40); toml $(dpkg-query -W -f='${db:Status-Status}' python3-toml 2>&1 | head -c 40)"
-echo "fact: default target $(systemctl get-default 2>&1); issue $(head -n 1 /etc/issue 2>&1); latin font rule $([ -e /etc/fonts/conf.d/60-latin.conf ] && echo there || echo MISSING); desktop-base $(dpkg-query -W -f='${db:Status-Status}' desktop-base 2>&1 | head -c 40)"
-echo "fact: wifi test driver $(modinfo -F filename mac80211_hwsim 2>&1 | tail -c 70); binder $(modinfo -F filename binder_linux 2>&1 | tail -c 70)"
+echo "login manager: $(systemctl is-active greetd 2>&1); text login on the first console: $(systemctl is-active getty@tty1 2>&1)"
+lsinitramfs /run/live/medium/live/initrd.img >/tmp/initrd.list 2>/dev/null
+echo "start-up files hold: our picture $(grep -c 'themes/personal-os/watermark.png' /tmp/initrd.list), the big graphics drivers $(grep -c -E 'drivers/gpu/drm/(amd|i915|xe|nouveau|radeon)/' /tmp/initrd.list), their firmware $(grep -c -E 'firmware/(amdgpu|radeon|i915|xe|nvidia)/' /tmp/initrd.list); other graphics drivers $(grep -c 'drivers/gpu/drm/' /tmp/initrd.list)"
+echo "start-up picture: $(systemctl is-active plymouth-start 2>&1); it stays until the next screen draws: $(systemctl cat plymouth-quit 2>/dev/null | grep -c 'retain-splash')"
+journalctl -b -u plymouth-start -u plymouth-quit --no-pager -o cat 2>&1 | tail -n 4 | cut -c 1-200 | sed 's/^/start-up picture says: /'
 echo "--- the rail: its own words about the open windows and about its parts"
 # A second rail for a few seconds, telling everything it does. The one on
 # screen was counted above and writes nothing down.
@@ -267,6 +263,17 @@ echo "start-up files: $(stat -c '%n %s' /boot/vmlinuz-* /boot/initrd.img-* 2>/de
 echo "boot menu settings: $(grep -h -E '^GRUB_(TIMEOUT|TIMEOUT_STYLE|DISTRIBUTOR|CMDLINE_LINUX_DEFAULT|TERMINAL_OUTPUT|DEFAULT)=' /etc/default/grub /etc/default/grub.d/*.cfg 2>/dev/null | tr '\n' ' ')"
 echo "boot menu: $(grep -c '^menuentry\|^submenu' /boot/grub/grub.cfg 2>/dev/null) entries, the first: $(sed -n "s/^menuentry '\([^']*\)'.*/\1/p" /boot/grub/grub.cfg 2>/dev/null | head -n 1)"
 echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
+echo "login manager: $(systemctl is-active greetd 2>&1); its screen still running: $(pgrep -c -f personal-os-greeter); text login on the first console: $(systemctl is-active getty@tty1 2>&1)"
+journalctl -b -t personal-os-login --no-pager -o cat 2>&1 | tail -n 12 | cut -c 1-220 | sed 's/^/login screen: /'
+journalctl -b -u greetd --no-pager -o cat 2>&1 | tail -n 6 | cut -c 1-220 | sed 's/^/login manager says: /'
+echo "sessions: $(loginctl list-sessions --no-legend 2>&1 | tr -s ' ' | tr '\n' ';' | cut -c 1-300)"
+: >/tmp/initrd.list
+for ini in /boot/initrd.img-*; do
+  [ -f "$ini" ] && lsinitramfs "$ini" >/tmp/initrd.list 2>/dev/null
+done
+echo "start-up files hold: our picture $(grep -c 'themes/personal-os/watermark.png' /tmp/initrd.list), the big graphics drivers $(grep -c -E 'drivers/gpu/drm/(amd|i915|xe|nouveau|radeon)/' /tmp/initrd.list), their firmware $(grep -c -E 'firmware/(amdgpu|radeon|i915|xe|nvidia)/' /tmp/initrd.list); other graphics drivers $(grep -c 'drivers/gpu/drm/' /tmp/initrd.list)"
+echo "start-up picture: $(systemctl is-active plymouth-start 2>&1); it stays until the next screen draws: $(systemctl cat plymouth-quit 2>/dev/null | grep -c 'retain-splash')"
+journalctl -b -u plymouth-start -u plymouth-quit --no-pager -o cat 2>&1 | tail -n 4 | cut -c 1-200 | sed 's/^/start-up picture says: /'
 echo "left of the installer's own libraries (Qt, KDE): $(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'libqt*' 'qml*' 'libkf*' 'libkpmcore*' 2>/dev/null | grep -c '^installed ')"
 echo "first-start hardening: $(systemctl show -p Result --value personal-os-firstboot 2>&1) $(systemctl is-active personal-os-firstboot 2>&1); marker: $(cat /var/lib/personal-os/firstboot-done 2>&1 | head -c 40)"
 journalctl -b -u personal-os-firstboot --no-pager -o cat 2>&1 | tail -n 14 | cut -c 1-220 | sed 's/^/first start: /'
@@ -323,12 +330,6 @@ echo "--- app sandbox"
 # shellcheck disable=SC2016  # $HOME is for the shell inside the sandbox
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e "$HOME/.config" ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "screen locked: $(pgrep -c -x swaylock) after $(($(date +%s) - began)) seconds of checks"
-echo "--- facts for the next step"
-echo "fact: python $(python3 --version 2>&1 | head -c 40); gi $(dpkg-query -W -f='${db:Status-Status}' python3-gi 2>&1 | head -c 40)"
-for set in "wine wine64" "waydroid" "qemu-system-x86 qemu-utils ovmf" "python3-gi gir1.2-gtk-3.0" "plymouth plymouth-themes" "greetd cage"; do
-  # shellcheck disable=SC2086
-  echo "fact: would install ($set): $(apt-get install --no-install-recommends --assume-no $set 2>&1 | grep -E 'newly installed|Need to get|After this operation|^E:' | tr '\n' ' ' | cut -c 1-300)"
-done
 # Ask for administrator rights as the user, the way a desktop program does.
 # The request waits for as long as the window that asks for the password is
 # open; without such a window it is refused at once. The test's next picture
@@ -795,7 +796,11 @@ def judge(report, uefi, with_chrome, finished):
         problems.append("the checks inside the system did not finish")
     for wanted in ("running labwc: 1", "running waybar: 1", "running the password prompt program: 1",
                    "uid=1000(user)", "desktop belongs to: user tty1", "apt-get update: exit status 0",
-                   "sandbox: inside-ok"):
+                   "sandbox: inside-ok",
+                   # the live session logs its user in by itself; the login screen is for installed systems
+                   "login manager: inactive", "text login on the first console: active",
+                   "start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;",
+                   "start-up picture: active; it stays until the next screen draws: 1"):
         if wanted not in report:
             problems.append("not seen: " + wanted)
     lines = report.splitlines()
@@ -840,12 +845,26 @@ def lit(width, height, pixels):
     return sum(1 for value in grey if value > 40) / max(1, len(grey))
 
 
+# Words that stand on a boot menu or on the login screen, but never on the
+# start-up picture, which shows the name alone.
+NOT_THE_PICTURE = ("graphics", "password", "enter", "firmware", "shut down", "restart", "login")
+
+
+def is_startup_picture(text):
+    """Do the words read from a screen say it is the start-up picture: the
+    system's name, and nothing that belongs to a menu or to a question?"""
+    low = text.lower()
+    return "personal os" in low and not any(word in low for word in NOT_THE_PICTURE)
+
+
 class Album:
     """Prints the different screens a person sees on the way (boot menu,
-    start-up, login) as colour pictures: each new look once, a few at most."""
+    start-up, login) as colour pictures: each new look once, a few at most.
+    It also reads the words of each, so that the test can say what it saw."""
 
-    def __init__(self, name, most=4):
+    def __init__(self, name, most=6, folder=None):
         self.name, self.most, self.count, self.last = name, most, 0, None
+        self.folder, self.texts = folder, []
 
     def look(self, shot):
         if self.count >= self.most or lit(*shot) < 0.004:
@@ -855,14 +874,29 @@ class Album:
         self.count += 1
         self.last = shot
         print_picture("%s-%d" % (self.name, self.count), *shot, colour=True)
+        if shutil.which("tesseract"):
+            self.texts.append(" / ".join(as_lines(read_screen(*shot, folder=self.folder))))
+
+    def startup_picture_seen(self):
+        return any(is_startup_picture(text) for text in self.texts)
 
 
 def wait_for_desktop(machine, limit, enter_for=0, label="starting", album=None):
-    """-> (the last picture, the seconds it took, or None if the desktop never came)"""
+    """-> (the last picture, the seconds it took, or None if the desktop never came)
+    With an album the screen is looked at every second, because the start-up
+    picture may show for only a few; Enter is still pressed every fifth."""
     start = time.time()
     shot = (0, 0, b"")
+    beat = 0
     while time.time() - start < limit:
-        time.sleep(5)
+        time.sleep(1 if album else 5)
+        beat += 1
+        if album and beat % 5:
+            shot = machine.screen("")
+            if desktop_is_up(*shot):
+                return machine.screen(label), time.time() - start
+            album.look(shot)
+            continue
         if album:                           # the boot menu, before Enter is pressed on it
             album.look(machine.screen(""))
         if time.time() - start < enter_for:
@@ -873,6 +907,12 @@ def wait_for_desktop(machine, limit, enter_for=0, label="starting", album=None):
         if album:
             album.look(shot)
     return shot, None
+
+
+def login_screen(words):
+    """Is this the Personal OS login screen? (The words of its button are dark
+    on a bright colour and often not read; the others are.)"""
+    return bool(find_text(words, "Password")) and bool(find_text(words, "Shut down") or find_text(words, "Restart"))
 
 
 def start_checks(machine, slow, password=None):
@@ -989,8 +1029,11 @@ def run(name, iso, out, with_chrome):
         slow = 1 if machine.kvm else 4
         print("hardware help for the virtual PC (KVM): %s" % ("yes" if machine.kvm else "NO, so this is slow"))
         print("Google Chrome add-on tried in this start: %s" % ("yes" if with_chrome else "no"))
-        shot, seconds = wait_for_desktop(machine, 300 * slow, 90 * slow, album=Album("start-%s" % name))
+        album = Album("start-%s" % name, folder=machine.out)
+        shot, seconds = wait_for_desktop(machine, 300 * slow, 90 * slow, album=album)
         print("desktop seen: %s" % ("yes after %d seconds" % seconds if seconds is not None else "NO"), flush=True)
+        print("the start-up picture was seen on the way: %s" % ("yes" if album.startup_picture_seen() else "NO"),
+              flush=True)
         if seconds is None:
             show("the screen at the end", shot)
             print_picture("no-desktop-" + name, *shot)
@@ -1215,7 +1258,10 @@ def judge_installed(report, finished):
                    "running the password prompt program: 1", "password window open (a request is waiting): 1",
                    "desktop belongs to: %s tty1" % TEST_USER, "apt-get update: exit status 0",
                    "sandbox: inside-ok", "installer in the menus: 0",
-                   "firewall=active", "apparmor=active", "updates=enabled", "timers=active active"):
+                   "firewall=active", "apparmor=active", "updates=enabled", "timers=active active",
+                   "login manager: active; its screen still running: 0; text login on the first console: inactive",
+                   "start-up files hold: our picture 1, the big graphics drivers 0, their firmware 0;",
+                   "start-up picture: active; it stays until the next screen draws: 1"):
         if wanted not in report:
             problems.append("not seen: " + wanted)
     lines = report.splitlines()
@@ -1309,32 +1355,60 @@ def install(iso, out):
         # The installer restarts the PC by itself. The disk comes first in the
         # boot order, so what starts now is the installed system.
         start = time.time()
-        words, prompt = [], False
-        album = Album("installed-start", most=5)
-        while time.time() - start < 300 * slow and not prompt:
-            time.sleep(4)
+        words, how, beat = [], None, 0
+        early = []                          # what was not right on the way to the desktop
+        album = Album("installed-start", folder=machine.out)
+        while time.time() - start < 300 * slow and not how:
+            time.sleep(1)                   # every second: the start-up picture shows only for a few
             shot = machine.screen("restart")
             album.look(shot)
+            beat += 1
+            if beat % 4:
+                continue
             words = read_twice(*shot, folder=machine.out)
-            # "login:" with its colon: the prompt, not a start-up message about logins
-            prompt = any(word[0].lower().endswith("login:") for word in words)
-            if not prompt and time.time() - start > 120 * slow and desktop_is_up(*shot):
+            if login_screen(words):
+                how = "screen"
+            elif any(word[0].lower().endswith("login:") for word in words):
+                # "login:" with its colon: the prompt, not a start-up message about logins
+                how = "text"
+            elif time.time() - start > 120 * slow and desktop_is_up(*shot):
                 return ["after the installation the PC started the live session again, not the installed system"]
-        if not prompt:
+        if not how:
             show_text("the screen after the restart", words)
             show("the screen after the restart", shot)
             print_picture("after-restart", *shot)
-            return ["the installed system did not reach its login prompt"]
+            return ["the installed system did not reach a login screen or prompt"]
         show_text("the installed system's first screen (%d seconds after the restart)" % (time.time() - start), words)
-        machine.type(TEST_USER + "\n")
-        time.sleep(3 * slow)
-        machine.type(TEST_PASSWORD + "\n")
+        print("the start-up picture was seen on the way: %s" % ("yes" if album.startup_picture_seen() else "NO"),
+              flush=True)
+        if how == "screen":
+            print_picture("installed-login", *shot, colour=True)
+            # A wrong password first: the screen must say so and stay.
+            machine.type("not-the-password\n")
+            time.sleep(9 * slow)
+            shot = machine.screen("login-refused")
+            words = read_twice(*shot, folder=machine.out)
+            if desktop_is_up(*shot):
+                return ["the login screen let a wrong password in"]
+            refused = login_screen(words) and bool(find_text(words, "not right"))
+            print("a wrong password at the login screen: %s" % ("refused, and it said so" if refused else "NOT clearly refused"),
+                  flush=True)
+            if not refused:
+                show_text("the login screen after a wrong password", words)
+                print_picture("login-after-wrong", *shot, colour=True)
+                early.append("the login screen did not say that a wrong password was wrong")
+            machine.type(TEST_PASSWORD + "\n")
+        else:
+            early.append("the login screen did not appear: the text login was there instead")
+            machine.type(TEST_USER + "\n")
+            time.sleep(3 * slow)
+            machine.type(TEST_PASSWORD + "\n")
         shot, seconds = wait_for_desktop(machine, 180 * slow, label="installed-starting")
         if seconds is None:
             show_text("the screen after logging in", read_screen(*shot, folder=machine.out))
             show("the screen after logging in", shot)
             print_picture("after-login", *shot)
-            return ["no desktop after logging in to the installed system"]
+            return early + ["no desktop after logging in to the installed system"]
         print("desktop of the installed system seen %d seconds after logging in" % seconds, flush=True)
         desktop, problem = start_checks(machine, slow, password=TEST_PASSWORD)
         wallpaper = wallpaper_shown(*desktop)
@@ -1352,7 +1426,7 @@ def install(iso, out):
         report = text.split("PERSONAL-OS-TEST-BEGIN", 1)[1].split("PERSONAL-OS-TEST-END", 1)[0].strip()
         print("--- report from inside the installed system")
         print(report, flush=True)
-        problems = judge_installed(report, "PERSONAL-OS-TEST-END" in text)
+        problems = early + judge_installed(report, "PERSONAL-OS-TEST-END" in text)
         if not wallpaper:
             problems.append("the wallpaper is not shown")
         if "PERSONAL-OS-TEST-END" in text:

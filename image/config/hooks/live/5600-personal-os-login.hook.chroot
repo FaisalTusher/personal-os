@@ -1,0 +1,54 @@
+#!/bin/sh
+# Personal OS build hook: make sure the login screen of installed systems can
+# start, so that a missing piece stops the build and not somebody's first
+# login. Left out of the build with WITH_LOGIN_SCREEN=0.
+set -eu
+
+stop() {
+  echo "personal-os: $*" >&2
+  exit 1
+}
+
+for f in /usr/sbin/greetd /usr/sbin/agreety /usr/bin/cage /usr/local/bin/personal-os-greeter \
+         /usr/local/bin/personal-os-greeter-session /usr/local/bin/personal-os-desktop; do
+  [ -x "$f" ] || stop "$f is missing or cannot run; the login screen needs it."
+done
+id _greetd >/dev/null 2>&1 || stop "the account the login screen runs as (_greetd) does not exist."
+[ -s /usr/share/personal-os/greeter.css ] || stop "the login screen's style sheet is not in the image."
+
+# The login screen is a Python program that uses the GTK toolkit.
+python3 -c 'import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk' ||
+  stop "Python cannot load the GTK toolkit (packages python3-gi and gir1.2-gtk-3.0)."
+python3 /usr/local/bin/personal-os-greeter --print-users >/dev/null ||
+  stop "the login screen program does not run."
+
+# Nobody is logged in without a password, and the screen runs without rights.
+conf=/etc/greetd/config.toml
+[ -s "$conf" ] || stop "$conf is not in the image."
+if grep -q '^[[:space:]]*\[initial_session\]' "$conf"; then
+  stop "$conf logs somebody in automatically ([initial_session])."
+fi
+grep -q '^user = "_greetd"$' "$conf" || stop "$conf does not run the login screen as _greetd."
+grep -q '^command = "personal-os-greeter-session"$' "$conf" || stop "$conf does not start the Personal OS login screen."
+
+# The installer has a step that sets up login managers, and for greetd it
+# would rewrite the settings above with choices of its own. Debian's list for
+# that step does not name greetd; make sure it stays that way.
+dm=/etc/calamares/modules/displaymanager.conf
+if [ -f "$dm" ]; then
+  sed -i '/^[[:space:]]*-[[:space:]]*greetd[[:space:]]*$/d' "$dm"
+  if grep -q 'greetd' "$dm"; then
+    stop "the installer would still change the login manager's settings ($dm names greetd)."
+  fi
+fi
+
+# greetd's package switches it on; say so here too, so that this does not
+# depend on what the package does. (It only ever starts on an installed
+# system: /etc/systemd/system/greetd.service.d/personal-os.conf.)
+systemctl enable greetd.service >/dev/null 2>&1 || stop "could not switch the login manager on."
+[ -s /etc/systemd/system/greetd.service.d/personal-os.conf ] || stop "the rule that keeps the login screen out of the live session is missing."
+[ -s /usr/lib/systemd/system/getty@tty1.service.d/personal-os-login.conf ] || stop "the rule that frees the first console for the login screen is missing."

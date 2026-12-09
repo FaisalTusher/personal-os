@@ -31,3 +31,23 @@ if grep -Eq '^show[A-Za-z]*Url:[[:space:]]*true' "$conf"; then
   echo "personal-os: the installer's first page still has a link button ($conf)." >&2
   exit 1
 fi
+
+# 3. The installed system is called "Personal OS" (the branding says so), but
+#    the boot loader's folder on the EFI partition stays "debian": the signed
+#    boot loader that Secure Boot accepts looks for its settings there and
+#    nowhere else. Without this line the installer would name the folder
+#    after the system, and the installed system would not start.
+conf=/etc/calamares/modules/bootloader.conf
+if [ ! -s "$conf" ]; then
+  echo "personal-os: the installer's boot loader settings ($conf) are not in the image." >&2
+  exit 1
+fi
+if grep -q '^efiBootloaderId:' "$conf"; then
+  sed -i 's/^efiBootloaderId:.*/efiBootloaderId: "debian"/' "$conf"
+else
+  printf '\n# Personal OS: see image/config/hooks/live/5160-personal-os-installer-look.hook.chroot\nefiBootloaderId: "debian"\n' >> "$conf"
+fi
+if [ "$(grep -c '^efiBootloaderId:' "$conf")" != 1 ] || ! grep -qx 'efiBootloaderId: "debian"' "$conf"; then
+  echo "personal-os: could not fix the boot loader's folder name in $conf." >&2
+  exit 1
+fi

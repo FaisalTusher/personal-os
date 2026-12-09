@@ -1,0 +1,7 @@
+# The picture shown while the system starts and shuts down, instead of lines
+# of text. Left out when the image is built with WITH_SPLASH=0.
+# The picture itself is the theme in /usr/share/plymouth/themes/personal-os.
+plymouth
+# The drawing method the theme uses ("two-step") and the text of the
+# disk-password question.
+plymouth-themes

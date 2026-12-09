@@ -1,0 +1,9 @@
+# The login screen of an installed system. Left out when the image is built
+# with WITH_LOGIN_SCREEN=0; the text login on the first console then starts
+# the desktop, as it does in the live session.
+#
+# greetd checks the password and starts the session. cage shows exactly one
+# window, full screen, and nothing else: the login screen itself, which is
+# /usr/local/bin/personal-os-greeter.
+greetd
+cage

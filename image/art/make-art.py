@@ -6,18 +6,25 @@ Usage: python3 image/art/make-art.py
 Everything is drawn here as SVG text and turned into PNG or JPEG files, which
 are what the image ships (so the running system needs no SVG library for
 them). The results are kept in the repository; run this again only after
-changing a drawing. Needs rsvg-convert (librsvg2-bin) and convert (ImageMagick).
+changing a drawing. Needs rsvg-convert (librsvg2-bin), convert (ImageMagick),
+pango-view (libpango1.0-bin or pango1.0-tools) and the Inter font.
 
   panel icons      -> usr/share/personal-os/shell/NAME.png
   window buttons   -> usr/share/themes/PersonalOS/labwc/BUTTON-STATE.png
   program icons    -> usr/share/icons/hicolor/SIZExSIZE/apps/NAME.png
   wallpaper        -> usr/share/personal-os/wallpaper.jpg   (from wallpaper.svg)
   installer        -> etc/calamares/branding/personal-os/{logo,welcome,slide1}.png
+  start-up picture -> usr/share/plymouth/themes/personal-os/*.png
+  the mark alone   -> usr/share/personal-os/mark.png   (login screen)
+  boot-menu picture -> image/bootloaders/splash.svg     (menus of the USB stick)
 """
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "config", "includes.chroot")
@@ -65,6 +72,8 @@ SHELL = {
     "battery-charging": line(BATTERY + '<path d="M11.8 9.4l-2.6 3h3.6l-2.6 3" stroke="%s"/>' % GOOD),
     "battery-low": line(BATTERY + '<rect x="5.2" y="10.2" width="2.6" height="3.6" rx="0.8" fill="%s" stroke="none"/>' % BAD),
     "power": line('<path d="M12 3.5v8M7 6.2a8 8 0 1 0 10 0"/>'),
+    "settings": line('<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/>'
+                     '<circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>'),
 }
 
 # The three window buttons: a bar (put away), a ring (full size), a dot (close).
@@ -124,6 +133,88 @@ def scene(width, height, words=""):
             % (width, height, width, height, SUN_A, SUN_A, width, height, width, height, cx, cy, r * 2.3, rings, cx, cy, r, text))
 
 
+def mark(size, words=""):
+    """The mark (a person on the sun), optionally with the name under it."""
+    orb = ('<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="%s"/>'
+           '<stop offset="1" stop-color="%s"/></linearGradient></defs>'
+           '<circle cx="60" cy="60" r="56" fill="url(#g)"/><circle cx="60" cy="43" r="12.5" fill="%s"/>'
+           '<path d="M33 86a27 27 0 0 1 54 0" fill="none" stroke="%s" stroke-width="11.5" stroke-linecap="round"/>'
+           % (SUN_A, SUN_B, INK, INK))
+    if not words:
+        return '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 120 120">%s</svg>' % (size, size, orb)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 360 200">'
+            '<g transform="translate(120 0)">%s</g><text x="180" y="176" text-anchor="middle" '
+            'font-family="Inter Variable, Inter, sans-serif" font-weight="600" font-size="30" fill="%s">%s</text></svg>'
+            % (size, size * 200 // 360, orb, TEXT, words))
+
+
+def throbber(step, steps):
+    """One picture of the turning ring: a faint circle and a bright quarter of it."""
+    turn = 360.0 * step / steps
+    r = 24
+    a0, a1 = math.radians(turn - 90), math.radians(turn)
+    x0, y0, x1, y1 = 32 + r * math.cos(a0), 32 + r * math.sin(a0), 32 + r * math.cos(a1), 32 + r * math.sin(a1)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">'
+            '<circle cx="32" cy="32" r="%d" stroke="#2e3348" stroke-width="5"/>'
+            '<path d="M%.2f %.2fA%d %d 0 0 1 %.2f %.2f" stroke="%s" stroke-width="5" stroke-linecap="round"/></svg>'
+            % (r, x0, y0, r, r, x1, y1, SUN_B))
+
+
+# The pieces the start-up picture needs when it has to ask for a disk's
+# password: a lock, the box the dots appear in, one dot, and two small signs.
+SPLASH = {
+    "lock": ('<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 34 34" fill="none" stroke="%s" '
+             'stroke-width="2.2" stroke-linecap="round"><rect x="8" y="15" width="18" height="13" rx="3.5"/>'
+             '<path d="M12 15v-3.5a5 5 0 0 1 10 0V15"/></svg>' % MUTED, 34, 34),
+    "entry": ('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="40" viewBox="0 0 300 40">'
+              '<rect x="1" y="1" width="298" height="38" rx="12" fill="#171a24" stroke="#2e3348" stroke-width="2"/></svg>', 300, 40),
+    "bullet": ('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
+               '<circle cx="5" cy="5" r="4" fill="%s"/></svg>' % TEXT, 10, 10),
+    "capslock": ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="28" viewBox="0 0 24 28" fill="none" stroke="%s" '
+                 'stroke-width="2" stroke-linejoin="round"><path d="M12 3l9 10h-5v6H8v-6H3z"/><path d="M8 24h8"/></svg>' % SUN_B, 24, 28),
+    "keyboard": ('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="%s" '
+                 'stroke-width="2" stroke-linecap="round"><rect x="4" y="10" width="28" height="16" rx="3.5"/>'
+                 '<path d="M9 15h2M14 15h2M19 15h2M24 15h3M9 21h18"/></svg>' % MUTED, 36, 36),
+}
+THROBBER_STEPS = 30
+
+
+def name_shapes(points=30, colour=TEXT):
+    """-> ("Personal OS" as plain shapes, their width, their height). The
+    boot-menu picture is turned into a PNG while the image is built, on a
+    machine that does not have the system's font; shapes need no font."""
+    out = os.path.join(tempfile.mkdtemp(), "name.svg")     # the ending decides the format
+    done = subprocess.run(["pango-view", "--no-display", "--font=Inter Variable Semi-Bold %d" % points,
+                           "--text=Personal OS", "--foreground=" + colour, "--background=transparent",
+                           "--margin=0", "-o", out], capture_output=True, check=False)
+    text = ""
+    if os.path.exists(out):
+        with open(out, encoding="utf-8") as drawn:
+            text = drawn.read()
+    shutil.rmtree(os.path.dirname(out), ignore_errors=True)
+    head = re.search(r'<svg[^>]*width="(\d+)"[^>]*height="(\d+)"[^>]*>', text)
+    if done.returncode != 0 or not head:
+        sys.exit("pango-view could not draw the name")
+    return text[head.end():text.rindex("</svg>")], int(head.group(1)), int(head.group(2))
+
+
+def boot_picture():
+    """The picture behind the boot menus of the USB stick (640x480, the size
+    both menus use): the mark and the name; the menu's lines come below."""
+    shapes, width, height = name_shapes()
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+            'width="640" height="480" viewBox="0 0 640 480"><defs>'
+            '<linearGradient id="orb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="%s"/>'
+            '<stop offset="1" stop-color="%s"/></linearGradient>'
+            '<radialGradient id="warm" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff8a4c" stop-opacity="0.16"/>'
+            '<stop offset="1" stop-color="#ff8a4c" stop-opacity="0"/></radialGradient></defs>'
+            '<rect width="640" height="480" fill="#10131c"/><circle cx="320" cy="118" r="230" fill="url(#warm)"/>'
+            '<circle cx="320" cy="118" r="54" fill="url(#orb)"/><circle cx="320" cy="101.6" r="12" fill="%s"/>'
+            '<path d="M294 143a26 26 0 0 1 52 0" fill="none" stroke="%s" stroke-width="11" stroke-linecap="round"/>'
+            '<g transform="translate(%.1f 196)">%s</g></svg>'
+            % (SUN_A, SUN_B, INK, INK, 320 - width / 2.0, shapes))
+
+
 def render(text, size, path, height=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     done = subprocess.run(["rsvg-convert", "-w", str(size), "-h", str(height or size), "-o", path],
@@ -133,9 +224,9 @@ def render(text, size, path, height=None):
 
 
 def main():
-    for tool in ("rsvg-convert", "convert"):
+    for tool in ("rsvg-convert", "convert", "pango-view"):
         if not shutil.which(tool):
-            sys.exit(tool + " is needed (packages librsvg2-bin and imagemagick)")
+            sys.exit(tool + " is needed (packages librsvg2-bin, imagemagick and libpango1.0-bin)")
     shell = os.path.join(ROOT, "usr/share/personal-os/shell")
     theme = os.path.join(ROOT, "usr/share/themes/PersonalOS/labwc")
     icons = os.path.join(ROOT, "usr/share/icons/hicolor")
@@ -154,13 +245,23 @@ def main():
     render(APPS["personal-os"], 256, os.path.join(brand, "logo.png"))
     render(scene(457, 300, "Personal OS"), 457, os.path.join(brand, "welcome.png"), 300)
     render(scene(800, 480), 800, os.path.join(brand, "slide1.png"), 480)
+    splash = os.path.join(ROOT, "usr/share/plymouth/themes/personal-os")
+    render(mark(360, "Personal OS"), 360, os.path.join(splash, "watermark.png"), 200)
+    for step in range(THROBBER_STEPS):
+        render(throbber(step, THROBBER_STEPS), 64, os.path.join(splash, "throbber-%04d.png" % (step + 1)))
+    for name, (text, width, height) in SPLASH.items():
+        render(text, width, os.path.join(splash, name + ".png"), height)
+    render(mark(256), 256, os.path.join(ROOT, "usr/share/personal-os/mark.png"))
+    with open(os.path.join(HERE, "..", "bootloaders", "splash.svg"), "w", encoding="utf-8") as picture:
+        picture.write(boot_picture() + "\n")
     wallpaper = os.path.join(ROOT, "usr/share/personal-os/wallpaper.jpg")
     png = wallpaper + ".png"
     subprocess.run(["rsvg-convert", "-w", "2560", "-h", "1600", os.path.join(HERE, "wallpaper.svg"), "-o", png], check=True)
     subprocess.run(["convert", png, "-strip", "-quality", "90", wallpaper], check=True)
     os.remove(png)
     print("drawn: %d panel icons, %d window buttons, %d program icons (+%d other names), the wallpaper, "
-          "3 installer pictures" % (len(SHELL), len(BUTTONS), len(APPS), len(ALIASES)))
+          "3 installer pictures, %d pictures of the start-up screen, the mark, the boot-menu picture"
+          % (len(SHELL), len(BUTTONS), len(APPS), len(ALIASES), 1 + THROBBER_STEPS + len(SPLASH)))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,12 @@
+label live-@FLAVOUR@
+	menu label ^Personal OS
+	menu default
+	linux @LINUX@
+	initrd @INITRD@
+	append @APPEND_LIVE@
+
+label live-@FLAVOUR@-safe
+	menu label Personal OS (^safe graphics)
+	linux @LINUX@
+	initrd @INITRD@
+	append @APPEND_LIVE@ nomodeset

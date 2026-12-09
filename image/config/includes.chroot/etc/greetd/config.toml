@@ -1,0 +1,20 @@
+# Personal OS: the login manager (greetd) on an installed system.
+#
+# greetd checks passwords (through PAM, like every other login) and starts
+# the desktop for the person who logged in. What it shows on the screen is a
+# separate program without any rights of its own, started below.
+#
+# There is no automatic login here on purpose (no [initial_session] part):
+# the password is what stands between a stranger and your files.
+
+[terminal]
+# The first console: the start-up picture hands over to the login screen
+# without a text screen in between. Ctrl+Alt+F2 still gives a text login.
+vt = 1
+
+[default_session]
+# The login screen (see personal-os-greeter-session for what it starts and
+# for the text login it falls back to).
+command = "personal-os-greeter-session"
+# The account the login screen runs as. It owns nothing and may do nothing.
+user = "_greetd"
