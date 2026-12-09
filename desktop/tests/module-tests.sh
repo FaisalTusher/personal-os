@@ -196,8 +196,8 @@ check on-exit 0 "$RC"
 check on-calls "dpkg --add-architecture i386;apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1:i386 libvulkan1 libvulkan1:i386;apt-get clean" "$(calls)"
 check on-state on "$(state_of windows)"
 check_has on-says-plan "$OUT" "Install from Debian.s archive: wine wine64 wine32:i386 fonts-wine"
-check_has on-says-sizes "$OUT" 'about 600 MB to download, about 2350 MB on the disk'
-check_has on-says-own-folder "$OUT" 'Each person who uses them needs about 1400 MB more'
+check_has on-says-sizes "$OUT" 'about 490 MB to download, about 2240 MB on the disk'
+check_has on-says-own-folder "$OUT" 'Each person who uses them needs about 1750 MB more'
 check_has on-says-undo "$OUT" 'sudo personal-os-module off windows --remove'
 check on-steps "Allowing i386 programs|Reading the package lists|Downloading and installing (this takes a few minutes)|done" \
   "$(printf '%s\n' "$OUT" | sed -n 's/^STEP: //p' | tr '\n' '|' | sed 's/|$//')"
@@ -235,7 +235,7 @@ check on-install-fails-state none "$(state_of windows)"
 check_has on-install-fails-undoes-arch "$(calls)" 'dpkg --remove-architecture i386'
 fresh; echo 1500000 > "$T/freekb"; run on windows -y
 check on-disk-full 5 "$RC"
-check_has on-disk-full-says "$OUT" 'not enough free space: about 3750 MB is needed on the system drive and 1464 MB is free'
+check_has on-disk-full-says "$OUT" 'not enough free space: about 3990 MB is needed on the system drive and 1464 MB is free'
 check on-disk-full-changes-nothing "" "$(calls)"
 # room for the programs, but not for one person's Windows drive as well: still no
 fresh; echo 3200000 > "$T/freekb"; run on windows -y
@@ -243,7 +243,7 @@ check on-disk-no-room-for-the-drive 5 "$RC"
 fresh; echo 5000000 > "$T/freekb"; run on windows -y
 check on-disk-room-for-both 0 "$RC"
 run as-user show windows
-check show-own-folder 1400 "$(field per_user_mb)"
+check show-own-folder 1750 "$(field per_user_mb)"
 fresh; echo arm64 > "$T/arch"; run on windows -y
 check on-other-machine 3 "$RC"
 # a system without apt: the everyday tools are there, apt-get is not
@@ -464,19 +464,19 @@ for names in 'ALPHA BETA GAMMA' 'ALPHA beta' 'ALPHA ../x' 'ALPHA B-ETA'; do
   check "addons-names-refused-$names" "2 none|" "$RC $(state_of addtest)|$(calls)"
 done
 
-# the Windows layer that comes with Personal OS: its three lines pass these rules, and
+# the Windows layer that comes with Personal OS: its line passes these rules, and
 # the program goes to the right addresses (nothing real is fetched here)
 fresh
 cp "$REPO/desktop/modules/windows.module" "$T/root/etc/personal-os/modules/windows.module"
 run as-user show windows
-check windows-file-addons "MONO GECKO32 GECKO64" "$(field addons)"
-check_has windows-file-says-origin "$(field comes_from)" "Two extras that Debian does not have"
+check windows-file-addons "MONO" "$(field addons)"
+check_has windows-file-says-origin "$(field comes_from)" "One extra that Debian does not have"
 run on windows -y
 check windows-file-accepted "0 on" "$RC $(state_of windows)"
-check windows-file-fetches "wget https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi wget https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi wget https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi" "$(fetches)"
-check_has windows-file-no-fakes-pass "$OUT" '^Not installed: wine-mono-9\.4\.0-x86\.msi wine-gecko-2\.47\.4-x86\.msi wine-gecko-2\.47\.4-x86_64\.msi$'
+check windows-file-fetches "wget https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi" "$(fetches)"
+check_has windows-file-no-fakes-pass "$OUT" '^Not installed: wine-mono-9\.4\.0-x86\.msi$'
 f=$REPO/desktop/modules/windows.module
-check windows-file-three-fingerprints 3 "$(grep -c -E '^ADDON_[A-Z0-9]+="https://dl\.winehq\.org/[^ ]+\.msi [0-9a-f]{64} wine/(mono|gecko)/[^ /]+\.msi"$' "$f")"
+check windows-file-one-fingerprint 1 "$(grep -c -E '^ADDON_[A-Z0-9]+="https://dl\.winehq\.org/[^ ]+\.msi [0-9a-f]{64} wine/(mono|gecko)/[^ /]+\.msi"$' "$f")"
 check windows-file-versions-agree-with-the-addresses "" "$(sed -n 's|^ADDON_[A-Z0-9]*="https://dl\.winehq\.org/wine/wine-\(mono\|gecko\)/\([0-9.]*\)/\([^ ]*\) .* wine/\(mono\|gecko\)/\([^ ]*\)"$|\1 \2 \3 \4 \5|p' "$f" | awk '{ if ($3 != $5 || index($3, $2) == 0 || $1 != "wine-" && 0) print "wrong:", $0 }' | head -n 3)"
 
 # ---- 4. memory: heavy layers warn, and stay off below their floor -----------------

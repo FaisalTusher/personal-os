@@ -2553,7 +2553,7 @@ Notepad running: 1
 7-Zip installed without questions: exit status 0
 7-Zip says: 7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29
 7-Zip window program running: 1
-extras on the disk: 3 files: wine-mono-9.4.0-x86.msi wine-gecko-2.47.4-x86.msi wine-gecko-2.47.4-x86_64.msi 
+extras on the disk: wine-mono-9.4.0-x86.msi 
 the layer said: 
 the Windows drive before the first .NET program: 1386 MB; the runtime in it: 
 the first .NET program took 9 seconds; the Windows drive is now 1712 MB; the runtime in the drive: mono-2.0 
@@ -2562,8 +2562,6 @@ the .NET program says: PROBE-NET ok version=4.0.30319.42000 bits=64 sum=338350 f
 the .NET program says: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=600 took_ms=640
 a second .NET program, runs: 1
 a second .NET program took 3 seconds; the launcher said: 
-the web page engine says: PROBE-HTML made HTMLDocument
-the web page engine took 5 seconds; the Windows drive is now 1869 MB; the engine in the drive: 2.47.4 
 sound cards in the kernel: 1
 a Windows program plays a tone: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000 took_ms=8030
 a .NET program with a window says: PROBE-WINDOW shown PROBE-WINDOW closed
@@ -2595,7 +2593,7 @@ for what, old, new in (
         ("click did nothing", "the password: windows|on|", "the password: windows|off|"),
         ("on before the click", "before the click: windows|off|", "before the click: windows|on|"),
         ("Wi-Fi not connected", "wlan0:wifi:connected:Dawn Test", "wlan0:wifi:disconnected:"),
-        ("extras not all there", "extras on the disk: 3 files", "extras on the disk: 1 files"),
+        ("extras not there", "extras on the disk: wine-mono-9.4.0-x86.msi", "extras on the disk: "),
         (".NET does not run", "PROBE-NET ok", "PROBE-NET failed"),
         (".NET gives a wrong sum", "sum=338350", "sum=1"),
         ("launcher did not set up .NET", "setting up .NET in your Windows drive", "nothing to say"),
@@ -2603,7 +2601,6 @@ for what, old, new in (
         ("second .NET does not run", "a second .NET program, runs: 1", "a second .NET program, runs: 0"),
         ("runtime put in twice", "took 3 seconds; the launcher said: ",
          "took 3 seconds; the launcher said: open-app: setting up .NET in your Windows drive (once, a few seconds);"),
-        ("web page object failing is only a fact", "PROBE-HTML made HTMLDocument", "PROBE-HTML failed: Class not registered"),
         ("no sound card", "sound cards in the kernel: 1", "sound cards in the kernel: 0"),
         ("no sound devices", "PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000",
          "PROBE-SOUND devices=0 played=no"),
@@ -2652,19 +2649,18 @@ on again fails: Windows apps could not be switched on again
 click did nothing: the switch in Settings, clicked, with its question and the password window, did not turn Windows apps on
 on before the click: the switch in Settings, clicked, with its question and the password window, did not turn Windows apps on
 Wi-Fi not connected: connecting to a Wi-Fi network in Settings (name, password) did not work
-extras not all there: the .NET runtime and the web page engine were not all put on the disk when Windows apps were turned on (t
+extras not there: the .NET runtime was not put on the disk when Windows apps were turned on (the layer said: )
 .NET does not run: a .NET program did not run in the Windows drive
 .NET gives a wrong sum: a .NET program did not run in the Windows drive
 launcher did not set up .NET: opening the first .NET program did not put the .NET runtime into the Windows drive (the launcher said: op
 runtime not in the drive: the .NET runtime is not in the Windows drive after the first .NET program
 second .NET does not run: a second .NET program did not run at once, or the .NET runtime was put in a second time
 runtime put in twice: a second .NET program did not run at once, or the .NET runtime was put in a second time
-web page object failing is only a fact: 
 no sound card: the virtual PC's sound card was not seen by the system
 no sound devices: a Windows program could not play a sound
 tone not played: a Windows program could not play a sound
 no .NET window: a .NET program could not show a window and close it
-the Windows extras: the .NET test program was not built on the test computer, so .NET, the web page engine and sound were not tried
+the Windows extras: the .NET test program was not built on the test computer, so .NET and sound were not tried
 test program not built: 
 Wi-Fi password left: the Wi-Fi password was left behind in a file
 no radios to try: 

@@ -448,13 +448,13 @@ if asuser timeout 180 wget -q -O "$Z" https://www.7-zip.org/a/7z2409-x64.exe && 
 else
   echo "7-Zip installer: could not be downloaded, so this part was not tried"
 fi
-# The extras of the Windows layer (the .NET runtime and the web page engine,
-# which the layer fetches from Wine's makers) and what Windows programs need
-# them for. The test program (built by the test from image/windows-probe.cs) is
-# opened with open-app, the way a double-click opens it: the first .NET program
-# makes the launcher put the .NET runtime into the person's Windows drive.
-echo "--- the Windows extras: .NET, the web page engine and sound"
-echo "extras on the disk: $(find /usr/share/wine/mono /usr/share/wine/gecko -name '*.msi' 2>/dev/null | wc -l) files: $(find /usr/share/wine/mono /usr/share/wine/gecko -name '*.msi' -printf '%f ' 2>/dev/null)"
+# The extra of the Windows layer (the .NET runtime, which the layer fetches from
+# Wine's makers) and what Windows programs need it and the sound system for. The
+# test program (built by the test from image/windows-probe.cs) is opened with
+# open-app, the way a double-click opens it: the first .NET program makes the
+# launcher put the .NET runtime into the person's Windows drive.
+echo "--- the Windows extra: .NET, and sound"
+echo "extras on the disk: $(find /usr/share/wine -name '*.msi' -printf '%f ' 2>/dev/null)"
 echo "the layer said: $(grep -E 'could not be fetched|^Not installed' /tmp/module.log | head -n 3 | tr '\n' ';')"
 P="/home/$U/Downloads/personal-os-probe.exe"
 asuser mkdir -p "/home/$U/Downloads"
@@ -481,14 +481,6 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   opened "${P%.exe}-net.exe" 300 >/tmp/net2.txt
   echo "a second .NET program, runs: $(grep -c '^PROBE-NET ok' /tmp/net2.txt)"
   echo "a second .NET program took $(($(date +%s) - t0)) seconds; the launcher said: $(grep '^open-app:' /tmp/net2.txt | cut -c 1-200 | head -n 3 | tr '\n' ';')"
-  calm
-  # the web page engine: asked for the way a script asks for it (this only makes the object)
-  V="/home/$U/Downloads/personal-os-html-test.vbs"
-  printf '%s\r\n' 'On Error Resume Next' 'Set d = CreateObject("htmlfile")' 'If Err.Number <> 0 Then' '  WScript.Echo "PROBE-HTML failed: " & Err.Description' '  WScript.Quit 1' 'End If' 'WScript.Echo "PROBE-HTML made " & TypeName(d)' >"$V"
-  chown "$U": "$V"
-  t0=$(date +%s)
-  asuser env WINEDEBUG=-all timeout 300 personal-os-sandbox --wineprefix "$D" --ro "$V" -- wine cscript //nologo "Z:\\home\\$U\\Downloads\\personal-os-html-test.vbs" 2>&1 | tr -d '\r' | grep -E '^PROBE-|rror|fault' | cut -c 1-200 | head -n 4 | sed 's/^/the web page engine says: /'
-  echo "the web page engine took $(($(date +%s) - t0)) seconds; the Windows drive is now $(du -sm "$D" | cut -f1) MB; the engine in the drive: $(find "$D/drive_c/windows/system32/gecko" "$D/drive_c/windows/syswow64/gecko" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
   calm
   # sound: the kernel's card, the sound service, a tone played by a Windows program
   echo "sound cards in the kernel: $(grep -c '^ *[0-9]' /proc/asound/cards 2>/dev/null)"
@@ -1990,14 +1982,14 @@ def judge_apps(report, finished):
         if not re.match(r"7-Zip window program running: [1-9]", line_of("7-Zip window program running:")):
             problems.append("7-Zip's window program did not start")
     if "not tried" in line_of("the .NET test program:"):
-        print("the Windows extras: the .NET test program was not built on the test computer, so .NET, "
-              "the web page engine and sound were not tried", flush=True)
+        print("the Windows extras: the .NET test program was not built on the test computer, so .NET "
+              "and sound were not tried", flush=True)
     else:
-        # the layer fetched the .NET runtime and the web page engine from their makers; the
-        # test program then used each of them, and sound, for real
-        if not re.match(r"extras on the disk: 3 files", line_of("extras on the disk:")):
-            problems.append("the .NET runtime and the web page engine were not all put on the disk when Windows "
-                            "apps were turned on (%s)" % (line_of("the layer said:") or line_of("extras on the disk:")))
+        # the layer fetched the .NET runtime from its makers; the test program then used it,
+        # and sound, for real
+        if "wine-mono-9.4.0-x86.msi" not in line_of("extras on the disk:"):
+            problems.append("the .NET runtime was not put on the disk when Windows apps were turned on (%s)"
+                            % (line_of("the layer said:") or line_of("extras on the disk:")))
         # the first .NET program, opened like a double-click: the launcher puts the .NET runtime
         # into the person's Windows drive, and the program runs
         if "setting up .NET in your Windows drive" not in line_of("the launcher said:"):
