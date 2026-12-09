@@ -139,6 +139,15 @@ echo "--- start-up"
 echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
 dmesg 2>/dev/null | grep -i -E 'simple-framebuffer|simpledrm|efifb|bochs|fbcon|fb0:' | head -n 8 | cut -c 1-170 | sed 's/^/kernel: /'
 echo "start-up files on the stick: $(stat -c '%n %s' /run/live/medium/live/* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
+echo "--- facts for the next step"
+echo "fact: kernel settings: $(grep -E '^(# )?CONFIG_(DRM_SIMPLEDRM|SYSFB_SIMPLEFB|FB_EFI|FB_VESA|DRM_BOCHS|MAC80211_HWSIM|ANDROID_BINDER_IPC|ANDROID_BINDERFS|ANDROID_BINDER_DEVICES|PSI|PSI_DEFAULT_DISABLED|KVM|USER_NS|MEMCG)[ =]' "/boot/config-$(uname -r)" 2>&1 | tr '\n' ' ')"
+for f in bootloader displaymanager grubcfg plymouthcfg services-systemd initramfscfg; do
+  echo "fact: installer settings $f: $(grep -v '^ *#' "/etc/calamares/modules/$f.conf" 2>&1 | grep -v '^ *$' | tr '\n' '|' | cut -c 1-700)"
+done
+echo "fact: installer order: $(sed -n '/^sequence:/,$p' /etc/calamares/settings.conf 2>/dev/null | grep -v '^ *#' | tr -s ' \n' ' ' | cut -c 1-900)"
+echo "fact: python $(python3 --version 2>&1 | head -c 40); gi $(dpkg-query -W -f='${db:Status-Status}' python3-gi 2>&1 | head -c 40); toml $(dpkg-query -W -f='${db:Status-Status}' python3-toml 2>&1 | head -c 40)"
+echo "fact: default target $(systemctl get-default 2>&1); issue $(head -n 1 /etc/issue 2>&1); latin font rule $([ -e /etc/fonts/conf.d/60-latin.conf ] && echo there || echo MISSING); desktop-base $(dpkg-query -W -f='${db:Status-Status}' desktop-base 2>&1 | head -c 40)"
+echo "fact: wifi test driver $(modinfo -F filename mac80211_hwsim 2>&1 | tail -c 70); binder $(modinfo -F filename binder_linux 2>&1 | tail -c 70)"
 echo "--- the rail: its own words about the open windows and about its parts"
 # A second rail for a few seconds, telling everything it does. The one on
 # screen was counted above and writes nothing down.
@@ -314,6 +323,12 @@ echo "--- app sandbox"
 # shellcheck disable=SC2016  # $HOME is for the shell inside the sandbox
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e "$HOME/.config" ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "screen locked: $(pgrep -c -x swaylock) after $(($(date +%s) - began)) seconds of checks"
+echo "--- facts for the next step"
+echo "fact: python $(python3 --version 2>&1 | head -c 40); gi $(dpkg-query -W -f='${db:Status-Status}' python3-gi 2>&1 | head -c 40)"
+for set in "wine wine64" "waydroid" "qemu-system-x86 qemu-utils ovmf" "python3-gi gir1.2-gtk-3.0" "plymouth plymouth-themes" "greetd cage"; do
+  # shellcheck disable=SC2086
+  echo "fact: would install ($set): $(apt-get install --no-install-recommends --assume-no $set 2>&1 | grep -E 'newly installed|Need to get|After this operation|^E:' | tr '\n' ' ' | cut -c 1-300)"
+done
 # Ask for administrator rights as the user, the way a desktop program does.
 # The request waits for as long as the window that asks for the password is
 # open; without such a window it is refused at once. The test's next picture
