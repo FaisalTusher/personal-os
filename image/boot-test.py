@@ -310,8 +310,10 @@ echo "screen locked: $(pgrep -c -x swaylock) after $(($(date +%s) - began)) seco
 # The request waits for as long as the window that asks for the password is
 # open; without such a window it is refused at once. The test's next picture
 # shows the window. (The shell that asks has to stay: pkexec serves nobody
-# whose parent process has gone.)
-asuser sh -c 'pkexec true >/dev/null 2>&1; exit 0' &
+# whose parent process has gone. And it is cut off from this terminal with
+# setsid: with a terminal, pkexec would ask for the password there in text
+# when no window can, and would be waiting just the same.)
+asuser setsid sh -c 'pkexec true >/dev/null 2>&1; exit 0' &
 sleep 5
 echo "password window open (a request is waiting): $(pgrep -c -x pkexec)"
 echo PERSONAL-OS-TEST-END
