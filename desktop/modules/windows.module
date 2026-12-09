@@ -8,6 +8,17 @@
 # 32-bit 3D drivers, 7 Vulkan drivers and the 32-bit OpenGL library, where
 # there had been none. No program that draws in 3D has been run yet.)
 # Programs are started inside the Personal OS sandbox (see open-app).
+#
+# Two things Windows programs often need are not in Debian's archive: the
+# .NET runtime (Wine Mono, for every program made with .NET) and the web page
+# engine some programs show pages with (Wine Gecko). They come from Wine's
+# makers and are put where Wine looks for them (/usr/share/wine); Wine
+# installs them into a person's Windows drive the first time a program asks.
+# The versions are the ones this Wine (10.0) names in its own source,
+# dlls/appwiz.cpl/addons.c, and the fingerprints below are the ones written
+# there: the files the makers serve were checked against them in a cloud run
+# on 9 December 2026 and all three matched. If Debian's Wine moves to
+# another version, these lines have to move with it.
 ORDER="10"
 TITLE="Windows apps"
 SUMMARY="Runs many programs made for Windows (.exe and .msi files) through Wine. Not every program works: some games and the newest office suites do not."
@@ -22,6 +33,12 @@ RAM_NEED_MB="300"
 RAM_FLOOR_MB="0"
 # apt's own numbers on the installed system, 9 December 2026 (275 packages),
 # and the size of one person's freshly made Windows drive.
-DOWNLOAD_MB="405"
-DISK_MB="2150"
+# The two add-on files are 194 MB (81 + 52 + 51 MiB) of the download and of the disk.
+DOWNLOAD_MB="600"
+DISK_MB="2350"
 PER_USER_MB="1400"
+ADDONS="MONO GECKO32 GECKO64"
+ADDON_MONO="https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi cf6173ae94b79e9de13d9a74cdb2560a886fc3d271f9489acb1cfdbd961cacb2 wine/mono/wine-mono-9.4.0-x86.msi"
+ADDON_GECKO32="https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi 26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6 wine/gecko/wine-gecko-2.47.4-x86.msi"
+ADDON_GECKO64="https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f wine/gecko/wine-gecko-2.47.4-x86_64.msi"
+COMES_FROM="Wine and its programs come from Debian's package sources and are kept up to date with the rest of the system. Two extras that Debian does not have, the .NET runtime and the web page engine (about 190 MB of the download), come from Wine's makers and must match fixed fingerprints."

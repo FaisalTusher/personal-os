@@ -49,6 +49,14 @@
 #   COMES_FROM                words about where the layer comes from, when
 #                             that is not Debian's archive
 #   ARCHITECTURES             extra package architectures to switch on (i386)
+#   ADDONS                    names of extra files that Debian's archive does not
+#                             have and the layer needs (Wine's .NET runtime, say).
+#                             Each name has a line of its own,
+#                                 ADDON_NAME="address fingerprint place"
+#                             the address (https, and only dl.winehq.org), the
+#                             file's SHA-256 fingerprint, and where it goes under
+#                             /usr/share (wine/mono or wine/gecko only). A file
+#                             that does not match its fingerprint is thrown away.
 #   PROBE                     the command that exists when the layer is installed
 #   WEIGHT                    light | heavy
 #   RAM_NEED_MB, RAM_FLOOR_MB see above
@@ -176,6 +184,27 @@ load() {
     esac
   done
   M_ARCHES=${M_ARCHES# }
+  # Extra files: only a short list of sites and places is accepted, and each
+  # file has to match its fingerprint before it is put on the disk.
+  M_ADDONS=
+  for _ao in $(get "$M_FILE" ADDONS); do
+    case $_ao in
+      *[!A-Z0-9]*) M_BAD="$M_BAD addon:$_ao"; continue ;;
+    esac
+    _aurl='' _asum='' _aplace='' _amore=''
+    read -r _aurl _asum _aplace _amore <<ADDON_LINE
+$(get "$M_FILE" "ADDON_$_ao")
+ADDON_LINE
+    if [ -n "$_aplace" ] && [ -z "$_amore" ] &&
+       printf '%s\n' "$_aurl" | grep -Eq '^https://dl\.winehq\.org/wine/(wine-mono|wine-gecko)/[0-9][0-9.]*/[A-Za-z0-9._-]+\.msi$' &&
+       printf '%s\n' "$_asum" | grep -Eq '^[0-9a-f]{64}$' &&
+       printf '%s\n' "$_aplace" | grep -Eq '^wine/(mono|gecko)/[A-Za-z0-9._-]+\.msi$'; then
+      M_ADDONS="$M_ADDONS $_ao"
+    else
+      M_BAD="$M_BAD addon:$_ao"
+    fi
+  done
+  M_ADDONS=${M_ADDONS# }
   # A helper is a program of Personal OS itself, named and nothing more.
   M_HELPER=$(get "$M_FILE" HELPER)
   case $M_HELPER in
@@ -315,6 +344,83 @@ have_arch() {
     dpkg --print-foreign-architectures 2>/dev/null | grep -qx "$1"
 }
 
+# ---- extra files (a layer's ADDONS) ---------------------------------------------
+
+have_fetcher() { command -v wget >/dev/null 2>&1 || command -v curl >/dev/null 2>&1; }
+
+# fetch ADDRESS FILE: only https, and a redirect may not leave https either
+fetch() {
+  if command -v wget >/dev/null 2>&1; then
+    wget --quiet --tries=3 --timeout=60 --https-only --output-document="$2" "$1"
+  else
+    curl --silent --show-error --fail --location --retry 3 --max-time 900 \
+      --proto '=https' --proto-redir '=https' --tlsv1.2 --output "$2" "$1"
+  fi
+}
+
+sha256_of() { sha256sum "$1" 2>/dev/null | awk '{ print $1 }'; }
+
+# addon_get NAME N -> the N-th word (1 address, 2 fingerprint, 3 place) of the loaded layer's line for NAME
+addon_get() { get "$M_FILE" "ADDON_$1" | awk -v n="$2" '{ print $n }'; }
+
+# install_addons: the loaded layer's extra files. Each is fetched over https and
+# put on the disk only if it matches its fingerprint; one that is there already
+# and matches is left alone. A file that fails is named in ADDON_FAILED and the
+# rest go on: the layer works without it, only what needs it does not.
+ADDON_FAILED=
+install_addons() {
+  ADDON_FAILED=
+  [ -n "$M_ADDONS" ] || return 0
+  _afetcher=0
+  _atodo=
+  for _ax in $M_ADDONS; do
+    _adest=$ROOT/usr/share/$(addon_get "$_ax" 3)
+    [ -f "$_adest" ] && [ "$(sha256_of "$_adest")" = "$(addon_get "$_ax" 2)" ] || _atodo="$_atodo $_ax"
+  done
+  [ -n "$_atodo" ] || return 0
+  if ! have_fetcher; then
+    step "Getting a small download program"
+    if apt_run install -y --no-install-recommends wget >/dev/null 2>&1; then _afetcher=1; fi
+  fi
+  for _ax in $_atodo; do
+    _aplace=$(addon_get "$_ax" 3)
+    _adest=$ROOT/usr/share/$_aplace
+    step "Downloading ${_aplace##*/}"
+    _atmp=$_adest.new.$$
+    if mkdir -p "${_adest%/*}" && fetch "$(addon_get "$_ax" 1)" "$_atmp" &&
+       [ "$(sha256_of "$_atmp")" = "$(addon_get "$_ax" 2)" ] &&
+       chmod 644 "$_atmp" && mv -f "$_atmp" "$_adest"; then
+      :
+    else
+      rm -f "$_atmp"
+      ADDON_FAILED="$ADDON_FAILED ${_aplace##*/}"
+      say "note: ${_aplace##*/} could not be fetched, or it was not the file it should be; it was not installed"
+    fi
+  done
+  if [ "$_afetcher" = 1 ]; then apt_run purge -y wget >/dev/null 2>&1 || true; fi
+  ADDON_FAILED=${ADDON_FAILED# }
+  return 0
+}
+
+# say_addons_missing: what to tell when install_addons left something out
+say_addons_missing() {
+  [ -z "$ADDON_FAILED" ] || {
+    echo "Not installed: $ADDON_FAILED"
+    echo "$M_TITLE work without them, but programs that need them will not. To try again: sudo $PROG on $M_NAME"
+  }
+}
+
+# remove_addons: the loaded layer's extra files, and the folders when they are empty
+remove_addons() {
+  for _ax in $M_ADDONS; do
+    rm -f "$ROOT/usr/share/$(addon_get "$_ax" 3)"
+  done
+  for _ax in $M_ADDONS; do
+    _aplace=$(addon_get "$_ax" 3)
+    rmdir "$ROOT/usr/share/${_aplace%/*}" 2>/dev/null || true
+  done
+}
+
 # ---- the commands -----------------------------------------------------------------
 
 do_list() {
@@ -328,8 +434,8 @@ do_show() {
   load "$1" || { say "there is no app layer called '$1'. See: $PROG list"; exit 1; }
   verdict
   printf 'name=%s\ntitle=%s\nsummary=%s\nstate=%s\nnote=%s\n' "$M_NAME" "$M_TITLE" "$M_SUMMARY" "$(status)" "$M_NOTE"
-  printf 'installed=%s\nweight=%s\npackages=%s\narchitectures=%s\n' \
-    "$(if installed; then echo yes; else echo no; fi)" "$M_WEIGHT" "$M_PACKAGES" "$M_ARCHES"
+  printf 'installed=%s\nweight=%s\npackages=%s\narchitectures=%s\naddons=%s\n' \
+    "$(if installed; then echo yes; else echo no; fi)" "$M_WEIGHT" "$M_PACKAGES" "$M_ARCHES" "$M_ADDONS"
   printf 'download_mb=%s\ndisk_mb=%s\nper_user_mb=%s\nram_need_mb=%s\nram_floor_mb=%s\n' \
     "$M_DOWNLOAD" "$M_DISK" "$M_PERUSER" "$M_NEED" "$M_FLOOR"
   printf 'ram_total_mb=%s\nram_free_mb=%s\nverdict=%s\n' "$V_TOTAL" "$V_FREE" "$V_VERDICT"
@@ -370,9 +476,12 @@ do_on() {
       # what the helper stopped when the layer was switched off starts again
       "$HELPER_PATH" --yes || die 5 "$M_TITLE could not be started again; see the messages above"
     fi
+    # a file that was left out the first time gets another try
+    install_addons
     set_mark "$M_NAME" on
     step "done"
     echo "$M_TITLE are on again."
+    say_addons_missing
     return 0
   fi
 
@@ -398,9 +507,25 @@ do_on() {
     echo "     Each person who uses them needs about $M_PERUSER MB more, in a folder of"
     echo "     their own that is made the first time."
   fi
+  if [ -n "$M_ADDONS" ]; then
+    _n=$((_n + 1))
+    echo "  $_n. Fetch these extra files, which Debian's archive does not have, from their"
+    echo "     makers (over https, only from dl.winehq.org) and put them under /usr/share/wine:"
+    for _x in $M_ADDONS; do
+      echo "       $(addon_get "$_x" 3 | sed 's|.*/||')"
+    done
+    echo "     Each file must match a fingerprint that is written down in advance; one that"
+    echo "     does not is thrown away."
+  fi
   echo
-  echo "Everything comes from Debian's package sources and is updated with the rest"
-  echo "of the system. Undo it later with: sudo $PROG off $M_NAME --remove"
+  if [ -n "$M_ADDONS" ]; then
+    echo "The programs come from Debian's package sources and are updated with the rest"
+    echo "of the system; the extra files stay as they are. Undo it later with:"
+    echo "sudo $PROG off $M_NAME --remove"
+  else
+    echo "Everything comes from Debian's package sources and is updated with the rest"
+    echo "of the system. Undo it later with: sudo $PROG off $M_NAME --remove"
+  fi
   if [ "$_live" = 1 ]; then
     echo
     echo "This is the live session: what is installed now is kept in memory and is"
@@ -447,11 +572,13 @@ do_on() {
   if [ -n "$M_PROBE" ] && ! command -v "$M_PROBE" >/dev/null 2>&1; then
     die 5 "the packages were installed, but the program '$M_PROBE' is not there; the layer was not turned on"
   fi
+  install_addons
   mkdir -p "$STATE_DIR"
   printf '%s\n' "$_added" > "$STATE_DIR/$M_NAME.architectures"
   set_mark "$M_NAME" on
   step "done"
   echo "$M_TITLE are on."
+  say_addons_missing
 }
 
 # The rest of "on" for a layer that a helper program sets up: the helper says
@@ -525,6 +652,8 @@ do_off() {
 
   if [ "$REMOVE" = 1 ] && [ -n "$M_PACKAGES" ]; then
     step "Removing the programs"
+    # first the extra files, so that the package system can take its own folders away
+    remove_addons
     # shellcheck disable=SC2086  # a list of checked package names
     apt_run purge -y $M_PACKAGES || die 5 "apt could not remove the packages; the layer is switched off, its programs are still on the disk"
     apt_run autoremove -y --purge || say "note: the clean-up after removing did not finish (apt autoremove)"

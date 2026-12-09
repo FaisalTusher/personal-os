@@ -14,10 +14,10 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 | Installer and the first-start step | Run by the test: default answers, "Erase disk", empty virtual disk. Afterwards the live user, the automatic login, the passwordless `sudo` and polkit rule, and the installer are gone, the root password is locked, and the package sources are the https ones. **Not tried:** disk encryption, installing next to another system, manual partitioning. |
 | Login screen | Run by the test on the installed system: a wrong password is refused and the screen says so, the right one starts the desktop, and afterwards the login program is gone and the text login on the first console is off. The audit's `LOGIN` checks pass there. **Not tried:** more than one account, a locked or expired password, another keyboard layout at the login screen. |
 | Screen lock and password window | Run by the test on the installed system: the lock comes with its shortcut, stays shut for a wrong password and opens for the right one; a request for administrator rights made without a terminal waits for the password window. The lock after 5 minutes without input and the lock before sleep have not been waited for. |
-| Kinds of apps (the switch) and Settings | 442 checks with stand-ins for apt, dpkg, the network and sound tools, the session manager and the desktop's list of windows. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again; the test clicked the switches for Windows apps and for Android apps in Settings, each to the end: the question, the password window, the set-up. A Wi-Fi network with a password was joined through Settings (the network was made with the kernel's test radios). |
+| Kinds of apps (the switch) and Settings | 515 checks with stand-ins for apt, dpkg, the network and sound tools, the session manager and the desktop's list of windows. On the installed system the switch program turned Windows apps on from Debian's archive, off and on again; the test clicked the switches for Windows apps and for Android apps in Settings, each to the end: the question, the password window, the set-up. A Wi-Fi network with a password was joined through Settings (the network was made with the kernel's test radios). |
 | Android set-up (`personal-os-add-android`) | 167 checks with stand-ins for apt, the download, systemd and Waydroid and a real gpg; thirteen deliberate breaks of its safeguards are each caught by them (three only after the tests were made stricter). On the installed system in the virtual PC the program did the set-up for real, started from the switch in Settings (twice, in two cloud runs): its own check passed (9 of 9), apt offered nothing from Waydroid's source beyond the four named packages, Android started and an app from outside opened, and the audit reported no failure with Android on. |
 | Settings, scripts, the audit tool and the build steps around live-build | 814 checks on made-up file trees and with stand-ins. |
-| Limits for apps, Apps and memory, the desktop's library | Part of the 442 checks above; 21 deliberate breaks of Apps and memory were each noticed by them. On the installed system in the virtual PC: a program started with the desktop's shortcut had a compartment of its own; a program that took all the memory it could get was held at its mark and the desktop came through; sleeping apps were stopped and went on when their window was called back; the library was in the desktop program and in nothing the desktop starts. |
+| Limits for apps, Apps and memory, the desktop's library | Part of the 515 checks above; 21 deliberate breaks of Apps and memory were each noticed by them. On the installed system in the virtual PC: a program started with the desktop's shortcut had a compartment of its own; a program that took all the memory it could get was held at its mark and the desktop came through; sleeping apps were stopped and went on when their window was called back; the library was in the desktop program and in nothing the desktop starts. |
 | Google Chrome add-on | 203 checks with stand-ins for apt and the download and a real gpg, including eight where a safeguard is broken on purpose to prove the tests notice. On the image (Debian 13's apt), in the live session, it installed Chrome from Google's server and its own check passed. |
 | Windows-program sandbox | 107 checks with the real sandbox program (bubblewrap), once as administrator and once as a normal user. On the image a shell in it saw neither the home folder nor `/etc/shadow`. On the installed system, with Wine itself, a Windows program could not read a file in the home folder that it had not been given, and a program in the sandbox that asked the desktop what it offers got no answer at all (the desktop's own connection is not handed in), while Notepad, an installer and the installed program ran and showed their windows. |
 | Launcher (`open-app`, `cmd`) | 184 checks, including hostile file names. The Windows and Android routes are also run for real by the cloud test; the command that starts Darling was run only against a stand-in. |
@@ -76,6 +76,7 @@ second column below.
 | Kinds of apps | Nothing for Windows, Android or Mac programs is installed until you turn that kind on. The switch program runs as administrator only through the password window (asked every time, never remembered), shows what it will change first, reads its layer files as text and never runs them, hands only plain package names to apt, and installs from Debian's signed archive. The layer files and the rule for the password window can be changed only by the administrator. | PERMS, tests | `personal-os-module`, `/usr/share/personal-os/modules`, `/usr/share/polkit-1/actions/org.personal-os.policy` |
 | Wi-Fi passwords | Settings gives a Wi-Fi password to the network service in a file that only you can read and that is deleted at once, never on a command line (other programs can read command lines). The network service keeps it in a file only the administrator can read. | tests | `personal-os-settings` |
 | Android apps | Nothing for them is on the disk until you turn them on. Then: the key of Waydroid's package source must match a fingerprint written into the set-up program; that source may deliver four named packages and nothing else; a failed step puts back what was changed; nothing from it updates by itself. The firewall lets the Android container ask this computer for an address and for names, and nothing else. | tests, `personal-os-add-android --check`, FIREWALL | `personal-os-add-android`, `/etc/apt/preferences.d/personal-os-waydroid`, `/etc/nftables.conf` |
+| Windows apps: two extras from Wine's makers | Debian has no package for the .NET runtime (Wine Mono) and the web page engine (Wine Gecko) that many Windows programs need, so the switch program fetches three files for them when Windows apps are turned on: over https only, only from `dl.winehq.org`, and each is kept only if its SHA-256 fingerprint is the one written in the layer file; a file that does not match is thrown away, the rest of the layer still works, and the program names the missing file and how to try again. The lines in the layer file are read as text and accepted only if the address, the fingerprint and the place on the disk (a file in `/usr/share/wine/mono` or `/usr/share/wine/gecko`) have exactly the expected form. Turning the layer off keeps the files; `off --remove` deletes them. Wine installs them into a person's own Windows drive when a program first needs them. | tests (the module checks about the extras), the cloud test | `personal-os-module`, `/usr/share/personal-os/modules/windows.module` |
 | Windows programs | Start inside `personal-os-sandbox` (see below). The launcher refuses to run as root, and a file name can never be run as a command. | tests | `launcher/` |
 | One app and the rest | Each app runs in a compartment of its own with a ceiling for its memory (65 % of the PC's, 80 % with what it may park in the compressed store), and when memory runs out an app is ended before any part of the desktop. This guards against greedy and faulty programs, not against hostile ones (item 2d below). The file with the numbers can be changed only by the administrator; each person's own numbers count for their own apps only. | PERMS, tests | `personal-os-run`, `/etc/personal-os/apps.conf`, `/etc/systemd/system/user@.service.d/`, `/etc/default/earlyoom` |
 | Apps and memory | Works with your own rights, on your own apps, and asks for no password: it talks to your session's manager and to the desktop's list of windows. The name of an app it is given must look like a compartment's name and be in its own list, or nothing is done. | tests | `personal-os-tasks` |
@@ -328,9 +329,10 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     as the ISO: it shows the download is undamaged, **not** that the build was
     honest. The container runs with extra privileges because live-build needs
     them. The test that follows the build runs on the same GitHub computer, as
-    administrator, with hardware virtualisation; it installs four packages
+    administrator, with hardware virtualisation; it installs packages
     from Ubuntu's archive there (QEMU, the firmware for it, tesseract,
-    xorriso). The repository is public by default (a free private
+    xorriso, and the Mono C# compiler with two of its libraries, which builds
+    the small .NET test program; none of them goes into the image). The repository is public by default (a free private
     one has too little storage for the ISO), so anyone can read the files and
     download the ISO from the run page; nothing in them is secret.
 15. **Secure Boot certificates changed in 2026.** Microsoft's 2011 certificates
@@ -366,6 +368,22 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     NVIDIA graphics use the open `nouveau` driver. The fonts in the image
     cover most scripts, but Chinese, Japanese and Korean show as empty boxes
     until you add their fonts.
+18. **Wine's .NET runtime and web page engine come from Wine's makers, not
+    from Debian, and the web page engine is old.** Debian 13 has neither. The
+    switch program fetches Wine Mono 9.4.0 and Wine Gecko 2.47.4 (about 190 MB)
+    from `dl.winehq.org` over https and keeps a file only if its SHA-256
+    fingerprint matches the one in the layer file. The fingerprints were
+    taken from Wine's own source code (the file that tells Wine which add-ons
+    to ask for, at the version tag of Wine 10.0) and matched the downloaded
+    files on 9 December 2026; they come from the same project as the files, so
+    they guard against damage and against a later swap of a file, not against
+    that project itself. Nothing updates these files by itself. The Gecko
+    line that Wine 10.0 asks for (2.47; it came out in June 2016, and 2.47.4
+    in April 2023 only carries fixes for Wine) is built on the browser engine
+    of 2016: a Windows program that shows web pages through it shows them
+    with an engine that has known security holes. The sandbox around Windows
+    programs is what limits the damage; do not use a Windows program to
+    browse the web. Use the browser.
 
 How well the tests catch mistakes: during development, deliberate mistakes were
 put into the scripts one at a time and the tests had to fail each time: 14 in
@@ -390,6 +408,7 @@ repository.
 | Login screen | Our graphical one | Build with `WITH_LOGIN_SCREEN=0` for a text login, or on a running system `sudo systemctl disable greetd` |
 | Start-up picture | Shown | Build with `WITH_SPLASH=0`, or take `splash` out of `/etc/default/grub.d/50-personal-os.cfg` and run `sudo update-grub` |
 | Kinds of apps | All off until turned on in Settings | The files in `/usr/share/personal-os/modules`; your own versions go in `/etc/personal-os/modules` |
+| The .NET runtime and web page engine of the Windows layer | Fetched from Wine's makers when Windows apps are turned on | Copy `/usr/share/personal-os/modules/windows.module` to `/etc/personal-os/modules/` and delete the `ADDONS` and `ADDON_*` lines there; programs that need them then fail |
 | Updates of Waydroid and the Android system | Only when you run `sudo personal-os-add-android --update` | Nothing built in; an automatic update would let the holder of that project's key put programs on the computer at any time |
 | Automatic updates | Security archive only | Edit `52personal-os-unattended` |
 | Documentation and manual pages | Left out to save space | Build with `KEEP_DOCS=1` |

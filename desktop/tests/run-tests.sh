@@ -494,8 +494,8 @@ EOF
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
 sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
 layers: [('windows', 'off', 'light'), ('android', 'off', 'heavy'), ('mac', 'planned', 'light'), ('windows-pc', 'planned', 'heavy'), ('iphone', 'impossible', 'light')]
-windows: Windows apps 405 ok {}
-light: ('Turn Windows apps on?', \"This downloads about 405 MB and takes about 2.1 GB of disk space. Everything comes from Debian's package sources and is kept up to date with the rest of the system.\\n\\nEach person who uses them needs about 1.4 GB more, in a folder of their own.\", 'Turn on', False)
+windows: Windows apps 600 ok {}
+light: ('Turn Windows apps on?', \"This downloads about 600 MB and takes about 2.3 GB of disk space. Wine and its programs come from Debian's package sources and are kept up to date with the rest of the system. Two extras that Debian does not have, the .NET runtime and the web page engine (about 190 MB of the download), come from Wine's makers and must match fixed fingerprints.\\n\\nEach person who uses them needs about 1.4 GB more, in a folder of their own.\", 'Turn on', False)
 again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)
 live: True ('Turn on', False)
 heavy: Turn Android apps on? | Turn on anyway True | True

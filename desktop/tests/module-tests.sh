@@ -46,9 +46,12 @@ check_lacks() { # name text regex
 # ---- a made-up computer ------------------------------------------------------
 
 fresh() { # start over: an empty system with the layers Personal OS comes with
-  rm -rf "${T:?}/root" "${T:?}/bin" "${T:?}/calls" "${T:?}/foreign" "${T:?}/fail"
-  mkdir -p "$T/root/usr/share/personal-os/modules" "$T/root/etc/personal-os/modules" "$T/bin" "$T/fail"
+  rm -rf "${T:?}/root" "${T:?}/bin" "${T:?}/calls" "${T:?}/foreign" "${T:?}/fail" "${T:?}/web" "${T:?}/tools"
+  mkdir -p "$T/root/usr/share/personal-os/modules" "$T/root/etc/personal-os/modules" "$T/bin" "$T/fail" "$T/web"
   cp "$REPO"/desktop/modules/*.module "$T/root/usr/share/personal-os/modules/"
+  # The Windows layer's extra files have tests of their own (section 3b); the
+  # tests around them are about its packages.
+  sed -i -e '/^ADDON/d' -e '/^COMES_FROM=/d' "$T/root/usr/share/personal-os/modules/windows.module"
   : > "$T/calls"
   : > "$T/foreign"
   cat > "$T/bin/apt-get" <<EOF
@@ -62,13 +65,37 @@ case " \$* " in
     case " \$* " in
       *" wine "*)       printf '#!/bin/sh\nexit 0\n' > "$T/bin/wine"; chmod +x "$T/bin/wine" ;;
       *" bigthing "*)   printf '#!/bin/sh\nexit 0\n' > "$T/bin/bigthing"; chmod +x "$T/bin/bigthing" ;;
+    esac
+    case " \$* " in
+      *" wget "*)       cp "$T/wget.template" "$T/bin/wget"; chmod +x "$T/bin/wget" ;;
     esac ;;
   *" purge "*)
     [ ! -e "$T/fail/purge" ] || exit 100
-    rm -f "$T/bin/wine" "$T/bin/bigthing" ;;
+    case " \$* " in
+      *" wget "*)       rm -f "$T/bin/wget" ;;
+      *)                rm -f "$T/bin/wine" "$T/bin/bigthing" ;;
+    esac ;;
 esac
 exit 0
 EOF
+  # a stand-in for wget: it serves what is in $T/web and writes every call down
+  cat > "$T/wget.template" <<EOF
+#!/bin/sh
+out=
+url=
+for a in "\$@"; do
+  case \$a in
+    --output-document=*) out=\${a#--output-document=} ;;
+    -*) ;;
+    *) url=\$a ;;
+  esac
+done
+echo "wget \$url" >> "$T/calls"
+[ ! -e "$T/fail/fetch" ] || exit 4
+[ -f "$T/web/\${url##*/}" ] || exit 8
+cat "$T/web/\${url##*/}" > "\$out"
+EOF
+  cp "$T/wget.template" "$T/bin/wget"
   cat > "$T/bin/dpkg" <<EOF
 #!/bin/sh
 case \$1 in
@@ -90,6 +117,13 @@ EOF
   rm -f "$T/arch" "$T/freekb"
   mem 8000 6000
   echo "BOOT_IMAGE=/boot/vmlinuz root=UUID=1 ro quiet" > "$T/cmdline"
+}
+
+realtool() { # the program itself, not a wrapper some computers put in front of it
+  for _d in /usr/bin /bin; do
+    if [ -x "$_d/$1" ]; then printf '%s\n' "$_d/$1"; return; fi
+  done
+  command -v "$1"
 }
 
 mem() { # TOTAL-MB FREE-MB
@@ -148,7 +182,7 @@ check on-exit 0 "$RC"
 check on-calls "dpkg --add-architecture i386;apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1:i386 libvulkan1 libvulkan1:i386;apt-get clean" "$(calls)"
 check on-state on "$(state_of windows)"
 check_has on-says-plan "$OUT" "Install from Debian.s archive: wine wine64 wine32:i386 fonts-wine"
-check_has on-says-sizes "$OUT" 'about 405 MB to download, about 2150 MB on the disk'
+check_has on-says-sizes "$OUT" 'about 600 MB to download, about 2350 MB on the disk'
 check_has on-says-own-folder "$OUT" 'Each person who uses them needs about 1400 MB more'
 check_has on-says-undo "$OUT" 'sudo personal-os-module off windows --remove'
 check on-steps "Allowing i386 programs|Reading the package lists|Downloading and installing (this takes a few minutes)|done" \
@@ -187,7 +221,7 @@ check on-install-fails-state none "$(state_of windows)"
 check_has on-install-fails-undoes-arch "$(calls)" 'dpkg --remove-architecture i386'
 fresh; echo 1500000 > "$T/freekb"; run on windows -y
 check on-disk-full 5 "$RC"
-check_has on-disk-full-says "$OUT" 'not enough free space: about 3550 MB is needed on the system drive and 1464 MB is free'
+check_has on-disk-full-says "$OUT" 'not enough free space: about 3750 MB is needed on the system drive and 1464 MB is free'
 check on-disk-full-changes-nothing "" "$(calls)"
 # room for the programs, but not for one person's Windows drive as well: still no
 fresh; echo 3200000 > "$T/freekb"; run on windows -y
@@ -200,7 +234,7 @@ fresh; echo arm64 > "$T/arch"; run on windows -y
 check on-other-machine 3 "$RC"
 # a system without apt: the everyday tools are there, apt-get is not
 fresh; rm -f "$T/bin/apt-get"; mkdir -p "$T/tools"
-for c in sed head grep awk sort cut cat tr mkdir mv rm id; do ln -sf "$(command -v "$c")" "$T/tools/$c"; done
+for c in sed head grep awk sort cut cat tr mkdir mv rm id; do ln -sf "$(realtool "$c")" "$T/tools/$c"; done
 OUT=$(PATH="$T/bin:$T/tools" PERSONAL_OS_ROOT="$T/root" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_MEMINFO="$T/meminfo" PERSONAL_OS_CMDLINE="$T/cmdline" /bin/sh "$MOD" on windows -y 2>&1); RC=$?
 check on-not-debian 3 "$RC"
 check_has on-not-debian-says "$OUT" 'apt-get is not available'
@@ -256,6 +290,167 @@ check off-answer-no "7 on|" "$RC $(state_of windows)|$(calls)"
 fresh; printf '#!/bin/sh\nexit 0\n' > "$T/bin/wine"; chmod +x "$T/bin/wine"
 run as-user show windows; check by-hand-counts-as-on on "$(field state)"
 run off windows -y; run as-user show windows; check by-hand-can-be-switched-off off "$(field state)"
+
+# ---- 3b. extra files: fetched, checked against their fingerprint, put in place -------
+
+addon_layer() { # a layer called addtest with two extra files that $T/web serves
+  printf 'ALPHA-CONTENT' > "$T/web/alpha.msi"
+  printf 'BETA-CONTENT' > "$T/web/beta-x86.msi"
+  A=$(sha256sum "$T/web/alpha.msi" | cut -d' ' -f1)
+  B=$(sha256sum "$T/web/beta-x86.msi" | cut -d' ' -f1)
+  cat > "$T/root/etc/personal-os/modules/addtest.module" <<EOF
+TITLE="Test apps"
+SUMMARY="made up"
+STATE="ready"
+PACKAGES="bigthing"
+PROBE="bigthing"
+WEIGHT="light"
+DOWNLOAD_MB="10"
+DISK_MB="20"
+ADDONS="ALPHA BETA"
+ADDON_ALPHA="https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi $A wine/mono/alpha.msi"
+ADDON_BETA="https://dl.winehq.org/wine/wine-gecko/2.0/beta-x86.msi $B wine/gecko/beta-x86.msi"
+EOF
+}
+there() { [ -f "$T/root/usr/share/wine/$1" ] && echo yes || echo no; }
+fetches() { calls | tr ';' '\n' | grep '^wget' | tr '\n' ' ' | sed 's/ $//'; }
+leftovers() { find "$T/root/usr/share" -name '*.new.*' 2>/dev/null | head -n 3; }
+ALPHA_URL=https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi
+BETA_URL=https://dl.winehq.org/wine/wine-gecko/2.0/beta-x86.msi
+
+fresh; addon_layer
+run as-user show addtest
+check addons-shown "ALPHA BETA" "$(field addons)"
+run on addtest -y
+check addons-on-exit 0 "$RC"
+check addons-installed "ALPHA-CONTENT|BETA-CONTENT" "$(cat "$T/root/usr/share/wine/mono/alpha.msi")|$(cat "$T/root/usr/share/wine/gecko/beta-x86.msi")"
+check addons-mode "644 644" "$(stat -c %a "$T/root/usr/share/wine/mono/alpha.msi") $(stat -c %a "$T/root/usr/share/wine/gecko/beta-x86.msi")"
+check addons-calls "apt-get update;apt-get install -y --no-install-recommends bigthing;apt-get clean;wget $ALPHA_URL;wget $BETA_URL" "$(calls)"
+check addons-state on "$(state_of addtest)"
+check_has addons-plan-says "$OUT" 'Fetch these extra files, which Debian.s archive does not have'
+check_has addons-plan-names "$OUT" '^       alpha\.msi$'
+check_has addons-plan-only-winehq "$OUT" 'only from dl\.winehq\.org'
+check_has addons-plan-fingerprint "$OUT" 'must match a fingerprint'
+check_has addons-steps "$OUT" '^STEP: Downloading alpha\.msi$'
+check addons-no-leftovers "" "$(leftovers)"
+check_lacks addons-all-there-no-complaint "$OUT" 'Not installed'
+
+# a file that is not the one it should be is thrown away; the rest goes on
+fresh; addon_layer; printf 'TAMPERED' > "$T/web/beta-x86.msi"
+run on addtest -y
+check addons-tampered-exit "0 on" "$RC $(state_of addtest)"
+check addons-tampered-kept-out "yes no" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
+check_has addons-tampered-says "$OUT" 'beta-x86\.msi could not be fetched, or it was not the file it should be'
+check_has addons-tampered-sums-up "$OUT" '^Not installed: beta-x86\.msi$'
+check_has addons-tampered-how-to-retry "$OUT" 'To try again: sudo personal-os-module on addtest'
+check addons-tampered-no-leftovers "" "$(leftovers)"
+# put right, and run again: only the missing file is fetched
+printf 'BETA-CONTENT' > "$T/web/beta-x86.msi"; : > "$T/calls"
+run on addtest -y
+check addons-retry-fetches-only-the-missing "wget $BETA_URL" "$(fetches)"
+check addons-retry-done "yes yes" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
+check_lacks addons-retry-no-complaint "$OUT" 'Not installed'
+# nothing to fetch when everything is there and right
+: > "$T/calls"; run on addtest -y
+check addons-present-not-fetched "" "$(fetches)"
+# a file that is there but is not the right one (damaged, or put there by hand) is fetched again
+printf 'DAMAGED' > "$T/root/usr/share/wine/mono/alpha.msi"; : > "$T/calls"
+run on addtest -y
+check addons-damaged-fetched-again "wget $ALPHA_URL|ALPHA-CONTENT" "$(fetches)|$(cat "$T/root/usr/share/wine/mono/alpha.msi")"
+
+# not on the maker's server, or no network at all
+fresh; addon_layer; rm -f "$T/web/alpha.msi"
+run on addtest -y
+check addons-not-found "0 on" "$RC $(state_of addtest)"
+check_has addons-not-found-says "$OUT" 'alpha\.msi could not be fetched'
+check addons-not-found-the-other-came "no yes" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
+fresh; addon_layer; : > "$T/fail/fetch"
+run on addtest -y
+check addons-no-network "0 on" "$RC $(state_of addtest)"
+check_has addons-no-network-says-both "$OUT" '^Not installed: alpha\.msi beta-x86\.msi$'
+check_has addons-no-network-still-works "$OUT" 'Test apps work without them'
+# switched off and on again: that is when a file that was left out gets its other try
+run off addtest -y; rm -f "$T/fail/fetch"; : > "$T/calls"
+run on addtest -y
+check addons-on-again-exit "0 on" "$RC $(state_of addtest)"
+check addons-on-again-got-them "yes yes" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
+check addons-on-again-fetched "wget $ALPHA_URL wget $BETA_URL" "$(fetches)"
+check_has addons-on-again-says "$OUT" 'Test apps are on again'
+check_lacks addons-on-again-no-complaint "$OUT" 'Not installed'
+
+# off keeps them, off --remove takes them and their folders away
+fresh; addon_layer; run on addtest -y
+run off addtest -y
+check addons-off-keeps-them "yes yes" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
+run off addtest -y --remove
+check addons-remove-exit 0 "$RC"
+check addons-removed "no no" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
+check addons-removed-folders "no no" "$([ -d "$T/root/usr/share/wine/mono" ] && echo yes || echo no) $([ -d "$T/root/usr/share/wine/gecko" ] && echo yes || echo no)"
+# a folder with something else in it is left alone
+fresh; addon_layer; run on addtest -y; : > "$T/root/usr/share/wine/mono/mine.txt"
+run off addtest -y --remove
+check addons-remove-keeps-others "no yes" "$(there mono/alpha.msi) $(there mono/mine.txt)"
+
+# no download program on the computer: a small one is installed for the job and taken away after
+fresh; addon_layer; rm -f "$T/bin/wget"; mkdir -p "$T/tools"
+for c in sed head grep awk sort cut cat tr mkdir mv rm id sha256sum chmod rmdir cp find; do ln -sf "$(realtool "$c")" "$T/tools/$c"; done
+OUT=$(printf 'y\n' | PATH="$T/bin:$T/tools" PERSONAL_OS_ROOT="$T/root" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_MEMINFO="$T/meminfo" PERSONAL_OS_CMDLINE="$T/cmdline" /bin/sh "$MOD" on addtest -y 2>&1); RC=$?
+check addons-no-fetcher-exit 0 "$RC"
+check addons-no-fetcher-calls "apt-get update;apt-get install -y --no-install-recommends bigthing;apt-get clean;apt-get install -y --no-install-recommends wget;wget $ALPHA_URL;wget $BETA_URL;apt-get purge -y wget" "$(calls)"
+check addons-no-fetcher-installed "yes yes" "$(there mono/alpha.msi) $(there gecko/beta-x86.msi)"
+check addons-no-fetcher-taken-away "no" "$([ -e "$T/bin/wget" ] && echo yes || echo no)"
+
+# what a layer file may ask for: only https, only dl.winehq.org, only these folders, only a fingerprint
+n=0
+for bad in \
+  'http://dl.winehq.org/wine/wine-mono/1.0/alpha.msi @A wine/mono/alpha.msi' \
+  'https://example.org/wine/wine-mono/1.0/alpha.msi @A wine/mono/alpha.msi' \
+  'https://dl.winehq.org.example.org/wine/wine-mono/1.0/alpha.msi @A wine/mono/alpha.msi' \
+  'https://example.org/dl.winehq.org/wine/wine-mono/1.0/alpha.msi @A wine/mono/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi?x=1 @A wine/mono/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.exe @A wine/mono/alpha.msi' \
+  'https://dl.winehq.org/wine/other/1.0/alpha.msi @A wine/mono/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/../x/alpha.msi @A wine/mono/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi 1234 wine/mono/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789 wine/mono/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi @A wine/mono/../../../etc/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi @A /etc/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi @A wine/other/alpha.msi' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi @A wine/mono/alpha.exe' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi @A wine/mono/alpha.msi extra' \
+  'https://dl.winehq.org/wine/wine-mono/1.0/alpha.msi @A' \
+  ''; do
+  n=$((n + 1))
+  fresh; addon_layer
+  grep -v '^ADDON_ALPHA=' "$T/root/etc/personal-os/modules/addtest.module" > "$T/m"
+  printf 'ADDON_ALPHA="%s"\n' "$(printf '%s' "$bad" | sed "s|@A|$A|")" >> "$T/m"
+  mv "$T/m" "$T/root/etc/personal-os/modules/addtest.module"
+  run on addtest -y
+  check "addons-spec-refused-$n" "2 none|" "$RC $(state_of addtest)|$(calls)"
+done
+check_has addons-spec-refused-says "$OUT" 'names things this program does not accept: addon:ALPHA'
+# a name with no line, or a name that is not plain
+for names in 'ALPHA BETA GAMMA' 'ALPHA beta' 'ALPHA ../x' 'ALPHA B-ETA'; do
+  fresh; addon_layer
+  sed -i "s|^ADDONS=.*|ADDONS=\"$names\"|" "$T/root/etc/personal-os/modules/addtest.module"
+  run on addtest -y
+  check "addons-names-refused-$names" "2 none|" "$RC $(state_of addtest)|$(calls)"
+done
+
+# the Windows layer that comes with Personal OS: its three lines pass these rules, and
+# the program goes to the right addresses (nothing real is fetched here)
+fresh
+cp "$REPO/desktop/modules/windows.module" "$T/root/etc/personal-os/modules/windows.module"
+run as-user show windows
+check windows-file-addons "MONO GECKO32 GECKO64" "$(field addons)"
+check_has windows-file-says-origin "$(field comes_from)" "Two extras that Debian does not have"
+run on windows -y
+check windows-file-accepted "0 on" "$RC $(state_of windows)"
+check windows-file-fetches "wget https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi wget https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi wget https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi" "$(fetches)"
+check_has windows-file-no-fakes-pass "$OUT" '^Not installed: wine-mono-9\.4\.0-x86\.msi wine-gecko-2\.47\.4-x86\.msi wine-gecko-2\.47\.4-x86_64\.msi$'
+f=$REPO/desktop/modules/windows.module
+check windows-file-three-fingerprints 3 "$(grep -c -E '^ADDON_[A-Z0-9]+="https://dl\.winehq\.org/[^ ]+\.msi [0-9a-f]{64} wine/(mono|gecko)/[^ /]+\.msi"$' "$f")"
+check windows-file-versions-agree-with-the-addresses "" "$(sed -n 's|^ADDON_[A-Z0-9]*="https://dl\.winehq\.org/wine/wine-\(mono\|gecko\)/\([0-9.]*\)/\([^ ]*\) .* wine/\(mono\|gecko\)/\([^ ]*\)"$|\1 \2 \3 \4 \5|p' "$f" | awk '{ if ($3 != $5 || index($3, $2) == 0 || $1 != "wine-" && 0) print "wrong:", $0 }' | head -n 3)"
 
 # ---- 4. memory: heavy layers warn, and stay off below their floor -----------------
 
@@ -349,7 +544,7 @@ check odd-numbers "0 0 0" "$RC $(field ram_need_mb) $(field ram_floor_mb)"
 
 for f in "$REPO"/desktop/modules/*.module; do
   n=${f##*/}
-  check "module-lines-$n" "" "$(grep -v '^#' "$f" | grep -v '^$' | grep -Ev '^[A-Z_]+="[^"$`\\]*"$' | head -n 2)"
+  check "module-lines-$n" "" "$(grep -v '^#' "$f" | grep -v '^$' | grep -Ev '^[A-Z][A-Z0-9_]*="[^"$`\\]*"$' | head -n 2)"
   check "module-has-title-$n" 1 "$(grep -c '^TITLE="..*"$' "$f")"
   check "module-state-$n" 1 "$(grep -c -E '^STATE="(ready|planned|impossible)"$' "$f")"
 done
