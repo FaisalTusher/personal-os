@@ -313,9 +313,13 @@ virtual PC (QEMU, 4 GB of memory, two processor cores):
    for files, programs and the rest, and no sight of your files (files made
    in the home folder for the test must not be seen), the settings of the PC,
    the TPM's files or the desktop's own connection. Pictures of the windows
-   are taken, also of the Settings page for virtual PCs. Stopping one by force must leave nothing running,
-   deleting one must leave no file, and taking the layer away must take QEMU
-   away. (No Windows is started: the test disc is a small one of ours.)
+   are taken, also of the Settings page for virtual PCs (the test waits for
+   its window, which needs several seconds on the busy test computer). A disc
+   image opened like a double-click on the 4 GB test computer must be refused
+   with the reason and make no virtual PC. Stopping one by force must leave
+   nothing running, deleting one must leave no file, and taking the layer away
+   must take QEMU away. (No Windows is started: the test disc is a small one
+   of ours.)
 8. **Mac programs: an experiment, not judged.** Darling's own package files
    are tried (the ones for command-line programs are installed), a few Mac
    commands are run with a time limit each, and what they say is printed, to
