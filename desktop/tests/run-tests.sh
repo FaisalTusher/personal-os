@@ -1322,6 +1322,114 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
   check tasks-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-tasks.desktop" 2>&1)"
 fi
 
+# ---- 8d. the screen is not locked while a song or a video plays: personal-os-idle ---------------------
+# (made-up busctl, pactl, swaylock and pgrep: what players say, what sound there is, and what was asked)
+IDLE=$BIN/personal-os-idle
+I=$T/idle
+mkdir -p "$I/bin" "$I/run" "$I/only"
+chmod 700 "$I/run"
+printf '#!/bin/sh\ncase "$*" in\n  *" list") cat "%s/names" 2>/dev/null ;;\n  *get-property*) printf "s \\"%%s\\"\\n" "$(cat "%s/status" 2>/dev/null)" ;;\nesac\n' "$I" "$I" > "$I/bin/busctl"
+printf '#!/bin/sh\ncat "%s/sinks" 2>/dev/null\n' "$I" > "$I/bin/pactl"
+printf '#!/bin/sh\necho "swaylock $*" >> "%s/locks"\n' "$I" > "$I/bin/swaylock"
+printf '#!/bin/sh\n[ -e "%s/locked" ]\n' "$I" > "$I/bin/pgrep"
+chmod +x "$I/bin/busctl" "$I/bin/pactl" "$I/bin/swaylock" "$I/bin/pgrep"
+# a path with neither busctl nor pactl, for "no way to know"
+for _c in id stat awk grep sleep date cat rm mkdir setsid sh; do
+  _w=$(command -v "$_c" 2>/dev/null) && ln -sf "$_w" "$I/only/$_c"
+done
+cp "$I/bin/swaylock" "$I/bin/pgrep" "$I/only/"
+idle() { # PATH-DIR args...
+  _d=$1; shift
+  env -i PATH="$_d:/usr/bin:/bin" XDG_RUNTIME_DIR="$I/run" PERSONAL_OS_IDLE_INTERVAL=1 "$@"
+}
+idle_reset() {
+  [ -f "$I/run/personal-os-idle-$(id -u)/waiting.pid" ] && kill "$(cat "$I/run/personal-os-idle-$(id -u)/waiting.pid")" 2>/dev/null
+  rm -f "$I/names" "$I/status" "$I/sinks" "$I/locks" "$I/locked"
+  rm -rf "${I:?}/run/personal-os-idle-$(id -u)"
+}
+MPRIS='org.mpris.MediaPlayer2.chromium.instance4242  4242 chromium user :1.77 -    -  -
+org.freedesktop.Notifications                          1 mako     user :1.2  -    -  -'
+playing() { idle "$I/bin" "$IDLE" playing >/dev/null 2>&1; echo $?; }
+waiting_file=$I/run/personal-os-idle-$(id -u)/waiting.pid
+idle_reset
+check idle-nothing-playing 1 "$(playing)"
+printf '%s\n' "$MPRIS" > "$I/names"; echo Playing > "$I/status"
+check idle-player-playing 0 "$(playing)"
+echo Paused > "$I/status"
+check idle-player-paused 1 "$(playing)"
+echo Stopped > "$I/status"
+check idle-player-stopped 1 "$(playing)"
+printf 'org.freedesktop.Notifications  1 mako user :1.2 - - -\n' > "$I/names"; echo Playing > "$I/status"
+check idle-other-services-do-not-count 1 "$(playing)"
+idle_reset
+printf 'Sink Input #7\n\tCorked: no\n\tMute: no\n' > "$I/sinks"
+check idle-sound-coming-out 0 "$(playing)"
+printf 'Sink Input #7\n\tCorked: yes\n\tMute: no\n' > "$I/sinks"
+check idle-sound-paused 1 "$(playing)"
+idle_reset
+printf 'Sink Input #7\n\tCorked: no\n' > "$I/sinks"
+check idle-no-tools-no-way-to-know 1 "$(idle "$I/only" "$IDLE" playing >/dev/null 2>&1; echo $?)"
+check idle-bad-word 2 "$(idle "$I/bin" "$IDLE" nonsense >/dev/null 2>&1; echo $?)"
+check idle-no-word 2 "$(idle "$I/bin" "$IDLE" >/dev/null 2>&1; echo $?)"
+
+# nothing plays: locked at once
+idle_reset
+idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
+check idle-lock-at-once "swaylock -f" "$(cat "$I/locks" 2>/dev/null)"
+check idle-lock-at-once-nothing-waits no "$([ -e "$waiting_file" ] && echo yes || echo no)"
+# already locked: not a second time
+idle_reset; : > "$I/locked"
+idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
+check idle-lock-not-twice no "$([ -e "$I/locks" ] && echo yes || echo no)"
+# something plays: not locked, and one waiting that is not started a second time
+idle_reset
+printf '%s\n' "$MPRIS" > "$I/names"; echo Playing > "$I/status"
+idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
+check idle-playing-not-locked no "$([ -e "$I/locks" ] && echo yes || echo no)"
+sleep 1
+_w1=$(cat "$waiting_file" 2>/dev/null)
+check idle-playing-somebody-waits yes "$(case $_w1 in ''|*[!0-9]*) echo no ;; *) kill -0 "$_w1" 2>/dev/null && echo yes || echo no ;; esac)"
+idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
+check idle-waits-only-once "$_w1" "$(cat "$waiting_file" 2>/dev/null)"
+sleep 2
+check idle-still-playing-still-not-locked no "$([ -e "$I/locks" ] && echo yes || echo no)"
+# the music stops: locked, once, and nothing waits any more
+echo Paused > "$I/status"
+_i=0; while [ "$_i" -lt 12 ] && [ ! -e "$I/locks" ]; do sleep 0.5; _i=$((_i + 1)); done
+check idle-stopped-locked "swaylock -f" "$(cat "$I/locks" 2>/dev/null)"
+sleep 1
+check idle-locked-nothing-waits no "$([ -e "$waiting_file" ] && echo yes || echo no)"
+check idle-waiting-ended no "$(kill -0 "$_w1" 2>/dev/null && echo yes || echo no)"
+# somebody comes back while it plays: no lock later, when it stops
+idle_reset
+printf '%s\n' "$MPRIS" > "$I/names"; echo Playing > "$I/status"
+idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
+sleep 1
+_w2=$(cat "$waiting_file" 2>/dev/null)
+idle "$I/bin" "$IDLE" resume >/dev/null 2>&1
+check idle-resume-takes-the-note-away no "$([ -e "$waiting_file" ] && echo yes || echo no)"
+echo Paused > "$I/status"
+sleep 3
+check idle-resume-no-lock-later no "$([ -e "$I/locks" ] && echo yes || echo no)"
+check idle-resume-waiting-ended no "$(kill -0 "$_w2" 2>/dev/null && echo yes || echo no)"
+# a long time of playing: locked anyway when the limit is reached
+idle_reset
+printf '%s\n' "$MPRIS" > "$I/names"; echo Playing > "$I/status"
+env -i PATH="$I/bin:/usr/bin:/bin" XDG_RUNTIME_DIR="$I/run" PERSONAL_OS_IDLE_INTERVAL=1 PERSONAL_OS_IDLE_MAX=2 "$IDLE" lock >/dev/null 2>&1
+_i=0; while [ "$_i" -lt 16 ] && [ ! -e "$I/locks" ]; do sleep 0.5; _i=$((_i + 1)); done
+check idle-limit-locks-anyway "swaylock -f" "$(cat "$I/locks" 2>/dev/null)"
+idle_reset
+# no safe place for the note (a link where the folder should be): it locks as usual, and writes nothing through the link
+mkdir -p "$I/elsewhere"
+ln -s "$I/elsewhere" "$I/run/personal-os-idle-$(id -u)"
+printf '%s\n' "$MPRIS" > "$I/names"; echo Playing > "$I/status"
+idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
+check idle-unsafe-folder-locks "swaylock -f" "$(cat "$I/locks" 2>/dev/null)"
+check idle-unsafe-folder-nothing-written "" "$(ls "$I/elsewhere")"
+rm -f "$I/run/personal-os-idle-$(id -u)"
+idle_reset
+for _p in $(pgrep -f "$IDLE wait" 2>/dev/null); do kill "$_p" 2>/dev/null; done
+
 # ---- 9. everything is well-formed ------------------------------------------------
 
 for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do

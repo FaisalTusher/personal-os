@@ -1,0 +1,108 @@
+#!/bin/sh
+# personal-os-idle - what happens when nobody has touched the computer for a while.
+#
+# swayidle calls this (see personal-os-look, start_idle); it is not meant to be typed.
+#
+#   personal-os-idle lock     the time is up: lock the screen, unless a song or a video is playing. Then the
+#                             screen stays as it is, and is locked when the sound or the picture has stopped,
+#                             if nobody has come back by then. It waits at most PERSONAL_OS_IDLE_MAX seconds
+#                             (4 hours when not set): a program that plays for ever must not keep the computer
+#                             open for ever.
+#   personal-os-idle resume   somebody is back: nothing is waited for any more
+#   personal-os-idle playing  say, by the exit status, whether a song or a video is playing right now
+#                             (0 yes, 1 no)
+#
+# "Playing" is one of two things: a player that says so in the way players do (MPRIS: the web browser, music
+# players), or sound that comes out of a program right now (a stream of sound that is not paused).
+# Locking before the computer goes to sleep is not done here and does not wait for anything.
+#
+# Plain POSIX sh on purpose.
+set -u
+
+PROG=personal-os-idle
+SELF=$0
+case $SELF in
+  /*) ;;
+  *) SELF=$(command -v -- "$0" 2>/dev/null || printf '%s' "$0") ;;
+esac
+RUN=${XDG_RUNTIME_DIR:-/tmp}/personal-os-idle-$(id -u)
+PIDFILE=$RUN/waiting.pid
+INTERVAL=${PERSONAL_OS_IDLE_INTERVAL:-20}
+MAX=${PERSONAL_OS_IDLE_MAX:-14400}
+
+# a folder of our own (0700), not somebody else's, and not a link
+own_folder() {
+  if [ ! -e "$RUN" ]; then mkdir -m 700 "$RUN" 2>/dev/null || return 1; fi
+  [ -d "$RUN" ] && [ ! -L "$RUN" ] && [ "$(stat -c %u "$RUN" 2>/dev/null)" = "$(id -u)" ]
+}
+
+playing() {
+  # a player that says so: MPRIS, on the person's own bus
+  if command -v busctl >/dev/null 2>&1; then
+    for _n in $(busctl --user --no-legend --no-pager list 2>/dev/null | awk '$1 ~ /^org\.mpris\.MediaPlayer2\./ { print $1 }'); do
+      case $(busctl --user --no-pager get-property "$_n" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player PlaybackStatus 2>/dev/null) in
+        *'"Playing"'*) return 0 ;;
+      esac
+    done
+  fi
+  # sound coming out right now: a stream that is not paused ("corked")
+  if command -v pactl >/dev/null 2>&1; then
+    if pactl list sink-inputs 2>/dev/null | grep -q 'Corked: no'; then return 0; fi
+  fi
+  return 1
+}
+
+lock_now() {
+  # already locked: nothing to do (a second lock would only fail)
+  if pgrep -u "$(id -u)" -x swaylock >/dev/null 2>&1; then return 0; fi
+  swaylock -f
+}
+
+waiting() { # is somebody waiting already?
+  [ -f "$PIDFILE" ] || return 1
+  _p=$(cat "$PIDFILE" 2>/dev/null)
+  case $_p in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$_p" 2>/dev/null
+}
+
+# wait: the waiting itself (started by "lock" as a program of its own, so that swayidle is not held up)
+wait_and_lock() {
+  own_folder || exit 1
+  printf '%s\n' "$$" > "$PIDFILE"
+  _start=$(date +%s)
+  while :; do
+    sleep "$INTERVAL"
+    # "resume" took the file away, or a newer wait took its place: this one is over
+    [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] || exit 0
+    _now=$(date +%s)
+    if [ $((_now - _start)) -ge "$MAX" ] || ! playing; then
+      rm -f "$PIDFILE"
+      lock_now
+      exit 0
+    fi
+  done
+}
+
+case ${1:-} in
+  lock)
+    if playing; then
+      own_folder || { lock_now; exit 0; }       # no safe place to note the waiting: lock, as usual
+      waiting && exit 0
+      if command -v setsid >/dev/null 2>&1; then
+        setsid "$SELF" wait </dev/null >/dev/null 2>&1 &
+      else
+        "$SELF" wait </dev/null >/dev/null 2>&1 &
+      fi
+      exit 0
+    fi
+    lock_now ;;
+  resume)
+    if own_folder; then rm -f "$PIDFILE"; fi ;;
+  playing)
+    playing ;;
+  wait)
+    wait_and_lock ;;
+  *)
+    echo "usage: $PROG lock | resume | playing" >&2
+    exit 2 ;;
+esac

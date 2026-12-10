@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "PC platform",
+  "version": "1.0",
+  "description": "Tells web sites that this is a PC that runs .exe programs, so that download pages offer those first.",
+  "permissions": ["declarativeNetRequest"],
+  "host_permissions": ["<all_urls>"],
+  "declarative_net_request": {
+    "rule_resources": [
+      { "id": "platform", "enabled": true, "path": "rules.json" }
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["platform.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "world": "MAIN"
+    }
+  ]
+}

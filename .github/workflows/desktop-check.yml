@@ -41,8 +41,12 @@ jobs:
               apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
                 labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon \
                 python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core adwaita-icon-theme \
-                procps ca-certificates
-              sh desktop/tests/layout-check.sh --install-share --variants "zone margin" --out /work/out/layout
+                procps ca-certificates chromium
+              status=0
+              sh desktop/tests/layout-check.sh --install-share --restart --browser --variants "zone margin" \
+                --out /work/out/layout || status=$?
+              chmod -R a+rX /work/out
+              exit $status
             ' 2>&1 | tee out/layout.txt
 
       - name: Keep the pictures

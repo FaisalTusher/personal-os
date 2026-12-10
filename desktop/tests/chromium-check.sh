@@ -35,13 +35,15 @@ echo "--- /usr/share/chromium/initial_bookmarks.html (links only)"
 grep -o '<A [^>]*>[^<]*' /usr/share/chromium/initial_bookmarks.html 2>&1 | head -n 20
 echo "--- the start-up program (flags and where they come from)"
 grep -n 'chromium.d\|chromium-flags\|CHROMIUM_FLAGS\|ozone\|user-agent' "$CH" | head -n 20
+echo "--- the start-up program, all of it ($CH)"
+cat -n "$CH" | head -n 200
 
 echo
 echo "=== the user agent: what the browser says about itself, and what a web site sees"
-/usr/bin/python3 - "$OUT" <<'PYEOF'
+/usr/bin/python3 - "$OUT" "$INC" <<'PYEOF'
 import http.server, json, os, re, subprocess, sys, tempfile, threading
 
-out = sys.argv[1]
+out, inc = sys.argv[1], sys.argv[2]
 seen = []
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>probe</title><body><pre id=r>wait</pre><script>
@@ -118,6 +120,30 @@ run("--user-agent, and policy UserAgentClientHintsEnabled=false", ["--user-agent
 run("--user-agent, and policy UserAgentReduction=2 (off)", ["--user-agent=" + WIN], {"UserAgentReduction": 2})
 if os.path.exists("/etc/chromium/policies/managed/probe.json"):
     os.remove("/etc/chromium/policies/managed/probe.json")
+
+# our own files, through the start-up program as it is: the User-Agent line, and the add-on for the rest
+import shutil
+line_src = os.path.join(inc, "etc/chromium.d/personal-os-windows")
+addon_src = os.path.join(inc, "usr/share/chromium/extensions/personal-os-platform")
+line_dst = "/etc/chromium.d/personal-os-windows"
+addon_dst = "/usr/share/chromium/extensions/personal-os-platform"
+if os.path.exists(line_src) and os.path.isdir(addon_src):
+    os.makedirs("/usr/share/chromium/extensions", exist_ok=True)
+    shutil.copy(line_src, line_dst)
+    shutil.copytree(addon_src, addon_dst, dirs_exist_ok=True)
+    run("OURS: the line and the add-on, nothing else given", [])
+    parked = addon_dst + ".parked"
+    os.rename(addon_dst, parked)
+    run("OURS: only the line (the add-on taken away)", [])
+    os.rename(parked, addon_dst)
+    os.rename(line_dst, line_dst + ".parked")
+    run("OURS: only the add-on (the line taken away)", [])
+    os.rename(line_dst + ".parked", line_dst)
+    run("OURS: both, and a --user-agent given on the command line", ["--user-agent=Mozilla/5.0 (Made Up) Chrome/1.0"])
+    shutil.rmtree(addon_dst)
+    os.remove(line_dst)
+else:
+    print("--- OURS: the files are not in this tree")
 PYEOF
 
 echo

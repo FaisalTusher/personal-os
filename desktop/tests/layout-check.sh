@@ -2,14 +2,17 @@
 # layout-check.sh - the real rail and window manager, without a screen: where do windows go?
 #
 #   sh desktop/tests/layout-check.sh [--variants "zone margin"] [--size 800x600] [--out DIR] [--install-share]
+#                                    [--browser] [--restart]
 #
 # Starts the window manager (labwc, without a screen) and the rail (waybar) with the files that
 # personal-os-look makes, opens a window of its own (one loud colour) in a few ways - a plain one, one that
 # is bigger than the screen, one made full size, and after the size of the screen was changed - takes a picture
 # of the screen each time, and says whether the window is beside the rail or under it. Each way of keeping
 # room for the rail (see layout-probe.py, "patch") is tried in a desktop of its own.
+#   --restart   also: the rail is stopped and started again (as the look tool does) with windows open
+#   --browser   also: the web browser's own window, started in the ways a person starts it
 #
-# Needs: labwc waybar grim wlr-randr dbus-run-session python3 with gi (Gtk 3) and PIL.
+# Needs: labwc waybar grim wlr-randr dbus-run-session python3 with gi (Gtk 3) and PIL (--browser: chromium).
 # --install-share puts the pictures and themes of the image into /usr/share (for a throw-away machine only).
 # Changes nothing else outside the --out folder (a new temporary folder when not given); stops only the
 # programs it started.
@@ -24,18 +27,25 @@ VARIANTS="current"
 SIZE=800x600
 OUT=
 INSTALL=0
+RESTART=0
+BROWSER=0
 while [ $# -gt 0 ]; do
   case $1 in
     --variants) VARIANTS=$2; shift ;;
     --size) SIZE=$2; shift ;;
     --out) OUT=$2; shift ;;
     --install-share) INSTALL=1 ;;
+    --restart) RESTART=1 ;;
+    --browser) BROWSER=1 ;;
     *) echo "layout-check.sh: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 [ -n "$OUT" ] || OUT=$(mktemp -d)
 mkdir -p "$OUT"
+# the private folders (runtime, browser profiles) are kept outside the folder of the results: a program that
+# collects the results afterwards, as another user, could not read them
+SCRATCH=$(mktemp -d)
 INC=$REPO/image/config/includes.chroot
 
 for tool in labwc waybar grim wlr-randr dbus-run-session python3; do
@@ -70,7 +80,11 @@ stop_desktop() {
   fi
   DESK=
 }
-trap stop_desktop EXIT INT TERM
+cleanup() {
+  stop_desktop
+  if [ -n "${SCRATCH:-}" ] && [ -d "$SCRATCH" ]; then rm -rf "${SCRATCH:?}"; fi
+}
+trap cleanup EXIT INT TERM
 
 make_home() { # HOME
   rm -rf "${1:?}"
@@ -101,7 +115,7 @@ waybar -c $2/.config/waybar/config -s $2/.config/waybar/style.css >$OUT/waybar-$
 EOT
   chmod +x "$2/.config/labwc/autostart"
   : > "$OUT/waybar-$1.log"
-  export XDG_RUNTIME_DIR=$OUT/run-$1
+  export XDG_RUNTIME_DIR=$SCRATCH/run-$1
   rm -rf "$XDG_RUNTIME_DIR"; mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
   export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1
   export XDG_SESSION_TYPE=wayland HOME="$2" XDG_CONFIG_HOME="$2/.config" GTK_OVERLAY_SCROLLING=0
@@ -117,14 +131,10 @@ EOT
   set_size "$1" "$SIZE"
 }
 
-# look NAME LABEL PROBE-OPTIONS...: open the probe window, take a picture, say where it is
-look() {
-  _v=$1; _label=$2; shift 2
-  /usr/bin/python3 "$PROBE" window "$@" --seconds 30 >"$OUT/probe.log" 2>&1 &
-  _p=$!
-  sleep "${SETTLE:-4}"
+# snap NAME LABEL: a picture of the screen, and where the window is in it
+snap() {
+  _v=$1; _label=$2
   grim "$OUT/$_v-$_label.png" 2>/dev/null
-  kill "$_p" 2>/dev/null; wait "$_p" 2>/dev/null
   _line=$("$MEASURE_PYTHON" "$PROBE" measure "$OUT/$_v-$_label.png" 2>&1)
   _rail=$(printf '%s' "$_line" | sed -n 's/.*rail=[0-9]*\.\.\([0-9]*\).*/\1/p')
   _left=$(printf '%s' "$_line" | sed -n 's/.*probe=\([0-9]*\)\.\..*/\1/p')
@@ -132,8 +142,83 @@ look() {
   elif [ -z "$_rail" ]; then _verdict="NO RAIL SEEN"
   elif [ "$_left" -le "$_rail" ]; then _verdict="UNDER THE RAIL"
   else _verdict=ok; fi
-  printf '%-8s %-12s %s -> %s\n' "$_v" "$_label" "$_line" "$_verdict"
+  printf '%-8s %-14s %s -> %s\n' "$_v" "$_label" "$_line" "$_verdict"
   case $_verdict in ok) ;; *) BAD=$((BAD + 1)) ;; esac
+}
+
+# look NAME LABEL PROBE-OPTIONS...: open the probe window, take a picture, say where it is
+look() {
+  _v=$1; _label=$2; shift 2
+  /usr/bin/python3 "$PROBE" window "$@" --seconds 30 >"$OUT/probe.log" 2>&1 &
+  _p=$!
+  sleep "${SETTLE:-4}"
+  snap "$_v" "$_label"
+  kill "$_p" 2>/dev/null; wait "$_p" 2>/dev/null
+}
+
+# the rail, stopped and started again as personal-os-look does it; waits until it has said that it is set up
+restart_rail() { # NAME HOME
+  _before=$(bars_seen "$1")
+  for p in $(pgrep -f "waybar -c $2/.config" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  sleep 1
+  waybar -c "$2/.config/waybar/config" -s "$2/.config/waybar/style.css" >>"$OUT/waybar-$1.log" 2>&1 &
+  i=0
+  while [ "$i" -lt 30 ] && [ "$(bars_seen "$1")" -le "$_before" ]; do sleep 0.5; i=$((i + 1)); done
+  sleep 2
+}
+
+# the web browser, with a page of the loud colour; its own folder, so that it starts as new
+look_browser() { # NAME LABEL BROWSER-OPTIONS...
+  _v=$1; _label=$2; shift 2
+  _dir=$SCRATCH/browser-$_v-$_label
+  rm -rf "$_dir"; mkdir -p "$_dir"
+  chromium --no-sandbox --disable-gpu --disable-dev-shm-usage --ozone-platform=wayland --user-data-dir="$_dir" \
+    --no-first-run --no-default-browser-check --password-store=basic "$@" \
+    "data:text/html,<body style='background:%23ff00ff;margin:0'>" >"$OUT/browser-$_v-$_label.log" 2>&1 &
+  sleep "${BROWSER_SETTLE:-14}"
+  snap "$_v" "$_label"
+  for p in $(pgrep -f "user-data-dir=$_dir" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  sleep 2
+}
+
+# first_start NAME LABEL: a new profile that is started as a person's first start is (nothing tells the browser
+# to skip it): which bookmarks does it get, and what is its home page?
+first_start() {
+  _v=$1; _label=$2
+  _dir=$SCRATCH/first-$_v-$_label
+  rm -rf "$_dir"; mkdir -p "$_dir"
+  chromium --no-sandbox --disable-gpu --disable-dev-shm-usage --ozone-platform=wayland --user-data-dir="$_dir" \
+    --password-store=basic about:blank >"$OUT/first-$_v-$_label.log" 2>&1 &
+  sleep "${BROWSER_SETTLE:-14}"
+  grim "$OUT/$_v-$_label.png" 2>/dev/null
+  for p in $(pgrep -f "user-data-dir=$_dir" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  sleep 2
+  "$MEASURE_PYTHON" - "$_dir" "$_v" "$_label" <<'PYEOF'
+import json, os, sys
+folder, variant, label = sys.argv[1:4]
+names = []
+path = os.path.join(folder, "Default", "Bookmarks")
+if os.path.exists(path):
+    with open(path) as fh:
+        roots = json.load(fh).get("roots", {})
+    def walk(node):
+        for child in node.get("children", []):
+            names.append(child.get("name", "?"))
+            walk(child)
+    for root in roots.values():
+        if isinstance(root, dict):
+            walk(root)
+    state = "bookmarks: %s" % (names if names else "none")
+else:
+    state = "no Bookmarks file"
+prefs = {}
+try:
+    with open(os.path.join(folder, "Default", "Preferences")) as fh:
+        prefs = json.load(fh)
+except Exception as error:
+    state += "; no Preferences (%s)" % error
+print("%-8s %-18s %s; homepage=%s; home button=%s" % (variant, label, state, prefs.get("homepage"), prefs.get("browser", {}).get("show_home_button")))
+PYEOF
 }
 
 BAD=0
@@ -149,6 +234,35 @@ for V in $VARIANTS; do
   look "$V" after-1024
   set_size "$V" "$SIZE"
   look "$V" back
+  if [ "$RESTART" -eq 1 ]; then
+    # windows that are open while the rail goes away and comes back
+    /usr/bin/python3 "$PROBE" window --maximize --seconds 60 >"$OUT/probe-max.log" 2>&1 &
+    _pm=$!
+    sleep 4
+    restart_rail "$V" "$H"
+    sleep 2
+    snap "$V" restart-maximised
+    kill "$_pm" 2>/dev/null; wait "$_pm" 2>/dev/null
+    /usr/bin/python3 "$PROBE" window --size 700x500 --seconds 60 >"$OUT/probe-plain.log" 2>&1 &
+    _pp=$!
+    sleep 4
+    restart_rail "$V" "$H"
+    sleep 2
+    snap "$V" restart-plain
+    kill "$_pp" 2>/dev/null; wait "$_pp" 2>/dev/null
+  fi
+  if [ "$BROWSER" -eq 1 ]; then
+    look_browser "$V" browser
+    look_browser "$V" browser-maximised --start-maximized
+    look_browser "$V" browser-size --window-size=700,500
+    if [ "$INSTALL" -eq 1 ] && [ -f "$INC/etc/chromium/master_preferences" ] && [ -f /etc/chromium/master_preferences ]; then
+      first_start "$V" first-start-package
+      cp /etc/chromium/master_preferences "$SCRATCH/master_preferences.package"
+      cp "$INC/etc/chromium/master_preferences" /etc/chromium/master_preferences
+      first_start "$V" first-start-ours
+      cp "$SCRATCH/master_preferences.package" /etc/chromium/master_preferences
+    fi
+  fi
   if [ "$BAD" -gt 0 ]; then
     echo "--- $V: the last lines of the window manager's and the rail's messages"
     tail -n 6 "$OUT/labwc-$V.log" | cut -c 1-200
