@@ -2509,6 +2509,9 @@ for c in pkill makoctl labwc xdg-user-dirs-update; do
 done
 printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$OV/usr/local/bin/personal-os-look" > "$T/autobin/personal-os-look"
 chmod +x "$T/autobin/personal-os-look"
+# the program that keeps the screen unlocked while a song or a video plays: the staged one is what the lock timer calls
+printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$OV/usr/local/bin/personal-os-idle" > "$T/autobin/personal-os-idle"
+chmod +x "$T/autobin/personal-os-idle"
 printf 'BOOT_IMAGE=/live/vmlinuz boot=live quiet splash\n' > "$T/cmdline.live"
 printf 'BOOT_IMAGE=/boot/vmlinuz-6.12 root=UUID=1234 ro quiet splash\n' > "$T/cmdline.installed"
 for mode in live installed; do
@@ -2541,7 +2544,7 @@ JOURNAL=$OV/etc/systemd/journald.conf.d/50-personal-os.conf
 check_has journal-disk-cap "$(cat "$JOURNAL" 2>&1)" '^SystemMaxUse=100M$'
 check_has journal-memory-cap "$(cat "$JOURNAL" 2>&1)" '^RuntimeMaxUse=32M$'
 check_has journal-has-its-section "$(cat "$JOURNAL" 2>&1)" '^\[Journal\]$'
-check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" '^swayidle -w timeout 300 swaylock -f before-sleep swaylock -f$'
+check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" '^swayidle -w timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f$'
 # menu entries and icons: this system's own (/usr/local/share) before Debian's,
 # unless something (Flatpak, say) has already set the list
 check_has desktop-own-entries-first "$(cat "$OV/usr/local/bin/personal-os-desktop")" '^export XDG_DATA_DIRS="\$\{XDG_DATA_DIRS:-/usr/local/share:/usr/share\}"$'

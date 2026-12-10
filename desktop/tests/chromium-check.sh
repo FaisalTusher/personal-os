@@ -132,13 +132,14 @@ if os.path.exists(line_src) and os.path.isdir(addon_src):
     shutil.copy(line_src, line_dst)
     shutil.copytree(addon_src, addon_dst, dirs_exist_ok=True)
     run("OURS: the line and the add-on, nothing else given", [])
-    parked = addon_dst + ".parked"
-    os.rename(addon_dst, parked)
+    # taken away = put outside of the two folders that the start-up program reads everything in
+    parked = "/tmp/personal-os-platform.parked"
+    shutil.move(addon_dst, parked)
     run("OURS: only the line (the add-on taken away)", [])
-    os.rename(parked, addon_dst)
-    os.rename(line_dst, line_dst + ".parked")
+    shutil.move(parked, addon_dst)
+    shutil.move(line_dst, "/tmp/personal-os-windows.parked")
     run("OURS: only the add-on (the line taken away)", [])
-    os.rename(line_dst + ".parked", line_dst)
+    shutil.move("/tmp/personal-os-windows.parked", line_dst)
     run("OURS: both, and a --user-agent given on the command line", ["--user-agent=Mozilla/5.0 (Made Up) Chrome/1.0"])
     shutil.rmtree(addon_dst)
     os.remove(line_dst)

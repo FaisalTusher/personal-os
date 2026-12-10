@@ -1404,7 +1404,7 @@ check idle-waiting-ended no "$(kill -0 "$_w1" 2>/dev/null && echo yes || echo no
 idle_reset
 printf '%s\n' "$MPRIS" > "$I/names"; echo Playing > "$I/status"
 idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
-sleep 1
+sleep 0.4
 _w2=$(cat "$waiting_file" 2>/dev/null)
 idle "$I/bin" "$IDLE" resume >/dev/null 2>&1
 check idle-resume-takes-the-note-away no "$([ -e "$waiting_file" ] && echo yes || echo no)"

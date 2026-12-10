@@ -1012,6 +1012,15 @@ def program_tests():
     has("gtk-cursor", ini, r"^gtk-cursor-theme-name = Bibata-Modern$")
     has("gtk-cursor-size", ini, r"^gtk-cursor-theme-size = 32$")
     eq("gtk-4-the-same", ini, read(cfg(home, "gtk-4.0", "settings.ini")))
+    # the window buttons of programs that draw their own title bar (the web browser) follow the ones of the windows
+    has("gtk-buttons-follow-the-windows", ini, r"^gtk-decoration-layout = menu:minimize,maximize,close$")
+    setup(home, "set", "window.buttons", "icon:shade,iconify,max,desk,close")
+    has("gtk-buttons-without-shade-and-desk", read(cfg(home, "gtk-3.0", "settings.ini")), r"^gtk-decoration-layout = icon:minimize,maximize,close$")
+    setup(home, "set", "window.buttons", ":close")
+    has("gtk-buttons-only-close", read(cfg(home, "gtk-3.0", "settings.ini")), r"^gtk-decoration-layout = :close$")
+    setup(home, "set", "window.buttons", "menu,iconify,max,close")
+    has("gtk-buttons-all-on-the-left", read(cfg(home, "gtk-3.0", "settings.ini")), r"^gtk-decoration-layout = menu,minimize,maximize,close:$")
+    setup(home, "reset", "window.buttons")
     ok("gtk-scroll-bars-are-always-shown", "gtk-overlay-scrolling = false" in ini)
     setup(home, "reset", "all")
     # the terminal
@@ -1371,6 +1380,17 @@ def start_tests():
     eq("start-session-exit", 0, run(home, "start", session=True)[0])
     ok("start-shows-the-wallpaper", wait_for_call(r"^swaybg -c #0d1522 -i %s -m fill$" % re.escape(DEFAULT_PIC)), calls())
     ok("start-starts-the-lock-timer", wait_for_call(r"^swayidle -w timeout 300 swaylock -f before-sleep swaylock -f$"), calls())
+    # with the program that keeps the screen unlocked while a song or a video plays, the timer calls it (and tells it
+    # when somebody is back); the lock before sleep does not wait for anything
+    idlebin = os.path.join(TMP, "idlebin")
+    os.makedirs(idlebin, exist_ok=True)
+    write(os.path.join(idlebin, "personal-os-idle"), "#!/bin/sh\nexit 0\n")
+    os.chmod(os.path.join(idlebin, "personal-os-idle"), 0o755)
+    with_idle = {"PATH": idlebin + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_idle)
+    ok("start-lock-timer-waits-for-media",
+       wait_for_call(r"^swayidle -w timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f$"), calls())
     has("start-puts-the-old-ones-away", calls(), r"^pkill -u [0-9]+ -x swaybg$")
     lacks("start-the-original-look-needs-no-window-manager-reload", calls(), r"^labwc")
     # a look of one's own: the window manager reads its files again (it was started before they were made)
@@ -1383,15 +1403,22 @@ def start_tests():
     clear_calls()
     run(home, "start", session=True)
     ok("start-lock-timer-minutes", wait_for_call(r"^swayidle -w timeout 720 swaylock -f before-sleep swaylock -f$"), calls())
+    clear_calls()
+    run(home, "start", session=True, extra=with_idle)
+    ok("start-lock-timer-minutes-with-the-idle-program",
+       wait_for_call(r"^swayidle -w timeout 720 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f$"), calls())
     setup(home, "set", "lock.timeout", "0")
     clear_calls()
     run(home, "start", session=True)
     ok("start-lock-timer-never", wait_for_call(r"^swayidle -w before-sleep swaylock -f$"), calls())
+    clear_calls()
+    run(home, "start", session=True, extra=with_idle)
+    ok("start-lock-timer-never-with-the-idle-program", wait_for_call(r"^swayidle -w before-sleep swaylock -f$"), calls())
     # the live session has no lock timer: its password is known to everybody, and an installation must not end behind a locked screen
     live = os.path.join(TMP, "cmdline-live")
     write(live, "BOOT_IMAGE=/live/vmlinuz boot=live quiet splash\n")
     clear_calls()
-    run(home, "start", session=True, extra={"PERSONAL_OS_CMDLINE": live})
+    run(home, "start", session=True, extra={"PERSONAL_OS_CMDLINE": live, **with_idle})
     ok("start-live-still-shows-the-wallpaper", wait_for_call(r"^swaybg "), calls())
     time.sleep(0.2)
     lacks("start-live-has-no-lock-timer", calls(), r"swayidle")

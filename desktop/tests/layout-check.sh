@@ -156,15 +156,62 @@ look() {
   kill "$_p" 2>/dev/null; wait "$_p" 2>/dev/null
 }
 
-# the rail, stopped and started again as personal-os-look does it; waits until it has said that it is set up
-restart_rail() { # NAME HOME
+# the rail told to read its files again (what personal-os-look does when the rail's files changed: the signal
+# SIGUSR2); waits until it has said that it is set up again
+reload_rail() { # NAME HOME
   _before=$(bars_seen "$1")
-  for p in $(pgrep -f "waybar -c $2/.config" 2>/dev/null); do kill "$p" 2>/dev/null; done
-  sleep 1
-  waybar -c "$2/.config/waybar/config" -s "$2/.config/waybar/style.css" >>"$OUT/waybar-$1.log" 2>&1 &
+  for p in $(pgrep -f "waybar -c $2/.config" 2>/dev/null); do kill -USR2 "$p" 2>/dev/null; done
   i=0
   while [ "$i" -lt 30 ] && [ "$(bars_seen "$1")" -le "$_before" ]; do sleep 0.5; i=$((i + 1)); done
   sleep 2
+}
+
+# the window manager told to read its files again (what personal-os-look does when the window theme changed)
+reconfigure_rail() { # NAME HOME
+  for p in $(pgrep -f "labwc -C $2/.config/labwc" 2>/dev/null); do kill -HUP "$p" 2>/dev/null; done
+  sleep 4
+}
+
+# the rail stopped, and started again from nothing (with the message bus address of the session that it had)
+restart_rail() { # NAME HOME
+  _before=$(bars_seen "$1")
+  _old=$(pgrep -f "waybar -c $2/.config" 2>/dev/null | head -n 1)
+  _bus=
+  if [ -n "$_old" ] && [ -r "/proc/$_old/environ" ]; then
+    _bus=$(tr '\0' '\n' < "/proc/$_old/environ" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+  fi
+  for p in $(pgrep -f "waybar -c $2/.config" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  sleep 1
+  env DBUS_SESSION_BUS_ADDRESS="$_bus" waybar -c "$2/.config/waybar/config" -s "$2/.config/waybar/style.css" >>"$OUT/waybar-$1.log" 2>&1 &
+  i=0
+  while [ "$i" -lt 30 ] && [ "$(bars_seen "$1")" -le "$_before" ]; do sleep 0.5; i=$((i + 1)); done
+  sleep 2
+}
+
+# after_rail_change NAME HOME HOW: windows that are open while the rail is told to start again, and new ones after it
+after_rail_change() {
+  _v=$1; _home=$2; _how=$3
+  /usr/bin/python3 "$PROBE" window --maximize --seconds 90 >"$OUT/probe-max.log" 2>&1 &
+  _pm=$!
+  sleep 4
+  "${_how}_rail" "$_v" "$_home"
+  sleep 2
+  snap "$_v" "$_how-open-maximised"
+  kill "$_pm" 2>/dev/null; wait "$_pm" 2>/dev/null
+  /usr/bin/python3 "$PROBE" window --size 700x500 --seconds 90 >"$OUT/probe-plain.log" 2>&1 &
+  _pp=$!
+  sleep 4
+  "${_how}_rail" "$_v" "$_home"
+  sleep 2
+  snap "$_v" "$_how-open-plain"
+  kill "$_pp" 2>/dev/null; wait "$_pp" 2>/dev/null
+  look "$_v" "$_how-new-plain"
+  look "$_v" "$_how-new-big" --size 900x700
+  look "$_v" "$_how-new-maximised" --maximize
+  if [ "$BROWSER" -eq 1 ]; then
+    look_browser "$_v" "$_how-browser"
+    look_browser "$_v" "$_how-browser-max" --start-maximized
+  fi
 }
 
 # the web browser, with a page of the loud colour; its own folder, so that it starts as new
@@ -234,34 +281,22 @@ for V in $VARIANTS; do
   look "$V" after-1024
   set_size "$V" "$SIZE"
   look "$V" back
-  if [ "$RESTART" -eq 1 ]; then
-    # windows that are open while the rail goes away and comes back
-    /usr/bin/python3 "$PROBE" window --maximize --seconds 60 >"$OUT/probe-max.log" 2>&1 &
-    _pm=$!
-    sleep 4
-    restart_rail "$V" "$H"
-    sleep 2
-    snap "$V" restart-maximised
-    kill "$_pm" 2>/dev/null; wait "$_pm" 2>/dev/null
-    /usr/bin/python3 "$PROBE" window --size 700x500 --seconds 60 >"$OUT/probe-plain.log" 2>&1 &
-    _pp=$!
-    sleep 4
-    restart_rail "$V" "$H"
-    sleep 2
-    snap "$V" restart-plain
-    kill "$_pp" 2>/dev/null; wait "$_pp" 2>/dev/null
-  fi
   if [ "$BROWSER" -eq 1 ]; then
     look_browser "$V" browser
     look_browser "$V" browser-maximised --start-maximized
     look_browser "$V" browser-size --window-size=700,500
-    if [ "$INSTALL" -eq 1 ] && [ -f "$INC/etc/chromium/master_preferences" ] && [ -f /etc/chromium/master_preferences ]; then
-      first_start "$V" first-start-package
-      cp /etc/chromium/master_preferences "$SCRATCH/master_preferences.package"
-      cp "$INC/etc/chromium/master_preferences" /etc/chromium/master_preferences
-      first_start "$V" first-start-ours
-      cp "$SCRATCH/master_preferences.package" /etc/chromium/master_preferences
-    fi
+  fi
+  if [ "$RESTART" -eq 1 ]; then
+    after_rail_change "$V" "$H" reconfigure
+    after_rail_change "$V" "$H" reload
+    after_rail_change "$V" "$H" restart
+  fi
+  if [ "$BROWSER" -eq 1 ] && [ "$INSTALL" -eq 1 ] && [ -f "$INC/etc/chromium/master_preferences" ] && [ -f /etc/chromium/master_preferences ]; then
+    first_start "$V" first-start-package
+    cp /etc/chromium/master_preferences "$SCRATCH/master_preferences.package"
+    cp "$INC/etc/chromium/master_preferences" /etc/chromium/master_preferences
+    first_start "$V" first-start-ours
+    cp "$SCRATCH/master_preferences.package" /etc/chromium/master_preferences
   fi
   if [ "$BAD" -gt 0 ]; then
     echo "--- $V: the last lines of the window manager's and the rail's messages"

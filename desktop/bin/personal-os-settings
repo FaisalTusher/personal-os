@@ -16,6 +16,10 @@ back), about (this computer, and a check of its security settings).
                   other programs. Exit status 0 for the first button, 1 else.
   -h, --help
 
+There is one Settings window at a time. Started again while it is open, this program asks the open one to
+show the page that was asked for (and to come to the front), and ends: ten clicks on the Settings button do
+not make ten windows.
+
 This window changes nothing by itself. Every page works through a small
 program that can also be used from a terminal, and says which:
   apps     personal-os-module     network  nmcli (NetworkManager)
@@ -34,11 +38,14 @@ Exit codes: 0 closed (or, for "ask", the first button), 1 "ask": the other
 button or the window was closed, 2 bad usage, 3 the window toolkit or the
 screen is missing.
 """
+import fcntl
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -420,6 +427,114 @@ def update_view(facts, now=None):
             "security": "no" if facts.get("security") == "no" else "yes"}
 
 
+# ---- one Settings window at a time ----------------------------------------------------
+
+def instance_files():
+    """-> (lock file, request file) in the person's own run folder, or None when there is none"""
+    folder = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not folder or not os.path.isdir(folder):
+        return None
+    return os.path.join(folder, "personal-os-settings.lock"), os.path.join(folder, "personal-os-settings.request")
+
+
+def is_this_program(pid):
+    """is the process with this number a Settings window of this person? (a signal must never reach another program)"""
+    try:
+        if os.stat("/proc/%d" % pid).st_uid != os.getuid():
+            return False
+        with open("/proc/%d/cmdline" % pid, "rb") as handle:
+            words = handle.read().split(b"\0")
+    except OSError:
+        return False
+    return any(os.path.basename(word.decode("utf-8", "replace")) == PROG for word in words)
+
+
+def take_the_place(wanted):
+    """Only one Settings window at a time. -> (True, the open lock file) when this is the one (the file has to
+    stay open for as long as it lives); (False, None) when another one is open and has been asked to show
+    what was wanted here. Where there is no safe place for the lock, this one just goes on."""
+    files = instance_files()
+    if files is None:
+        return True, None
+    lock, request = files
+    # until the window listens, a request from another start must not end this one
+    signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+    try:
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return True, None
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        os.close(fd)
+        return True, None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        pid = 0
+        for _ in range(15):
+            try:
+                text = os.pread(fd, 32, 0).decode("ascii", "replace").strip()
+            except OSError:
+                text = ""
+            pid = int(text) if re.fullmatch(r"[0-9]{1,9}", text) else 0
+            if pid and is_this_program(pid):
+                break
+            pid = 0
+            time.sleep(0.1)
+        os.close(fd)
+        if not pid:
+            return True, None           # the other one cannot be reached: this one goes on
+        asked = {"page": wanted["page"], "want": wanted["want"], "file": wanted["file"],
+                 "token": os.environ.get("XDG_ACTIVATION_TOKEN", "")[:200]}
+        scrap = "%s.%d" % (request, os.getpid())
+        try:
+            with open(scrap, "w", encoding="utf-8") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                json.dump(asked, handle)
+            os.replace(scrap, request)
+            os.kill(pid, signal.SIGUSR1)
+        except OSError:
+            return True, None
+        return False, None
+    os.ftruncate(fd, 0)
+    os.write(fd, ("%d\n" % os.getpid()).encode())
+    return True, fd
+
+
+def read_request(path, pages):
+    """-> what another start asked for ({"page", "want", "file", "token"}), or None; the request file is removed"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        try:
+            os.unlink(path)             # a link where the file should be is taken away (never followed)
+        except OSError:
+            pass
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 4096:
+            return None
+        text = os.read(fd, 4096).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    try:
+        asked = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(asked, dict) or asked.get("page") not in pages:
+        return None
+    clean = {"page": asked["page"]}
+    for name, pattern in (("want", r"[A-Za-z0-9_.-]{0,40}"), ("file", r"[^\x00-\x1f\x7f]{0,1000}"), ("token", r"[A-Za-z0-9_.:-]{0,200}")):
+        value = asked.get(name, "")
+        clean[name] = value if isinstance(value, str) and re.fullmatch(pattern, value) else ""
+    return clean
+
+
 def parse_arguments(arguments):
     """-> a dict, or a string that says what is wrong"""
     wanted = {"page": "apps", "ask": False, "busy": False, "title": "", "text": "", "ok": "OK", "cancel": "Cancel",
@@ -719,6 +834,40 @@ class Settings:
 
     def tell(self, title, text, warning=False):
         self.ask(title, text, ok="OK", cancel=None, warning=warning)
+
+    def listen_for_requests(self, request):
+        """Another start of this program asks (by a signal and a small file) for a page: show it, in front."""
+        GLib = self.GLib
+        self.request_path = request
+        self.request_handled = False
+
+        def asked(*_ignored):
+            self.show_request()
+            return True
+        try:
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, asked)
+        except (AttributeError, TypeError):
+            signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(lambda: (asked(), False)[1]))
+            GLib.timeout_add(400, lambda: True)         # lets the signal be noticed while the window rests
+        self.show_request()                             # one that came before this window listened
+
+    def show_request(self):
+        found = read_request(self.request_path, [page[0] for page in PAGES])
+        if found is None:
+            return False
+        self.wanted["want"], self.wanted["file"] = found["want"], found["file"]
+        for entry in self.menu.get_children():
+            if entry.page == found["page"]:
+                self.menu.select_row(entry)
+                self.on_page(None, entry)           # the page is drawn again, also when it was the one shown
+        # in front: a window that is put away and shown again is a new window to the window manager, which gives it the focus
+        self.window.hide()
+        if found["token"]:
+            self.window.set_startup_id(found["token"])
+        self.window.show()
+        self.window.present()
+        self.request_handled = True
+        return True
 
     def on_page(self, _menu, entry):
         if entry is None:
@@ -1958,7 +2107,13 @@ def main(arguments):
         return ask_only(modules, wanted)
     if wanted["busy"]:
         return busy_only(modules, wanted)
-    Settings(modules, wanted)
+    first, lock = take_the_place(wanted)
+    if not first:
+        return 0
+    window = Settings(modules, wanted)
+    files = instance_files()
+    if lock is not None and files is not None:
+        window.listen_for_requests(files[1])
     Gtk.main()
     return 0
 

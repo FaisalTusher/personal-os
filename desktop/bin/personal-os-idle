@@ -76,6 +76,8 @@ wait_and_lock() {
     [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] || exit 0
     _now=$(date +%s)
     if [ $((_now - _start)) -ge "$MAX" ] || ! playing; then
+      # somebody may have come back while this was looked at
+      [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] || exit 0
       rm -f "$PIDFILE"
       lock_now
       exit 0

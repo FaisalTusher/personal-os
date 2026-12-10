@@ -1045,6 +1045,18 @@ def render(template_name, values, derived, hook=None):
     return text
 
 
+# The window buttons, as the window manager is told them (menu iconify max close shade desk icon) and as the
+# toolkit is told them for the programs that draw their own title bar, such as the web browser. The toolkit has
+# no "shade" and no "desk": those two are left out there.
+GTK_BUTTON_NAMES = {"menu": "menu", "iconify": "minimize", "max": "maximize", "close": "close", "icon": "icon"}
+
+
+def gtk_buttons(layout):
+    left, _colon, right = layout.partition(":")
+    side = lambda text: ",".join(GTK_BUTTON_NAMES[name] for name in text.split(",") if name in GTK_BUTTON_NAMES)
+    return "%s:%s" % (side(left), side(right))
+
+
 def derive(v, title, icons):
     """the values the templates need that are worked out from several settings"""
     def n(name):
@@ -1107,6 +1119,7 @@ def derive(v, title, icons):
     d["_button_hover_radius"] = n("window.button.size") // 2
     # programs
     d["_gtk_dark"] = "true" if yes("gtk.dark") else "false"
+    d["_gtk_buttons"] = gtk_buttons(v["window.buttons"])
     cursor = ""
     if v["gtk.cursor"]:
         cursor += "gtk-cursor-theme-name = %s\n" % v["gtk.cursor"]
@@ -1331,7 +1344,14 @@ def start_idle(v):
         return
     quiet(["pkill", "-u", str(os.getuid()), "-x", "swayidle"])
     minutes = int(v["lock.timeout"])
-    command = ["swayidle", "-w"] + (["timeout", str(minutes * 60), "swaylock -f"] if minutes else []) + ["before-sleep", "swaylock -f"]
+    command = ["swayidle", "-w"]
+    if minutes:
+        if shutil.which("personal-os-idle"):
+            # a song or a video that is playing keeps the screen from locking until it stops
+            command += ["timeout", str(minutes * 60), "personal-os-idle lock", "resume", "personal-os-idle resume"]
+        else:
+            command += ["timeout", str(minutes * 60), "swaylock -f"]
+    command += ["before-sleep", "swaylock -f"]
     quiet(command, wait=False)
 
 
