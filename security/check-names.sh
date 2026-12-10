@@ -33,6 +33,11 @@ ALLOWED='s/origin=Debian//g; s/label=Debian-Security//g; s/GRUB_DISTRIBUTOR="Deb
 # Files that are exempt as a whole, because they name the words they take out
 # of the boot menu (paths from DIR).
 EXEMPT_FILES='./etc/grub.d/10_linux'
+# Two files tell web sites what kind of computer this is, so that a download page offers the .exe first (the
+# browser's User-Agent line, and the small add-on that answers the "client hints"). The name has to be written
+# there, in exactly this form; anything else in those files is checked as everywhere.
+FILE_UA='s/Windows NT 10\.0; Win64; x64//g'
+FILE_HINT='s/\\"Windows\\"//g; s/"Windows"//g'
 
 ROOT=
 while [ $# -gt 0 ]; do
@@ -62,7 +67,12 @@ while IFS= read -r f; do
   case " $EXEMPT_FILES " in *" $f "*) continue ;; esac
   grep -Iq . "$f" 2>/dev/null || continue          # empty or not text
   checked=$((checked + 1))
-  hits=$(sed -E "$ALLOWED" "$f" | grep -nE "$RX" | cut -c1-200 || true)
+  allowed=$ALLOWED
+  case $f in
+    ./etc/chromium.d/personal-os-windows) allowed="$ALLOWED; $FILE_UA" ;;
+    ./usr/share/chromium/extensions/personal-os-platform/*) allowed="$ALLOWED; $FILE_HINT" ;;
+  esac
+  hits=$(sed -E "$allowed" "$f" | grep -nE "$RX" | cut -c1-200 || true)
   # The search words of a menu entry (Keywords=) are what a person types to
   # find it, in small letters too.
   case $f in

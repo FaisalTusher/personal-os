@@ -2,8 +2,8 @@
   "layer": "top",
   "name": "personal-os-look",
   "position": "left",
-  "width": 60,
-  "margin-left": 10,
+  "width": 44,
+  "margin-left": 6,
   "spacing": 0,
   "modules-left": [],
   "modules-center": [
@@ -45,7 +45,7 @@
   },
   "wlr/taskbar": {
     "format": "{icon}",
-    "icon-size": 30,
+    "icon-size": 24,
     "icon-theme": [
       "hicolor",
       "Adwaita"

@@ -1,0 +1,123 @@
+# Look at the desktop and the web browser with Debian 13's own programs, on GitHub's computers, in minutes
+# instead of the long image build: where windows go beside the rail (desktop/tests/layout-check.sh), and
+# what the web browser says about itself (desktop/tests/chromium-check.sh); with the real wlr-randr, the program that
+# changes the size of the screen; whether the browser draws the window buttons that the look asks for; and what
+# Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh). It prints
+# what it finds and keeps the pictures; the image is not built here.
+#
+# Safety: only someone who may change the repository can start it (with the button, or by pushing to the branch
+# "desktop-check"), it can only read the repository, it uses no secrets, and it uses only actions published by
+# GitHub itself.
+
+name: Desktop check
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - desktop-check
+
+permissions:
+  contents: read
+
+jobs:
+  layout:
+    name: Rail and windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Try the rail and the windows inside Debian 13
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon \
+                python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core adwaita-icon-theme \
+                procps ca-certificates chromium
+              status=0
+              sh desktop/tests/layout-check.sh --install-share --restart --browser --buttons --screen --variants "current" \
+                --out /work/out/layout || status=$?
+              chmod -R a+rX /work/out
+              exit $status
+            ' 2>&1 | tee out/layout.txt
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: layout
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  chromium:
+    name: The web browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Try the web browser inside Debian 13
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends chromium python3 procps ca-certificates
+              sh desktop/tests/chromium-check.sh --out /work/out/chromium
+            ' 2>&1 | tee out/chromium.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chromium
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  wine:
+    name: Wine and the hook for .exe files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Look at what Debian 13's Wine does about the kernel's hook
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              sh desktop/tests/wine-hook-check.sh
+            ' 2>&1 | tee out/wine.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: wine
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14

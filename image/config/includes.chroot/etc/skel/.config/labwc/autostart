@@ -10,7 +10,7 @@
 if command -v personal-os-look >/dev/null 2>&1; then
   personal-os-look start
 else
-  swaybg -c '#10131c' -i /usr/share/personal-os/wallpaper.jpg -m fill >/dev/null 2>&1 &
+  swaybg -c '#0d1522' -i /usr/share/personal-os/wallpaper.jpg -m fill >/dev/null 2>&1 &
 fi
 
 # The standard folders (Documents, Downloads, Pictures, ...) in your home

@@ -28,8 +28,15 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "config", "includes.chroot")
-TEXT, MUTED, INK = "#edeff5", "#9097ab", "#14161f"
-SUN_A, SUN_B, GOOD, BAD = "#ff6f5e", "#ffc23d", "#5fd38d", "#ff5c5c"
+TEXT, MUTED, INK = "#eef3fa", "#95a5bf", "#0b1a2b"
+SKY, GOLD, CORAL, WARN, GOOD, BAD = "#6cc4ff", "#f2d48a", "#ff6f5e", "#ffc23d", "#5fd38d", "#ff5c5c"
+# The round button (the mark) is sky blue at the top left and light gold at the bottom right, like a dawn sky.
+ORB = (("0", "#4fb0f8"), ("0.5", "#8fd0ff"), ("0.78", "#f8e6b0"), ("1", "#f0c96f"))
+
+
+def orb_gradient(name="g"):
+    return ('<linearGradient id="%s" x1="0" y1="0" x2="1" y2="1">%s</linearGradient>'
+            % (name, "".join('<stop offset="%s" stop-color="%s"/>' % stop for stop in ORB)))
 
 
 def svg(body, extra=""):
@@ -41,11 +48,12 @@ def line(body, colour=TEXT):
     return svg(body, 'stroke="%s"' % colour)
 
 
-def tile(a, b, glyph):
+def tile(a, b, glyph, gradient=None):
+    """A program's picture: a rounded square, in a gradient from a to b (or the finished gradient given)."""
+    gradient = gradient or ('<linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="%s"/>'
+                            '<stop offset="1" stop-color="%s"/></linearGradient>' % (a, b))
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
-            '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="%s"/>'
-            '<stop offset="1" stop-color="%s"/></linearGradient></defs>'
-            '<rect x="8" y="8" width="112" height="112" rx="30" fill="url(#g)"/>%s</svg>' % (a, b, glyph))
+            '<defs>%s</defs><rect x="8" y="8" width="112" height="112" rx="30" fill="url(#g)"/>%s</svg>' % (gradient, glyph))
 
 
 BATTERY = '<rect x="3" y="8" width="16" height="8" rx="2.2"/><path d="M21 10.8v2.4"/>'
@@ -54,12 +62,11 @@ DIAL = '<path d="M4.6 16.4a8.4 8.4 0 1 1 14.8 0"/><path d="M12 14.2l3.6-4.4"/><c
 WAVES = '<path d="M3.5 9.5a12.5 12.5 0 0 1 17 0M6.6 12.9a8 8 0 0 1 10.8 0M9.6 16.2a3.6 3.6 0 0 1 4.8 0'
 SPEAKER = '<path d="M4 10v4h3.2l4.3 3.6V6.4L7.2 10z'
 
-# The panel's icons. "orb" is the mark: a person (a dot over an arc) on the sun.
+# The panel's icons. "orb" is the mark: a person (a dot over an arc) on a sky of blue and gold.
 SHELL = {
-    "orb": svg('<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="%s"/>'
-               '<stop offset="1" stop-color="%s"/></linearGradient></defs>'
+    "orb": svg('<defs>%s</defs>'
                '<circle cx="12" cy="12" r="11" fill="url(#g)"/><circle cx="12" cy="8.6" r="2.5" fill="%s"/>'
-               '<path d="M6.6 17.2a5.4 5.4 0 0 1 10.8 0" stroke="%s" stroke-width="2.3"/>' % (SUN_A, SUN_B, INK, INK)),
+               '<path d="M6.6 17.2a5.4 5.4 0 0 1 10.8 0" stroke="%s" stroke-width="2.3"/>' % (orb_gradient(), INK, INK)),
     "files": line('<path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>'),
     "web": line('<circle cx="12" cy="12" r="8.5"/>'
                 '<path d="M3.5 12h17M12 3.5c2.6 2.4 2.6 14.6 0 17M12 3.5c-2.6 2.4-2.6 14.6 0 17"/>'),
@@ -78,11 +85,11 @@ SHELL = {
                      '<circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>'),
     # what is using the computer: calm, memory getting short, memory nearly gone
     "dial": line(DIAL % TEXT),
-    "dial-tight": line(DIAL % SUN_B, SUN_B),
+    "dial-tight": line(DIAL % WARN, WARN),
     "dial-full": line(DIAL % BAD, BAD),
     # updates: ready (a circle with an arrow down), a restart finishes the job (a turning arrow)
-    "update": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v7M8.8 11.8l3.2 3.2 3.2-3.2"/>', SUN_B),
-    "update-restart": line('<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19.2 4.8v3.6h-3.6"/>', SUN_A),
+    "update": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v7M8.8 11.8l3.2 3.2 3.2-3.2"/>', SKY),
+    "update-restart": line('<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19.2 4.8v3.6h-3.6"/>', CORAL),
     # the pages of Settings
     "updates": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v7M8.8 11.8l3.2 3.2 3.2-3.2"/>'),
     "apps": line('<rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/>'
@@ -96,9 +103,9 @@ SHELL = {
 
 # The three window buttons: a bar (put away), a ring (full size), a dot (close).
 BUTTONS = {
-    "close": svg('<circle cx="12" cy="12" r="6.2" fill="%s"/>' % SUN_A),
+    "close": svg('<circle cx="12" cy="12" r="6.2" fill="%s"/>' % CORAL),
     "close_hover": svg('<circle cx="12" cy="12" r="7.4" fill="%s"/>'
-                       '<path d="M9.6 9.6l4.8 4.8M14.4 9.6l-4.8 4.8" stroke="%s" stroke-width="1.6"/>' % (SUN_A, INK)),
+                       '<path d="M9.6 9.6l4.8 4.8M14.4 9.6l-4.8 4.8" stroke="%s" stroke-width="1.6"/>' % (CORAL, INK)),
     "max": svg('<circle cx="12" cy="12" r="5.4" stroke="%s" stroke-width="1.8"/>' % MUTED),
     "max_hover": svg('<circle cx="12" cy="12" r="5.4" stroke="%s" stroke-width="1.8"/>' % TEXT),
     "iconify": svg('<rect x="6.2" y="10.7" width="11.6" height="2.6" rx="1.3" fill="%s"/>' % MUTED),
@@ -106,25 +113,25 @@ BUTTONS = {
 }
 # and, at the left of the title, the dial that opens "Apps and memory"
 BUTTONS["menu"] = line(DIAL % MUTED, MUTED)
-BUTTONS["menu_hover"] = line(DIAL % SUN_B, SUN_B)
+BUTTONS["menu_hover"] = line(DIAL % SKY, SKY)
 BUTTONS["max_toggled"] = BUTTONS["max"]
 BUTTONS["max_toggled_hover"] = BUTTONS["max_hover"]
 
 SLIDERS = ('<path d="M34 46h34M84 46h10M34 64h10M60 64h34M34 82h38M88 82h6" stroke="#fff" stroke-width="7" stroke-linecap="round"/>'
            '<circle cx="76" cy="46" r="8" fill="#fff"/><circle cx="52" cy="64" r="8" fill="#fff"/><circle cx="80" cy="82" r="8" fill="#fff"/>')
 APPS = {
-    "personal-os": tile(SUN_A, SUN_B, '<circle cx="64" cy="47" r="13" fill="%s"/><path d="M36 92a28 28 0 0 1 56 0" '
-                        'fill="none" stroke="%s" stroke-width="12" stroke-linecap="round"/>' % (INK, INK)),
+    "personal-os": tile(None, None, '<circle cx="64" cy="47" r="13" fill="%s"/><path d="M36 92a28 28 0 0 1 56 0" '
+                        'fill="none" stroke="%s" stroke-width="12" stroke-linecap="round"/>' % (INK, INK), orb_gradient()),
     "personal-os-files": tile("#ffd15c", "#ff9a3d",
                               '<path d="M30 46a8 8 0 0 1 8-8h16l8 9h28a8 8 0 0 1 8 8v29a8 8 0 0 1-8 8H38a8 8 0 0 1-8-8z" fill="#fff"/>'
                               '<path d="M30 58h68" stroke="#ff9a3d" stroke-opacity="0.55" stroke-width="4"/>'),
-    "personal-os-terminal": tile("#2b3050", "#151826",
+    "personal-os-terminal": tile("#2b3a5c", "#121b2c",
                                  '<path d="M38 50l16 14-16 14" fill="none" stroke="%s" stroke-width="8" stroke-linecap="round" '
                                  'stroke-linejoin="round"/><path d="M64 80h26" stroke="%s" stroke-width="8" stroke-linecap="round"/>' % (GOOD, TEXT)),
-    "personal-os-web": tile("#5aa9ff", "#3a5bff",
+    "personal-os-web": tile("#5ab4ff", "#3a6bff",
                             '<circle cx="64" cy="64" r="30" fill="none" stroke="#fff" stroke-width="6"/><path d="M34 64h60M64 34'
                             'c11 9 11 51 0 60M64 34c-11 9-11 51 0 60" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>'),
-    "personal-os-settings": tile("#8f96ad", "#5b6178", SLIDERS),
+    "personal-os-settings": tile("#8fa0bd", "#566383", SLIDERS),
     "personal-os-tasks": tile("#3ccf91", "#1f8f6b",
                               '<path d="M34 84a34 34 0 1 1 60 0" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
                               '<path d="M64 76l15-19" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
@@ -137,34 +144,35 @@ ALIASES = {"system-file-manager": "personal-os-files", "utilities-terminal": "pe
 
 
 def scene(width, height, words=""):
-    """The night sky with the sun coming up at the right, and optionally a line
+    """The sky of the wallpaper (blue, with a pale gold sun coming up at the right), and optionally a line
     of words at the left: the pictures of the installer."""
     cx, cy, r = width * 0.80, height * 1.08, height * 0.66
-    rings = "".join('<circle cx="%.0f" cy="%.0f" r="%.0f" fill="none" stroke="%s" stroke-opacity="%.2f" stroke-width="1.5"/>'
-                    % (cx, cy, r * k, SUN_B, o) for k, o in ((1.9, 0.08), (1.6, 0.11), (1.3, 0.15)))
+    rings = "".join('<circle cx="%.0f" cy="%.0f" r="%.0f" fill="none" stroke="#ffffff" stroke-opacity="%.2f" stroke-width="1.5"/>'
+                    % (cx, cy, r * k, o) for k, o in ((1.9, 0.10), (1.6, 0.15), (1.3, 0.24)))
     text = ('<text x="%.0f" y="%.0f" font-family="Inter Variable, Inter, sans-serif" font-weight="700" '
             'font-size="%.0f" fill="%s">%s</text>' % (width * 0.07, height * 0.38, height * 0.16, TEXT, words)) if words else ""
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d"><defs>'
-            '<linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#10131c"/>'
-            '<stop offset="0.55" stop-color="#141726"/><stop offset="1" stop-color="#1c1626"/></linearGradient>'
-            '<radialGradient id="cool" cx="0.1" cy="0.05" r="0.8"><stop offset="0" stop-color="#2a3566" stop-opacity="0.55"/>'
-            '<stop offset="1" stop-color="#2a3566" stop-opacity="0"/></radialGradient>'
-            '<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff8a4c" stop-opacity="0.5"/>'
-            '<stop offset="1" stop-color="%s" stop-opacity="0"/></radialGradient>'
-            '<linearGradient id="sun" x1="0.15" y1="0.1" x2="0.85" y2="0.9"><stop offset="0" stop-color="#ffd15c"/>'
-            '<stop offset="0.5" stop-color="#ffab4a"/><stop offset="1" stop-color="%s"/></linearGradient></defs>'
+            '<linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b2350"/>'
+            '<stop offset="0.45" stop-color="#1a54a0"/><stop offset="0.8" stop-color="#4aa3ea"/>'
+            '<stop offset="1" stop-color="#8fd0f7"/></linearGradient>'
+            '<radialGradient id="cool" cx="0.1" cy="0.05" r="0.7"><stop offset="0" stop-color="#3a86d8" stop-opacity="0.40"/>'
+            '<stop offset="1" stop-color="#3a86d8" stop-opacity="0"/></radialGradient>'
+            '<radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#fff3c8" stop-opacity="0.80"/>'
+            '<stop offset="0.4" stop-color="#fbe3a2" stop-opacity="0.34"/><stop offset="1" stop-color="%s" stop-opacity="0"/>'
+            '</radialGradient>'
+            '<linearGradient id="sun" x1="0.15" y1="0.1" x2="0.85" y2="0.9"><stop offset="0" stop-color="#fff6d6"/>'
+            '<stop offset="0.5" stop-color="#f8e0a0"/><stop offset="1" stop-color="#efc874"/></linearGradient></defs>'
             '<rect width="%d" height="%d" fill="url(#sky)"/><rect width="%d" height="%d" fill="url(#cool)"/>'
             '<circle cx="%.0f" cy="%.0f" r="%.0f" fill="url(#glow)"/>%s<circle cx="%.0f" cy="%.0f" r="%.0f" fill="url(#sun)"/>%s</svg>'
-            % (width, height, width, height, SUN_A, SUN_A, width, height, width, height, cx, cy, r * 2.3, rings, cx, cy, r, text))
+            % (width, height, width, height, GOLD, width, height, width, height, cx, cy, r * 2.3, rings, cx, cy, r, text))
 
 
 def mark(size, words=""):
-    """The mark (a person on the sun), optionally with the name under it."""
-    orb = ('<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="%s"/>'
-           '<stop offset="1" stop-color="%s"/></linearGradient></defs>'
+    """The mark (a person on a sky of blue and gold), optionally with the name under it."""
+    orb = ('<defs>%s</defs>'
            '<circle cx="60" cy="60" r="56" fill="url(#g)"/><circle cx="60" cy="43" r="12.5" fill="%s"/>'
            '<path d="M33 86a27 27 0 0 1 54 0" fill="none" stroke="%s" stroke-width="11.5" stroke-linecap="round"/>'
-           % (SUN_A, SUN_B, INK, INK))
+           % (orb_gradient(), INK, INK))
     if not words:
         return '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 120 120">%s</svg>' % (size, size, orb)
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 360 200">'
@@ -180,9 +188,9 @@ def throbber(step, steps):
     a0, a1 = math.radians(turn - 90), math.radians(turn)
     x0, y0, x1, y1 = 32 + r * math.cos(a0), 32 + r * math.sin(a0), 32 + r * math.cos(a1), 32 + r * math.sin(a1)
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">'
-            '<circle cx="32" cy="32" r="%d" stroke="#2e3348" stroke-width="5"/>'
+            '<circle cx="32" cy="32" r="%d" stroke="#2c3b55" stroke-width="5"/>'
             '<path d="M%.2f %.2fA%d %d 0 0 1 %.2f %.2f" stroke="%s" stroke-width="5" stroke-linecap="round"/></svg>'
-            % (r, x0, y0, r, r, x1, y1, SUN_B))
+            % (r, x0, y0, r, r, x1, y1, SKY))
 
 
 # The pieces the start-up picture needs when it has to ask for a disk's
@@ -192,11 +200,11 @@ SPLASH = {
              'stroke-width="2.2" stroke-linecap="round"><rect x="8" y="15" width="18" height="13" rx="3.5"/>'
              '<path d="M12 15v-3.5a5 5 0 0 1 10 0V15"/></svg>' % MUTED, 34, 34),
     "entry": ('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="40" viewBox="0 0 300 40">'
-              '<rect x="1" y="1" width="298" height="38" rx="12" fill="#171a24" stroke="#2e3348" stroke-width="2"/></svg>', 300, 40),
+              '<rect x="1" y="1" width="298" height="38" rx="12" fill="#131d2d" stroke="#2c3b55" stroke-width="2"/></svg>', 300, 40),
     "bullet": ('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
                '<circle cx="5" cy="5" r="4" fill="%s"/></svg>' % TEXT, 10, 10),
     "capslock": ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="28" viewBox="0 0 24 28" fill="none" stroke="%s" '
-                 'stroke-width="2" stroke-linejoin="round"><path d="M12 3l9 10h-5v6H8v-6H3z"/><path d="M8 24h8"/></svg>' % SUN_B, 24, 28),
+                 'stroke-width="2" stroke-linejoin="round"><path d="M12 3l9 10h-5v6H8v-6H3z"/><path d="M8 24h8"/></svg>' % WARN, 24, 28),
     "keyboard": ('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="%s" '
                  'stroke-width="2" stroke-linecap="round"><rect x="4" y="10" width="28" height="16" rx="3.5"/>'
                  '<path d="M9 15h2M14 15h2M19 15h2M24 15h3M9 21h18"/></svg>' % MUTED, 36, 36),
@@ -228,16 +236,14 @@ def boot_picture():
     both menus use): the mark and the name; the menu's lines come below."""
     shapes, width, height = name_shapes()
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-            'width="640" height="480" viewBox="0 0 640 480"><defs>'
-            '<linearGradient id="orb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="%s"/>'
-            '<stop offset="1" stop-color="%s"/></linearGradient>'
-            '<radialGradient id="warm" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff8a4c" stop-opacity="0.16"/>'
-            '<stop offset="1" stop-color="#ff8a4c" stop-opacity="0"/></radialGradient></defs>'
-            '<rect width="640" height="480" fill="#10131c"/><circle cx="320" cy="118" r="230" fill="url(#warm)"/>'
+            'width="640" height="480" viewBox="0 0 640 480"><defs>%s'
+            '<radialGradient id="warm" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="%s" stop-opacity="0.16"/>'
+            '<stop offset="1" stop-color="%s" stop-opacity="0"/></radialGradient></defs>'
+            '<rect width="640" height="480" fill="#0d1522"/><circle cx="320" cy="118" r="230" fill="url(#warm)"/>'
             '<circle cx="320" cy="118" r="54" fill="url(#orb)"/><circle cx="320" cy="101.6" r="12" fill="%s"/>'
             '<path d="M294 143a26 26 0 0 1 52 0" fill="none" stroke="%s" stroke-width="11" stroke-linecap="round"/>'
             '<g transform="translate(%.1f 196)">%s</g></svg>'
-            % (SUN_A, SUN_B, INK, INK, 320 - width / 2.0, shapes))
+            % (orb_gradient("orb"), SKY, SKY, INK, INK, 320 - width / 2.0, shapes))
 
 
 def render(text, size, path, height=None):

@@ -48,6 +48,9 @@ window#login {
 #corner { margin: 0 28px 26px 0; }
 #brand { margin: 26px 0 0 28px; }
 #brand label { color: @login.text@; font-size: 16px; font-weight: 600; }
+/* gentle changes: the box for the password, the button and the buttons in the corners fade between their states
+   (a fixed time: this file is made for everybody who logs in) */
+#secret, #go, #people button, #corner button { transition: all 160ms ease; }
 #times { margin: 0 0 22px 30px; }
 #clock { color: @login.clock.color@; font-size: @login.clock.size:px@; font-weight: 700; }
 #date { color: @login.text.soft@; font-size: 15px; }

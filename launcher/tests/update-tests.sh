@@ -538,6 +538,8 @@ check notify-once 1 "$(printf '%s\n' "$n" | grep -c .)"
 check_has notify-title "$n" 'Updates are ready'
 check_has notify-text "$n" 'Personal OS 0\.2\.1 is ready\. Open Settings, Updates, to install\.'
 check_has notify-app "$n" -- '--app-name=personal-os-update'
+# not for ever: the notice has no expire time of its own, so the notices' own setting decides how long it stays
+check_lacks notify-not-sticky "$n" 'expire-time|-t 0'
 up notify
 check notify-not-twice 1 "$(grep -c . "$W/notify.log")"
 # Several at once (the file that starts them changes more than once during a check): one notice, whatever

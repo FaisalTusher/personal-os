@@ -61,6 +61,15 @@ fuzzel
 swaybg
 swaylock
 swayidle
+# A picture of the screen (the Print key, Super + Shift + S: personal-os-shot) with grim, slurp for marking a
+# part of it, and wl-clipboard to put it on the clipboard. wlr-randr changes the size of the screen
+# (Settings, Sound and screen). pactl (pulseaudio-utils) tells whether a song or a video is playing, so that the
+# screen is not locked during it (personal-os-idle).
+grim
+slurp
+wl-clipboard
+wlr-randr
+pulseaudio-utils
 pcmanfm
 udisks2
 gvfs

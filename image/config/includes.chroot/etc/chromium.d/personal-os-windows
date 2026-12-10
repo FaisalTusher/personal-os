@@ -1,0 +1,13 @@
+# Personal OS: web sites are told that this computer is a PC that runs .exe programs, so that a download
+# page offers the .exe first, not a package for another kind of system. (.exe programs run here: Settings,
+# Apps, "PC programs (.exe)". A site that asks for more than the User-Agent line, the "client hints", is
+# answered by the small add-on in /usr/share/chromium/extensions/personal-os-platform.)
+#
+# The line has to reach the browser as one piece, with its spaces. CHROMIUM_FLAGS (see the other files in this
+# folder) is cut at spaces, so the line is put into the start-up program's own list of words instead. It goes
+# first: a --user-agent that a person gives on the command line comes later and wins.
+_pos_version=$(dpkg-query -W -f='${Version}' chromium 2>/dev/null | sed -n 's/^\([0-9][0-9]*\)\..*/\1/p')
+if [ -n "$_pos_version" ]; then
+  set -- "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${_pos_version}.0.0.0 Safari/537.36" "$@"
+fi
+unset _pos_version

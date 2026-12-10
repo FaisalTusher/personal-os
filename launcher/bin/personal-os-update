@@ -593,10 +593,10 @@ cmd_after_install() {
 
 state_home() { printf '%s\n' "${PERSONAL_OS_UPDATE_USER_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/personal-os}"; }
 
-send() { # TITLE TEXT
+send() { # TITLE TEXT. No expire time of its own: how long it stays is the notices' own setting (Settings, Look)
   if command -v "${PERSONAL_OS_UPDATE_NOTIFY_SEND:-notify-send}" >/dev/null 2>&1; then
     "${PERSONAL_OS_UPDATE_NOTIFY_SEND:-notify-send}" --app-name=personal-os-update --icon=personal-os-settings \
-      --urgency=normal --expire-time=0 "$1" "$2" >/dev/null 2>&1 || true
+      --urgency=normal "$1" "$2" >/dev/null 2>&1 || true
   fi
 }
 

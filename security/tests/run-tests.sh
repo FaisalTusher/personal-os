@@ -180,6 +180,73 @@ check names-bad-option-exit 2 "$rc"
 out=$(sh "$NAMES" 2>&1); rc=$?
 check names-needs-root-exit 2 "$rc"
 
+# The web browser is told to say that it is a PC that runs .exe programs, so that download pages offer those first.
+# That needs the word of the other system in exactly two kinds of place, and the check for names lets only those
+# through: the one line of the start file (the words of the User-Agent line) and the word in quotes in the add-on's
+# files. Anything else in the same files, and the same words anywhere else, is still found.
+BR=$T/names-browser
+UA_LINE='set -- "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" "$@"'
+rm -rf "$BR"; mkdir -p "$BR/etc/chromium.d" "$BR/usr/share/chromium/extensions/personal-os-platform" "$BR/usr/bin"
+printf '# a start file\n%s\n' "$UA_LINE" > "$BR/etc/chromium.d/personal-os-windows"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-allows-the-user-agent-line-in-the-start-file 0 "$?"
+printf '# a start file about Windows\n%s\n' "$UA_LINE" > "$BR/etc/chromium.d/personal-os-windows"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-start-file-allows-only-the-line 1 "$?"
+printf '# a start file\n%s\nexport X="Windows"\n' "$UA_LINE" > "$BR/etc/chromium.d/personal-os-windows"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-start-file-does-not-allow-the-quoted-word 1 "$?"
+rm -f "$BR/etc/chromium.d/personal-os-windows"
+printf '%s\n' "$UA_LINE" > "$BR/usr/bin/x"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-user-agent-line-is-allowed-nowhere-else 1 "$?"
+printf '%s\n' "$UA_LINE" > "$BR/etc/chromium.d/other-file"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-user-agent-line-is-allowed-in-no-other-start-file 1 "$?"
+rm -f "$BR/usr/bin/x" "$BR/etc/chromium.d/other-file"
+AD=$BR/usr/share/chromium/extensions/personal-os-platform
+printf 'var NAME = "Windows";\nvar json = "[\\"Windows\\"]";\n' > "$AD/platform.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-allows-the-quoted-word-in-the-add-on 0 "$?"
+printf 'var NAME = "Windows";\n// a comment about Windows\n' > "$AD/platform.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-add-on-allows-only-the-quoted-word 1 "$?"
+printf '{ "value": "\\"Windows\\"" }\n' > "$AD/rules.json"; printf 'var NAME = "Windows";\n' > "$AD/platform.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-allows-the-quoted-word-in-the-add-on-rules 0 "$?"
+printf '{ "description": "for a Windows PC" }\n' > "$AD/manifest.json"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-add-on-manifest-allows-no-bare-word 1 "$?"
+rm -f "$AD/manifest.json" "$AD/rules.json" "$AD/platform.js"
+printf 'var NAME = "Windows";\n' > "$BR/usr/bin/x"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-quoted-word-is-allowed-nowhere-else 1 "$?"
+mkdir -p "$BR/usr/share/chromium/extensions/other"
+rm -f "$BR/usr/bin/x"; printf 'var NAME = "Windows";\n' > "$BR/usr/share/chromium/extensions/other/a.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-quoted-word-is-allowed-in-no-other-add-on 1 "$?"
+rm -rf "$BR"
+
+# What is shipped for the web browser (the files themselves; the browser's behaviour was seen in the cloud, see desktop/tests/chromium-check.sh)
+CHD=$OV/etc/chromium.d
+CHX=$OV/usr/share/chromium/extensions/personal-os-platform
+check chromium-start-file-shipped yes "$([ -f "$CHD/personal-os-windows" ] && echo yes || echo no)"
+check chromium-start-file-syntax "" "$(sh -n "$CHD/personal-os-windows" 2>&1)"
+check chromium-start-file-puts-the-line-first-in-the-words 1 "$(grep -c '^  set -- "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) .*" "\$@"$' "$CHD/personal-os-windows")"
+check chromium-start-file-leaves-nothing-behind 1 "$(grep -c '^unset _pos_version$' "$CHD/personal-os-windows")"
+check chromium-start-file-makes-no-network-call 0 "$(grep -cE 'curl|wget|nc |/dev/tcp' "$CHD/personal-os-windows")"
+check chromium-start-file-does-not-run-as-a-program yes "$([ ! -x "$CHD/personal-os-windows" ] && echo yes || echo no)"
+check chromium-wayland-file-still-there yes "$([ -f "$CHD/personal-os-wayland" ] && echo yes || echo no)"
+PREF=$OV/etc/chromium/master_preferences
+check chromium-preferences-shipped yes "$([ -f "$PREF" ] && echo yes || echo no)"
+check chromium-preferences-are-json "" "$(python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$PREF" 2>&1 | tail -n 1)"
+check chromium-preferences-import-no-bookmarks False "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["distribution"].get("import_bookmarks"))' "$PREF" 2>&1)"
+check chromium-preferences-name-no-bookmark-file 0 "$(grep -c 'import_bookmarks_from_file' "$PREF")"
+check chromium-preferences-name-no-home-page 0 "$(grep -cE '"homepage"[[:space:]]*:' "$PREF")"
+check chromium-preferences-opens-the-new-tab-page True "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["homepage_is_newtabpage"])' "$PREF" 2>&1)"
+check chromium-preferences-name-no-web-address 0 "$(grep -cE 'https?://' "$PREF")"
+check chromium-add-on-manifest-is-json "" "$(python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$CHX/manifest.json" 2>&1 | tail -n 1)"
+check chromium-add-on-manifest-version 3 "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifest_version"])' "$CHX/manifest.json" 2>&1)"
+check chromium-add-on-asks-for-one-permission "['declarativeNetRequest']" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["permissions"])' "$CHX/manifest.json" 2>&1)"
+check chromium-add-on-reaches-every-page "['<all_urls>']" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["host_permissions"])' "$CHX/manifest.json" 2>&1)"
+check chromium-add-on-has-no-background-program 0 "$(grep -c '"background"' "$CHX/manifest.json")"
+check chromium-add-on-needs-no-storage-or-tabs-or-cookies 0 "$(grep -cE '"(storage|tabs|cookies|history|webRequest|downloads|nativeMessaging|scripting)"' "$CHX/manifest.json")"
+check chromium-add-on-script-runs-in-the-page-before-the-page "main document_start" "$(python3 -c 'import json, sys; c = json.load(open(sys.argv[1]))["content_scripts"][0]; print(c["world"].lower(), c["run_at"])' "$CHX/manifest.json" 2>&1)"
+check chromium-add-on-rules-are-json "" "$(python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$CHX/rules.json" 2>&1 | tail -n 1)"
+check chromium-add-on-one-rule-one-header "1 ['sec-ch-ua-platform'] ['set']" "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); h = r[0]["action"]["requestHeaders"]; print(len(r), [x["header"] for x in h], [x["operation"] for x in h])' "$CHX/rules.json" 2>&1)"
+check chromium-add-on-script-sends-nothing 0 "$(grep -cE 'fetch|XMLHttpRequest|WebSocket|sendBeacon|eval\(|new Function|importScripts|document\.write|localStorage|cookie' "$CHX/platform.js")"
+check chromium-add-on-script-compiles-as-plain-code "" "$(command -v node >/dev/null 2>&1 && node --check "$CHX/platform.js" 2>&1 | head -n 2 || true)"
+check chromium-add-on-only-these-files "manifest.json platform.js rules.json" "$(find "$CHX" -type f -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+
 # ---- 2. breaking the overlay -------------------------------------------------
 # mutated NAME ID REGEX FUNCTION [PROFILE]: copy the tree, break it with
 # FUNCTION (which sees the copy as $M), and expect exit status 1 and a FAIL
@@ -1114,7 +1181,7 @@ PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$T/first-kept" >/dev/null 2>&1
 check first-installer-settings-kept-with-installer "yes yes" "$([ -e "$T/first-kept/etc/calamares/modules/users.conf" ] && echo yes || echo no) $([ -e "$T/first-kept/usr/share/calamares/helpers/calamares-sources-final" ] && echo yes || echo no)"
 for m in "$F/etc/skel/.config/labwc/menu.xml" "$F/home/alice/.config/labwc/menu.xml"; do
   check "first-menu-installer-gone-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" 0 "$(grep -c 'Install Personal OS\|personal-os-install' "$m")"
-  check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "9 1" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
+  check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "5 0" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
   if command -v xmllint >/dev/null 2>&1; then
     check "first-menu-still-xml-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "" "$(xmllint --noout "$m" 2>&1 | head -n 2)"
   fi
@@ -1686,6 +1753,27 @@ done
 # nothing in the overlay is writable by everyone, and nothing is set-user-id
 check overlay-no-setuid "" "$(find "$OV" -type f \( -perm -4000 -o -perm -2000 \) | head -n 1)"
 
+# A Windows program started directly (a file with its "execute" mark: from a USB stick, say) goes to open-app, and
+# the Windows file types always open with open-app (not with the program that the .exe layer brings along)
+BF=$OV/etc/binfmt.d/personal-os-exe.conf
+check binfmt-file-there yes "$([ -f "$BF" ] && echo yes || echo no)"
+BFLINE=$(grep -v '^[#;]' "$BF" 2>/dev/null | grep -v '^$')
+check binfmt-one-line 1 "$(printf '%s\n' "$BFLINE" | grep -c .)"
+check binfmt-line ':personal-os-exe:M::MZ::/usr/local/bin/open-app:' "$BFLINE"
+# no flags: nothing held open (F), no extra permission taken from the file (C), no changed first word (P)
+check binfmt-no-flags "" "$(printf '%s' "$BFLINE" | awk -F: '{ print $8 }')"
+check binfmt-interpreter-is-shipped yes "$([ -x "$REPO/launcher/bin/$(basename "$(printf '%s' "$BFLINE" | awk -F: '{ print $7 }')")" ] && echo yes || echo no)"
+check binfmt-interpreter-is-open-app open-app "$(basename "$(printf '%s' "$BFLINE" | awk -F: '{ print $7 }')")"
+MA=$OV/etc/xdg/mimeapps.list
+check mimeapps-file-there yes "$([ -f "$MA" ] && echo yes || echo no)"
+check mimeapps-only-the-default-list "[Default Applications]" "$(grep '^\[' "$MA" | tr '\n' ' ' | sed 's/ $//')"
+for t in application/vnd.microsoft.portable-executable application/x-msdownload application/x-ms-dos-executable application/x-msi application/x-bat; do
+  check "mimeapps-$t" "personal-os-open.desktop" "$(sed -n "s#^$t=##p" "$MA")"
+  # a file type may only be pinned to an entry that lists it
+  check "open-entry-lists-$t" 1 "$(grep -c "^MimeType=.*$t;" "$REPO/launcher/data/personal-os-open.desktop")"
+done
+check mimeapps-nothing-else 5 "$(grep -c '=' "$MA")"
+
 # ---- 12. the real build path, with stand-ins for live-build and its helpers ----
 # build.sh calls lb, debootstrap, mksquashfs, xorriso and gpg. Here they are
 # small stand-ins that record what they were asked to do, so every step around
@@ -2088,6 +2176,54 @@ else
   echo "SKIP update workflow checks: python3 with PyYAML is not available"
 fi
 
+# ---- 13d. the recipe that looks at the desktop, the web browser and Wine in the cloud -----------
+# A throw-away tool: it may only read the repository, uses no secret, and runs plain Debian 13 containers.
+# (check-desktop-workflow.py); each copy below breaks one rule and the checker must say so.
+
+DWF=$REPO/.github/workflows/desktop-check.yml
+check desktop-workflow-exists yes "$([ -f "$DWF" ] && echo yes || echo no)"
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null; then
+  DCHK=$HERE/check-desktop-workflow.py
+  check desktop-workflow-rules-hold "" "$(python3 -I "$DCHK" "$DWF" 2>&1)"
+  dbreak() { # NAME SED-EXPRESSION REGEX-FOR-THE-COMPLAINT
+    sed "$2" "$DWF" > "$T/dwf-$1.yml"
+    check_has "desktop-workflow-checker-catches-$1" "$(python3 -I "$DCHK" "$T/dwf-$1.yml" 2>&1)" "$3"
+  }
+  dbreak pull-request 's/^  workflow_dispatch:$/  pull_request:\n  workflow_dispatch:/' 'something other than the button or a push'
+  dbreak schedule 's/^  workflow_dispatch:$/  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:/' 'something other than the button or a push'
+  dbreak no-button 's/^  workflow_dispatch:$//' 'something other than the button or a push'
+  dbreak push-main 's/^      - desktop-check$/      - main/' 'only on the branch desktop-check'
+  dbreak push-second-branch 's/^      - desktop-check$/      - desktop-check\n      - main/' 'only on the branch desktop-check'
+  dbreak push-any-branch "s/^      - desktop-check\$/      - '**'/" 'only on the branch desktop-check'
+  dbreak push-tags 's/^    branches:$/    tags: ["*"]\n    branches:/' 'only on the branch desktop-check'
+  dbreak push-paths 's/^    branches:$/    paths: ["x"]\n    branches:/' 'only on the branch desktop-check'
+  dbreak an-input 's/^  workflow_dispatch:$/  workflow_dispatch:\n    inputs:\n      x:\n        type: string/' 'must ask for nothing'
+  dbreak write-permission 's/^  contents: read$/  contents: write/' "permissions must be exactly"
+  dbreak more-permissions 's/^  contents: read$/  contents: read\n  packages: write/' "permissions must be exactly"
+  dbreak a-secret 's#^          mkdir -p out$#          echo ${{ secrets.TOKEN }}#' 'uses secrets'
+  dbreak the-token 's#^          persist-credentials: false$#          persist-credentials: false\n          token: ${{ github.token }}#' 'uses the token of the run'
+  dbreak third-party 's#uses: actions/upload-artifact@v7#uses: someone/else@v1#' 'not published by GitHub'
+  dbreak unversioned 's#uses: actions/checkout@v7#uses: actions/checkout#' 'without a version'
+  dbreak keeps-the-token 's#persist-credentials: false#persist-credentials: true#' 'must not keep the token'
+  dbreak no-timeout '/timeout-minutes/d' 'needs a timeout'
+  dbreak long-timeout 's/timeout-minutes: 30/timeout-minutes: 600/' 'timeout of at most'
+  dbreak not-ubuntu 's/runs-on: ubuntu-24.04/runs-on: self-hosted/' 'GitHub ubuntu runner'
+  dbreak injection 's#^          mkdir -p out$#          echo ${{ github.event.head_commit.message }}#' 'expression inside a script'
+  dbreak privileged 's#^            --env DEBIAN_FRONTEND=noninteractive \\$#            --env DEBIAN_FRONTEND=noninteractive --privileged \\#' 'more rights than a plain one'
+  dbreak host-network 's#^            --env DEBIAN_FRONTEND=noninteractive \\$#            --env DEBIAN_FRONTEND=noninteractive --network host \\#' 'more rights than a plain one'
+  dbreak docker-socket 's#^            --env DEBIAN_FRONTEND=noninteractive \\$#            --env DEBIAN_FRONTEND=noninteractive --volume /var/run/docker.sock:/var/run/docker.sock \\#' 'more rights than a plain one|only thing shared'
+  dbreak home-folder 's#^            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \\$#            --volume "$HOME:/work" --workdir /work \\#' 'only thing shared'
+  dbreak other-image 's#^            debian:trixie \\$#            ubuntu:latest \\#' 'must be debian:trixie|other than debian:trixie'
+  dbreak sudo 's#^          mkdir -p out$#          sudo mkdir -p out#' 'uses sudo'
+  dbreak a-download 's#^          mkdir -p out$#          curl -fsSL https://example.com/x | sh#' 'downloads or installs something'
+  dbreak docker-login 's#^          mkdir -p out$#          docker login ghcr.io#' 'something other than running a throw-away container'
+  dbreak uploads-the-project 's#^          path: out/\*\.txt$#          path: .#' 'not in the folder out/'
+  dbreak trace 's#^              status=0$#              set -x; status=0#' 'prints every command'
+  dbreak a-service 's#^    timeout-minutes: 30$#    timeout-minutes: 30\n    services:\n      x:\n        image: y#' 'services of the job'
+else
+  echo "SKIP desktop-check workflow checks: python3 with PyYAML is not available"
+fi
+
 # ---- 14. starting the installer --------------------------------------------------
 # personal-os-install with stand-ins for sudo, xhost, pkexec and calamares.
 
@@ -2488,6 +2624,9 @@ for c in pkill makoctl labwc xdg-user-dirs-update; do
 done
 printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$OV/usr/local/bin/personal-os-look" > "$T/autobin/personal-os-look"
 chmod +x "$T/autobin/personal-os-look"
+# the program that keeps the screen unlocked while a song or a video plays: the staged one is what the lock timer calls
+printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$OV/usr/local/bin/personal-os-idle" > "$T/autobin/personal-os-idle"
+chmod +x "$T/autobin/personal-os-idle"
 printf 'BOOT_IMAGE=/live/vmlinuz boot=live quiet splash\n' > "$T/cmdline.live"
 printf 'BOOT_IMAGE=/boot/vmlinuz-6.12 root=UUID=1234 ro quiet splash\n' > "$T/cmdline.installed"
 for mode in live installed; do
@@ -2512,7 +2651,7 @@ check desktop-starts-without-complaint "" "$(cat "$T/auto.live.out" "$T/auto.ins
 LOCK=$OV/etc/swaylock/config
 check lock-screen-picture-exists yes "$(f=$(sed -n 's/^image=//p' "$LOCK"); [ -n "$f" ] && [ -s "$OV$f" ] && echo yes || echo no)"
 check lock-screen-ring-always-there 1 "$(grep -cx 'indicator-idle-visible' "$LOCK")"
-check lock-screen-fallback-colour 1 "$(grep -cx 'color=10131c' "$LOCK")"
+check lock-screen-fallback-colour 1 "$(grep -cx 'color=0d1522' "$LOCK")"
 check lock-screen-lines-wellformed "" "$(grep -v '^#' "$LOCK" | grep -v '^$' | grep -Ev '^[a-z-]+(=[A-Za-z0-9 /._-]+)?$' | head -n 3)"
 # the system's log has a size of its own: a program that logs a great deal cannot fill the disk
 # (or the memory, in the live session, where the log is kept)
@@ -2520,7 +2659,7 @@ JOURNAL=$OV/etc/systemd/journald.conf.d/50-personal-os.conf
 check_has journal-disk-cap "$(cat "$JOURNAL" 2>&1)" '^SystemMaxUse=100M$'
 check_has journal-memory-cap "$(cat "$JOURNAL" 2>&1)" '^RuntimeMaxUse=32M$'
 check_has journal-has-its-section "$(cat "$JOURNAL" 2>&1)" '^\[Journal\]$'
-check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" '^swayidle -w timeout 300 swaylock -f before-sleep swaylock -f$'
+check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" '^swayidle -w timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f$'
 # menu entries and icons: this system's own (/usr/local/share) before Debian's,
 # unless something (Flatpak, say) has already set the list
 check_has desktop-own-entries-first "$(cat "$OV/usr/local/bin/personal-os-desktop")" '^export XDG_DATA_DIRS="\$\{XDG_DATA_DIRS:-/usr/local/share:/usr/share\}"$'
@@ -2563,7 +2702,7 @@ else:
     print("ok" if depth == 0 and rules and not bad else "not well-formed: %s" % bad[:2])
 EOF
 )"
-check_has installer-style-next-button "$(cat "$QSS")" '^#view-button-next \{ background-color: #ffc23d;'
+check_has installer-style-next-button "$(cat "$QSS")" '^#view-button-next \{ background-color: #6cc4ff;'
 check_has installer-style-keeps-sidebar "$(cat "$QSS")" '^#sidebarApp QListView \{ background-color: transparent;'
 check installer-style-no-outside-files "" "$(grep -n 'url(' "$QSS")"
 check installer-no-copied-settings "" "$(find "$ALL/etc/calamares" -maxdepth 1 -name settings.conf; find "$ALL/etc/calamares/modules" -name welcome.conf)"
@@ -2704,14 +2843,14 @@ def paint(picture, x0, y0, x1, y1, colour, round_=False):
                 picture[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(colour)
 
 bare = bytearray(night)                      # the sun button alone, as on a boot menu
-paint(bare, 20, 40, 61, 81, (255, 150, 80), True)
+paint(bare, 20, 40, 61, 81, (240, 201, 111), True)
 img = bytearray(night)                       # the rail with its sun button
 paint(img, 10, 20, 70, 190, bt.RAIL)
-paint(img, 20, 40, 61, 81, (255, 150, 80), True)
+paint(img, 20, 40, 61, 81, (240, 201, 111), True)
 marked = bytearray(img)                      # ... and the mark of the window in use, further down
-paint(marked, 18, 150, 21, 190, (255, 194, 61))
-wide = bytearray(img)                        # a warm band is not the button
-paint(wide, 10, 40, 78, 81, (255, 150, 80))
+paint(marked, 18, 150, 21, 190, (108, 196, 255))
+wide = bytearray(img)                        # a band of gold is not the button
+paint(wide, 10, 40, 78, 81, (240, 201, 111))
 img = bytes(img)
 print(bt.desktop_is_up(w, h, img), bt.desktop_is_up(w, h, bytes(marked)), bt.desktop_is_up(w, h, bytes(bare)),
       bt.desktop_is_up(w, h, bytes(wide)), bt.desktop_is_up(w, h, night), bt.desktop_is_up(w, h, bytes(w * h * 3)),
@@ -2732,13 +2871,16 @@ for y in range(40, 200):
 print(bt.changed((w, h, img), (w, h, img)), round(bt.changed((w, h, img), (w, h, bytes(window))), 2),
       bt.changed((w, h, img), (w + 1, h, img)), bt.changed((0, 0, b""), (w, h, img)))
 print(bt.esc("/a,b/c.iso"))
-# the wallpaper: night towards the top left, the sun in the bottom right corner
+# the wallpaper: sky blue towards the top left, the pale gold sun in the bottom right corner
 sunny = bytearray(img)
+for y in range(0, 60):
+    for x in range(80, 200):
+        sunny[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((29, 78, 144))
 for y in range(220, 300):
     for x in range(300, 400):
-        sunny[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((255, 180, 70))
+        sunny[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((246, 221, 154))
 print(bt.wallpaper_shown(w, h, bytes(sunny)), bt.wallpaper_shown(w, h, img), bt.wallpaper_shown(w, h, bytes(w * h * 3)),
-      bt.wallpaper_shown(w, h, bytes((255, 180, 70)) * (w * h)), bt.wallpaper_shown(0, 0, b""))
+      bt.wallpaper_shown(w, h, bytes((246, 221, 154)) * (w * h)), bt.wallpaper_shown(0, 0, b""))
 good = """kernel: 6.12.1-amd64  firmware: uefi
 user: uid=1000(user) gid=1000(user) groups=1000(user),27(sudo)
 secure boot: on  lockdown: none [integrity] confidentiality
@@ -2756,6 +2898,9 @@ login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0
+screen size program: exit status 0; 1 screen(s), the first now at 1280x800, offers 14 size(s)
+picture of the screen: exit status 0; 89504e470d0a1a0a; 51234 bytes
+locking while something plays, with nothing playing: exit status 1 (1 means that nothing plays)
 update timer: enabled active
 update notice unit: enabled
 notices program running: 1
@@ -2787,6 +2932,12 @@ for what, report, uefi, with_chrome, finished in (
         ("rail part not made", good + "\nrail problem: [warning] module wlr/taskbar: no protocol", True, False, True),
         ("rail other words", good + "\nrail problem: [error] Can't open RFKILL control device\nrail: Task (1) setting app_id to foot", True, False, True),
         ("locked", good.replace("screen locked: 0", "screen locked: 1"), True, False, True),
+        ("no list of screen sizes", good.replace("exit status 0; 1 screen(s), the first now at 1280x800, offers 14 size(s)", "exit status 3; unreadable: Expecting value: line 1 column 1"), True, False, True),
+        ("screen size list without a size", good.replace("offers 14 size(s)", "offers 0 size(s)"), True, False, True),
+        ("no picture of the screen", good.replace("exit status 0; 89504e470d0a1a0a;", "exit status 1; ;"), True, False, True),
+        ("a picture that is not a PNG", good.replace("89504e470d0a1a0a", "ffd8ffe000104a46"), True, False, True),
+        ("the lock thinks that something plays", good.replace("with nothing playing: exit status 1", "with nothing playing: exit status 0"), True, False, True),
+        ("no word about what plays", good.replace("locking while something plays, with nothing playing: exit status 1 (1 means that nothing plays)\n", ""), True, False, True),
         ("login screen in the live session", good.replace("login manager: inactive", "login manager: active"), True, False, True),
         ("no text login in the live session", good.replace("console: active", "console: inactive"), True, False, True),
         ("picture not in the start-up files", good.replace("our picture 1", "our picture 0"), True, False, True),
@@ -2842,6 +2993,12 @@ rail part fails: the rail cannot show its part \"clock#hour\"
 rail part not made: the rail cannot show its part \"wlr/taskbar\"
 rail other words: 
 locked: the live session locked its screen, and its password is public
+no list of screen sizes: the program for the screen's size gave no list of sizes
+screen size list without a size: the program for the screen's size gave no list of sizes
+no picture of the screen: the program for a picture of the screen made no picture
+a picture that is not a PNG: the program for a picture of the screen made no picture
+the lock thinks that something plays: the lock thinks that something plays when nothing does
+no word about what plays: the lock thinks that something plays when nothing does
 login screen in the live session: not seen: login manager: inactive
 no text login in the live session: not seen: text login on the first console: active
 picture not in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
@@ -3016,6 +3173,7 @@ deb https://deb.debian.org/debian/ trixie main non-free-firmware
 running labwc: 1
 running waybar: 1
 running swayidle: 1
+idle watcher: swayidle -w timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f
 running the password prompt program: 1
 desktop belongs to: tester tty1  display: :0
 services: firewall=active apparmor=active updates=enabled timers=active active 
@@ -3055,6 +3213,9 @@ for what, old, new in (
         ("installer in menu", "installer in the menus: 0", "installer in the menus: 2"),
         ("plain http", "deb https://deb.debian.org", "deb http://deb.debian.org"),
         ("no lock watcher", "running swayidle: 1", "running swayidle: 0"),
+        ("lock watcher without the idle program", "timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep", "timeout 300 swaylock -f before-sleep"),
+        ("lock watcher with another time", "timeout 300 personal-os-idle", "timeout 900 personal-os-idle"),
+        ("lock watcher not seen", "idle watcher: swayidle -w timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f\n", ""),
         ("locked early", "screen locked: 0 after 85", "screen locked: 1 after 85"),
         ("locked after its time", "screen locked: 0 after 85", "screen locked: 1 after 312"),
         ("lock line missing", "screen locked: 0 after 85 seconds of checks", ""),
@@ -3169,6 +3330,9 @@ installer files: left over from the live session: files of the installer
 installer in menu: not seen: installer in the menus: 0
 plain http: a package source that is not https: deb http://deb.debian.org/debian/ trixie main non-free-firmware
 no lock watcher: not seen: running swayidle: 1
+lock watcher without the idle program: the screen is not locked by the program that waits for a song or a video: idle watcher: swayidle -w timeout 30
+lock watcher with another time: the screen is not locked by the program that waits for a song or a video: idle watcher: swayidle -w timeout 90
+lock watcher not seen: the screen is not locked by the program that waits for a song or a video: idle watcher: not reported
 locked early: the screen locked itself after 85 seconds, long before its 5 minutes
 locked after its time: 
 lock line missing: not seen: screen locked
@@ -3321,6 +3485,8 @@ a 64-bit .exe program says: Microsoft Windows 10.0.19045
 a 32-bit .exe program says: Microsoft Windows 10.0.19045
 a .exe program and a private file: could not read it
 Notepad running: 1
+the hook for programs started directly: enabled interpreter /usr/local/bin/open-app 
+a program with the execute mark, started directly: running: 1
 7-Zip installer: 1589510 bytes, sha256 abc, seen as exe
 7-Zip installer window running: 1
 7-Zip installed without questions: exit status 0
@@ -3367,6 +3533,8 @@ for what, old, new in (
         ("32-bit does not run", "32-bit .exe program says: Microsoft Windows 10.0.19045", "32-bit .exe program says: "),
         ("sandbox leaks", "could not read it", "IT READ THE FILE"),
         ("no window", "Notepad running: 1", "Notepad running: 0"),
+        ("no hook", "enabled interpreter /usr/local/bin/open-app", "disabled"),
+        ("direct start does not run", "started directly: running: 1", "started directly: running: 0"),
         ("installer does not open", "installer window running: 1", "installer window running: 0"),
         ("7-Zip does not run", "7-Zip says: 7-Zip 24.09", "7-Zip says: "),
         ("7-Zip window missing", "window program running: 1", "window program running: 0"),
@@ -3431,6 +3599,8 @@ no drive: the .exe drive could not be set up
 32-bit does not run: a 32-bit .exe program did not run
 sandbox leaks: not seen: a .exe program and a private file: could not read it
 no window: a .exe program with a window (Notepad) did not start
+no hook: the system does not hand a started-directly Windows program to open-app (the hook for programs started di
+direct start does not run: a Windows program with its execute mark set did not start when it was started directly (no word from open
 installer does not open: the 7-Zip installer (a program from outside) did not open
 7-Zip does not run: 7-Zip, installed by its own installer, did not run
 7-Zip window missing: 7-Zip's window program did not start
@@ -3466,7 +3636,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 35" "$got"
+nothing: 37" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 

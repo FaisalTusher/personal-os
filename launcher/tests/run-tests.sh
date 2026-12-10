@@ -332,6 +332,109 @@ check terminal-stays-message 5 "$(code env PATH="$WITHWIN" PERSONAL_OS_NO_WINDOW
 check no-desktop-stays-message 5 "$(code env -u DISPLAY -u WAYLAND_DISPLAY PATH="$WITHWIN" PERSONAL_OS_WINDOW=1 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/app.exe")"
 check no-window-was-asked no "$([ -e "$T/settings.log" ] && echo yes || echo no)"
 
+# ---- every way of failing says so in a window; the first drive has a waiting window --------------
+# (Started from the file manager the message would be printed where nobody reads it: a double-click
+# that cannot work looked as if nothing had happened at all. This stand-in for Settings adds every
+# call to one list, so that more than one window can be told apart.)
+WIN2=$T/fake-window2
+mkdir -p "$WIN2"
+cp "$FAKE"/* "$WIN2/"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/settings-all.log"\nexit 0\n' "$T" > "$WIN2/personal-os-settings"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/notify.log"\n' "$T" > "$WIN2/notify-send"
+chmod +x "$WIN2/personal-os-settings" "$WIN2/notify-send"
+WITHWIN2="$WIN2:/usr/bin:/bin"
+ONLYSET=$T/only-settings
+mkdir -p "$ONLYSET"
+cp "$WIN2/personal-os-settings" "$ONLYSET/"
+ONLYSETPATH="$ONLYSET:/usr/bin:/bin"
+win() { PERSONAL_OS_WINDOW=1 DISPLAY=:0 PERSONAL_OS_MEMINFO=$T/ok-meminfo "$@" >/dev/null 2>&1; echo $?; }
+shown() { cat "$T/settings-all.log" 2>/dev/null; }
+reset_win() { rm -f "$T/settings-all.log" "$T/notify.log" "$T/wineboot.log" "$T/wine.log"; rm -rf "$HOME/.local/share/personal-os/wine"; }
+
+reset_win
+check win-nofile-exit 2 "$(win env PATH="$WITHWIN2" "$OA" "$T/not-here.exe")"
+case $(shown) in
+  "ask --title This could not be opened --text no such file: "*"not-here.exe --ok OK --cancel ") check win-nofile-words ok ok ;;
+  *) check win-nofile-words "a window that says the file is missing" "$(shown)" ;;
+esac
+reset_win
+check win-unknown-exit 4 "$(win env PATH="$WITHWIN2" "$OA" "$T/notes.txt")"
+case $(shown) in
+  "ask --title This could not be opened --text This file type is not recognised. --ok OK --cancel ") check win-unknown-words ok ok ;;
+  *) check win-unknown-words "a window that says the type is not recognised" "$(shown)" ;;
+esac
+reset_win
+check win-old-dos-exit 4 "$(win env PATH="$WITHWIN2" "$OA" "$T/fake.exe")"
+case $(shown) in
+  *"very old DOS or 16-bit PC program, or a damaged download"*" --ok OK --cancel ") check win-old-dos-words ok ok ;;
+  *) check win-old-dos-words "the DOS note in a window" "$(shown)" ;;
+esac
+reset_win
+check win-not-executable-exit 4 "$(chmod -x "$T/prog"; win env PATH="$WITHWIN2" "$OA" "$T/prog")"
+case $(shown) in
+  *"is not marked as executable. Run: chmod +x"*) check win-not-executable-words ok ok ;;
+  *) check win-not-executable-words "the chmod note in a window" "$(shown)" ;;
+esac
+chmod +x "$T/prog"
+reset_win
+# a layer that is not there (or off): the page of Settings where it is turned on, with the file in hand
+check win-no-layer-exit 0 "$(win env PATH="$ONLYSETPATH" "$OA" "$T/macprog")"
+check win-no-layer-words "apps --want apple --file $T/macprog" "$(shown)"
+# a plain program that is missing (not a layer): the window that says so
+reset_win
+check win-no-flatpak-exit 3 "$(win env PATH="$ONLYSETPATH" "$OA" "$T/thing.flatpakref")"
+case $(shown) in
+  "ask --title This could not be opened --text the Flatpak is not installed. --ok OK --cancel ") check win-no-flatpak-words ok ok ;;
+  *) check win-no-flatpak-words "a window that says Flatpak is missing" "$(shown)" ;;
+esac
+reset_win
+check win-root-exit 6 "$(win env PERSONAL_OS_TEST_UID=0 PATH="$WITHWIN2" "$OA" "$T/app.exe")"
+case $(shown) in
+  *"refusing to run programs as root"*) check win-root-words ok ok ;;
+  *) check win-root-words "the root refusal in a window" "$(shown)" ;;
+esac
+# a drive that cannot be made: told in a window, after the waiting window
+reset_win
+: > "$T/wineboot-fails"
+check win-drive-fails-exit 5 "$(win env PATH="$WITHWIN2" "$OA" "$T/app.exe")"
+rm -f "$T/wineboot-fails"
+case $(shown) in
+  "busy --title Setting up PC programs --text "*"takes about a minute or two"*" --seconds 900"*"ask --title This could not be opened --text the .exe drive could not be set up (wineboot ended with status 1)."*) check win-drive-fails-words ok ok ;;
+  *) check win-drive-fails-words "the waiting window, then the failure" "$(shown)" ;;
+esac
+check win-drive-fails-not-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+# the first time: a waiting window while the drive is made, then the program is started
+reset_win
+check win-first-time-exit 0 "$(win env PATH="$WITHWIN2" "$OA" "$T/app.exe")"
+case $(shown) in
+  "busy --title Setting up PC programs --text Your own drive for .exe programs is being made."*" --seconds 900") check win-first-time-busy ok ok ;;
+  *) check win-first-time-busy "only the waiting window" "$(shown)" ;;
+esac
+check win-first-time-runs "$T/app.exe" "$(cat "$T/wine.log" 2>/dev/null)"
+check win-notice "--app-name=open-app --icon=personal-os-settings Opening a PC program It can take a few seconds to start." "$(head -n 1 "$T/notify.log" 2>/dev/null)"
+# the second time the drive exists: neither a waiting window nor an error window, but the notice
+rm -f "$T/settings-all.log" "$T/notify.log" "$T/wine.log"
+check win-second-time-exit 0 "$(win env PATH="$WITHWIN2" "$OA" "$T/app.exe")"
+check win-second-time-no-window no "$([ -s "$T/settings-all.log" ] && echo yes || echo no)"
+check win-second-time-runs "$T/app.exe" "$(cat "$T/wine.log" 2>/dev/null)"
+# a terminal, a dry run: no window, no notice
+reset_win
+check win-terminal-exit 2 "$(code env PERSONAL_OS_NO_WINDOW=1 DISPLAY=:0 PATH="$WITHWIN2" "$OA" "$T/not-here.exe")"
+check win-dry-exit 4 "$(code env PERSONAL_OS_WINDOW=1 DISPLAY=:0 PATH="$WITHWIN2" "$OA" --dry-run "$T/notes.txt")"
+check win-terminal-dry-no-window no "$([ -s "$T/settings-all.log" ] && echo yes || echo no)"
+check win-terminal-no-notice no "$([ -s "$T/notify.log" ] && echo yes || echo no)"
+reset_win
+
+# ---- words after the file go to the program; a file that starts with a dash -------------------------
+check words-exe "$SB --ro '$T/app.exe' -- wine '$T/app.exe' '/S' 'two words'" "$(dry "$T/app.exe" /S "two words")"
+check words-exe-dash "$SB --ro '$T/app.exe' -- wine '$T/app.exe' '-x' '--flag=1'" "$(dry "$T/app.exe" -x --flag=1)"
+check words-after-dashes "$SB --ro '$T/app.exe' -- wine '$T/app.exe' '--dry-run'" "$(dry -- "$T/app.exe" --dry-run)"
+check words-native "'$T/prog' 'a' 'b c'" "$(dry "$T/prog" a "b c")"
+check words-quoted "$SB --ro '$T/app.exe' -- wine '$T/app.exe' '\$(touch pwned) ; x' '\\'" "$(dry "$T/app.exe" '$(touch pwned) ; x' '\')"
+check words-option-first-still-an-error 2 "$(code env PATH="$WITH" "$OA" --nope "$T/app.exe" /S)"
+cp "$T/app.exe" "$T/-dash.exe"
+check file-with-dash "$SB --ro '$T/-dash.exe' -- wine '$T/-dash.exe'" "$(cd "$T" && PATH=$WITH "$OA" --dry-run -- -dash.exe 2>&1)"
+rm -f "$T/-dash.exe"
 # ---- hostile file names ----------------------------------------------------
 # A file name must never be run as a command. The fake Wine writes the first
 # argument it receives, exactly, and the payloads try to create files named
@@ -342,6 +445,13 @@ printf '#!/bin/sh\nprintf "%%s" "$1" > "%s/wine-arg.log"\nprintf "%%s" "$#" > "%
 chmod +x "$FAKE2/wine"
 mkfake_sandbox "$FAKE2"
 WITH2="$FAKE2:/usr/bin:/bin"
+
+# the words reach the program as separate words, and are never run
+mkdir -p "$T/work2"
+check words-run-exit 0 "$(cd "$T/work2" && code env PATH="$WITH2" "$OA" "$T/app.exe" '$(touch pwned1)' '`touch pwned2`' ';touch pwned3')"
+check words-run-count 4 "$(cat "$T/wine-argc.log" 2>/dev/null)"
+check words-run-nothing-made "" "$(ls "$T/work2")"
+
 
 hostile() { # label, file name
   label=$1

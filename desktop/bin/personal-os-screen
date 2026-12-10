@@ -1,0 +1,367 @@
+#!/usr/bin/python3
+"""personal-os-screen - the size of the picture on the screen.
+
+Usage: personal-os-screen list                  the screens, the sizes each one offers, and the size in use (JSON)
+       personal-os-screen set SIZE [OUTPUT]     use this size now, and every time the desktop starts
+       personal-os-screen try SIZE [OUTPUT]     use this size now; it goes back after 15 seconds unless it is kept
+       personal-os-screen keep                  keep the size that was tried
+       personal-os-screen revert                go back at once to what it was before the try
+       personal-os-screen start                 what the desktop does when it starts: puts the chosen sizes back
+       personal-os-screen reset [OUTPUT]        forget the chosen size: the screen goes back to its own
+
+SIZE is WIDTHxHEIGHT (1280x720) or WIDTHxHEIGHT@HERTZ (1920x1080@60), or "auto" for the size the screen itself
+recommends. A size that the screen does not list is tried as it is: a virtual screen often takes any size.
+OUTPUT is the name of one screen (see list); without it, the first screen that is switched on.
+
+The choice is kept in ~/.config/personal-os/screen.conf, one line per screen: NAME=SIZE.
+It works through wlr-randr, so it needs the desktop it is to change (WAYLAND_DISPLAY).
+
+Exit codes: 0 done, 1 the screen did not take it or nothing to do, 2 bad usage, 3 no desktop or no wlr-randr.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+PROG = "personal-os-screen"
+RANDR = os.environ.get("PERSONAL_OS_RANDR", "wlr-randr")
+WAIT = int(os.environ.get("PERSONAL_OS_SCREEN_SECONDS", "15"))
+SIZE_RE = re.compile(r"([0-9]{3,5})x([0-9]{3,5})(?:@([0-9]{1,3}(?:\.[0-9]{1,3})?))?")
+NAME_RE = re.compile(r"[A-Za-z0-9_.:+-]{1,40}")
+LIMITS = (320, 8192, 200, 8192)       # smallest and largest width, smallest and largest height
+
+
+class Bad(Exception):
+    """something that cannot be done; the second word is the exit status (2 what was asked is wrong, 3 no desktop)"""
+
+    def __init__(self, text, code=1):
+        super().__init__(text)
+        self.code = code
+
+
+def config_home():
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+
+
+def conf_path():
+    return os.path.join(config_home(), "personal-os", "screen.conf")
+
+
+def pending_path():
+    folder = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not folder or not os.path.isdir(folder):
+        folder = tempfile.gettempdir()
+    return os.path.join(folder, "personal-os-screen-%d.pending" % os.getuid())
+
+
+def run(arguments):
+    """-> (exit status, output); 127 when wlr-randr is not there"""
+    try:
+        done = subprocess.run([RANDR] + arguments, capture_output=True, text=True, timeout=20)
+    except FileNotFoundError:
+        return 127, "%s is not installed" % RANDR
+    except (OSError, subprocess.SubprocessError) as problem:
+        return 126, str(problem)
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def parse_outputs(text):
+    """wlr-randr's list -> [{"name", "title", "enabled", "modes": [{"size", "hz", "current", "preferred"}]}]"""
+    found, now, in_modes = [], None, False
+    for line in text.splitlines():
+        head = re.fullmatch(r'([^ \t][^ ]*) "(.*)"', line) or re.fullmatch(r"([^ \t][^ ]*)", line)
+        if head and not line.startswith(" "):
+            now = {"name": head.group(1), "title": head.group(2) if head.lastindex and head.lastindex >= 2 else "",
+                   "enabled": True, "modes": []}
+            found.append(now)
+            in_modes = False
+            continue
+        if now is None:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("Enabled:"):
+            now["enabled"] = stripped.split(":", 1)[1].strip().lower() == "yes"
+        elif stripped == "Modes:":
+            in_modes = True
+        elif in_modes:
+            mode = re.fullmatch(r"([0-9]+)x([0-9]+) px(?:, ([0-9.]+) Hz)?(?: \(([^)]*)\))?", stripped)
+            if mode:
+                flags = [part.strip() for part in (mode.group(4) or "").split(",")]
+                now["modes"].append({"size": "%sx%s" % (mode.group(1), mode.group(2)),
+                                     "hz": float(mode.group(3)) if mode.group(3) else 0.0,
+                                     "current": "current" in flags, "preferred": "preferred" in flags})
+            else:
+                in_modes = False
+    return found
+
+
+def outputs():
+    status, text = run([])
+    if status == 127:
+        raise Bad("wlr-randr is not installed", 3)
+    if status != 0:
+        raise Bad("the desktop did not answer (%s)" % (text.splitlines()[0] if text else "no reason given"), 3)
+    return parse_outputs(text)
+
+
+def pick(found, name):
+    on = [o for o in found if o["enabled"]]
+    if name:
+        for output in found:
+            if output["name"] == name:
+                return output
+        raise Bad("there is no screen called '%s' (see list)" % name, 2)
+    if not on:
+        raise Bad("no screen is switched on")
+    return on[0]
+
+
+def current(output):
+    for mode in output["modes"]:
+        if mode["current"]:
+            return mode
+    return None
+
+
+def check_size(word):
+    """-> (size text without hertz, hertz text or "") or raises Bad"""
+    if word == "auto":
+        return "auto", ""
+    match = SIZE_RE.fullmatch(word)
+    if not match:
+        raise Bad("'%s' is not a size: WIDTHxHEIGHT such as 1280x720, or auto" % word, 2)
+    width, height = int(match.group(1)), int(match.group(2))
+    if not (LIMITS[0] <= width <= LIMITS[1] and LIMITS[2] <= height <= LIMITS[3]):
+        raise Bad("the size must be between %dx%d and %dx%d" % (LIMITS[0], LIMITS[2], LIMITS[1], LIMITS[3]), 2)
+    return "%dx%d" % (width, height), match.group(3) or ""
+
+
+def apply_size(output, word):
+    """put the size on a screen -> (worked, words)"""
+    size, hertz = check_size(word)
+    if size == "auto":
+        preferred = [m for m in output["modes"] if m["preferred"]]
+        if preferred:
+            size, hertz = preferred[0]["size"], "%g" % preferred[0]["hz"] if preferred[0]["hz"] else ""
+        else:
+            status, text = run(["--output", output["name"], "--preferred"])
+            return status == 0, text
+    listed = [m for m in output["modes"] if m["size"] == size and (not hertz or abs(m["hz"] - float(hertz)) < 0.5)]
+    mode = "%s@%s" % (size, hertz) if hertz else size
+    option = "--mode" if listed else "--custom-mode"
+    status, text = run(["--output", output["name"], option, mode])
+    return status == 0, text
+
+
+def read_conf():
+    chosen = {}
+    try:
+        with open(conf_path(), encoding="utf-8") as handle:
+            for line in handle.read().splitlines():
+                name, _eq, size = line.partition("=")
+                name, size = name.strip(), size.strip()
+                if NAME_RE.fullmatch(name) and (size == "auto" or SIZE_RE.fullmatch(size)):
+                    chosen[name] = size
+    except OSError:
+        pass
+    return chosen
+
+
+def write_conf(chosen):
+    path = conf_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    text = "".join("%s=%s\n" % (name, size) for name, size in sorted(chosen.items()))
+    scrap = "%s.%d" % (path, os.getpid())
+    with open(scrap, "w", encoding="utf-8") as handle:
+        handle.write("# Made by personal-os-screen: the size of each screen, as chosen in Settings.\n" + text)
+    os.replace(scrap, path)
+
+
+def cmd_list():
+    found = outputs()
+    chosen = read_conf()
+    for output in found:
+        output["chosen"] = chosen.get(output["name"], "")
+        now = current(output)
+        output["current"] = "%s" % now["size"] if now else ""
+        output["hz"] = now["hz"] if now else 0.0
+        # one entry for each size, the best refresh rate of it
+        sizes = {}
+        for mode in output["modes"]:
+            old = sizes.get(mode["size"])
+            if old is None or mode["hz"] > old["hz"]:
+                sizes[mode["size"]] = dict(mode)
+            sizes[mode["size"]]["current"] = sizes[mode["size"]]["current"] or mode["current"]
+            sizes[mode["size"]]["preferred"] = sizes[mode["size"]]["preferred"] or mode["preferred"]
+        output["sizes"] = sorted(sizes.values(), key=lambda m: -int(m["size"].split("x")[0]) * int(m["size"].split("x")[1]))
+    print(json.dumps({"outputs": found}, indent=1))
+    return 0
+
+
+def cmd_set(word, name):
+    check_size(word)
+    found = outputs()
+    output = pick(found, name)
+    worked, text = apply_size(output, word)
+    if not worked:
+        print("%s: the screen did not take %s%s" % (PROG, word, (": " + text.splitlines()[0]) if text else ""), file=sys.stderr)
+        return 1
+    chosen = read_conf()
+    chosen[output["name"]] = word
+    write_conf(chosen)
+    print("%s is now %s" % (output["name"], word))
+    return 0
+
+
+def cmd_try(word, name):
+    check_size(word)
+    found = outputs()
+    output = pick(found, name)
+    old = current(output)
+    if os.path.exists(pending_path()):
+        cmd_revert(quiet=True)
+        found = outputs()
+        output = pick(found, name)
+        old = current(output)
+    worked, text = apply_size(output, word)
+    if not worked:
+        print("%s: the screen did not take %s%s" % (PROG, word, (": " + text.splitlines()[0]) if text else ""), file=sys.stderr)
+        return 1
+    token = "%d-%d" % (os.getpid(), int(time.time() * 1000))
+    before = "%s@%g" % (old["size"], old["hz"]) if old and old["hz"] else (old["size"] if old else "auto")
+    pending = {"output": output["name"], "before": before, "size": word, "token": token}
+    scrap = pending_path() + ".%d" % os.getpid()
+    with open(scrap, "w", encoding="utf-8") as handle:
+        os.fchmod(handle.fileno(), 0o600)
+        json.dump(pending, handle)
+    os.replace(scrap, pending_path())
+    # the one that puts it back, if nobody keeps the size: it is its own program, so that closing the window
+    # that asked (or a window that cannot be read any more) does not leave a screen that cannot be used
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "revert-after", token, str(WAIT)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                     env=dict(os.environ))
+    print("%s is now %s; it goes back to %s in %d seconds unless it is kept" % (output["name"], word, before, WAIT))
+    return 0
+
+
+def read_pending():
+    try:
+        with open(pending_path(), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not NAME_RE.fullmatch(str(data.get("output", ""))):
+        return None
+    try:
+        check_size(str(data.get("before", "")))
+        check_size(str(data.get("size", "")))
+    except Bad:
+        return None
+    return data
+
+
+def cmd_keep():
+    pending = read_pending()
+    if pending is None:
+        print("%s: no size is waiting to be kept" % PROG, file=sys.stderr)
+        return 1
+    chosen = read_conf()
+    chosen[pending["output"]] = pending["size"]
+    write_conf(chosen)
+    os.unlink(pending_path())
+    print("%s keeps %s" % (pending["output"], pending["size"]))
+    return 0
+
+
+def cmd_revert(quiet=False, token=None):
+    pending = read_pending()
+    if pending is None or (token is not None and pending.get("token") != token):
+        if not quiet and token is None:
+            print("%s: no size was tried" % PROG, file=sys.stderr)
+        return 1 if token is None else 0
+    try:
+        os.unlink(pending_path())
+    except OSError:
+        pass
+    found = outputs()
+    output = pick(found, pending["output"])
+    worked, text = apply_size(output, pending["before"])
+    if not worked:
+        # what it was is not taken: the screen's own size
+        worked, text = apply_size(output, "auto")
+    print("%s is back to %s" % (pending["output"], pending["before"]))
+    return 0 if worked else 1
+
+
+def cmd_revert_after(token, seconds):
+    time.sleep(max(1, min(int(seconds), 120)))
+    return cmd_revert(quiet=True, token=token)
+
+
+def cmd_start():
+    chosen = read_conf()
+    if not chosen:
+        return 0
+    found = outputs()
+    for output in found:
+        size = chosen.get(output["name"])
+        if not size or not output["enabled"]:
+            continue
+        now = current(output)
+        if now and size != "auto" and SIZE_RE.fullmatch(size):
+            want = check_size(size)
+            if now["size"] == want[0] and (not want[1] or abs(now["hz"] - float(want[1])) < 0.5):
+                continue
+        apply_size(output, size)
+    return 0
+
+
+def cmd_reset(name):
+    found = outputs()
+    chosen = read_conf()
+    names = [pick(found, name)["name"]] if name else [o["name"] for o in found if o["enabled"]]
+    for one in names:
+        chosen.pop(one, None)
+        apply_size(pick(found, one), "auto")
+    write_conf(chosen)
+    print("the screen's own size is back")
+    return 0
+
+
+def main(arguments):
+    words = list(arguments)
+    if not words or words[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if words else 2
+    command, rest = words[0], words[1:]
+    try:
+        if command == "list" and not rest:
+            return cmd_list()
+        if command in ("set", "try") and 1 <= len(rest) <= 2:
+            if rest[1:] and not NAME_RE.fullmatch(rest[1]):
+                raise Bad("'%s' is not the name of a screen" % rest[1], 2)
+            return (cmd_set if command == "set" else cmd_try)(rest[0], rest[1] if len(rest) > 1 else None)
+        if command == "keep" and not rest:
+            return cmd_keep()
+        if command == "revert" and not rest:
+            return cmd_revert()
+        if command == "revert-after" and len(rest) == 2:
+            return cmd_revert_after(rest[0], rest[1])
+        if command == "start" and not rest:
+            return cmd_start()
+        if command == "reset" and len(rest) <= 1:
+            if rest and not NAME_RE.fullmatch(rest[0]):
+                raise Bad("'%s' is not the name of a screen" % rest[0], 2)
+            return cmd_reset(rest[0] if rest else None)
+    except Bad as problem:
+        print("%s: %s" % (PROG, problem), file=sys.stderr)
+        return problem.code
+    print("%s: not understood (see --help)" % PROG, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -3,27 +3,27 @@
 # password turns the ring; Enter unlocks. Made by personal-os-look from your look settings
 # (Settings, Look). Your own lines go in ~/.config/personal-os/custom/lock.conf, which is
 # added at the end.
-color=10131c
+color=0d1522
 image=/usr/share/personal-os/wallpaper.jpg
 scaling=fill
 indicator-idle-visible
 font=Inter Variable
 indicator-radius=64
 indicator-thickness=8
-inside-color=171a24
-inside-clear-color=171a24
-inside-ver-color=171a24
-inside-wrong-color=171a24
-ring-color=2e3348
-ring-clear-color=9097ab
-ring-ver-color=ffc23d
+inside-color=131d2d
+inside-clear-color=131d2d
+inside-ver-color=131d2d
+inside-wrong-color=131d2d
+ring-color=2c3b55
+ring-clear-color=95a5bf
+ring-ver-color=6cc4ff
 ring-wrong-color=ff5c5c
-key-hl-color=ffc23d
+key-hl-color=6cc4ff
 bs-hl-color=ff6f5e
 line-uses-inside
 separator-color=00000000
-text-color=edeff5
-text-clear-color=edeff5
-text-ver-color=edeff5
+text-color=eef3fa
+text-clear-color=eef3fa
+text-ver-color=eef3fa
 text-wrong-color=ff5c5c
 show-failed-attempts

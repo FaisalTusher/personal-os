@@ -32,10 +32,10 @@ switch slider { border-radius: 12px; background-image: none; background-color: @
 switch:disabled { opacity: 0.55; }
 button.colour { min-width: 26px; min-height: 26px; border-radius: 15px; padding: 0; border: 2px solid transparent; background-image: none; box-shadow: none; }
 button.colour.chosen { border-color: @color.text@; }
-button.colour-dawn { background-color: #ffc23d; }
+button.colour-dawn { background-color: #6cc4ff; }
+button.colour-gold { background-color: #f2d48a; }
 button.colour-coral { background-color: #ff6f5e; }
 button.colour-mint { background-color: #5fd38d; }
-button.colour-sky { background-color: #5aa9ff; }
 button.colour-violet { background-color: #b18cff; }
 button.colour-rose { background-color: #ff8fb3; }
 levelbar trough { background-color: transparent; border: none; padding: 0; box-shadow: none; }
@@ -46,3 +46,5 @@ scale trough { background-color: @color.line@; border: none; border-radius: 4px;
 scale highlight { background-color: @color.accent@; border: none; border-radius: 4px; }
 scale slider { background-image: none; background-color: @color.text@; border: none; border-radius: 9px; min-width: 18px; min-height: 18px; box-shadow: none; }
 messagedialog .titlebar, dialog .titlebar { background-color: @color.ink1@; }
+/* gentle changes: the list at the left, the switches, the chips and the colour buttons fade between their states */
+#menu row, switch, scale slider, scale highlight, .chip, .chip-off, .chip-ready, button.colour { transition: @_transition@; }

@@ -102,6 +102,14 @@
     <keybind key="C-A-Delete">
       <action name="Execute"><command>personal-os-power</command></action>
     </keybind>
+    <!-- A picture of the screen: Print takes all of it, Super + Shift + S the part that you mark with the
+         mouse. It is kept in Pictures/Screenshots and put on the clipboard. -->
+    <keybind key="Print">
+      <action name="Execute"><command>personal-os-shot screen</command></action>
+    </keybind>
+    <keybind key="W-S-s">
+      <action name="Execute"><command>personal-os-shot area</command></action>
+    </keybind>
     <!-- Alt + F3: the launcher, as on many desktops -->
     <keybind key="A-F3">
       <action name="Execute"><command>fuzzel</command></action>

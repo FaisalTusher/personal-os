@@ -4,6 +4,9 @@
 # Always show scroll bars (the toolkit's default hides them until the pointer
 # is on them).
 gtk-overlay-scrolling = false
+# The buttons in the title bar of programs that draw their own title bar (the web browser): the same as in
+# the title bars that the desktop draws (Settings, Look, the title bar's buttons).
+gtk-decoration-layout = @_gtk_buttons@
 # The dark look, the system font and the icon set.
 gtk-application-prefer-dark-theme = @_gtk_dark@
 gtk-font-name = @gtk.font@ @gtk.font.size@
