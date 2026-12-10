@@ -23,9 +23,9 @@ to check each setting, and what is *not* covered, so nobody has to guess.
 | Launcher (`open-app`, `cmd`) | 238 checks, including hostile file names and the .NET set-up. The Windows and Android routes are also run for real by the cloud test; the command that starts Darling was run only against a stand-in. |
 | Virtual PCs (`personal-os-vm`) | 444 checks with stand-ins for QEMU and the TPM emulator and the real safety cage (bubblewrap); twenty deliberate breaks of the program were each caught (three only after the tests were made stricter). On the installed system in the virtual PC (cloud, 9 December 2026): the layer was refused with 4 GB and turned on with 8 GB (40 packages, 38 MB, 186 MB on the disk); two virtual PCs were made and started on a small test disc of ours. With Secure Boot the firmware refused the unsigned disc; without it the disc started. The hardware help was in use, the TPM card was there with one TPM program, and no port listened. From outside, QEMU's cage had no powers, no way to get any, its own namespaces for files, programs and the rest (it shares the network, because the PC has a network card), and it did not show QEMU the real home folder (files made for the test were not seen), the settings, the TPM's files or the graphics card. Stopping by force (also by killing the cage's first program) left nothing running and no file; deleting left no file; taking the layer away removed QEMU. **Not tried:** a Windows installed in it, sound and 3D of a guest, real hardware. |
 | The look (`personal-os-look`) | 817 checks of the helper, among them hostile text in every kind of setting, a look file from someone else (refused whole), two changes at once, the refusal to run as administrator and the login screen's administrator job (the account comes from the password window, every value is checked again, only `/etc/personal-os` is written); more than 60 on the real Settings page. The files that come with the system are compared with the original look when the image is built. **Seen on the installed system in the virtual PC:** the look of the running desktop was changed (the clock's colours, then the light look) and the original put back, with pictures; the programs that draw the desktop kept running and nothing of the change was left afterwards. |
-| Updates of Personal OS itself | 223 checks of the program with the real `apt` (a signed source accepted; an unsigned one, another key, an expired list, a wrong clock and a tampered file refused; one package only), 129 of the package and 121 of publishing; 37 deliberate breaks of the rules of the recipe that publishes an update are caught. The cloud run serves a made-up source signed with a key made for the test. **No real update key exists yet and the recipe for publishing was never run for real** (item 19 below). |
+| Updates of Personal OS itself | 223 checks of the program with the real `apt` (a signed source accepted; an unsigned one, another key, an expired list, a wrong clock and a tampered file refused; one package only), 129 of the package and 121 of publishing; 37 deliberate breaks of the rules of the recipe that publishes an update are caught. The cloud run serves a made-up source signed with a key made for the test. **A real update key exists and the recipe for publishing was run for real on GitHub** (item 19 below): the source of version 0.2.1 was published and checked from outside (both signatures good, every sum matches, valid until 2027-12-10). Not yet tried: an installed image reading it, and a real computer. |
 | Cloud-build recipe (GitHub Actions) | In use. The tests check its safety rules, and 11 deliberate breaks of those rules are caught. |
-| Release recipe (GitHub Actions) | Written and tested with a stand-in for GitHub's `gh` program; **never run for real**. Its rules are checked, 16 deliberate breaks of them are caught, and its script was run against a green build, a failed one, one of another recipe, bad names (also hostile ones), a name that is taken, a changed image, two images and none. |
+| Release recipe (GitHub Actions) | Tested with a stand-in for GitHub's `gh` program and **run for real once** (the pre-release v0.1.0): the first run stopped because `gh` was not told which repository (that step has no copy of the files), which is fixed and checked now; the second run published, and the image read back from GitHub gave the same sum. Its rules are checked, 16 deliberate breaks of them are caught, and its script was run against a green build, a failed one, one of another recipe, bad names (also hostile ones), a name that is taken, a changed image, two images and none. |
 
 What a virtual PC cannot show: real Wi-Fi, sound and graphics hardware, a real
 firmware's Secure Boot, sleep and wake-up. None of that has been seen.
@@ -464,7 +464,7 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     start pages, some installers) shows an empty area or may stop. This was
     seen only in the cloud container, with a made-up screen; whether it
     renders on a real desktop is not known.
-19. **The update key is one point of trust, and it does not exist yet.**
+19. **The update key is one point of trust.**
     Whoever holds the secret key of the update source can send a program to
     every computer that trusts it, and every such computer runs it as
     administrator (the package installs files all over the system). The key is
@@ -479,12 +479,22 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     only in the right hands: a stolen key can do the same. The signature of the
     source lasts a year and has to be renewed by running the recipe again; a
     source whose signature ran out is refused with a clear message, and the
-    computers keep working. **Until the owner makes the key, images are built
-    with no update source, and nothing of this is in use.** The path was tried
-    with a throw-away key against real apt in a folder of its own, and the
-    cloud test runs it on the installed system in the virtual PC (what that
-    run showed is in the status table); it has not been tried against
-    GitHub's release servers, with a real key, or on a real computer. The base system's own updates come from the
+    computers keep working. **The key exists now** (fingerprint
+    `3B0908356A6CF130A1BE91BDBF9B27FF07F1CFDF`; no passphrase, no expiry), and
+    **it was shown once, in the chat in which this project was set up, so that
+    the owner could paste it into the repository's secrets. Treat it as known to
+    everyone who can read that chat, and replace it before real users depend on
+    it** (make a new one with `image/update/make-signing-key.sh`, commit its
+    public half, store the secret again, build a new image). The recipe has run
+    for real on GitHub: it signed and published the source (0.2.0, then 0.2.1)
+    and the result was read back and checked from outside. Three faults that
+    only a real run could show were found and fixed on the way: the package tests
+    failed for an ordinary user on the cloud computer (dpkg syncs files by
+    opening them for writing; the sudoers rules are read-only), `shellcheck` there
+    found two lines the workspace did not, and the look at what is published did
+    not follow GitHub's redirect and was fooled by its cache. Not yet tried:
+    an installed image reading the real source (the cloud build that follows
+    looks at it) and a real computer. The base system's own updates come from the
     Debian project's signed archives and are as trustworthy as those are.
 
 How well the tests catch mistakes: during development, deliberate mistakes were
