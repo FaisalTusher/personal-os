@@ -15,6 +15,10 @@
 #                         download address of this repository); https:// or file://
 #   --target COMMIT       the commit a new release is made at
 #   --valid-days N        how long computers trust the signature (default 365)
+#   --readback-tries N    how many times each file is read back from the published address before
+#                         it is given up (default 30: after a file is put in, GitHub may hand out
+#                         "not found" or an older copy for a while)
+#   --readback-wait S     seconds between those tries (default 10)
 #
 # The secret key comes in the environment variable UPDATE_SIGNING_KEY (the text of
 # the key, armoured), never on a command line. GH_TOKEN is the token that gh uses.
@@ -24,8 +28,8 @@
 #     refuse every update signed with it)
 #   - a version older than the published one, or the same version with other contents
 #   - a source whose signatures do not check out against the public key alone
-# After publishing it reads the source back from the address the computers use and
-# checks that too. The secret key lives in a folder of its own that is removed at the
+# After publishing it reads the source back from the address the computers use (waiting,
+# if need be, until every file reads back exactly as it was made here) and checks that too. The secret key lives in a folder of its own that is removed at the
 # end, whatever happens.
 #
 # Exit status: 0 published, 1 refused or failed, 2 bad usage.
@@ -45,9 +49,11 @@ TAG=update-stable
 URL=
 TARGET=
 DAYS=365
+TRIES=30
+WAIT=10
 while [ $# -gt 0 ]; do
   case $1 in
-    --repo|--deb|--public-key|--work|--tag|--published-url|--target|--valid-days)
+    --repo|--deb|--public-key|--work|--tag|--published-url|--target|--valid-days|--readback-tries|--readback-wait)
       [ $# -ge 2 ] || usage "$1 needs a value"
       case $1 in
         --repo) REPO=$2 ;;
@@ -58,6 +64,8 @@ while [ $# -gt 0 ]; do
         --published-url) URL=$2 ;;
         --target) TARGET=$2 ;;
         --valid-days) DAYS=$2 ;;
+        --readback-tries) TRIES=$2 ;;
+        --readback-wait) WAIT=$2 ;;
       esac
       shift ;;
     -h|--help) sed -n '2,/^set -eu/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
@@ -77,6 +85,8 @@ case $TAG in
   ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) usage "--tag: '$TAG' may use letters, digits, dots, dashes and underscores" ;;
 esac
 case $DAYS in ''|*[!0-9]*) usage "--valid-days: '$DAYS' is not a number" ;; esac
+case $TRIES in ''|*[!0-9]*|0) usage "--readback-tries: '$TRIES' is not a number of 1 or more" ;; esac
+case $WAIT in ''|*[!0-9]*) usage "--readback-wait: '$WAIT' is not a number of seconds" ;; esac
 case $TARGET in *[!A-Za-z0-9._/-]*) usage "--target: '$TARGET' has an unusual character" ;; esac
 [ -n "$URL" ] || URL=https://github.com/$REPO/releases/download/$TAG/
 case $URL in
@@ -131,7 +141,9 @@ case $URL in
   file:///*)
     if [ -f "${URL#file://}Packages" ]; then cp "${URL#file://}Packages" "$WORK/published/Packages"; HAVE=yes; else HAVE=no; fi ;;
   *)
-    CODE=$(curl -sS --max-time 60 -o "$WORK/published/Packages" -w '%{http_code}' "${URL}Packages" 2>/dev/null) || CODE=000
+    # a new address each time, so that a cached answer ("not found" before the first publication, or the
+    # list of an older version) is not taken for what is published now, and is not made at the real address
+    CODE=$(curl -sS --max-time 60 -o "$WORK/published/Packages" -w '%{http_code}' "${URL}Packages?fresh=$(date +%s)" 2>/dev/null) || CODE=000
     case $CODE in
       200) HAVE=yes ;;
       404) HAVE=no ;;
@@ -209,17 +221,25 @@ for old in $(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[]
 done
 
 # ---- 5. read it back the way a computer does ---------------------------------------------------------------
+# After a file is put in, GitHub can hand out "not found" or an older copy for a while (the address is
+# cached), so each file is read again until it is exactly the file that was made here.
 mkdir -p "$WORK/readback"
 for f in InRelease Release Release.gpg Packages Packages.xz "$DEB_NAME"; do
   tries=0
   while :; do
+    rm -f "$WORK/readback/$f"
     case $URL in
-      file:///*) if cp "${URL#file://}$f" "$WORK/readback/$f" 2>/dev/null; then break; fi ;;
-      *) if curl -fsSL --max-time 120 -o "$WORK/readback/$f" "$URL$f" 2>/dev/null; then break; fi ;;
+      file:///*) cp "${URL#file://}$f" "$WORK/readback/$f" 2>/dev/null || rm -f "$WORK/readback/$f" ;;
+      *) curl -fsSL --max-time 120 -o "$WORK/readback/$f" "$URL$f" 2>/dev/null || rm -f "$WORK/readback/$f" ;;
     esac
+    if [ -f "$WORK/readback/$f" ] && cmp -s "$WORK/repo/$f" "$WORK/readback/$f"; then break; fi
     tries=$((tries + 1))
-    [ "$tries" -lt 6 ] || die "$f could not be read back from $URL; check the release by hand"
-    sleep 5
+    if [ "$tries" -ge "$TRIES" ]; then
+      if [ -f "$WORK/readback/$f" ]; then die "$f is read back from $URL as another file than the one published (an older copy still handed out?); check the release by hand"; fi
+      die "$f could not be read back from $URL; check the release by hand"
+    fi
+    say "waiting for $f to read back as published (try $tries of $TRIES)"
+    sleep "$WAIT"
   done
 done
 verify_source "$WORK/readback" || die "what is published does not check out; look at the release $TAG by hand"

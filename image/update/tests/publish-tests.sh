@@ -83,7 +83,7 @@ publish() { # DEB [more options...]: runs the program with key A; sets OUT and R
   W=$T/work$N
   OUT=$(env UPDATE_SIGNING_KEY="$(cat "$T/keyA/secret-key.asc")" GH_TOKEN=made-up PATH="$T/bin:$PATH" \
     sh "$PUBLISH" --repo me/project --deb "$_deb" --public-key "$T/keyA/personal-os-archive.asc" --work "$W" \
-    --published-url "file://$PUB/" "$@" 2>&1); RC=$?
+    --published-url "file://$PUB/" --readback-tries 2 --readback-wait 0 "$@" 2>&1); RC=$?
 }
 reset_world() { rm -rf "$PUB" "$T/release-exists" "$T/gh.log" "$T/fail-upload-of" "$T/corrupt-upload-of"; : > "$T/gh.log"; }
 
@@ -108,6 +108,14 @@ done
 for bad in '' 'x' '1x' '-5'; do
   publish "$T/debs/personal-os_0.2.0_all.deb" --valid-days "$bad"
   check "bad-days-[$bad]" 2 "$RC"
+done
+for bad in '' 'x' '0' '-1'; do
+  publish "$T/debs/personal-os_0.2.0_all.deb" --readback-tries "$bad"
+  check "bad-readback-tries-[$bad]" 2 "$RC"
+done
+for bad in '' 'x' '-1'; do
+  publish "$T/debs/personal-os_0.2.0_all.deb" --readback-wait "$bad"
+  check "bad-readback-wait-[$bad]" 2 "$RC"
 done
 for bad in 'http://example.com/x/' 'ftp://example.com/' 'file:relative/' 'example.com'; do
   publish "$T/debs/personal-os_0.2.0_all.deb" --published-url "$bad"
@@ -223,7 +231,7 @@ reset_world
 printf 'Packages.xz' > "$T/corrupt-upload-of"
 publish "$T/debs/personal-os_0.2.0_all.deb"
 check corrupt-upload-exit 1 "$RC"
-check_has corrupt-upload-says "$OUT" 'does not match the sum in Release|what is published does not check out'
+check_has corrupt-upload-says "$OUT" 'does not match the sum in Release|what is published does not check out|as another file than the one published'
 check_lacks corrupt-upload-no-success-line "$OUT" 'published: Personal OS'
 # the published source cannot be read: it must not be taken for "nothing is published"
 reset_world
@@ -233,6 +241,76 @@ OUT=$(env UPDATE_SIGNING_KEY="$(cat "$T/keyA/secret-key.asc")" GH_TOKEN=x PATH="
 check unreadable-exit 1 "$RC"
 check_has unreadable-says "$OUT" 'the published source could not be read'
 check unreadable-nothing-published "" "$(cat "$T/gh.log")"
+
+# ---- 5b. reading back: GitHub may hand out "not found" or an older copy for a while after a file is put in ----------------------------------------
+# a made-up cp that, for the read back of one file, gives nothing or an older copy a number of times first
+cat > "$T/bin/cp" <<STANDIN
+#!/bin/sh
+for last; do :; done
+if [ -e "$T/cp-file" ] && [ "\$last" = "$T/work\$(cat "$T/cp-work")/readback/\$(cat "$T/cp-file")" ]; then
+  n=\$(cat "$T/cp-count" 2>/dev/null || echo 0)
+  if [ "\$n" -lt "\$(cat "$T/cp-times")" ]; then
+    echo \$((n + 1)) > "$T/cp-count"
+    case \$(cat "$T/cp-mode") in
+      stale) printf 'an older copy\n' > "\$last"; exit 0 ;;
+      *) exit 1 ;;
+    esac
+  fi
+fi
+exec /bin/cp "\$@"
+STANDIN
+chmod 0755 "$T/bin/cp"
+late() { # FILE MODE(stale|missing) TIMES -> publishes 0.2.0 with 3 tries; the file reads back wrongly TIMES times first
+  reset_world; rm -f "$T/cp-count"
+  printf '%s' "$1" > "$T/cp-file"; printf '%s' "$2" > "$T/cp-mode"; printf '%s' "$3" > "$T/cp-times"; printf '%s' "$((N + 1))" > "$T/cp-work"
+  publish "$T/debs/personal-os_0.2.0_all.deb" --readback-tries 3
+}
+late Packages stale 1
+check readback-stale-once-exit 0 "$RC"
+check_has readback-stale-once-waits "$OUT" 'waiting for Packages to read back as published \(try 1 of 3\)'
+check_has readback-stale-once-published "$OUT" 'published: Personal OS 0\.2\.0'
+check readback-stale-once-the-real-file yes "$(cmp -s "$PUB/Packages" "$W/repo/Packages" && echo yes || echo no)"
+late InRelease missing 2
+check readback-missing-twice-exit 0 "$RC"
+check_has readback-missing-twice-waits "$OUT" 'waiting for InRelease to read back as published \(try 2 of 3\)'
+late Packages stale 99
+check readback-always-stale-exit 1 "$RC"
+check_has readback-always-stale-says "$OUT" 'Packages is read back from .* as another file than the one published'
+check_lacks readback-always-stale-no-success-line "$OUT" 'published: Personal OS'
+late Release.gpg missing 99
+check readback-never-there-exit 1 "$RC"
+check_has readback-never-there-says "$OUT" 'Release.gpg could not be read back'
+check_lacks readback-never-there-no-success-line "$OUT" 'published: Personal OS'
+rm -f "$T/bin/cp" "$T/cp-file"
+
+# a made-up curl and an https address: the look at what is published now uses an address of its own (a cached "not found"
+# must not be made at the real one), and the read back uses the real one
+cat > "$T/bin/curl" <<STANDIN
+#!/bin/sh
+out=; url=
+while [ \$# -gt 0 ]; do
+  case \$1 in -o) out=\$2; shift ;; -w|--max-time) shift ;; -*) ;; *) url=\$1 ;; esac
+  shift
+done
+echo "\$url" >> "$T/curl.log"
+case \$url in
+  *Packages\?fresh=*) printf '404'; exit 0 ;;
+esac
+[ -f "$PUB/\${url##*/}" ] || exit 22
+/bin/cp "$PUB/\${url##*/}" "\$out"
+STANDIN
+chmod 0755 "$T/bin/curl"
+reset_world; rm -f "$T/curl.log"
+N=$((N + 1)); W=$T/work$N
+OUT=$(env UPDATE_SIGNING_KEY="$(cat "$T/keyA/secret-key.asc")" GH_TOKEN=made-up PATH="$T/bin:$PATH" \
+  sh "$PUBLISH" --repo me/project --deb "$T/debs/personal-os_0.2.0_all.deb" --public-key "$T/keyA/personal-os-archive.asc" --work "$W" \
+  --published-url "https://example.invalid/update-stable/" --readback-tries 2 --readback-wait 0 2>&1); RC=$?
+check https-publish-exit 0 "$RC"
+check_has https-publish-first-publication "$OUT" 'nothing is published yet'
+check https-look-uses-a-fresh-address 'https://example.invalid/update-stable/Packages?fresh=' "$(head -n 1 "$T/curl.log" | sed 's/[0-9]*$//')"
+check https-read-back-uses-the-real-address 0 "$(tail -n +2 "$T/curl.log" | grep -c '?')"
+check https-read-back-reads-every-file 6 "$(tail -n +2 "$T/curl.log" | wc -l | tr -d ' ')"
+rm -f "$T/bin/curl"
 
 # ---- 6. the program itself ------------------------------------------------------------------------------------------------------
 check shellcheck-clean "" "$(command -v shellcheck >/dev/null 2>&1 && shellcheck -s sh "$PUBLISH" 2>&1 | head -n 5)"
