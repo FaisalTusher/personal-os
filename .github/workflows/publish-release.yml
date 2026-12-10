@@ -73,6 +73,8 @@ jobs:
           sha256sum -c SHA256SUMS
           sum=$(sha256sum -- "$iso" | cut -d' ' -f1)
 
+          # The paragraph about the update key tells the truth while the key is the one that was shown in the chat
+          # in which the project was set up (SECURITY.md, item 19). When the key is replaced, change that paragraph too.
           {
             echo "Personal OS, image of build number $RUN_ID (commit $sha)."
             echo
@@ -82,6 +84,12 @@ jobs:
             echo "**Tested** in a virtual PC in the cloud: it starts with UEFI Secure Boot and the old BIOS way, installs itself on an empty disk with its own installer, restarts from that disk, and its own checks (the security audit, the apps that can be switched on, the virtual PC for a whole other system) pass."
             echo
             echo "**Not tested:** real computers (graphics, Wi-Fi and sound hardware), a real Windows installed in the virtual PC, sound and 3D in a virtual PC, large Windows and Android programs. Mac programs with windows and iPhone apps cannot be run (see README.md)."
+            echo
+            if gh api "repos/$GITHUB_REPOSITORY/contents/image/update/personal-os-archive.asc?ref=$sha" >/dev/null 2>&1; then
+              echo "**Updates:** this image trusts the project's update key (its fingerprint is in SECURITY.md, item 19) and looks for updates at the release called update-stable of this repository. **The key is a test key.** It was shown once, in the chat in which the project was set up, so treat it as known to everyone who can read that chat. It will be replaced before real users depend on it, and computers that have this image may then need a newer image."
+            else
+              echo "**Updates:** this image has no update source. It was built before the project had its update key, and its Updates page says that updates are not set up in this build."
+            fi
             echo
             echo "This is a pre-release. Write it to a USB stick only if you can try it on a computer that holds nothing you cannot lose."
           } > notes.md

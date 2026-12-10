@@ -485,7 +485,10 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
     the owner could paste it into the repository's secrets. Treat it as known to
     everyone who can read that chat, and replace it before real users depend on
     it** (make a new one with `image/update/make-signing-key.sh`, commit its
-    public half, store the secret again, build a new image). The recipe has run
+    public half, store the secret again, build a new image, and change the
+    paragraph about the key in the notes that
+    `.github/workflows/publish-release.yml` writes, which now calls it a test
+    key). The recipe has run
     for real on GitHub: it signed and published the source (0.2.0, then 0.2.1)
     and the result was read back and checked from outside. Three faults that
     only a real run could show were found and fixed on the way: the package tests
