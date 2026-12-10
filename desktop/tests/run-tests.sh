@@ -1284,6 +1284,36 @@ check rail-has-the-dial 1 "$(grep -c '"on-click": "personal-os-run personal-os-t
 check_has rail-dial-changes-colour "$(cat "$T/made/.config/waybar/style.css")" '^#memory\.full \{ background-image: url\("/usr/share/personal-os/shell/dial-full\.png"\); \}$'
 check window-titles-have-the-dial 1 "$(grep -c '<layout>menu:iconify,max,close</layout>' "$INC/etc/skel/.config/labwc/rc.xml")"
 check_has window-dial-opens-it "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<context name="WindowMenu"> *<mousebind button="Left" action="Click"> *<action name="Focus" /> *<action name="Raise" /> *<action name="Execute"><command>personal-os-run personal-os-tasks</command>'
+# Menus open on a right click only. labwc has bindings of its own that open a menu on a left or a middle click
+# (on the desktop, on a window's icon); rc.xml must replace or empty them. A later binding for the same button and
+# click replaces the built-in one, and one with no action empties it (deduplicate_mouse_bindings in src/config/rcxml.c
+# and include/config/default-bindings.h of labwc 0.8.3, the version of the image). Seen on a real labwc (0.7.1,
+# started without a screen): with the old file a left click on the desktop opened the menu; with this one only a
+# right click does.
+cat > "$T/rc-menus.py" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+# the built-in bindings of labwc 0.8.3 that show a menu: (context, button, click)
+effective = {("Root", "Left", "Press"): ["ShowMenu"], ("Root", "Right", "Press"): ["ShowMenu"],
+             ("Root", "Middle", "Press"): ["ShowMenu"], ("Title", "Right", "Click"): ["ShowMenu"],
+             ("WindowMenu", "Left", "Click"): ["ShowMenu"], ("WindowMenu", "Right", "Click"): ["ShowMenu"],
+             ("Icon", "Left", "Click"): ["ShowMenu"], ("Icon", "Right", "Click"): ["ShowMenu"]}
+for context in ET.parse(sys.argv[1]).getroot().iter("context"):
+    for bind in context.iter("mousebind"):
+        key = (context.get("name"), bind.get("button"), bind.get("action"))
+        actions = [a.get("name") for a in bind.findall("action")]
+        if actions:
+            effective[key] = actions
+        else:
+            effective.pop(key, None)
+print("".join("%s %s %s;" % key for key, actions in sorted(effective.items()) if "ShowMenu" in actions))
+PY
+check rc-menus-only-on-right-click "Icon Right Click;Root Right Press;Title Right Click;WindowMenu Right Click;" "$(python3 "$T/rc-menus.py" "$INC/etc/skel/.config/labwc/rc.xml")"
+# the desktop's menu has no power entries; they are behind the rail's power button, Ctrl + Alt + Delete and Win + L
+check menu-has-no-power-entries 0 "$(grep -c -E 'swaylock|systemctl|<action name="Exit"' "$INC/etc/skel/.config/labwc/menu.xml")"
+check rail-has-the-power-button 1 "$(grep -c '"on-click": "personal-os-power"' "$T/made/.config/waybar/config")"
+check_has power-keys-ctrl-alt-delete "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="C-A-Delete"> *<action name="Execute"><command>personal-os-power</command>'
+check_has power-keys-win-l "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="W-l"> *<action name="Execute"><command>swaylock -f</command>'
 missing=
 for f in shell/dial.png shell/dial-tight.png shell/dial-full.png; do [ -s "$INC/usr/share/personal-os/$f" ] || missing="$missing $f"; done
 for f in menu-active.png menu-inactive.png menu_hover-active.png menu_hover-inactive.png; do [ -s "$INC/usr/share/themes/PersonalOS/labwc/$f" ] || missing="$missing $f"; done

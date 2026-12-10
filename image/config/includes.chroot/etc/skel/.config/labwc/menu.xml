@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Personal OS: the menu that opens when you right-click the desktop. -->
+<!-- Personal OS: the menu that opens when you right-click the desktop (only a right click opens it). -->
 <openbox_menu>
   <menu id="root-menu">
     <item label="Terminal">
@@ -20,18 +20,9 @@
     <item label="Reload settings">
       <action name="Reconfigure" />
     </item>
-    <separator />
-    <item label="Lock screen">
-      <action name="Execute"><command>swaylock -f</command></action>
-    </item>
-    <item label="Log out">
-      <action name="Exit" />
-    </item>
-    <item label="Restart">
-      <action name="Execute"><command>systemctl reboot</command></action>
-    </item>
-    <item label="Shut down">
-      <action name="Execute"><command>systemctl poweroff</command></action>
-    </item>
+    <!-- Lock, log out, restart and shut down are not here on purpose: they are one
+         deliberate step away, behind the power button of the rail (and Ctrl + Alt +
+         Delete, and Win + L for the lock), so that one slip of the pointer cannot
+         switch the computer off. -->
   </menu>
 </openbox_menu>

@@ -39,6 +39,18 @@
   </windowRules>
   <mouse>
     <default />
+    <!-- Menus open on a right click only. Left to itself the desktop would also open its
+         menu on a left or a middle click on the desktop, and a window's menu on a left
+         click on the window's icon. The empty lines below take those away (a binding with no
+         action empties the built-in one), so such a click only does what a click always
+         does. A right click still brings the desktop's menu and a window's own menu. -->
+    <context name="Root">
+      <mousebind button="Left" action="Press" />
+      <mousebind button="Middle" action="Press" />
+    </context>
+    <context name="Icon">
+      <mousebind button="Left" action="Click" />
+    </context>
     <!-- The dial at the left of every window's title opens "Apps and memory":
          what each app takes, with a way to give this window's app everything
          and put the others to sleep. (A right click on a title still brings
