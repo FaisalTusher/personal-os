@@ -1,0 +1,108 @@
+#!/bin/sh
+# personal-os-shot - a picture of the screen.
+#
+# Usage: personal-os-shot [screen|area]
+#
+#   screen   the whole screen (the default; the Print key)
+#   area     the part that you mark with the mouse (Super + Shift + S); Esc, or a click without moving, takes nothing
+#
+# The picture is a PNG in the folder Screenshots of your Pictures folder (only you can read it), it is put on
+# the clipboard as well (so it can be pasted into a chat or a document), and a small notice says where it is.
+# The folder can be another one: PERSONAL_OS_SHOT_FOLDER=/some/folder.
+#
+# Uses grim (the picture), slurp (the marking of the area) and wl-copy (the clipboard); without wl-copy there
+# is no clipboard, without slurp no area, and the notice needs notify-send.
+#
+# Exit codes: 0 done (also when the marking was stopped), 1 the picture could not be taken or saved, 2 bad usage,
+# 3 a program that is needed is missing.
+set -u
+
+PROG=personal-os-shot
+
+usage() {
+  sed -n '2,/^set -u/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+say() { # TITLE TEXT
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send --app-name="$PROG" --icon=camera-photo --expire-time=5000 -- "$1" "$2" >/dev/null 2>&1 || true
+  fi
+}
+
+mode=screen
+case ${1:-} in
+  '' | screen) ;;
+  area) mode=area ;;
+  -h | --help) usage; exit 0 ;;
+  *) echo "$PROG: unknown word: $1 (screen or area)" >&2; exit 2 ;;
+esac
+[ $# -le 1 ] || { echo "$PROG: too many words" >&2; exit 2; }
+
+if ! command -v grim >/dev/null 2>&1; then
+  echo "$PROG: grim is not installed" >&2
+  exit 3
+fi
+if [ "$mode" = area ] && ! command -v slurp >/dev/null 2>&1; then
+  echo "$PROG: slurp is not installed" >&2
+  say "No picture taken" "The program that marks an area is missing."
+  exit 3
+fi
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+  echo "$PROG: there is no desktop here to take a picture of" >&2
+  exit 1
+fi
+
+# where it goes
+if [ -n "${PERSONAL_OS_SHOT_FOLDER:-}" ]; then
+  folder=$PERSONAL_OS_SHOT_FOLDER
+else
+  pictures=
+  if command -v xdg-user-dir >/dev/null 2>&1; then pictures=$(xdg-user-dir PICTURES 2>/dev/null || true); fi
+  case $pictures in '' | "$HOME" | "$HOME"/) pictures=$HOME/Pictures ;; esac
+  folder=$pictures/Screenshots
+fi
+if [ ! -d "$folder" ]; then
+  # new folders are private; one that is there already is left as it is
+  (umask 077; mkdir -p -- "$folder") 2>/dev/null || {
+    echo "$PROG: the folder $folder cannot be made" >&2
+    say "No picture taken" "The folder $folder cannot be made."
+    exit 1
+  }
+fi
+
+# an area is marked first (the picture is taken afterwards: the marking must not be in it)
+region=
+if [ "$mode" = area ]; then
+  # slurp ends with 1 when the marking is stopped: that is not a failure
+  region=$(slurp 2>/dev/null) || exit 0
+  [ -n "$region" ] || exit 0
+fi
+
+stamp=$(date +%Y-%m-%d_%H-%M-%S)
+file=$folder/Screenshot_$stamp.png
+n=1
+while [ -e "$file" ]; do
+  n=$((n + 1))
+  file=$folder/Screenshot_${stamp}_$n.png
+done
+
+if [ -n "$region" ]; then
+  (umask 077; grim -g "$region" -- "$file") 2>/dev/null
+else
+  (umask 077; grim -- "$file") 2>/dev/null
+fi
+if [ ! -s "$file" ]; then
+  rm -f -- "$file"
+  echo "$PROG: the picture could not be taken" >&2
+  say "No picture taken" "The desktop did not give a picture."
+  exit 1
+fi
+
+if command -v wl-copy >/dev/null 2>&1; then
+  wl-copy --type image/png < "$file" >/dev/null 2>&1 || true
+  say "Picture taken" "It is on the clipboard, and in $folder"
+else
+  say "Picture taken" "It is in $folder"
+fi
+echo "$file"
+exit 0

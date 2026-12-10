@@ -1,7 +1,8 @@
 # Look at the desktop and the web browser with Debian 13's own programs, on GitHub's computers, in minutes
 # instead of the long image build: where windows go beside the rail (desktop/tests/layout-check.sh), and
-# what the web browser says about itself (desktop/tests/chromium-check.sh). It prints what it finds and keeps
-# the pictures; the image is not built here.
+# what the web browser says about itself (desktop/tests/chromium-check.sh); with the real wlr-randr, the program that
+# changes the size of the screen; and whether the browser draws the window buttons that the look asks for. It prints
+# what it finds and keeps the pictures; the image is not built here.
 #
 # Safety: only someone who may change the repository can start it (with the button, or by pushing to the branch
 # "desktop-check"), it can only read the repository, it uses no secrets, and it uses only actions published by
@@ -43,7 +44,7 @@ jobs:
                 python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core adwaita-icon-theme \
                 procps ca-certificates chromium
               status=0
-              sh desktop/tests/layout-check.sh --install-share --restart --browser --variants "zone margin" \
+              sh desktop/tests/layout-check.sh --install-share --restart --browser --buttons --screen --variants "current" \
                 --out /work/out/layout || status=$?
               chmod -R a+rX /work/out
               exit $status

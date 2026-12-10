@@ -11,6 +11,8 @@
 # room for the rail (see layout-probe.py, "patch") is tried in a desktop of its own.
 #   --restart   also: the rail is stopped and started again (as the look tool does) with windows open
 #   --browser   also: the web browser's own window, started in the ways a person starts it
+#   --screen    also: the program that changes the size of the screen (personal-os-screen), with the real wlr-randr
+#   --buttons   also: does the web browser draw the window buttons that the look asks for? (needs --browser)
 #
 # Needs: labwc waybar grim wlr-randr dbus-run-session python3 with gi (Gtk 3) and PIL (--browser: chromium).
 # --install-share puts the pictures and themes of the image into /usr/share (for a throw-away machine only).
@@ -29,6 +31,8 @@ OUT=
 INSTALL=0
 RESTART=0
 BROWSER=0
+SCREEN=0
+BUTTONS=0
 while [ $# -gt 0 ]; do
   case $1 in
     --variants) VARIANTS=$2; shift ;;
@@ -37,6 +41,8 @@ while [ $# -gt 0 ]; do
     --install-share) INSTALL=1 ;;
     --restart) RESTART=1 ;;
     --browser) BROWSER=1 ;;
+    --screen) SCREEN=1 ;;
+    --buttons) BUTTONS=1 ;;
     *) echo "layout-check.sh: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -268,6 +274,107 @@ print("%-8s %-18s %s; homepage=%s; home button=%s" % (variant, label, state, pre
 PYEOF
 }
 
+# screen_say NAME EXPECTED ACTUAL: one line, and a bad one is counted
+screen_say() {
+  if [ "$2" = "$3" ]; then printf 'screen    %-34s ok (%s)\n' "$1" "$3"
+  else printf 'screen    %-34s WRONG: wanted %s, got %s\n' "$1" "$2" "$3"; BAD=$((BAD + 1)); fi
+}
+
+# screen_now: the size that the program says is in use, and the one it has kept
+screen_now() { # -> "SIZE chosen=CHOSEN"
+  "$MEASURE_PYTHON" "$REPO/desktop/bin/personal-os-screen" list 2>/dev/null | "$MEASURE_PYTHON" -c '
+import json, sys
+try:
+    out = json.load(sys.stdin)["outputs"][0]
+    print("%s chosen=%s" % (out["current"], out["chosen"]))
+except Exception as error:
+    print("unreadable: %s" % error)'
+}
+
+# screen_check NAME HOME: the program that changes the size of the screen, with the real wlr-randr and window manager
+screen_check() {
+  _v=$1; _home=$2
+  _prog="$REPO/desktop/bin/personal-os-screen"
+  export PERSONAL_OS_SCREEN_SECONDS=4
+  echo "screen    what the real wlr-randr says: $(wlr-randr 2>&1 | tr '\n' '|' | cut -c 1-400)"
+  echo "screen    the program's list: $("$MEASURE_PYTHON" "$_prog" list 2>&1 | tr -d '\n ' | cut -c 1-300)"
+  rm -f "$_home/.config/personal-os/screen.conf"
+  "$MEASURE_PYTHON" "$_prog" set 1024x768 >"$OUT/screen-set1.log" 2>&1; screen_say set-1024x768-exit 0 $?
+  screen_say set-1024x768-in-use "1024x768 chosen=1024x768" "$(screen_now)"
+  "$MEASURE_PYTHON" "$_prog" set 1280x720 >"$OUT/screen-set2.log" 2>&1; screen_say set-1280x720-exit 0 $?
+  screen_say set-1280x720-in-use "1280x720 chosen=1280x720" "$(screen_now)"
+  sleep 3
+  look "$_v" screen-1280x720          # the rail and a window at the new size
+  "$MEASURE_PYTHON" "$_prog" try 800x600 >"$OUT/screen-try1.log" 2>&1; screen_say try-800x600-exit 0 $?
+  screen_say try-800x600-in-use "800x600 chosen=1280x720" "$(screen_now)"
+  sleep 7
+  screen_say try-given-up-by-itself "1280x720 chosen=1280x720" "$(screen_now)"
+  "$MEASURE_PYTHON" "$_prog" try 800x600 >"$OUT/screen-try2.log" 2>&1
+  "$MEASURE_PYTHON" "$_prog" keep >"$OUT/screen-keep.log" 2>&1; screen_say keep-exit 0 $?
+  sleep 7
+  screen_say kept-stays "800x600 chosen=800x600" "$(screen_now)"
+  # a fresh start of the desktop: the screen is at some other size, and "start" puts the chosen one back
+  wlr-randr --output HEADLESS-1 --custom-mode 1024x768 >/dev/null 2>&1
+  sleep 2
+  screen_say before-start "1024x768 chosen=800x600" "$(screen_now)"
+  "$MEASURE_PYTHON" "$_prog" start >"$OUT/screen-start.log" 2>&1; screen_say start-exit 0 $?
+  sleep 2
+  screen_say start-puts-the-chosen-size-back "800x600 chosen=800x600" "$(screen_now)"
+  "$MEASURE_PYTHON" "$_prog" reset >"$OUT/screen-reset.log" 2>&1; screen_say reset-exit 0 $?
+  _after_reset=$(screen_now)
+  screen_say reset-forgets-the-choice "chosen=" "chosen=${_after_reset#* chosen=}"
+  echo "screen    after reset the screen is at: ${_after_reset%% *} (its own size)"
+  unset PERSONAL_OS_SCREEN_SECONDS
+  set_size "$_v" "$SIZE"
+}
+
+# buttons_check NAME HOME: does the web browser draw the window buttons that the look asks for? Two pictures of the
+# same browser window: the layout of the buttons in the files of the look is "only the close button", then
+# "put away, full size, close". Where the two pictures differ is where the buttons are.
+buttons_check() {
+  _v=$1; _home=$2
+  _ini=$_home/.config/gtk-3.0/settings.ini
+  if [ ! -f "$_ini" ]; then echo "buttons   no gtk-3.0/settings.ini in the home folder of this desktop"; BAD=$((BAD + 1)); return; fi
+  echo "buttons   the look's line: $(grep '^gtk-decoration-layout' "$_ini")"
+  _keep=$(grep '^gtk-decoration-layout' "$_ini")
+  for _case in close-only three; do
+    case $_case in
+      close-only) _layout="menu:close" ;;
+      three) _layout="menu:minimize,maximize,close" ;;
+    esac
+    sed -i "s/^gtk-decoration-layout.*/gtk-decoration-layout = $_layout/" "$_ini"
+    look_browser "$_v" "buttons-$_case"
+  done
+  sed -i "s/^gtk-decoration-layout.*/$_keep/" "$_ini"
+  "$MEASURE_PYTHON" - "$OUT/$_v-buttons-close-only.png" "$OUT/$_v-buttons-three.png" <<'PYEOF'
+import sys
+from PIL import Image, ImageChops
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+diff = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 40 else 0)
+box = diff.getbbox()
+
+
+def page(img):
+    # the page of the loud colour tells where the window is
+    red, green, blue = img.split()
+    mask = ImageChops.multiply(ImageChops.multiply(red.point(lambda v: 255 if v > 250 else 0),
+                                                   green.point(lambda v: 255 if v < 5 else 0)),
+                               blue.point(lambda v: 255 if v > 250 else 0))
+    return mask.getbbox()
+
+
+pa, pb = page(a), page(b)
+print("buttons   page in the first picture: %s, in the second: %s; the pictures differ in: %s" % (pa, pb, box))
+if box is None:
+    print("buttons   the window buttons are NOT different between the two layouts")
+elif pa and box[3] <= pa[1] and box[0] >= pa[2] - 220:
+    print("buttons   the pictures differ only in the window's top right corner: the browser follows the layout of the buttons (ok)")
+else:
+    print("buttons   the pictures differ, but not (only) in the window's top right corner")
+PYEOF
+}
+
 BAD=0
 for V in $VARIANTS; do
   H=$OUT/home-$V
@@ -285,6 +392,13 @@ for V in $VARIANTS; do
     look_browser "$V" browser
     look_browser "$V" browser-maximised --start-maximized
     look_browser "$V" browser-size --window-size=700,500
+  fi
+  if [ "$BROWSER" -eq 1 ] && [ "$BUTTONS" -eq 1 ]; then
+    buttons_check "$V" "$H"
+  fi
+  if [ "$SCREEN" -eq 1 ] && [ -z "${SCREEN_DONE:-}" ]; then
+    SCREEN_DONE=1
+    screen_check "$V" "$H"
   fi
   if [ "$RESTART" -eq 1 ]; then
     after_rail_change "$V" "$H" reconfigure

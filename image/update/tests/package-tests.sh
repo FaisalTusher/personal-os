@@ -276,5 +276,64 @@ check remove-marker-gone no "$([ -f "$R/var/lib/personal-os/overrides.complete" 
 check remove-unknown-file-stays "someone made this" "$(cat "$R/etc/new-in-3.conf")"
 check remove-kept-list-gone no "$([ -f "$R/var/lib/personal-os/update/kept-files" ] && echo yes || echo no)"
 
+# ---- 7. the hook for Windows programs started directly (binfmt_now in the postinst) -----------------------------
+# The function is cut out of the postinst between its marks and run against a folder that stands in for
+# /proc/sys/fs/binfmt_misc: "register" takes the line, and an entry that is there already is switched off first.
+sed -n '/^# binfmt-begin/,/^# binfmt-end/p' "$UPD/postinst" > "$T/binfmt-fn.sh"
+check binfmt-function-cut-out-whole 2 "$(grep -c '^# binfmt-' "$T/binfmt-fn.sh")"
+BM=$T/binfmt_misc
+bm_reset() { rm -rf "$BM"; mkdir -p "$BM"; : > "$BM/register"; }
+# shellcheck source=/dev/null
+bm_run() { # CONF-FILE
+  ( PERSONAL_OS_BINFMT_DIR=$BM PERSONAL_OS_BINFMT_CONF=$1; export PERSONAL_OS_BINFMT_DIR PERSONAL_OS_BINFMT_CONF; . "$T/binfmt-fn.sh"; binfmt_now ); }
+REALCONF=$UPD/../config/includes.chroot/etc/binfmt.d/personal-os-exe.conf
+bm_reset
+bm_run "$REALCONF"; rc=$?
+check binfmt-real-conf-exit 0 "$rc"
+check binfmt-real-conf-registers-its-line ':personal-os-exe:M::MZ::/usr/local/bin/open-app:' "$(cat "$BM/register")"
+check binfmt-nothing-switched-off-when-not-there no "$([ -e "$BM/personal-os-exe" ] && echo yes || echo no)"
+# an entry that is there is switched off first (writing -1 to it), then the line is registered again
+bm_reset
+printf 'enabled\n' > "$BM/personal-os-exe"
+bm_run "$REALCONF"; rc=$?
+check binfmt-again-exit 0 "$rc"
+check binfmt-again-switches-the-old-one-off "-1" "$(cat "$BM/personal-os-exe")"
+check binfmt-again-registers-its-line ':personal-os-exe:M::MZ::/usr/local/bin/open-app:' "$(cat "$BM/register")"
+# a file with comments, blank lines and spaces first: the first line that is an entry is the one
+bm_reset
+printf '# a comment\n\n   \n; another\n:x:M::AB::/bin/true:\n:second:M::CD::/bin/true:\n' > "$T/binfmt-odd.conf"
+bm_run "$T/binfmt-odd.conf"; rc=$?
+check binfmt-odd-file-exit 0 "$rc"
+check binfmt-odd-file-the-first-entry ':x:M::AB::/bin/true:' "$(cat "$BM/register")"
+# nothing to register: no file, a file of comments only, an empty file
+for _c in "$T/binfmt-none.conf" "$T/binfmt-comments.conf" "$T/binfmt-empty.conf"; do
+  bm_reset
+  printf '# only a comment\n\n' > "$T/binfmt-comments.conf"
+  : > "$T/binfmt-empty.conf"
+  bm_run "$_c"; rc=$?
+  check "binfmt-nothing-to-register-exit-${_c##*/}" 0 "$rc"
+  check "binfmt-nothing-to-register-writes-nothing-${_c##*/}" "" "$(cat "$BM/register")"
+done
+# the system has no such folder, or does not let it be written: the update goes on
+rm -rf "$BM"
+bm_run "$REALCONF"; rc=$?
+check binfmt-no-folder-exit 0 "$rc"
+mkdir -p "$BM"
+bm_run "$REALCONF"; rc=$?
+check binfmt-no-register-file-exit 0 "$rc"
+check binfmt-no-register-file-makes-none no "$([ -e "$BM/register" ] && echo yes || echo no)"
+if [ "$(id -u)" -ne 0 ]; then
+  bm_reset
+  chmod 444 "$BM/register"
+  bm_run "$REALCONF"; rc=$?
+  check binfmt-register-not-writable-exit 0 "$rc"
+  check binfmt-register-not-writable-writes-nothing "" "$(cat "$BM/register")"
+  chmod 644 "$BM/register"
+fi
+# the postinst calls it only on a real system (not into a folder for tests), after the system's own refresh, and never lets it stop the update
+check_has binfmt-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'binfmt_now >/dev/null 2>&1 \|\| true'
+check binfmt-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /binfmt_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check binfmt-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+
 echo "package tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -15,7 +15,7 @@ binfmt_now() {
   _dir=${PERSONAL_OS_BINFMT_DIR:-/proc/sys/fs/binfmt_misc}
   _conf=${PERSONAL_OS_BINFMT_CONF:-/etc/binfmt.d/personal-os-exe.conf}
   [ -f "$_conf" ] || return 0
-  _line=$(grep -v '^[#;]' "$_conf" | head -n 1)
+  _line=$(grep -v -e '^[#;]' -e '^[[:space:]]*$' "$_conf" | head -n 1)
   [ -n "$_line" ] || return 0
   ls "$_dir" >/dev/null 2>&1 || true            # looking into the folder mounts it, when it is not mounted yet
   [ -w "$_dir/register" ] || return 0

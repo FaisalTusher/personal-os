@@ -23,7 +23,8 @@ not make ten windows.
 This window changes nothing by itself. Every page works through a small
 program that can also be used from a terminal, and says which:
   apps     personal-os-module     network  nmcli (NetworkManager)
-  sound    wpctl, brightnessctl   look     personal-os-look
+  sound    wpctl, brightnessctl,  look     personal-os-look
+           personal-os-screen
   pcs      personal-os-vm         updates  personal-os-update
 What needs the administrator's rights asks for the password in the system's
 own password window (pkexec); this program never sees a password of yours,
@@ -59,6 +60,7 @@ LOOK = os.environ.get("PERSONAL_OS_LOOK", "personal-os-look")
 VM = os.environ.get("PERSONAL_OS_VM", "personal-os-vm")
 UPDATE = os.environ.get("PERSONAL_OS_UPDATE", "personal-os-update")
 UPDATE_STATE = os.environ.get("PERSONAL_OS_UPDATE_STATE", "/var/lib/personal-os/update")
+SCREEN = os.environ.get("PERSONAL_OS_SCREEN", "personal-os-screen")
 PKEXEC = os.environ.get("PERSONAL_OS_PKEXEC", "pkexec")
 RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
 PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
@@ -285,6 +287,49 @@ def brightness_of(text):
             except ValueError:
                 return None
     return None
+
+
+RATIOS = ((16, 9), (16, 10), (4, 3), (5, 4), (21, 9), (3, 2), (32, 9))
+
+
+def size_label(size, preferred=False):
+    """ "1920x1080" -> "1920 × 1080 (16:9)", with "recommended" for the size that the screen itself asks for"""
+    found = re.fullmatch(r"([0-9]{3,5})x([0-9]{3,5})", size or "")
+    if not found:
+        return size or ""
+    width, height = int(found.group(1)), int(found.group(2))
+    shape = ""
+    for across, down in RATIOS:
+        if abs(width * down - height * across) * 100 <= width * down:      # within one in a hundred
+            shape = " (%d:%d)" % (across, down)
+            break
+    return "%d × %d%s%s" % (width, height, shape, ", recommended" if preferred else "")
+
+
+def screen_state(text):
+    """The answer of personal-os-screen list -> [{"name", "title", "current", "chosen", "sizes": [{"size", "preferred"}]}],
+    only the screens that are switched on; None when the answer cannot be read."""
+    try:
+        data = json.loads(text)
+        found = []
+        for out in data["outputs"]:
+            if not out.get("enabled", True):
+                continue
+            name = str(out["name"])
+            if not re.fullmatch(r"[A-Za-z0-9_.:+-]{1,40}", name):
+                continue
+            sizes = []
+            for entry in out.get("sizes", []):
+                size = str(entry["size"])
+                if re.fullmatch(r"[0-9]{3,5}x[0-9]{3,5}", size):
+                    sizes.append({"size": size, "preferred": bool(entry.get("preferred"))})
+            current = str(out.get("current") or "")
+            found.append({"name": name, "title": str(out.get("title") or ""),
+                          "current": current if re.fullmatch(r"[0-9]{3,5}x[0-9]{3,5}", current) else "",
+                          "chosen": str(out.get("chosen") or ""), "sizes": sizes})
+        return found
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def about_facts():
@@ -641,11 +686,25 @@ def css_text(original=False):
     return sheet
 
 
-def icons_folder():
-    """-> the folder of the icon pictures (coloured for the look in use)"""
+def look_facts():
+    """-> what personal-os-look show says (a few words about the look in use), as a dict; {} if it cannot say"""
     status, text = run_out([LOOK, "show"], timeout=10)
-    folder = fields(text).get("icons", "") if status == 0 else ""
+    return fields(text) if status == 0 else {}
+
+
+def icons_folder(facts=None):
+    """-> the folder of the icon pictures (coloured for the look in use)"""
+    folder = (look_facts() if facts is None else facts).get("icons", "")
     return folder if folder and os.path.isdir(folder) else os.path.join(SHARE, "shell")
+
+
+def fade_ms(facts):
+    """-> how long the window fades from one page to the next: the look's own setting (0 is none), 160 when unknown"""
+    try:
+        ms = int(facts.get("transition", "160"))
+    except (TypeError, ValueError):
+        ms = 160
+    return max(0, min(ms, 600))
 
 
 # ---- the window ---------------------------------------------------------------
@@ -657,6 +716,7 @@ class Settings:
         self.wanted = wanted
         self.busy_layer = None
         self.wifi_timer = None
+        self.screen_timer = None        # the count down of "Keep this size?"
         self.pcs_timer = None
         self.pcs_shown = None
         self.pcs_layer_on = False
@@ -672,7 +732,8 @@ class Settings:
         self.look_timer = None
         self.look_working = False
         self.look_presets = {}
-        self.icons = icons_folder()
+        facts = look_facts()
+        self.icons = icons_folder(facts)
         self.side_icons = []            # (picture, file name) of the icons of the side list
 
         self.provider = Gtk.CssProvider()
@@ -704,7 +765,9 @@ class Settings:
         side.pack_start(self.menu, True, True, 0)
 
         self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        # the pages fade into each other for as long as the look's fade setting says (0: they just change)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE if fade_ms(facts) else Gtk.StackTransitionType.NONE)
+        self.stack.set_transition_duration(fade_ms(facts))
         outer.pack_start(self.stack, True, True, 0)
 
         self.page_boxes = {}
@@ -879,6 +942,8 @@ class Settings:
         if self.pcs_timer is not None and entry.page != "pcs":
             self.GLib.source_remove(self.pcs_timer)
             self.pcs_timer = None
+        if entry.page != "sound":
+            self.screen_stop()
         if self.updates_timer is not None and entry.page != "updates":
             self.GLib.source_remove(self.updates_timer)
             self.updates_timer = None
@@ -1418,8 +1483,160 @@ class Settings:
             scale.set_draw_value(False)
             scale.connect("value-changed", lambda widget: run(["brightnessctl", "set", "%d%%" % int(widget.get_value())], timeout=6))
             self.row(card, "Screen brightness", "", scale)
-        box.pack_start(self.label("From a terminal: wpctl set-volume @DEFAULT_AUDIO_SINK@ 50%, brightnessctl set 60%.", "small"),
-                       False, False, 0)
+        self.screen_card(box)
+        box.pack_start(self.label("From a terminal: wpctl set-volume @DEFAULT_AUDIO_SINK@ 50%, brightnessctl set 60%, "
+                                  "personal-os-screen set 1280x720.", "small"), False, False, 0)
+
+    # The size of the picture on the screen. A new size is tried first: it goes back by itself after a few
+    # seconds (personal-os-screen does that, not this window, so that closing the window cannot leave a screen
+    # that cannot be read) unless "Keep" is pressed.
+
+    def screen_stop(self):
+        if self.screen_timer is not None:
+            self.GLib.source_remove(self.screen_timer)
+            self.screen_timer = None
+
+    def screen_card(self, box):
+        Gtk = self.Gtk
+        self.screen_stop()
+        status, text = run_out([SCREEN, "list"], timeout=15)
+        screens = screen_state(text) if status == 0 else None
+        card = self.card(box)
+        if screens is None:
+            self.row(card, "Screen size", "The size of the picture cannot be changed from here now: the desktop "
+                                          "did not tell which sizes the screen has.")
+            return
+        if not screens:
+            self.row(card, "Screen size", "No screen is switched on.")
+            return
+        for screen in screens:
+            title = "Screen size" if len(screens) == 1 else "Screen size: %s" % screen["name"]
+            sizes = screen["sizes"]
+            choose = Gtk.ComboBoxText()
+            for entry in sizes:
+                choose.append(entry["size"], size_label(entry["size"], entry["preferred"]))
+            if screen["current"] and not any(entry["size"] == screen["current"] for entry in sizes):
+                choose.append(screen["current"], size_label(screen["current"]))
+            if screen["current"]:
+                choose.set_active_id(screen["current"])
+            apply = Gtk.Button(label="Apply")
+            apply.set_sensitive(False)
+            right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            right.pack_start(choose, False, False, 0)
+            right.pack_start(apply, False, False, 0)
+            below = ("A bigger size shows more on the screen, smaller; a smaller size shows less, bigger. "
+                     "Choose the one that is the screen's own shape to keep the picture from looking squeezed.")
+            if len(sizes) <= 1:
+                below = ("This screen lists one size only. In a virtual PC the size usually follows the window "
+                         "of the virtual PC; or try another size by hand below.")
+            self.row(card, title, below, right)
+            choose.connect("changed", lambda widget, button=apply, now=screen["current"]:
+                           button.set_sensitive(bool(widget.get_active_id()) and widget.get_active_id() != now))
+            # the question after a new size was tried: "Keep this size?"
+            bar = Gtk.Revealer()
+            bar.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+            asking = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            asking.get_style_context().add_class("row")
+            counting = self.label("", "name")
+            asking.pack_start(counting, True, True, 0)
+            keep = Gtk.Button(label="Keep")
+            keep.get_style_context().add_class("suggested-action")
+            back = Gtk.Button(label="Go back")
+            asking.pack_end(back, False, False, 0)
+            asking.pack_end(keep, False, False, 0)
+            bar.add(asking)
+            card.pack_start(bar, False, False, 0)
+            state = {"left": 0}
+            report = self.label("", "muted")
+            card.pack_start(report, False, False, 0)
+
+            def finished(message, state=state, report=report, bar=bar):
+                self.screen_stop()
+                bar.set_reveal_child(False)
+                if message:
+                    report.set_text(message)
+                    report.show()
+
+            def refresh(_ignored=None, box=box):
+                if self.stack.get_visible_child_name() == "sound":
+                    self.fill_sound(box)
+                    box.show_all()
+                return False
+
+            def tick(state=state, counting=counting, refresh=refresh, bar=bar):
+                state["left"] -= 1
+                if state["left"] <= 0:
+                    self.screen_timer = None
+                    bar.set_reveal_child(False)
+                    self.GLib.timeout_add(1500, refresh)       # the program has put the old size back by now
+                    return False
+                counting.set_text("Keep this size? The old size comes back in %d s." % state["left"])
+                return True
+
+            def tried(result, size="", state=state, counting=counting, bar=bar, report=report, apply=apply):
+                code, words_ = result
+                if code != 0:
+                    apply.set_sensitive(True)
+                    report.set_text("The screen did not take %s." % size_label(size))
+                    report.show()
+                    return
+                report.set_text("")
+                found = re.search(r"in ([0-9]+) seconds", words_)
+                state["left"] = int(found.group(1)) if found else 15
+                counting.set_text("Keep this size? The old size comes back in %d s." % state["left"])
+                bar.set_reveal_child(True)
+                self.screen_stop()
+                self.screen_timer = self.GLib.timeout_add_seconds(1, tick)
+
+            def try_size(size, name=screen["name"], apply=apply, report=report, tried=tried):
+                apply.set_sensitive(False)
+                report.set_text("")
+                self.background(lambda: run([SCREEN, "try", size, name], timeout=30), lambda result: tried(result, size))
+
+            apply.connect("clicked", lambda _b, choose=choose, try_size=try_size:
+                          try_size(choose.get_active_id()) if choose.get_active_id() else None)
+
+            def kept(_button=None, refresh=refresh, finished=finished):
+                finished("")
+                self.background(lambda: run([SCREEN, "keep"], timeout=20), lambda result: (
+                    refresh() if result[0] == 0 else finished("The old size is already back.")))
+
+            def gone_back(_button=None, finished=finished, refresh=refresh):
+                finished("")
+                self.background(lambda: run([SCREEN, "revert"], timeout=20), refresh)
+
+            keep.connect("clicked", kept)
+            back.connect("clicked", gone_back)
+            # another size, by hand: a virtual screen usually takes any size, a real one only what it lists
+            own = Gtk.Expander(label="Another size, by hand")
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            line.get_style_context().add_class("row")
+            wide = Gtk.SpinButton(adjustment=Gtk.Adjustment(value=1280, lower=320, upper=8192, step_increment=10,
+                                                            page_increment=100), digits=0)
+            high = Gtk.SpinButton(adjustment=Gtk.Adjustment(value=720, lower=200, upper=8192, step_increment=10,
+                                                            page_increment=100), digits=0)
+            if re.fullmatch(r"[0-9]+x[0-9]+", screen["current"]):
+                wide.set_value(int(screen["current"].split("x")[0]))
+                high.set_value(int(screen["current"].split("x")[1]))
+            go = Gtk.Button(label="Try")
+            line.pack_start(self.label("Width", "muted"), False, False, 0)
+            line.pack_start(wide, False, False, 0)
+            line.pack_start(self.label("Height", "muted"), False, False, 0)
+            line.pack_start(high, False, False, 0)
+            line.pack_start(go, False, False, 0)
+            own.add(line)
+            go.connect("clicked", lambda _b, wide=wide, high=high, try_size=try_size:
+                       try_size("%dx%d" % (int(wide.get_value()), int(high.get_value()))))
+            card.pack_start(own, False, False, 0)
+            own_size = Gtk.Button(label="Use the screen's own size")
+            own_size.connect("clicked", lambda _b, name=screen["name"], refresh=refresh: self.background(
+                lambda: run([SCREEN, "reset", name], timeout=20), refresh))
+            if screen["chosen"]:
+                if screen["chosen"] == "auto":
+                    chosen_words = "The screen's own size is used each time the desktop starts."
+                else:
+                    chosen_words = "%s is used each time the desktop starts." % size_label(screen["chosen"].split("@")[0])
+                self.row(card, "Chosen size", chosen_words, own_size)
 
     # ---- Look -------------------------------------------------------------------
 

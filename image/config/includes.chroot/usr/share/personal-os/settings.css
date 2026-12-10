@@ -46,3 +46,5 @@ scale trough { background-color: #2c3b55; border: none; border-radius: 4px; min-
 scale highlight { background-color: #6cc4ff; border: none; border-radius: 4px; }
 scale slider { background-image: none; background-color: #eef3fa; border: none; border-radius: 9px; min-width: 18px; min-height: 18px; box-shadow: none; }
 messagedialog .titlebar, dialog .titlebar { background-color: #131d2d; }
+/* gentle changes: the list at the left, the switches, the chips and the colour buttons fade between their states */
+#menu row, switch, scale slider, scale highlight, .chip, .chip-off, .chip-ready, button.colour { transition: all 160ms ease; }

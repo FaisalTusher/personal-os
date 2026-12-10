@@ -1072,12 +1072,6 @@ def derive(v, title, icons):
     line = "%dpx solid %s" % (bw, v["rail.border"]) if bw else "none"
     d["_capsule_border"] = line
     d["_rail_size"] = btn + 2 * sp + 2 * bw
-    # The space the rail keeps for itself, told to the window manager (no window is put under the rail,
-    # and a window made full size stops at it). The rail does not ask for this room itself: asked by the
-    # rail it was not kept on some systems, and windows then lay under it. A few pixels more, so that a
-    # window does not touch the rail.
-    for side in ("top", "bottom", "left", "right"):
-        d["_margin_" + side] = (d["_rail_size"] + n("rail.gap") + 4) if side == pos else 0
     d["_capsule_padding"] = "%dpx 0" % pad if vertical else "0 %dpx" % pad
     d["_button_margin"] = "2px %dpx" % sp if vertical else "%dpx 2px" % sp
     d["_button_radius"] = btn // 2 if yes("rail.button.round") else min(n("rail.button.radius"), btn // 2)
@@ -1242,7 +1236,6 @@ def rail_json(v, d, hook):
     config = {"layer": "top", "name": PROG, "position": pos}
     config["width" if vertical else "height"] = int(d["_rail_size"])
     config["margin-" + pos] = int(v["rail.gap"])
-    config["exclusive"] = False          # the room is kept by the window manager (see _margin_ in derive)
     config.update({"spacing": 0, "modules-left": [], "modules-center": modules, "modules-right": []})
     config.update(configs)
     if hook.strip():
@@ -1337,6 +1330,16 @@ def show_wallpaper(v):
         return
     quiet(["pkill", "-u", str(os.getuid()), "-x", "swaybg"])
     quiet(["swaybg", "-c", v["wallpaper.color"], "-i", v["wallpaper"] or DEFAULT_WALLPAPER, "-m", v["wallpaper.mode"]], wait=False)
+
+
+def start_screen():
+    """The size of the picture on the screen that was chosen in Settings (Sound and screen), put back. It is done
+    first of all, so that everything that starts after it (the rail, the picture) starts at the size it keeps."""
+    if not in_session() or not shutil.which("personal-os-screen"):
+        return
+    if not os.path.exists(os.path.join(config_home(), "personal-os", "screen.conf")):
+        return
+    quiet(["personal-os-screen", "start"])
 
 
 def start_idle(v):
@@ -1456,9 +1459,9 @@ def key_for(name):
 def cmd_show(_args):
     look = Look().load()
     values = look.values()
-    sys.stdout.write("wallpaper=%s\naccent=%s\nrail=%s\ndefault_wallpaper=%s\npreset=%s\nchanged=%d\nicons=%s\ncustom_folder=%s\n" % (
+    sys.stdout.write("wallpaper=%s\naccent=%s\nrail=%s\ndefault_wallpaper=%s\npreset=%s\nchanged=%d\nicons=%s\ncustom_folder=%s\ntransition=%s\n" % (
         values["wallpaper"] or DEFAULT_WALLPAPER, values["color.accent"], values["rail.position"], DEFAULT_WALLPAPER,
-        look.preset, len(look.over), icons_folder(values), custom_dir()))
+        look.preset, len(look.over), icons_folder(values), custom_dir(), values["ui.transition"]))
     return 0
 
 
@@ -1694,6 +1697,7 @@ def cmd_apply(args):
 
 
 def cmd_start(_args):
+    start_screen()
     look = Look().load()
     values = look.values()
     changed, notes = apply(look, reload=False)

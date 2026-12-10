@@ -557,6 +557,9 @@ print("keys:", [s.key_management(v) for v in ("", "--", "WPA2", "WPA1 WPA2", "WP
 print("bars:", [s.bars(v) for v in (0, 25, 26, 50, 51, 75, 76, 100)])
 print("volume:", s.volume_of("Volume: 0.45"), s.volume_of("Volume: 1.00 [MUTED]"), s.volume_of("no such node"))
 print("brightness:", s.brightness_of("intel_backlight,backlight,12000,50%,24000"), s.brightness_of("led,leds,0,0%,1"), s.brightness_of(""))
+print("screen:", s.size_label("1920x1080"), "|", s.size_label("1280x800", True), "|", s.size_label("1366x768"), "|", s.size_label("1000x1000"), "|", s.size_label("big"), "|", repr(s.size_label(None)))
+shown = s.screen_state('{"outputs": [{"name": "VGA-1", "title": "T", "enabled": true, "current": "1024x768", "chosen": "", "sizes": [{"size": "1024x768", "preferred": true}, {"size": "bad"}, {"size": "800x600"}]}, {"name": "OFF-1", "enabled": false, "sizes": []}, {"name": "bad name", "sizes": []}]}')
+print("screens:", s.screen_state("not json"), s.screen_state("{}"), s.screen_state('{"outputs": []}'), [(o["name"], o["current"], [e["size"] for e in o["sizes"]], [e["preferred"] for e in o["sizes"]]) for o in shown])
 print("arguments:", s.parse_arguments([])["page"], s.parse_arguments(["network"])["page"], s.parse_arguments(["nowhere"]),
       "|", s.parse_arguments(["apps", "--want", "exe", "--file", "/a b/x.exe"])["file"],
       "|", s.parse_arguments(["ask", "--text", "T", "--ok", "Go", "--warning"])["ok"], s.parse_arguments(["ask"]),
@@ -603,6 +606,8 @@ keys: ['open', 'open', 'wpa-psk', 'wpa-psk', 'sae', 'wpa-psk', 'wep', 'other', '
 bars: [1, 1, 2, 2, 3, 3, 4, 4]
 volume: (45, False) (100, True) (None, False)
 brightness: 50 None None
+screen: 1920 × 1080 (16:9) | 1280 × 800 (16:10), recommended | 1366 × 768 (16:9) | 1000 × 1000 | big | ''
+screens: None None [] [('VGA-1', '1024x768', ['1024x768', '800x600'], [True, False])]
 arguments: apps network there is no page called 'nowhere' | /a b/x.exe | Go ask needs --text | unknown option: --sideways | --want needs a value
 look state: None None None True
 look groups: [('g1', ['a']), ('g2', ['b']), ('login', ['c'])] ['g2', 'login']
@@ -795,6 +800,34 @@ MADEUP
     printf 'FAIL settings-gui-look\n%s\n' "$gui_bad"
   fi
   check settings-gui-look-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 60 ] && echo yes || echo no)"
+
+  # ---- 7e. Settings: one window at a time (a second start asks the open one for a page, and ends) ----
+  mkdir -p "$G/single"
+  gui=$(PERSONAL_OS_MODULE="$G/bin/the-module" PERSONAL_OS_LOOK="$G/bin/the-look" PERSONAL_OS_VM="$G/bin/personal-os-vm" \
+    PERSONAL_OS_UPDATE="$G/bin/the-update" PERSONAL_OS_PKEXEC="$G/bin/the-pkexec" PERSONAL_OS_UPDATE_STATE="$G/upd/state" \
+    UPDATE_GUI_LOG="$G/upd/update.log" VM_GUI_LOG="$G/vm.log" \
+    PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/single-gui-test.py" "$BIN/personal-os-settings" "$G/single" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-single-window\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-single-window-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
+
+  # ---- 7f. Settings: the Screen size card of the Sound and screen page (a made-up personal-os-screen) ----
+  mkdir -p "$G/screen"
+  gui=$(PERSONAL_OS_MODULE="$G/bin/the-module" PERSONAL_OS_LOOK="$G/bin/the-look" \
+    PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 240 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/screen-gui-test.py" "$BIN/personal-os-settings" "$G/screen" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-screen-size\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-screen-size-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 55 ] && echo yes || echo no)"
 else
   printf 'skipped: the Virtual PCs and Updates pages in a window (needs GTK for Python and xvfb-run)\n'
 fi
@@ -1342,6 +1375,9 @@ idle() { # PATH-DIR args...
   _d=$1; shift
   env -i PATH="$_d:/usr/bin:/bin" XDG_RUNTIME_DIR="$I/run" PERSONAL_OS_IDLE_INTERVAL=1 "$@"
 }
+alive() { # PID: is the program still running? (one that has ended but was not collected yet is not)
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null
+}
 idle_reset() {
   [ -f "$I/run/personal-os-idle-$(id -u)/waiting.pid" ] && kill "$(cat "$I/run/personal-os-idle-$(id -u)/waiting.pid")" 2>/dev/null
   rm -f "$I/names" "$I/status" "$I/sinks" "$I/locks" "$I/locked"
@@ -1388,7 +1424,7 @@ idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
 check idle-playing-not-locked no "$([ -e "$I/locks" ] && echo yes || echo no)"
 sleep 1
 _w1=$(cat "$waiting_file" 2>/dev/null)
-check idle-playing-somebody-waits yes "$(case $_w1 in ''|*[!0-9]*) echo no ;; *) kill -0 "$_w1" 2>/dev/null && echo yes || echo no ;; esac)"
+check idle-playing-somebody-waits yes "$(case $_w1 in ''|*[!0-9]*) echo no ;; *) alive "$_w1" && echo yes || echo no ;; esac)"
 idle "$I/bin" "$IDLE" lock >/dev/null 2>&1
 check idle-waits-only-once "$_w1" "$(cat "$waiting_file" 2>/dev/null)"
 sleep 2
@@ -1399,7 +1435,7 @@ _i=0; while [ "$_i" -lt 12 ] && [ ! -e "$I/locks" ]; do sleep 0.5; _i=$((_i + 1)
 check idle-stopped-locked "swaylock -f" "$(cat "$I/locks" 2>/dev/null)"
 sleep 1
 check idle-locked-nothing-waits no "$([ -e "$waiting_file" ] && echo yes || echo no)"
-check idle-waiting-ended no "$(kill -0 "$_w1" 2>/dev/null && echo yes || echo no)"
+check idle-waiting-ended no "$(alive "$_w1" && echo yes || echo no)"
 # somebody comes back while it plays: no lock later, when it stops
 idle_reset
 printf '%s\n' "$MPRIS" > "$I/names"; echo Playing > "$I/status"
@@ -1411,7 +1447,7 @@ check idle-resume-takes-the-note-away no "$([ -e "$waiting_file" ] && echo yes |
 echo Paused > "$I/status"
 sleep 3
 check idle-resume-no-lock-later no "$([ -e "$I/locks" ] && echo yes || echo no)"
-check idle-resume-waiting-ended no "$(kill -0 "$_w2" 2>/dev/null && echo yes || echo no)"
+check idle-resume-waiting-ended no "$(alive "$_w2" && echo yes || echo no)"
 # a long time of playing: locked anyway when the limit is reached
 idle_reset
 printf '%s\n' "$MPRIS" > "$I/names"; echo Playing > "$I/status"
@@ -1430,6 +1466,153 @@ rm -f "$I/run/personal-os-idle-$(id -u)"
 idle_reset
 for _p in $(pgrep -f "$IDLE wait" 2>/dev/null); do kill "$_p" 2>/dev/null; done
 
+# ---- 8e. a picture of the screen: personal-os-shot ---------------------------------------
+# (made-up grim, slurp, wl-copy, notify-send and date: what was asked of them is written down)
+SHOT=$BIN/personal-os-shot
+SHD=$T/shot
+mkdir -p "$SHD/bin" "$SHD/home"
+cat > "$SHD/bin/grim" <<'MADEUP'
+#!/bin/sh
+echo "grim $*" >> "$SHOT_LOG"
+[ -e "$SHOT_LOG.grim-fails" ] && exit 1
+for last; do :; done
+printf 'PNGDATA' > "$last"
+MADEUP
+cat > "$SHD/bin/slurp" <<'MADEUP'
+#!/bin/sh
+echo "slurp $*" >> "$SHOT_LOG"
+[ -e "$SHOT_LOG.slurp-stopped" ] && exit 1
+echo "10,20 300x200"
+MADEUP
+cat > "$SHD/bin/wl-copy" <<'MADEUP'
+#!/bin/sh
+echo "wl-copy $* <$(cat)" >> "$SHOT_LOG"
+MADEUP
+cat > "$SHD/bin/notify-send" <<'MADEUP'
+#!/bin/sh
+echo "notify-send $*" >> "$SHOT_LOG"
+MADEUP
+cat > "$SHD/bin/date" <<'MADEUP'
+#!/bin/sh
+echo 2026-12-11_03-04-05
+MADEUP
+chmod +x "$SHD/bin/grim" "$SHD/bin/slurp" "$SHD/bin/wl-copy" "$SHD/bin/notify-send" "$SHD/bin/date"
+shot() { # args... : the program, with the made-up tools first in the path
+  env -i HOME="$SHD/home" PATH="$SHD/bin:/usr/bin:/bin" WAYLAND_DISPLAY=wayland-test SHOT_LOG="$SHD/log" "$@"
+}
+shot_reset() { rm -rf "${SHD:?}/home" "${SHD:?}/log" "${SHD:?}/log".*; mkdir -p "$SHD/home"; : > "$SHD/log"; }
+shot_reset
+out=$(shot sh "$SHOT" screen 2>&1); rc=$?
+check shot-screen-exit 0 "$rc"
+check shot-screen-file "$SHD/home/Pictures/Screenshots/Screenshot_2026-12-11_03-04-05.png" "$out"
+check shot-screen-has-a-picture PNGDATA "$(cat "$SHD/home/Pictures/Screenshots/Screenshot_2026-12-11_03-04-05.png")"
+check_has shot-screen-asks-for-the-whole-screen "$(cat "$SHD/log")" '^grim -- .*/Screenshot_2026-12-11_03-04-05\.png$'
+check shot-screen-asks-for-no-area 0 "$(grep -c '^slurp' "$SHD/log")"
+check_has shot-screen-clipboard "$(cat "$SHD/log")" '^wl-copy --type image/png <PNGDATA$'
+check_has shot-screen-notice "$(cat "$SHD/log")" '^notify-send --app-name=personal-os-shot .*Picture taken'
+check shot-folder-is-private 700 "$(stat -c %a "$SHD/home/Pictures/Screenshots")"
+check shot-file-is-private 600 "$(stat -c %a "$SHD/home/Pictures/Screenshots/Screenshot_2026-12-11_03-04-05.png")"
+# the same second again: another name
+out=$(shot sh "$SHOT" 2>&1)
+check shot-second-in-the-same-second "$SHD/home/Pictures/Screenshots/Screenshot_2026-12-11_03-04-05_2.png" "$out"
+out=$(shot sh "$SHOT" 2>&1)
+check shot-third-in-the-same-second "$SHD/home/Pictures/Screenshots/Screenshot_2026-12-11_03-04-05_3.png" "$out"
+check shot-three-files 3 "$(find "$SHD/home/Pictures/Screenshots" -type f | wc -l | tr -d ' ')"
+# a folder that is there already keeps its rights
+shot_reset; mkdir -p "$SHD/home/Pictures/Screenshots"; chmod 755 "$SHD/home/Pictures/Screenshots"
+shot sh "$SHOT" >/dev/null 2>&1
+check shot-existing-folder-kept 755 "$(stat -c %a "$SHD/home/Pictures/Screenshots")"
+# an area
+shot_reset
+out=$(shot sh "$SHOT" area 2>&1); rc=$?
+check shot-area-exit 0 "$rc"
+check_has shot-area-asks-for-it "$(cat "$SHD/log")" '^grim -g 10,20 300x200 -- .*/Screenshot_2026-12-11_03-04-05\.png$'
+check shot-area-is-marked-before-the-picture "slurp grim" "$(grep -o '^slurp\|^grim' "$SHD/log" | tr '\n' ' ' | sed 's/ $//')"
+# the marking is stopped: no picture, no notice, no complaint
+shot_reset; : > "$SHD/log.slurp-stopped"
+out=$(shot sh "$SHOT" area 2>&1); rc=$?
+check shot-area-stopped-exit 0 "$rc"
+check shot-area-stopped-says-nothing "" "$out"
+check shot-area-stopped-no-picture 0 "$(grep -c '^grim' "$SHD/log")"
+check shot-area-stopped-no-notice 0 "$(grep -c '^notify-send' "$SHD/log")"
+check shot-area-stopped-no-file 0 "$(find "$SHD/home/Pictures/Screenshots" -type f 2>/dev/null | wc -l | tr -d ' ')"
+# the desktop gives no picture
+shot_reset; : > "$SHD/log.grim-fails"
+out=$(shot sh "$SHOT" 2>&1); rc=$?
+check shot-grim-fails-exit 1 "$rc"
+check_has shot-grim-fails-says "$out" 'the picture could not be taken'
+check_has shot-grim-fails-notice "$(cat "$SHD/log")" 'No picture taken'
+check shot-grim-fails-no-leftover 0 "$(find "$SHD/home/Pictures/Screenshots" -type f | wc -l | tr -d ' ')"
+check shot-grim-fails-no-clipboard 0 "$(grep -c '^wl-copy' "$SHD/log")"
+# what is not there
+shot_reset
+mkdir -p "$SHD/nogrim"; for _c in sh cat date mkdir stat; do ln -sf "$(command -v "$_c")" "$SHD/nogrim/$_c"; done
+out=$(env -i HOME="$SHD/home" PATH="$SHD/nogrim" WAYLAND_DISPLAY=w SHOT_LOG="$SHD/log" sh "$SHOT" 2>&1); rc=$?
+check shot-no-grim-exit 3 "$rc"
+check_has shot-no-grim-says "$out" 'grim is not installed'
+rm -f "$SHD/nogrim/grim"; cp "$SHD/bin/grim" "$SHD/nogrim/grim"
+out=$(env -i HOME="$SHD/home" PATH="$SHD/nogrim" WAYLAND_DISPLAY=w SHOT_LOG="$SHD/log" sh "$SHOT" area 2>&1); rc=$?
+check shot-no-slurp-exit 3 "$rc"
+check_has shot-no-slurp-says "$out" 'slurp is not installed'
+out=$(env -i HOME="$SHD/home" PATH="$SHD/nogrim" WAYLAND_DISPLAY=w SHOT_LOG="$SHD/log" sh "$SHOT" 2>&1); rc=$?
+check shot-no-clipboard-no-notice-still-works 0 "$rc"
+check shot-no-clipboard-file-made 1 "$(find "$SHD/home/Pictures/Screenshots" -type f | wc -l | tr -d ' ')"
+out=$(shot env -u WAYLAND_DISPLAY sh "$SHOT" 2>&1); rc=$?
+check shot-no-desktop-exit 1 "$rc"
+check_has shot-no-desktop-says "$out" 'no desktop here'
+# without the clipboard program the notice says only where it is
+shot_reset; rm -f "$SHD/bin/wl-copy.keep"; mv "$SHD/bin/wl-copy" "$SHD/wl-copy.away"
+shot sh "$SHOT" >/dev/null 2>&1
+check_has shot-no-wl-copy-notice "$(cat "$SHD/log")" '^notify-send .*Picture taken It is in '
+check shot-no-wl-copy-says-nothing-about-the-clipboard 0 "$(grep -c 'clipboard' "$SHD/log")"
+mv "$SHD/wl-copy.away" "$SHD/bin/wl-copy"
+# usage
+out=$(shot sh "$SHOT" nonsense 2>&1); rc=$?
+check shot-bad-word-exit 2 "$rc"
+out=$(shot sh "$SHOT" screen area 2>&1); rc=$?
+check shot-two-words-exit 2 "$rc"
+out=$(shot sh "$SHOT" --help 2>&1); rc=$?
+check shot-help-exit 0 "$rc"
+check_has shot-help-says "$out" 'Usage: personal-os-shot'
+# another folder, with spaces and quotes in its name
+shot_reset
+odd="$SHD/an odd folder/it's here"
+out=$(shot env PERSONAL_OS_SHOT_FOLDER="$odd" sh "$SHOT" 2>&1); rc=$?
+check shot-own-folder-exit 0 "$rc"
+check shot-own-folder-file "$odd/Screenshot_2026-12-11_03-04-05.png" "$out"
+check shot-own-folder-has-it yes "$([ -s "$odd/Screenshot_2026-12-11_03-04-05.png" ] && echo yes || echo no)"
+# the Pictures folder as the system names it
+shot_reset
+printf '#!/bin/sh\necho "%s/Bilder"\n' "$SHD/home" > "$SHD/bin/xdg-user-dir"; chmod +x "$SHD/bin/xdg-user-dir"
+out=$(shot sh "$SHOT" 2>&1)
+check shot-pictures-by-the-system "$SHD/home/Bilder/Screenshots/Screenshot_2026-12-11_03-04-05.png" "$out"
+printf '#!/bin/sh\necho "%s"\n' "$SHD/home" > "$SHD/bin/xdg-user-dir"
+shot_reset
+out=$(shot sh "$SHOT" 2>&1)
+check shot-pictures-is-the-home-folder-itself "$SHD/home/Pictures/Screenshots/Screenshot_2026-12-11_03-04-05.png" "$out"
+rm -f "$SHD/bin/xdg-user-dir"
+# the keys of the desktop start it
+RC=$INC/etc/skel/.config/labwc/rc.xml
+check_has shot-key-print-screen "$(tr -d '\n' < "$RC" | sed 's/<keybind/\n<keybind/g')" '<keybind key="Print">.*<command>personal-os-shot screen</command>'
+check_has shot-key-area "$(tr -d '\n' < "$RC" | sed 's/<keybind/\n<keybind/g')" '<keybind key="W-S-s">.*<command>personal-os-shot area</command>'
+check shot-program-is-shipped yes "$([ -x "$SHOT" ] && echo yes || echo no)"
+for _pkg in grim slurp wl-clipboard; do
+  check "shot-package-$_pkg" 1 "$(grep -cx "$_pkg" "$REPO/image/config/package-lists/personal-os.list.chroot")"
+done
+
+# ---- 8f. the size of the picture on the screen: personal-os-screen ---------------------------------
+# (a made-up wlr-randr that keeps its state like a screen does; the checks are in screen-test.py, which counts its own)
+screen_out=$(timeout 300 "$PY" "$HERE/screen-test.py" "$BIN/personal-os-screen" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$screen_out" | grep -c '^ok ')))
+screen_bad=$(printf '%s\n' "$screen_out" | grep -v '^ok ' | head -n 40)
+if [ -n "$screen_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL screen-size-program\n%s\n' "$screen_bad"
+fi
+check screen-size-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$screen_out" | grep -c '^ok ')" -ge 80 ] && echo yes || echo no)"
+check screen-size-program-is-shipped yes "$([ -x "$BIN/personal-os-screen" ] && echo yes || echo no)"
+check screen-package-wlr-randr 1 "$(grep -cx wlr-randr "$REPO/image/config/package-lists/personal-os.list.chroot")"
+
 # ---- 9. everything is well-formed ------------------------------------------------
 
 for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
@@ -1437,13 +1620,15 @@ for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$H" "$M"
 done
 if command -v shellcheck >/dev/null 2>&1; then
   check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-run" "$H" \
+    "$BIN/personal-os-idle" "$BIN/personal-os-shot" \
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$HERE/look-test.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$HERE/look-test.py" 2>&1 | head -n 6)"
+  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

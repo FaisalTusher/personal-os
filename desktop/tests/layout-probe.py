@@ -8,11 +8,12 @@
       (prints: rail=X0..X1 probe=X0..X1,Y0..Y1; "none" for what is not found)
   layout-probe.py patch VARIANT HOME
       changes the rail's and the window manager's files in HOME, which personal-os-look made, to
-      one of the ways of keeping room for the rail that layout-check.sh compares:
-        current   as made
-        zone      the rail asks for the room itself (the way it was); the window manager keeps none
+      one of the ways of keeping room for the rail that layout-check.sh can compare:
+        current   as made (the rail asks for the room itself; the window manager keeps none)
+        zone      the same, written out again
         margin    the window manager keeps the room; the rail asks for none and sits inside it
         both      both of them (to see what happens when the two are added up)
+      (the way "current" works was found right in the real window manager; the others stay for trying things)
 """
 import sys
 
@@ -115,6 +116,9 @@ def patch(variant, home):
     tag = '<margin top="%d" bottom="%d" left="%d" right="%d" />' % (
         margins["top"], margins["bottom"], margins["left"], margins["right"])
     new, count = re.subn(r"<margin [^>]*/>", tag, text)
+    if count == 0:
+        # the look tool no longer makes a line for it: put one after the theme
+        new, count = re.subn(r"(</theme>)", r"\1\n  " + tag, text, count=1)
     if count != 1:
         sys.exit("rc.xml has %d margin lines, not 1" % count)
     with open(rc, "w") as fh:
