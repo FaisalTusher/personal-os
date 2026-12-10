@@ -143,7 +143,8 @@ case $URL in
   *)
     # a new address each time, so that a cached answer ("not found" before the first publication, or the
     # list of an older version) is not taken for what is published now, and is not made at the real address
-    CODE=$(curl -sS --max-time 60 -o "$WORK/published/Packages" -w '%{http_code}' "${URL}Packages?fresh=$(date +%s)" 2>/dev/null) || CODE=000
+    # (-L: GitHub answers a download with a redirect to the file; the answer that counts is the last one)
+    CODE=$(curl -sSL --max-time 60 -o "$WORK/published/Packages" -w '%{http_code}' "${URL}Packages?fresh=$(date +%s)" 2>/dev/null) || CODE=000
     case $CODE in
       200) HAVE=yes ;;
       404) HAVE=no ;;

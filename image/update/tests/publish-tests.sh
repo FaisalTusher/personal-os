@@ -287,14 +287,25 @@ rm -f "$T/bin/cp" "$T/cp-file"
 # must not be made at the real one), and the read back uses the real one
 cat > "$T/bin/curl" <<STANDIN
 #!/bin/sh
-out=; url=
+# like GitHub: a download that exists is answered with a redirect (302), and 200 only when the redirect is followed (-L)
+out=; url=; follow=0
 while [ \$# -gt 0 ]; do
-  case \$1 in -o) out=\$2; shift ;; -w|--max-time) shift ;; -*) ;; *) url=\$1 ;; esac
+  case \$1 in
+    -o) out=\$2; shift ;;
+    -w|--max-time) shift ;;
+    --location|-[A-Za-z]*L*) follow=1 ;;
+    -*) ;;
+    *) url=\$1 ;;
+  esac
   shift
 done
 echo "\$url" >> "$T/curl.log"
 case \$url in
-  *Packages\?fresh=*) printf '404'; exit 0 ;;
+  *Packages\?fresh=*)
+    if [ ! -f "$PUB/Packages" ]; then printf '404'
+    elif [ "\$follow" = 1 ]; then /bin/cp "$PUB/Packages" "\$out"; printf '200'
+    else : > "\$out"; printf '302'; fi
+    exit 0 ;;
 esac
 [ -f "$PUB/\${url##*/}" ] || exit 22
 /bin/cp "$PUB/\${url##*/}" "\$out"
@@ -310,6 +321,14 @@ check_has https-publish-first-publication "$OUT" 'nothing is published yet'
 check https-look-uses-a-fresh-address 'https://example.invalid/update-stable/Packages?fresh=' "$(head -n 1 "$T/curl.log" | sed 's/[0-9]*$//')"
 check https-read-back-uses-the-real-address 0 "$(tail -n +2 "$T/curl.log" | grep -c '?')"
 check https-read-back-reads-every-file 6 "$(tail -n +2 "$T/curl.log" | wc -l | tr -d ' ')"
+rm -f "$T/curl.log"
+N=$((N + 1)); W=$T/work$N
+OUT=$(env UPDATE_SIGNING_KEY="$(cat "$T/keyA/secret-key.asc")" GH_TOKEN=made-up PATH="$T/bin:$PATH" \
+  sh "$PUBLISH" --repo me/project --deb "$T/debs/personal-os_0.2.1_all.deb" --public-key "$T/keyA/personal-os-archive.asc" --work "$W" \
+  --published-url "https://example.invalid/update-stable/" --readback-tries 2 --readback-wait 0 2>&1); RC=$?
+check https-second-publish-exit 0 "$RC"
+check_has https-second-publish-sees-the-first "$OUT" 'published now: 0\.2\.0; publishing: 0\.2\.1'
+check_has https-second-publish-list "$(cat "$PUB/Packages")" '^Version: 0\.2\.1$'
 rm -f "$T/bin/curl"
 
 # ---- 6. the program itself ------------------------------------------------------------------------------------------------------
