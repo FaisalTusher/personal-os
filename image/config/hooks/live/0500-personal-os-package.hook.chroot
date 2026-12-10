@@ -8,7 +8,8 @@
 # (see image/update/package-overrides) and cannot come back over ours.
 set -eu
 
-DEB=/var/tmp/personal-os-package/personal-os.deb
+# (Not in /tmp or /var/tmp: a hook of live-build's own, 8070, empties both before this one runs.)
+DEB=/usr/share/personal-os-build/personal-os.deb
 if [ ! -f "$DEB" ]; then
   echo "personal-os: $DEB is missing; the build did not put the package in the image" >&2
   exit 1
@@ -19,7 +20,7 @@ dpkg -i "$DEB"
 VERSION=$(dpkg-deb -f "$DEB" Version)
 mkdir -p /var/lib/personal-os/update/current
 cp "$DEB" "/var/lib/personal-os/update/current/personal-os_${VERSION}_all.deb"
-rm -rf /var/tmp/personal-os-package
+rm -rf /usr/share/personal-os-build
 
 # Everything the package put in place must be there.
 for f in /usr/local/bin/open-app /usr/lib/os-release /etc/issue /usr/share/personal-os/package-overrides; do

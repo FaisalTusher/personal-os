@@ -452,7 +452,7 @@ for f in usr/local/bin/personal-os-greeter usr/local/bin/personal-os-desktop etc
          usr/share/personal-os/greeter.css etc/personal-os/greeter.conf usr/share/plymouth/themes/personal-os/watermark.png; do
   check "stage-all-has-${f##*/}" yes "$([ -s "$I/$f" ] && echo yes || echo no)"
 done
-check stage-all-makes-the-package yes "$([ -s "$A/includes.chroot_after_packages/var/tmp/personal-os-package/personal-os.deb" ] && echo yes || echo no)"
+check stage-all-makes-the-package yes "$([ -s "$A/includes.chroot_after_packages/usr/share/personal-os-build/personal-os.deb" ] && echo yes || echo no)"
 check stage-all-programs-can-run "" "$(find "$I/usr/local/bin" "$I/usr/share/personal-os/initramfs" "$A/hooks/live" -type f ! -perm -0111 \( -name '*personal-os*' -o -name 'plymouth-hook' \) | head -n 3)"
 check_has stage-all-quiet-start "$(cat "$I/etc/default/grub.d/50-personal-os.cfg")" ' quiet splash loglevel=3"$'
 S=nosplash; stage S=nosplash WITH_SPLASH=0

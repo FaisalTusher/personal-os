@@ -320,7 +320,8 @@ stage() {
   # shellcheck disable=SC2086  # _notes is empty or "--notes FILE"
   sh "$HERE/update/build-package.sh" --root "$inc" --version "$OS_VERSION" --out "$_debdir" $_notes >/dev/null ||
     die "the Personal OS package could not be built"
-  _incl=$cfg/includes.chroot_after_packages/var/tmp/personal-os-package
+  # (Not under /tmp or /var/tmp: live-build's own hook 8070 empties both before ours runs.)
+  _incl=$cfg/includes.chroot_after_packages/usr/share/personal-os-build
   mkdir -p "$_incl"
   cp "$_debdir/personal-os_${OS_VERSION}_all.deb" "$_incl/personal-os.deb"
   chmod 0644 "$_incl/personal-os.deb"

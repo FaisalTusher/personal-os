@@ -1528,8 +1528,17 @@ check build-restage-keeps-lb-files yes "$([ -f "$T/work/config/package-lists/liv
 check build-restage-drops-stale no "$([ -e "$T/work/pkgroot/etc/stale-file" ] && echo yes || echo no)"
 check build-restage-empties-old-name no "$([ -e "$T/work/config/includes.chroot" ] && echo yes || echo no)"
 # the only file live-build is given to copy in is the package
-check build-include-folder-holds-only-the-package "/var/tmp/personal-os-package/personal-os.deb" \
+check build-include-folder-holds-only-the-package "/usr/share/personal-os-build/personal-os.deb" \
   "$(cd "$T/work/config/includes.chroot_after_packages" && find . -type f | sed 's|^\./|/|')"
+# the hook reads the package from where the build script puts it, and that is not a folder that
+# live-build empties (its own hook 8070 empties /tmp and /var/tmp before the hooks of ours run: the
+# first cloud build with the package found its file gone)
+HOOKDEB=$(sed -n 's|^DEB=||p' "$REPO/image/config/hooks/live/0500-personal-os-package.hook.chroot")
+check build-hook-reads-where-the-package-is-put "$HOOKDEB" \
+  "$(cd "$T/work/config/includes.chroot_after_packages" && find . -type f | sed 's|^\./|/|')"
+case $HOOKDEB in /tmp/*|/var/tmp/*) _emptied=yes ;; *) _emptied=no ;; esac
+check build-package-not-in-a-folder-live-build-empties no "$_emptied"
+check build-hook-removes-the-staged-package yes "$(grep -q '^rm -rf /usr/share/personal-os-build$' "$REPO/image/config/hooks/live/0500-personal-os-package.hook.chroot" && echo yes || echo no)"
 OSV=$(sed -n 's/^OS_VERSION="\(.*\)"$/\1/p' "$REPO/image/settings.sh")
 check build-package-is-in-the-staging-folder yes "$([ -f "$T/work/pkgroot.deb/personal-os_${OSV}_all.deb" ] && echo yes || echo no)"
 check build-package-version-set no "$([ -z "$OSV" ] && echo yes || echo no)"
