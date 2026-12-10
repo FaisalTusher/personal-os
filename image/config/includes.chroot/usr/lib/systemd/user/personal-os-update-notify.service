@@ -1,0 +1,6 @@
+[Unit]
+Description=Tell about new Personal OS updates
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/personal-os-update notify

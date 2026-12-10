@@ -63,26 +63,26 @@ pad 4 > "$T/Two.app/Contents/MacOS/b"
 mkdir -p "$T/folder"
 
 # ---- detection -------------------------------------------------------------
-check detect-pe          win-exe        "$(kind "$T/app.exe")"
+check detect-pe          exe        "$(kind "$T/app.exe")"
 check detect-fake-exe    unknown        "$(kind "$T/fake.exe")"
-check detect-msi         win-msi        "$(kind "$T/setup.msi")"
+check detect-msi         msi        "$(kind "$T/setup.msi")"
 check detect-ole-not-msi unknown        "$(kind "$T/letter.doc")"
-check detect-elf         linux-elf      "$(kind "$T/prog")"
-check detect-appimage    linux-appimage "$(kind "$T/tool.AppImage")"
-check detect-macho       mac-macho      "$(kind "$T/macprog")"
-check detect-fat-macho   mac-macho      "$(kind "$T/fatprog")"
+check detect-elf         native-elf      "$(kind "$T/prog")"
+check detect-appimage    native-appimage "$(kind "$T/tool.AppImage")"
+check detect-macho       macho      "$(kind "$T/macprog")"
+check detect-fat-macho   macho      "$(kind "$T/fatprog")"
 check detect-java-class  unknown        "$(kind "$T/Thing.class")"
-check detect-apk         android-apk    "$(kind "$T/game.apk")"
-check detect-apk-noext   android-apk    "$(kind "$T/noext")"
+check detect-apk         apk    "$(kind "$T/game.apk")"
+check detect-apk-noext   apk    "$(kind "$T/noext")"
 check detect-zip         unknown        "$(kind "$T/plain.zip")"
-check detect-deb         linux-deb      "$(kind "$T/pkg.deb")"
-check detect-pkg         mac-pkg        "$(kind "$T/inst.pkg")"
-check detect-dmg         mac-dmg        "$(kind "$T/disk.dmg")"
-check detect-bat         win-script     "$(kind "$T/run.BAT")"
-check detect-shell       linux-script   "$(kind "$T/script.sh")"
-check detect-flatpak     linux-flatpak  "$(kind "$T/thing.flatpakref")"
+check detect-deb         native-deb      "$(kind "$T/pkg.deb")"
+check detect-pkg         pkg        "$(kind "$T/inst.pkg")"
+check detect-dmg         dmg        "$(kind "$T/disk.dmg")"
+check detect-bat         bat     "$(kind "$T/run.BAT")"
+check detect-shell       native-script   "$(kind "$T/script.sh")"
+check detect-flatpak     native-flatpak  "$(kind "$T/thing.flatpakref")"
 check detect-text        unknown        "$(kind "$T/notes.txt")"
-check detect-app         mac-app        "$(kind "$T/Cool.app")"
+check detect-app         appdir        "$(kind "$T/Cool.app")"
 check detect-folder      unknown        "$(kind "$T/folder")"
 
 # ---- fake layers on PATH ---------------------------------------------------
@@ -97,7 +97,7 @@ done
 mkfake_sandbox() { # DIR
   {
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/sandbox.log"\n' "$T"
-    # like the real one: the Windows drive is made, and named to the program
+    # like the real one: the .exe drive is made, and named to the program
     printf 'if [ "$1" = --wineprefix ]; then mkdir -p "$2"; WINEPREFIX=$2; export WINEPREFIX; fi\n'
     printf 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
   } > "$1/personal-os-sandbox"
@@ -164,7 +164,7 @@ case $(PATH=$WITH "$OA" --dry-run --no-sandbox "$T/app.exe" 2>&1 >/dev/null) in
   *"without the sandbox"*) check no-sandbox-warns ok ok ;;
   *) check no-sandbox-warns "a warning" "none" ;;
 esac
-# the sandbox only applies to Windows programs
+# the sandbox only applies to .exe programs
 check share-ignored-linux "'$T/prog'" "$(dry --share "$T/docs" "$T/prog")"
 
 # ---- exit codes ------------------------------------------------------------
@@ -178,7 +178,7 @@ check exit-share-noarg 2 "$(code env PATH="$WITH" "$OA" --share)"
 check exit-dmg         4 "$(code env PATH="$WITH" "$OA" "$T/disk.dmg")"
 check exit-unknown     4 "$(code env PATH="$WITH" "$OA" "$T/notes.txt")"
 check exit-two-exes    4 "$(code env PATH="$WITH" "$OA" "$T/Two.app")"
-# The program name inside a Mac app comes from the app itself; it must not be
+# The program name inside a .app program comes from the app itself; it must not be
 # able to point outside the app's own program folder.
 mkdir -p "$T/Sly.app/Contents/MacOS"
 printf '<plist><dict><key>CFBundleExecutable</key><string>../outside</string></dict></plist>' > "$T/Sly.app/Contents/Info.plist"
@@ -198,8 +198,8 @@ if ! PATH=$WITHOUT command -v wine >/dev/null 2>&1; then
   check exit-no-waydroid 3 "$(code env PATH="$WITHOUT" "$OA" "$T/game.apk")"
   msg=$(PATH=$WITHOUT "$OA" "$T/app.exe" 2>&1)
   case $msg in
-    *"Windows layer is not installed"*) check msg-no-wine ok ok ;;
-    *) check msg-no-wine "mentions the Windows layer" "$msg" ;;
+    *".exe layer is not installed"*) check msg-no-wine ok ok ;;
+    *) check msg-no-wine "mentions the .exe layer" "$msg" ;;
   esac
 fi
 
@@ -248,7 +248,7 @@ check run-sandbox-args \
 PATH=$WITH "$OA" "$T/macprog"
 check run-darling "$T/macprog" "$(cat "$T/darling.log" 2>/dev/null)"
 
-# ---- the Windows drive is set up once, quietly ------------------------------
+# ---- the .exe drive is set up once, quietly ------------------------------
 DRIVE=$HOME/.local/share/personal-os/wine/default
 # the run above was the first: Wine's set-up ran before the program, with its
 # download offers switched off for that step
@@ -256,24 +256,24 @@ check drive-set-up-first "--init|mscoree=d;mshtml=d|-all" "$(cat "$T/wineboot.lo
 check drive-is-there yes "$([ -f "$DRIVE/system.reg" ] && echo yes || echo no)"
 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
 check drive-set-up-only-once 1 "$(wc -l < "$T/wineboot.log" | tr -d ' ')"
-# asked for by itself (Settings does, right after Windows apps are turned on)
+# asked for by itself (Settings does, right after PC programs are turned on)
 rm -rf "$DRIVE" "$T/wineboot.log"
-out=$(PATH=$WITH "$OA" --prepare-windows 2>&1)
+out=$(PATH=$WITH "$OA" --prepare-exe 2>&1)
 check prepare-exit 0 "$?"
 check prepare-ran "--init|mscoree=d;mshtml=d|-all" "$(cat "$T/wineboot.log" 2>/dev/null)"
-case $out in *"Your Windows drive is ready."*) check prepare-says ok ok ;; *) check prepare-says "ready" "$out" ;; esac
-out=$(PATH=$WITH "$OA" --prepare-windows 2>&1)
+case $out in *"Your .exe drive is ready."*) check prepare-says ok ok ;; *) check prepare-says "ready" "$out" ;; esac
+out=$(PATH=$WITH "$OA" --prepare-exe 2>&1)
 check prepare-again "0 1" "$? $(wc -l < "$T/wineboot.log" | tr -d ' ')"
-check prepare-as-root 6 "$(code env PATH="$WITH" PERSONAL_OS_TEST_UID=0 "$OA" --prepare-windows)"
-check prepare-no-sandbox 3 "$(code env PATH="$WITH_NOSB" "$OA" --prepare-windows)"
+check prepare-as-root 6 "$(code env PATH="$WITH" PERSONAL_OS_TEST_UID=0 "$OA" --prepare-exe)"
+check prepare-no-sandbox 3 "$(code env PATH="$WITH_NOSB" "$OA" --prepare-exe)"
 if ! PATH=$WITHOUT command -v wine >/dev/null 2>&1; then
-  check prepare-no-wine 3 "$(code env PATH="$WITHOUT" "$OA" --prepare-windows)"
+  check prepare-no-wine 3 "$(code env PATH="$WITHOUT" "$OA" --prepare-exe)"
 fi
 # the set-up fails: the program is not started on half a drive
 rm -rf "$DRIVE" "$T/wine.log"; : > "$T/wineboot-fails"
 check drive-set-up-fails 5 "$(code env PATH="$WITH" PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/app.exe")"
 check drive-set-up-fails-no-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
-check prepare-fails 5 "$(code env PATH="$WITH" "$OA" --prepare-windows)"
+check prepare-fails 5 "$(code env PATH="$WITH" "$OA" --prepare-exe)"
 rm -f "$T/wineboot-fails"
 # Wine is told to keep its notes to itself, unless you ask for them
 printf '#!/bin/sh\nprintf "%%s" "${WINEDEBUG:-unset}" > "%s/winedebug.log"\n' "$T" > "$FAKE/wine"
@@ -286,18 +286,18 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/wine.log"\n' "$T" > "$FAKE/wine"
 # ---- a kind of app that is switched off is not used -----------------------------
 OFFROOT=$T/offroot
 mkdir -p "$OFFROOT/var/lib/personal-os/modules"
-echo off > "$OFFROOT/var/lib/personal-os/modules/windows"
+echo off > "$OFFROOT/var/lib/personal-os/modules/exe"
 rm -f "$T/wine.log"
 out=$(PATH=$WITH PERSONAL_OS_ROOT=$OFFROOT PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
 check off-exit 3 "$?"
-case $out in *"Windows layer is switched off. Turn it on in Settings, under Apps"*) check off-says ok ok ;; *) check off-says "switched off" "$out" ;; esac
+case $out in *".exe layer is switched off. Turn it on in Settings, under Apps"*) check off-says ok ok ;; *) check off-says "switched off" "$out" ;; esac
 check off-no-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
 check off-dry-run 3 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" --dry-run "$T/app.exe")"
-check off-prepare 3 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" --prepare-windows)"
-echo on > "$OFFROOT/var/lib/personal-os/modules/windows"
+check off-prepare 3 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" --prepare-exe)"
+echo on > "$OFFROOT/var/lib/personal-os/modules/exe"
 check on-again-runs 0 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/app.exe")"
 # other kinds are not touched by the Windows switch
-echo off > "$OFFROOT/var/lib/personal-os/modules/windows"
+echo off > "$OFFROOT/var/lib/personal-os/modules/exe"
 check off-windows-leaves-mac 0 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" "$T/macprog")"
 check off-windows-leaves-linux 0 "$(code env PATH="$WITH" PERSONAL_OS_ROOT="$OFFROOT" "$OA" --dry-run "$T/prog")"
 
@@ -312,7 +312,7 @@ chmod +x "$WIN/personal-os-settings"
 WITHWIN="$WIN:/usr/bin:/bin"
 rm -f "$T/settings.log" "$T/wine.log"
 PATH=$WITHWIN PERSONAL_OS_WINDOW=1 DISPLAY=:0 PERSONAL_OS_ROOT=$OFFROOT PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
-check window-off-opens-settings "apps --want windows --file $T/app.exe" "$(cat "$T/settings.log" 2>/dev/null)"
+check window-off-opens-settings "apps --want exe --file $T/app.exe" "$(cat "$T/settings.log" 2>/dev/null)"
 check window-off-no-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
 # memory is short: a question; "start anyway" starts, anything else does not
 rm -f "$T/settings.log" "$T/wine.log"; echo 0 > "$T/settings-answer"
@@ -377,7 +377,7 @@ rm -f "$T/wine-arg.log"
 (cd "$T/dash" && PATH=$WITH2 PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" -- -dash.exe >/dev/null 2>&1)
 check hostile-leading-dash "$T/dash/-dash.exe" "$(cat "$T/wine-arg.log" 2>/dev/null)"
 
-# A program installed inside the Windows drive is not shared a second time
+# A program installed inside the .exe drive is not shared a second time
 # (a read-only copy of its own file would stop it updating or removing itself).
 DRV=$HOME/.local/share/personal-os/wine/default
 mkdir -p "$DRV/drive_c/Program Files/App"
@@ -394,44 +394,44 @@ esac
 BIN=$HERE/../bin
 mkdir -p "$T/proj"
 rm -f "$T/sandbox.log"
-(cd "$T/proj" && PATH=$WITH "$BIN/cmd" /c dir)
+(cd "$T/proj" && PATH=$WITH "$BIN/exe-prompt" /c dir)
 check wrap-cmd "cmd /c dir" "$(cat "$T/wine.log")"
 check wrap-cmd-sandbox \
   "--wineprefix $HOME/.local/share/personal-os/wine/default --keep-terminal --share $T/proj -- wine cmd /c dir" \
   "$(cat "$T/sandbox.log")"
 # started from the home folder: nothing of it is shared
 rm -f "$T/sandbox.log"
-(cd "$HOME" && PATH=$WITH "$BIN/cmd" /c dir 2>/dev/null)
+(cd "$HOME" && PATH=$WITH "$BIN/exe-prompt" /c dir 2>/dev/null)
 check wrap-cmd-home \
   "--wineprefix $HOME/.local/share/personal-os/wine/default --keep-terminal -- wine cmd /c dir" \
   "$(cat "$T/sandbox.log")"
 # switched off on purpose
 rm -f "$T/sandbox.log" "$T/wine.log"
-(cd "$T/proj" && PERSONAL_OS_NO_SANDBOX=1 PATH=$WITH "$BIN/cmd" /c dir 2>/dev/null)
+(cd "$T/proj" && PERSONAL_OS_NO_SANDBOX=1 PATH=$WITH "$BIN/exe-prompt" /c dir 2>/dev/null)
 check wrap-cmd-nosandbox "cmd /c dir" "$(cat "$T/wine.log")"
 check wrap-cmd-nosandbox-direct "no" "$([ -e "$T/sandbox.log" ] && echo yes || echo no)"
-check wrap-cmd-root 6 "$(code env PATH="$WITH" PERSONAL_OS_TEST_UID=0 "$BIN/cmd")"
-check wrap-cmd-no-sandbox-installed 3 "$(code env PATH="$WITH_NOSB" "$BIN/cmd")"
+check wrap-cmd-root 6 "$(code env PATH="$WITH" PERSONAL_OS_TEST_UID=0 "$BIN/exe-prompt")"
+check wrap-cmd-no-sandbox-installed 3 "$(code env PATH="$WITH_NOSB" "$BIN/exe-prompt")"
 
-PATH=$WITH "$BIN/mac"
+PATH=$WITH "$BIN/apple-shell"
 check wrap-mac "shell" "$(cat "$T/darling.log")"
 # Waydroid opens its shell only for the administrator: the wrapper goes through sudo
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/sudo.log"\nexec "$@"\n' "$T" > "$FAKE/sudo"
 chmod +x "$FAKE/sudo"
 rm -f "$T/waydroid.log" "$T/sudo.log"
-PATH=$WITH "$BIN/android" ls /sdcard
+PATH=$WITH "$BIN/phone-system" ls /sdcard
 check wrap-android "shell ls /sdcard" "$(cat "$T/waydroid.log")"
 check wrap-android-through-sudo "waydroid shell ls /sdcard" "$(cat "$T/sudo.log")"
 rm -f "$T/waydroid.log" "$T/sudo.log"
-PERSONAL_OS_TEST_UID=0 PATH=$WITH "$BIN/android"
+PERSONAL_OS_TEST_UID=0 PATH=$WITH "$BIN/phone-system"
 check wrap-android-as-root "shell" "$(cat "$T/waydroid.log")"
 check wrap-android-as-root-no-sudo no "$([ -e "$T/sudo.log" ] && echo yes || echo no)"
 rm -f "$FAKE/sudo"
 if ! PATH=$WITHOUT command -v waydroid >/dev/null 2>&1; then
-  check wrap-android-missing 3 "$(code env PATH="$WITHOUT" "$BIN/android")"
+  check wrap-android-missing 3 "$(code env PATH="$WITHOUT" "$BIN/phone-system")"
 fi
 if ! PATH=$WITHOUT command -v wine >/dev/null 2>&1; then
-  check wrap-cmd-missing 3 "$(code env PATH="$WITHOUT" "$BIN/cmd")"
+  check wrap-cmd-missing 3 "$(code env PATH="$WITHOUT" "$BIN/exe-prompt")"
 fi
 
 # ---- Android: the system is started, the app installed, then opened --------------
@@ -476,17 +476,17 @@ exit 0
 EOF
 chmod +x "$AND/waydroid"
 WITHAND="$AND:/usr/bin:/bin"
-# (a person who has used Android apps before: the choice about windows is made)
+# (a person who has used phone apps before: the choice about windows is made)
 android_fresh() { rm -rf "$AS"; mkdir -p "$AS"; printf 'Name: Game\npackageName: org.example.game\n' > "$AS/new-apps"; printf true > "$AS/own-windows"; }
 android_calls() { grep -v -e '^status' -e '^app list' -e '^prop get' "$AS/calls" 2>/dev/null | tr '\n' ';'; }
-aopen() { env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$@" "$OA" "$T/game.apk"; }
+aopen() { env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_PHONE_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$@" "$OA" "$T/game.apk"; }
 
 android_fresh
 out=$(aopen 2>&1); rc=$?
 check android-open-exit 0 "$rc"
 check android-open-steps "session start;app install $T/game.apk;app launch org.example.game;" "$(android_calls)"
 check_has() { if printf '%s\n' "$2" | grep -Eq -- "$3"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL %s\n  wanted: %s\n  in: %s\n' "$1" "$3" "$2"; fi; }
-check_has android-open-says-starting "$out" 'starting the Android system'
+check_has android-open-says-starting "$out" 'starting the phone system'
 # the system is up already: it is not started a second time, and nothing is said about starting
 : > "$AS/calls"; rm -f "$AS/installed"
 out=$(aopen 2>&1)
@@ -512,11 +512,11 @@ cp "$AND/waydroid" "$AND/personal-os-sandbox" "$T/android-run/"
 printf '#!/bin/sh\necho "in a compartment: $*" >> "%s/calls"\nexec "$@"\n' "$AS" > "$T/android-run/personal-os-run"
 chmod +x "$T/android-run/personal-os-run"
 android_fresh
-env PATH="$T/android-run:/usr/bin:/bin" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/game.apk" >/dev/null 2>&1
+env PATH="$T/android-run:/usr/bin:/bin" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_PHONE_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/game.apk" >/dev/null 2>&1
 check android-session-in-its-own-compartment "in a compartment: waydroid session start;session start;app install $T/game.apk;app launch org.example.game;" "$(android_calls)"
 # it never comes up
 android_fresh; : > "$AS/never-starts"
-out=$(aopen PERSONAL_OS_ANDROID_WAIT=6 2>&1); rc=$?
+out=$(aopen PERSONAL_OS_PHONE_WAIT=6 2>&1); rc=$?
 check android-never-starts 5 "$rc"
 check_has android-never-starts-says "$out" 'did not start in 6 seconds'
 check android-never-starts-installs-nothing "session start;" "$(android_calls)"
@@ -525,26 +525,26 @@ android_fresh; : > "$AS/install-fails"
 out=$(aopen 2>&1); rc=$?
 check android-install-fails 5 "$rc"
 check_has android-install-fails-says "$out" 'could not install'
-# the app was there before (nothing new in the list), or two appeared: Android itself is shown
+# the app was there before (nothing new in the list), or two appeared: the phone system itself is shown
 android_fresh; : > "$AS/new-apps"
 out=$(aopen 2>&1)
 check android-nothing-new "session start;app install $T/game.apk;show-full-ui;" "$(android_calls)"
-check_has android-nothing-new-says "$out" 'Android itself is shown'
+check_has android-nothing-new-says "$out" 'the phone system itself is shown'
 android_fresh; printf 'packageName: org.example.one\npackageName: org.example.two\n' > "$AS/new-apps"
 aopen >/dev/null 2>&1
 check android-two-new "session start;app install $T/game.apk;show-full-ui;" "$(android_calls)"
 # little memory: not started; but with Android running already its memory is taken, so the app is opened
 android_fresh
-check android-low-memory 5 "$(code env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/game.apk")"
+check android-low-memory 5 "$(code env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_PHONE_STEP=0 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/game.apk")"
 check android-low-memory-starts-nothing "" "$(android_calls)"
 : > "$AS/started"; echo 5 > "$AS/looks"
-check android-low-memory-but-running 0 "$(code env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/game.apk")"
+check android-low-memory-but-running 0 "$(code env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_PHONE_STEP=0 PERSONAL_OS_MEMINFO="$T/low-meminfo" "$OA" "$T/game.apk")"
 # as root: never
 android_fresh
 check android-as-root 6 "$(code env PATH="$WITHAND" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/game.apk")"
 check android-as-root-starts-nothing "" "$(android_calls)"
 # switched off in Settings
-android_fresh; mkdir -p "$T/offroot/var/lib/personal-os/modules"; echo off > "$T/offroot/var/lib/personal-os/modules/android"
+android_fresh; mkdir -p "$T/offroot/var/lib/personal-os/modules"; echo off > "$T/offroot/var/lib/personal-os/modules/apk"
 out=$(aopen PERSONAL_OS_ROOT="$T/offroot" 2>&1); rc=$?
 check android-switched-off 3 "$rc"
 check_has android-switched-off-says "$out" 'switched off.*Settings'
@@ -601,8 +601,8 @@ for name, package, utf8, first in (("named8", "org.example.game", True, "manifes
 with zipfile.ZipFile(folder + "/broken.apk", "w") as z:
     z.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00\xff\xff\xff\x7f" + b"\x01\x00\x1c\x00\xff\xff")
 EOF
-  aopen_file() { _f=$1; shift; env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_ANDROID_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$@" "$OA" "$T/$_f"; }
-  check apk-kind-named android-apk "$(kind "$T/named8.apk")"
+  aopen_file() { _f=$1; shift; env PATH="$WITHAND" PERSONAL_OS_NO_WINDOW=1 PERSONAL_OS_PHONE_STEP=0 PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$@" "$OA" "$T/$_f"; }
+  check apk-kind-named apk "$(kind "$T/named8.apk")"
   # two new apps appear, but the file named its own
   android_fresh; printf 'packageName: org.example.other\npackageName: org.example.game\n' > "$AS/new-apps"
   aopen_file named8.apk >/dev/null 2>&1
@@ -610,7 +610,7 @@ EOF
   android_fresh; printf 'packageName: org.example.other\npackageName: com.example.app_two\n' > "$AS/new-apps"
   aopen_file named16.apk >/dev/null 2>&1
   check apk-named-utf16 "session start;app install $T/named16.apk;app launch com.example.app_two;" "$(android_calls)"
-  # Android never lists it among the apps that can be opened: Android itself is shown
+  # Android never lists it among the apps that can be opened: the phone system itself is shown
   android_fresh; printf 'packageName: org.example.other\n' > "$AS/new-apps"
   out=$(aopen_file named8.apk 2>&1)
   check apk-named-but-not-listed "session start;app install $T/named8.apk;show-full-ui;" "$(android_calls)"
@@ -625,10 +625,10 @@ fi
 
 # the android command
 android_fresh
-PATH=$WITHAND "$BIN/android" --show; PATH=$WITHAND "$BIN/android" --apps >/dev/null 2>&1; PATH=$WITHAND "$BIN/android" --status >/dev/null; PATH=$WITHAND "$BIN/android" --stop
+PATH=$WITHAND "$BIN/phone-system" --show; PATH=$WITHAND "$BIN/phone-system" --apps >/dev/null 2>&1; PATH=$WITHAND "$BIN/phone-system" --status >/dev/null; PATH=$WITHAND "$BIN/phone-system" --stop
 check wrap-android-words "show-full-ui;app list;status;session stop;" "$(tr '\n' ';' < "$AS/calls")"
-check wrap-android-switched-off 3 "$(code env PATH="$WITHAND" PERSONAL_OS_ROOT="$T/offroot" "$BIN/android" --show)"
-check_has wrap-android-help "$(PATH=$WITHAND "$BIN/android" --help)" 'android --stop'
+check wrap-android-switched-off 3 "$(code env PATH="$WITHAND" PERSONAL_OS_ROOT="$T/offroot" "$BIN/phone-system" --show)"
+check_has wrap-android-help "$(PATH=$WITHAND "$BIN/phone-system" --help)" 'phone-system --stop'
 
 # ---- every program opened is an app of its own (personal-os-run) ----------------
 # With the runner on the computer, what open-app and cmd start goes through
@@ -655,15 +655,15 @@ rm -f "$T/runner.log"
 PATH=$WITHRUN PERSONAL_OS_NO_RUNNER=1 PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
 check runner-can-be-left-out no "$([ -e "$T/runner.log" ] && echo yes || echo no)"
 rm -f "$T/runner.log"
-(cd "$T/proj" && PATH=$WITHRUN "$BIN/cmd" /c dir 2>/dev/null)
+(cd "$T/proj" && PATH=$WITHRUN "$BIN/exe-prompt" /c dir 2>/dev/null)
 check runner-cmd \
   "personal-os-sandbox --wineprefix $HOME/.local/share/personal-os/wine/default --keep-terminal --share $T/proj -- wine cmd /c dir" \
   "$(cat "$T/runner.log" 2>/dev/null)"
 
-# ---- .NET programs: Wine Mono is put into the Windows drive, once -----------------------
+# ---- .NET programs: Wine Mono is put into the .exe drive, once -----------------------
 # $2 below is always a literal escape sequence written in this file, so it is safe as a format
 # shellcheck disable=SC2059
-dotnet_pe() { # BITS CLR-ENTRY FILE: a made-up Windows program header with the .NET entry as given
+dotnet_pe() { # BITS CLR-ENTRY FILE: a made-up .exe program header with the .NET entry as given
   case $1 in
     32) { printf 'MZ'; pad 58; printf '\100\000\000\000'; printf 'PE\000\000'; pad 20; printf '\013\001'; pad 206; printf "$2"; pad 64; } > "$3" ;;
     64) { printf 'MZ'; pad 58; printf '\100\000\000\000'; printf 'PE\000\000'; pad 20; printf '\013\002'; pad 222; printf "$2"; pad 64; } > "$3" ;;
@@ -686,7 +686,7 @@ check dotnet-pointer-far-off native "$(isnet "$T/lie.exe")"
 check dotnet-unknown-header  native "$(isnet "$T/rom.exe")"
 check dotnet-elf             native "$(isnet "$T/prog")"
 check dotnet-text            native "$(isnet "$T/notes.txt")"
-check dotnet-kind-unchanged  win-exe "$(kind "$T/net64.exe")"
+check dotnet-kind-unchanged  exe "$(kind "$T/net64.exe")"
 
 # the fake Wine here keeps every call, and puts "Wine Mono" into the drive when asked to install it
 FAKE_DN=$T/fake-dotnet
@@ -712,7 +712,7 @@ calls() { tr '\n' ';' < "$T/winecalls.log"; }
 
 rm -rf "${DRIVES:?}"
 OUT=$(net "$T/rootdn" "$T/net64.exe")
-check dotnet-first-run-says "open-app: setting up .NET in your Windows drive (once, a few seconds)" "$(printf '%s\n' "$OUT" | grep 'setting up .NET')"
+check dotnet-first-run-says "open-app: setting up .NET in your .exe drive (once, a few seconds)" "$(printf '%s\n' "$OUT" | grep 'setting up .NET')"
 check dotnet-first-run-calls "msiexec /i $MSI /qn;$T/net64.exe;" "$(calls)"
 check dotnet-first-run-in-drive yes "$([ -d "$DRIVES/default/drive_c/windows/mono/mono-2.0" ] && echo yes || echo no)"
 OUT=$(net "$T/rootdn" "$T/net64.exe")
@@ -733,14 +733,14 @@ rm -rf "${DRIVES:?}"
 : > "$T/msi-fails"
 OUT=$(net "$T/rootdn" "$T/net64.exe")
 rm -f "$T/msi-fails"
-check dotnet-install-fails-says "yes" "$(printf '%s\n' "$OUT" | grep -q 'could not be put into your Windows drive' && echo yes || echo no)"
+check dotnet-install-fails-says "yes" "$(printf '%s\n' "$OUT" | grep -q 'could not be put into your .exe drive' && echo yes || echo no)"
 check dotnet-install-fails-still-starts "msiexec /i $MSI /qn;$T/net64.exe;" "$(calls)"
 rm -rf "${DRIVES:?}"
 OUT=$(net "$T/rootdn" "$T/net64.exe" --no-sandbox)
 check dotnet-no-sandbox-leaves-it "$T/net64.exe;" "$(calls)"
 # what is only shown
 rm -rf "${DRIVES:?}"
-check dotnet-dry-run-says "yes" "$(PATH="$FAKE_DN:/usr/bin:/bin" PERSONAL_OS_ROOT="$T/rootdn" "$OA" --dry-run "$T/net64.exe" 2>&1 | grep -q '^# a .NET program: Wine Mono is put into the Windows drive first' && echo yes || echo no)"
+check dotnet-dry-run-says "yes" "$(PATH="$FAKE_DN:/usr/bin:/bin" PERSONAL_OS_ROOT="$T/rootdn" "$OA" --dry-run "$T/net64.exe" 2>&1 | grep -q '^# a .NET program: Wine Mono is put into the .exe drive first' && echo yes || echo no)"
 check dotnet-dry-run-native-silent "no" "$(PATH="$FAKE_DN:/usr/bin:/bin" PERSONAL_OS_ROOT="$T/rootdn" "$OA" --dry-run "$T/native64.exe" 2>&1 | grep -q 'Wine Mono' && echo yes || echo no)"
 check dotnet-dry-run-touches-nothing "no" "$([ -d "$DRIVES/default" ] && echo yes || echo no)"
 rm -rf "${DRIVES:?}"
@@ -777,7 +777,7 @@ check run-iso-exit 0 "$?"
 check run-iso "open $T/disc.iso" "$(cat "$T/vm.log" 2>/dev/null)"
 # the virtual PC program makes its own compartment, with room for its memory: none is put around it
 check run-iso-no-outer-compartment no "$([ -e "$T/runner.log" ] && echo yes || echo no)"
-# no Windows layer is needed to open a disc
+# no .exe layer is needed to open a disc
 rm -f "$T/vm.log"
 check run-iso-needs-no-wine 0 "$(code env PATH="$WITHQ" "$OA" "$T/disc.iso")"
 check run-iso-needs-no-wine-ran "open $T/disc.iso" "$(cat "$T/vm.log" 2>/dev/null)"
@@ -793,19 +793,19 @@ for d in /usr/bin /bin; do
 done
 out=$(PATH=$NOQ "$OA" "$T/disc.iso" 2>&1); rc=$?
 check iso-not-installed-exit 3 "$rc"
-check_has iso-not-installed-says "$out" 'the virtual PC layer is not installed\. Turn it on in Settings, under Apps \(or: sudo personal-os-module on windows-pc\)\.'
+check_has iso-not-installed-says "$out" 'the virtual PC layer is not installed\. Turn it on in Settings, under Apps \(or: sudo personal-os-module on vpc\)\.'
 check iso-not-installed-dry-run 3 "$(code env PATH="$NOQ" "$OA" --dry-run "$T/disc.iso")"
 # switched off in Settings
 mkdir -p "$T/offq/var/lib/personal-os/modules"
-echo off > "$T/offq/var/lib/personal-os/modules/windows-pc"
+echo off > "$T/offq/var/lib/personal-os/modules/vpc"
 rm -f "$T/vm.log"
 out=$(PATH=$WITHQ PERSONAL_OS_ROOT=$T/offq "$OA" "$T/disc.iso" 2>&1); rc=$?
 check iso-off-exit 3 "$rc"
-check_has iso-off-says "$out" 'the virtual PC layer is switched off\. Turn it on in Settings, under Apps \(or: sudo personal-os-module on windows-pc\)\.'
+check_has iso-off-says "$out" 'the virtual PC layer is switched off\. Turn it on in Settings, under Apps \(or: sudo personal-os-module on vpc\)\.'
 check iso-off-no-run no "$([ -e "$T/vm.log" ] && echo yes || echo no)"
 # the Windows switch is another switch
-echo on > "$T/offq/var/lib/personal-os/modules/windows-pc"
-echo off > "$T/offq/var/lib/personal-os/modules/windows"
+echo on > "$T/offq/var/lib/personal-os/modules/vpc"
+echo off > "$T/offq/var/lib/personal-os/modules/exe"
 check iso-windows-off-leaves-discs 0 "$(code env PATH="$WITHQ" PERSONAL_OS_ROOT="$T/offq" "$OA" "$T/disc.iso")"
 # started from the file manager: Settings is shown, on the page where it can be turned on
 WINQ=$T/fake-window-q
@@ -813,10 +813,10 @@ mkdir -p "$WINQ"
 cp "$FAKEQ"/* "$WINQ/"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/settings.log"\nexit 0\n' "$T" > "$WINQ/personal-os-settings"
 chmod +x "$WINQ/personal-os-settings"
-echo off > "$T/offq/var/lib/personal-os/modules/windows-pc"
+echo off > "$T/offq/var/lib/personal-os/modules/vpc"
 rm -f "$T/settings.log" "$T/vm.log"
 PATH="$WINQ:/usr/bin:/bin" PERSONAL_OS_WINDOW=1 DISPLAY=:0 PERSONAL_OS_ROOT=$T/offq "$OA" "$T/disc.iso" >/dev/null 2>&1
-check window-iso-off-opens-settings "apps --want windows-pc --file $T/disc.iso" "$(cat "$T/settings.log" 2>/dev/null)"
+check window-iso-off-opens-settings "apps --want vpc --file $T/disc.iso" "$(cat "$T/settings.log" 2>/dev/null)"
 check window-iso-off-no-run no "$([ -e "$T/vm.log" ] && echo yes || echo no)"
 # never as root
 check iso-as-root 6 "$(code env PATH="$WITHQ" PERSONAL_OS_TEST_UID=0 "$OA" "$T/disc.iso")"

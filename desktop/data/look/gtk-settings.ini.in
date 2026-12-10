@@ -1,0 +1,11 @@
+# Personal OS: settings for every program built with the GTK toolkit. Made by personal-os-look
+# from your look settings (Settings, Look, Programs).
+[Settings]
+# Always show scroll bars (the toolkit's default hides them until the pointer
+# is on them).
+gtk-overlay-scrolling = false
+# The dark look, the system font and the icon set.
+gtk-application-prefer-dark-theme = @_gtk_dark@
+gtk-font-name = @gtk.font@ @gtk.font.size@
+gtk-icon-theme-name = @gtk.icons@
+@_gtk_cursor_lines@

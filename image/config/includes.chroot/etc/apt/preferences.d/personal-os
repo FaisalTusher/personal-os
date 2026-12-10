@@ -1,0 +1,10 @@
+# Personal OS: the source of Personal OS's own updates may deliver the package
+# personal-os and nothing else. (Every other package of that source gets a
+# priority below zero, which the package system takes as "never install".)
+Package: *
+Pin: release o=PersonalOS
+Pin-Priority: -1
+
+Package: personal-os
+Pin: release o=PersonalOS
+Pin-Priority: 990

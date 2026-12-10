@@ -32,6 +32,47 @@ if grep -Eq '^show[A-Za-z]*Url:[[:space:]]*true' "$conf"; then
   exit 1
 fi
 
+# 2b. The installer's check for an Internet connection asks one web address.
+#     Debian's file leaves it out, and the installer then asks example.com, a
+#     site that has nothing to do with this system. It asks the package
+#     archive that the installed system uses itself (it only needs an answer).
+#     This is a nicety and not a need: a file in a form this does not know is
+#     left as it is, and so is one that would not read as settings afterwards.
+conf=/etc/calamares/modules/welcome.conf
+url='https://deb.debian.org/'
+if grep -Eq '^[[:space:]]+internetCheckUrl:' "$conf"; then
+  cp "$conf" "$conf.orig"
+  sed -i -E "s|^([[:space:]]+internetCheckUrl:).*|\1 \"$url\"|" "$conf"
+elif grep -Eq '^requirements:[[:space:]]*$' "$conf"; then
+  cp "$conf" "$conf.orig"
+  python3 - "$conf.orig" "$conf" "$url" <<'PY' || true
+import re, sys
+source, target, url = sys.argv[1:4]
+lines = open(source, encoding="utf-8").read().split("\n")
+out, inside, done = [], False, False
+for line in lines:
+    if inside and not done and line.strip() and not line.lstrip().startswith("#"):
+        indent = line[: len(line) - len(line.lstrip())]
+        if indent:                      # the first line under "requirements:", with its own indent
+            out.append('%sinternetCheckUrl: "%s"' % (indent, url))
+        done = True
+    out.append(line)
+    if re.match(r"^requirements:\s*$", line):
+        inside = True
+open(target, "w", encoding="utf-8").write("\n".join(out))
+PY
+fi
+if [ -e "$conf.orig" ]; then
+  if grep -Eq "^[[:space:]]+internetCheckUrl:[[:space:]]*\"$url\"[[:space:]]*\$" "$conf" &&
+     { ! python3 -c 'import yaml' 2>/dev/null ||
+       python3 -c 'import sys, yaml; sys.exit(0 if yaml.safe_load(open(sys.argv[1]))["requirements"]["internetCheckUrl"] == sys.argv[2] else 1)' "$conf" "$url"; }; then
+    rm -f "$conf.orig"
+  else
+    mv -f "$conf.orig" "$conf"
+    echo "personal-os: the installer's Internet check address was left as Debian ships it ($conf)." >&2
+  fi
+fi
+
 # 3. The installed system is called "Personal OS" (the branding says so), but
 #    the boot loader's folder on the EFI partition stays "debian": the signed
 #    boot loader that Secure Boot accepts looks for its settings there and

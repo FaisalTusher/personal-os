@@ -1,0 +1,6 @@
+Updates now arrive by themselves: Settings has an Updates page, the rail
+shows a mark when something new is ready, and the system can install
+updates on its own.
+Everything about how the desktop looks can be changed in Settings, under
+Look, from the colour of the clock to the start-up and lock screens.
+The system is lighter, and no other system's name is written anywhere.

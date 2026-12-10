@@ -1,0 +1,128 @@
+{
+  "layer": "top",
+  "name": "personal-os-look",
+  "position": "left",
+  "width": 60,
+  "margin-left": 10,
+  "spacing": 0,
+  "modules-left": [],
+  "modules-center": [
+    "custom/orb",
+    "custom/files",
+    "custom/web",
+    "custom/terminal",
+    "wlr/taskbar",
+    "network",
+    "pulseaudio",
+    "battery",
+    "custom/updates",
+    "memory",
+    "custom/settings",
+    "clock#hour",
+    "clock#minute",
+    "custom/power"
+  ],
+  "modules-right": [],
+  "custom/orb": {
+    "format": " ",
+    "tooltip-format": "All programs",
+    "on-click": "fuzzel"
+  },
+  "custom/files": {
+    "format": " ",
+    "tooltip-format": "Files",
+    "on-click": "personal-os-run pcmanfm"
+  },
+  "custom/web": {
+    "format": " ",
+    "tooltip-format": "Web",
+    "on-click": "personal-os-run chromium"
+  },
+  "custom/terminal": {
+    "format": " ",
+    "tooltip-format": "Terminal",
+    "on-click": "personal-os-run foot"
+  },
+  "wlr/taskbar": {
+    "format": "{icon}",
+    "icon-size": 30,
+    "icon-theme": [
+      "hicolor",
+      "Adwaita"
+    ],
+    "ignore-list": [
+      "lxpolkit"
+    ],
+    "app_ids-mapping": {
+      "io.calamares.calamares": "personal-os-install",
+      "calamares": "personal-os-install",
+      "Calamares": "personal-os-install"
+    },
+    "tooltip-format": "{title}",
+    "on-click": "activate",
+    "on-click-middle": "close"
+  },
+  "network": {
+    "format": " ",
+    "format-wifi": " ",
+    "format-ethernet": " ",
+    "format-disconnected": " ",
+    "on-click": "personal-os-run personal-os-settings network",
+    "tooltip-format": "{ifname}  {ipaddr}",
+    "tooltip-format-wifi": "{essid}  {signalStrength}%",
+    "tooltip-format-disconnected": "No network"
+  },
+  "pulseaudio": {
+    "format": " ",
+    "format-muted": " ",
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    "on-click-right": "personal-os-run personal-os-settings sound",
+    "tooltip-format": "Volume {volume}%  (scroll to change, click to mute, right-click for more)"
+  },
+  "battery": {
+    "format": " ",
+    "format-charging": " ",
+    "states": {
+      "warning": 20,
+      "critical": 10
+    },
+    "tooltip-format": "Battery {capacity}%"
+  },
+  "custom/updates": {
+    "format": " ",
+    "exec": "personal-os-update badge",
+    "return-type": "json",
+    "interval": 900,
+    "signal": 8,
+    "tooltip": true,
+    "on-click": "personal-os-run personal-os-settings updates"
+  },
+  "memory": {
+    "interval": 5,
+    "format": " ",
+    "states": {
+      "tight": 80,
+      "full": 92
+    },
+    "on-click": "personal-os-run personal-os-tasks",
+    "tooltip-format": "Apps and memory: {used:0.1f} of {total:0.1f} GB in use"
+  },
+  "custom/settings": {
+    "format": " ",
+    "on-click": "personal-os-run personal-os-settings",
+    "tooltip-format": "Settings"
+  },
+  "clock#hour": {
+    "format": "{:%H}",
+    "tooltip-format": "{:%A, %d %B %Y}"
+  },
+  "clock#minute": {
+    "format": "{:%M}",
+    "tooltip-format": "{:%A, %d %B %Y}"
+  },
+  "custom/power": {
+    "format": " ",
+    "on-click": "personal-os-power",
+    "tooltip-format": "Lock, log out, restart, shut down"
+  }
+}

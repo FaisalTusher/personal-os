@@ -1,7 +1,7 @@
 #!/bin/sh
 # personal-os-add-chrome - add Google Chrome from Google's own package source.
 #
-# Personal OS comes with Chromium, Debian's build of the same browser engine.
+# Personal OS comes with Chromium, the base system's build of the same browser engine.
 # Google Chrome itself is only offered through Google's package source, so this
 # program sets that source up, with these safeguards:
 #
@@ -15,8 +15,8 @@
 #   - If the source cannot be read or the install fails, the changes are undone.
 #   - Afterwards Chrome updates itself from Google's source (unless you use
 #     --no-auto-update). That means the holder of Google's key can put new
-#     programs on this computer at every update, as with Chrome on any Debian
-#     or Ubuntu PC. --remove undoes all of it.
+#     programs on this computer at every update, as with Chrome on any
+#     other PC. --remove undoes all of it.
 #
 # Usage: sudo personal-os-add-chrome [options]
 #   --check            show what is set up and change nothing (no sudo needed)
@@ -38,7 +38,7 @@
 # Status: tests/chrome-tests.sh covers every step with made-up apt-get, wget
 # and dpkg-query programs and a real gpg. The pinned key and the package
 # source were read from Google's servers once while writing this. It has not
-# yet been run on a Personal OS image against the real apt (Debian's servers
+# yet been run on a Personal OS image against the real apt (the base system's servers
 # were not reachable when it was written).
 
 set -u
@@ -161,7 +161,7 @@ need_root() {
 
 need_apt() {
   for _c in apt-get apt-cache dpkg dpkg-query; do
-    command -v "$_c" >/dev/null 2>&1 || die 3 "$_c is not available; this program is for Debian-based systems"
+    command -v "$_c" >/dev/null 2>&1 || die 3 "$_c is not available; this program is for systems with this package system"
   done
 }
 
@@ -265,7 +265,7 @@ $PROG will change this computer as follows:
   3. Install $PKG (about 150 MB to download, about 470 MB on disk).
 EOF
   if [ -n "$HELPERS" ]; then
-    printf "     First it installs the helper program(s)%s from Debian's archive.\n" "$HELPERS"
+    printf "     First it installs the helper program(s)%s from the system's package archive.\n" "$HELPERS"
   fi
   if [ "$AUTOUPDATE" = 1 ]; then
     printf '  4. Let Chrome update by itself from that source.\n'
@@ -274,9 +274,9 @@ EOF
   fi
   cat <<EOF
 
-Chrome and its updates come from Google, not from Debian. Whoever holds
-Google's signing key can put programs on this computer through that source,
-the same trust as Chrome on any Debian or Ubuntu PC.
+Chrome and its updates come from Google, not from the system's own package
+archive. Whoever holds Google's signing key can put programs on this computer
+through that source, the same trust as Chrome on any other PC.
 Undo everything later with: sudo $PROG --remove
 EOF
   if [ "$LIVE" = 1 ]; then
@@ -301,8 +301,8 @@ do_install() {
   confirm || die 7 "stopped; nothing was changed"
 
   if [ -n "$HELPERS" ]; then
-    say "installing$HELPERS from Debian's archive (needed to fetch and check the key)"
-    apt_run update || die 5 "could not read Debian's package lists (is the network up?); nothing was changed"
+    say "installing$HELPERS from the system's package archive (needed to fetch and check the key)"
+    apt_run update || die 5 "could not read the system's package lists (is the network up?); nothing was changed"
     # shellcheck disable=SC2086  # HELPERS is a list of plain package names
     apt_run install -y --no-install-recommends $HELPERS || die 5 "could not install$HELPERS; nothing else was changed"
   fi

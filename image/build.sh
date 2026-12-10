@@ -82,6 +82,18 @@ done
 case ${SPLASH_PARAMS:-} in
   *[!A-Za-z0-9=._\ -]*) die "settings.sh: SPLASH_PARAMS may hold only letters, digits, spaces and = . _ -" ;;
 esac
+case ${UPDATE_URL:-} in
+  ''|https://*[!A-Za-z0-9._~:/%+@=,-]*) die "settings.sh: UPDATE_URL must be an https address with plain characters" ;;
+  https://*/) ;;
+  *) die "settings.sh: UPDATE_URL must be an https address that ends in a slash" ;;
+esac
+case ${OS_VERSION:-} in
+  [0-9]*) ;;
+  *) die "settings.sh: OS_VERSION must start with a digit (for example 0.2.0)" ;;
+esac
+case $OS_VERSION in
+  *[!0-9.]*) die "settings.sh: OS_VERSION may hold only digits and dots (for example 0.2.0)" ;;
+esac
 
 WORK=${WORK:-$REPO/build}
 OUT=${OUT:-$REPO/dist}
@@ -150,12 +162,16 @@ export SOURCE_DATE_EPOCH
 # package lists and hooks in the same folders.
 stage() {
   cfg=$WORK/config
-  # live-build's current name for "files copied in after the packages are
-  # installed". The old name (includes.chroot) must not hold files as well:
-  # live-build refuses to build when both do.
-  inc=$cfg/includes.chroot_after_packages
+  # Personal OS's own files are laid out in this tree and go into the image
+  # as one package (personal-os, built at the end of this function), so that
+  # the system can be updated later like any other package. The only file
+  # live-build itself copies in is that package; the tree is not given to it
+  # as an include folder (neither includes.chroot nor
+  # includes.chroot_after_packages), because it would then lay the files
+  # over those of other packages without anyone noticing.
+  inc=$WORK/pkgroot
   mkdir -p "$cfg/package-lists" "$cfg/hooks/live"
-  rm -rf "$inc" "$cfg/includes.chroot"
+  rm -rf "$inc" "$inc.deb" "$cfg/includes.chroot" "$cfg/includes.chroot_after_packages"
   mkdir -p "$inc"
 
   cp "$HERE"/config/package-lists/*.list.chroot "$cfg/package-lists/"
@@ -230,9 +246,16 @@ stage() {
   # /etc/personal-os/modules replaces one of these.
   mkdir -p "$inc/usr/share/personal-os/modules" "$inc/etc/personal-os/modules"
   cp "$REPO"/desktop/modules/*.module "$inc/usr/share/personal-os/modules/"
-  # The Settings window: how it looks, its entry in the list of programs, and
-  # what the password window says when it asks for the administrator.
-  cp "$REPO/desktop/data/settings.css" "$inc/usr/share/personal-os/settings.css"
+  # How everything looks is made by personal-os-look from one list of settings,
+  # a template for each file it makes, and the looks (themes) that can be chosen.
+  # The original look's own files are already in the tree (settings.css,
+  # tasks.css, greeter.css, the window theme, the terminal, the lock screen);
+  # the tests check that they are exactly what the templates make.
+  mkdir -p "$inc/usr/share/personal-os/look" "$inc/usr/share/personal-os/themes"
+  cp "$REPO"/desktop/data/look/*.in "$inc/usr/share/personal-os/look/"
+  cp "$REPO"/desktop/data/themes/*.theme "$inc/usr/share/personal-os/themes/"
+  # The Settings window: its entry in the list of programs, and what the
+  # password window says when it asks for the administrator.
   cp "$REPO/desktop/data/personal-os-settings.desktop" "$REPO/desktop/data/personal-os-tasks.desktop" \
     "$inc/usr/share/applications/"
   mkdir -p "$inc/usr/share/polkit-1/actions"
@@ -242,19 +265,39 @@ stage() {
   cp "$REPO/desktop/data/apps.conf" "$inc/etc/personal-os/apps.conf"
   mkdir -p "$inc/usr/src/personal-os"
   cp "$REPO/desktop/src/patient-desktop.c" "$inc/usr/src/personal-os/patient-desktop.c"
-  cp "$REPO/desktop/data/greeter.css" "$inc/usr/share/personal-os/greeter.css"
   cp "$REPO/desktop/data/greeter.conf" "$inc/etc/personal-os/greeter.conf"
   if [ "$WITH_LOGIN_SCREEN" != 1 ]; then
     rm -f "$inc/usr/local/bin/personal-os-greeter" "$inc/usr/local/bin/personal-os-greeter-session" \
-      "$inc/usr/share/personal-os/greeter.css" "$inc/etc/personal-os/greeter.conf"
+      "$inc/usr/share/personal-os/greeter.css" "$inc/etc/personal-os/greeter.conf" \
+      "$inc/usr/share/personal-os/look/greeter.css.in"
   fi
   cp "$REPO/security/personal-os-audit" "$REPO/security/personal-os-firstboot-harden" \
     "$inc/usr/local/sbin/"
   cp "$REPO/security/personal-os-firstboot.service" "$inc/etc/systemd/system/"
 
+  # The system's own name and version, for the programs that read them (the
+  # package puts this file where the base system's own file is, see
+  # image/update/package-overrides).
+  mkdir -p "$inc/usr/lib"
+  sed -e "s|@VERSION@|$OS_VERSION|g" -e "s|@CODENAME@|$DISTRIBUTION|g" "$HERE/os-release.in" > "$inc/usr/lib/os-release"
+
+  # The public key that updates must be signed with, and where they come from.
+  # Without the key the image is built without that source: the settings file
+  # says so (an empty address) and personal-os-update tells the person.
+  _src=$UPDATE_URL
+  if [ -f "$HERE/update/personal-os-archive.asc" ]; then
+    mkdir -p "$inc/usr/share/keyrings"
+    cp "$HERE/update/personal-os-archive.asc" "$inc/usr/share/keyrings/personal-os-archive.asc"
+  else
+    _src=
+  fi
+  mkdir -p "$inc/etc/personal-os"
+  sed -e "s|@SOURCE_URL@|$_src|" "$HERE/update/update.conf.in" > "$inc/etc/personal-os/update.conf"
+
   find "$inc" -type d -exec chmod 0755 {} +
   find "$inc" -type f -exec chmod 0644 {} +
   chmod 0755 "$inc"/usr/local/bin/* "$inc"/usr/local/sbin/*
+  chmod 0755 "$inc/etc/grub.d/10_linux"
   chmod 0755 "$inc/usr/share/calamares/helpers/calamares-sources-final"
   chmod 0755 "$inc/etc/skel/.config/labwc/autostart"
   if [ -f "$inc/usr/share/personal-os/initramfs/plymouth-hook" ]; then
@@ -262,6 +305,25 @@ stage() {
   fi
   chmod 0440 "$inc/etc/sudoers.d/10-personal-os"
   chmod 0755 "$cfg"/hooks/live/*personal-os*.hook.chroot
+
+  # The package: everything in the tree above, as one .deb. It is put in the
+  # image as the only file live-build copies in itself, and the hook
+  # 0500-personal-os-package installs it after all other packages (so that a
+  # file of another package that one of ours replaces is there to be put
+  # aside first). Later versions of it are what the updates are made of.
+  rm -rf "$cfg/packages.chroot"
+  _debdir=$inc.deb
+  rm -rf "$_debdir"
+  mkdir -p "$_debdir"
+  _notes=
+  if [ -f "$HERE/update/notes.txt" ]; then _notes="--notes $HERE/update/notes.txt"; fi
+  # shellcheck disable=SC2086  # _notes is empty or "--notes FILE"
+  sh "$HERE/update/build-package.sh" --root "$inc" --version "$OS_VERSION" --out "$_debdir" $_notes >/dev/null ||
+    die "the Personal OS package could not be built"
+  _incl=$cfg/includes.chroot_after_packages/var/tmp/personal-os-package
+  mkdir -p "$_incl"
+  cp "$_debdir/personal-os_${OS_VERSION}_all.deb" "$_incl/personal-os.deb"
+  chmod 0644 "$_incl/personal-os.deb"
 }
 
 # boot_menus: the menus of the USB stick (GRUB on UEFI computers, isolinux on

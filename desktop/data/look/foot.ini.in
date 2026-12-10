@@ -1,0 +1,33 @@
+# Personal OS: the look of the terminal ("@_preset_title@"). Made by personal-os-look from your
+# look settings (Settings, Look). Your own lines go in ~/.config/personal-os/custom/terminal.ini,
+# which is added at the end.
+[main]
+font=@terminal.font@:size=@terminal.size@
+pad=@terminal.pad.x@x@terminal.pad.y@
+title=@terminal.title@
+
+[cursor]
+style=@terminal.cursor@
+blink=@terminal.blink@
+
+[colors]
+background=@terminal.bg:hex@
+foreground=@terminal.fg:hex@
+@_foot_alpha@regular0=@terminal.color0:hex@
+regular1=@terminal.color1:hex@
+regular2=@terminal.color2:hex@
+regular3=@terminal.color3:hex@
+regular4=@terminal.color4:hex@
+regular5=@terminal.color5:hex@
+regular6=@terminal.color6:hex@
+regular7=@terminal.color7:hex@
+bright0=@terminal.color8:hex@
+bright1=@terminal.color9:hex@
+bright2=@terminal.color10:hex@
+bright3=@terminal.color11:hex@
+bright4=@terminal.color12:hex@
+bright5=@terminal.color13:hex@
+bright6=@terminal.color14:hex@
+bright7=@terminal.color15:hex@
+selection-foreground=@terminal.selection.fg:hex@
+selection-background=@terminal.selection.bg:hex@

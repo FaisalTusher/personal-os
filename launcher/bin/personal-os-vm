@@ -1,5 +1,5 @@
 #!/bin/sh
-# personal-os-vm - another computer in a window: a virtual PC, for a Windows
+# personal-os-vm - another computer in a window: a virtual PC, for a system
 # that you install yourself from your own installation disc (an .iso file), or
 # for any other system that comes on a disc image.
 #
@@ -19,17 +19,17 @@
 #   --no-sandbox  start without the safety cage described below (not advised)
 #
 # What it makes: a PC with a firmware (UEFI) that has Secure Boot, a TPM 2.0
-# chip (both are what Windows 11 asks for; --no-secure-boot leaves Secure Boot
+# chip (both are what some systems ask for; --no-secure-boot leaves Secure Boot
 # out for systems whose boot loader is not signed), 2 processors, 4096 MB of
 # memory and a disk of 64 GB that only takes the room it uses. The disk is an
 # NVMe drive, the network card an Intel one, the sound a plain HD audio card:
-# Windows has drivers for all of them, so the installation needs none from
+# The system inside has drivers for all of them, so the installation needs none from
 # outside. Your installation disc is the first thing the PC starts from; leave
-# it out (--disc none) once Windows is installed. While the installation
+# it out (--disc none) once the system is installed. While the installation
 # starts, the window asks to "press any key to boot from CD or DVD": press one.
 # --no-network makes a PC with no network card at all.
 #
-# Your own Windows licence is needed; Personal OS has none to give.
+# Your own licence is needed; Personal OS has none to give.
 #
 # Where things are: one folder for each virtual PC under
 # ~/.local/share/personal-os/vm, with its disk, its firmware settings, its TPM
@@ -37,7 +37,7 @@
 # also makes an entry in the menu, "NAME (virtual PC)".
 #
 # The close button of the window does nothing, because it would switch the PC
-# off like a pulled plug. Shut Windows down from its own Start menu (the window
+# off like a pulled plug. Shut the system inside down from its own menu (the window
 # closes by itself then), or use the window's menu, Machine, Power Down, or
 # personal-os-vm stop.
 #
@@ -51,7 +51,7 @@
 #     administrator, and a network only if the PC has a card. A break-out then
 #     finds very little, but not nothing: the cage shares this computer's
 #     kernel; the window is shown through the same X11 connection that
-#     Windows programs use, which does not keep the programs that share it
+#     .exe programs use, which does not keep the programs that share it
 #     apart; and a PC with a network card reaches what this computer offers to
 #     itself. If the cage cannot be built, nothing is started, unless
 #     --no-sandbox says otherwise.
@@ -112,7 +112,7 @@ quote() {
 }
 
 # QEMU reads its options as words divided by commas; a comma inside a value is written twice.
-# (Without this a disc called "Windows 11, 64-bit.iso" is torn in two, and a file name made to look
+# (Without this a disc called "My system, 64-bit.iso" is torn in two, and a file name made to look
 # like options could hand QEMU options of its own.)
 qv() {
   _qv=$(printf '%sx' "$1" | sed 's/,/,,/g')
@@ -216,7 +216,7 @@ cfg_load() { # -> sets C_* from $VM/config, or returns 1 with a message
 # ---- what must be there -------------------------------------------------------
 
 module_off() {
-  [ "$(cat "$ROOT/var/lib/personal-os/modules/windows-pc" 2>/dev/null)" = off ]
+  [ "$(cat "$ROOT/var/lib/personal-os/modules/vpc" 2>/dev/null)" = off ]
 }
 
 # a window to say it in, when there is no terminal
@@ -239,11 +239,11 @@ needs_layer() {
   done
   if [ -n "$_missing" ] || module_off; then
     if module_off; then
-      _why="Windows in a virtual PC is switched off."
+      _why="Virtual PC support is switched off."
     else
-      _why="Windows in a virtual PC is not installed (missing:$_missing)."
+      _why="Virtual PC support is not installed (missing:$_missing)."
     fi
-    _how="Turn it on in Settings, under Apps (or: sudo personal-os-module on windows-pc)."
+    _how="Turn it on in Settings, under Apps (or: sudo personal-os-module on vpc)."
     if [ "$DRY" -eq 0 ] && has_window; then
       personal-os-settings apps >/dev/null 2>&1 &
     fi
@@ -363,7 +363,7 @@ build_command() {
   QCMD="$QCMD -vga none -device VGA,vgamem_mb=64 -device qemu-xhci -device usb-tablet"
   QCMD="$QCMD -audiodev $(audio_backend),id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0"
   # zoom-to-fit: the picture of the virtual PC follows the size of its window (on a small screen a
-  # Windows of 1024 x 768 would not fit otherwise, and a maximised window would only get black borders)
+  # system that draws 1024 x 768 would not fit otherwise, and a maximised window would only get black borders)
   QCMD="$QCMD -rtc base=localtime -display gtk,window-close=off,zoom-to-fit=on"
   QCMD="$QCMD -qmp unix:$(quote "$(qv "$_rd/qmp.sock")"),server=on,wait=off"
   # The safety cage: no graphics card, only the files of this one PC (its disk and firmware
@@ -513,7 +513,7 @@ do_create() {
   if [ "$FORCE" -eq 0 ]; then
     _room=$(free_mb "$VMROOT")
     if [ -n "$_room" ] && [ "$_room" -lt 25000 ]; then
-      fail 5 "not enough room: ${_room} MB free, and a Windows installation needs at least 25000 MB (use --force to try anyway)."
+      fail 5 "not enough room: ${_room} MB free, and a installation needs at least 25000 MB (use --force to try anyway)."
     fi
     _tot=$(total_mb)
     if [ -n "$_tot" ] && [ "$_tot" -lt $((C_RAM + 1024)) ]; then
@@ -531,7 +531,7 @@ do_create() {
   if ! _imgsaid=$(qemu-img create -q -f qcow2 "$VM/disk.qcow2" "${C_DISK}G" 2>&1); then
     undo_create; fail 5 "the disk could not be made: $(printf '%s\n' "$_imgsaid" | tail -n 1 | cut -c 1-200)"
   fi
-  # Windows 11 asks for a TPM 2.0, not for a certificate inside it. The certificates (--create-ek-cert) need a
+  # Some systems ask for a TPM 2.0, not for a certificate inside it. The certificates (--create-ek-cert) need a
   # certificate authority that only the administrator can make by default, so a normal user cannot have them.
   if ! _tpmsaid=$(swtpm_setup --tpm2 --tpmstate "$VM/tpm" --createek --lock-nvram --overwrite 2>&1); then
     undo_create; fail 5 "the TPM could not be set up: $(printf '%s\n' "$_tpmsaid" | tail -n 1 | cut -c 1-200)"
@@ -543,7 +543,7 @@ do_create() {
   if [ -z "$C_DISC" ]; then
     say "it has no installation disc yet: use $PROG start $NAME --disc YOUR-DISC.iso"
   fi
-  say "Windows needs your own licence; Windows 11 finds the TPM and Secure Boot it asks for."
+  say "the system inside needs your own licence; it finds the TPM and Secure Boot that some systems ask for."
   say "when the window says to press any key to boot from CD or DVD, press one."
 }
 
@@ -623,7 +623,7 @@ do_stop() {
     exit 0
   fi
   qmp system_powerdown || fail 5 "the virtual PC $NAME did not answer. Use --force to stop it."
-  say "asked $NAME to shut down, like a press of the power button; Windows may ask about open programs first."
+  say "asked $NAME to shut down, like a press of the power button; the system inside may ask about open programs first."
   _n=0
   while is_running && [ "$_n" -lt "${PERSONAL_OS_STOP_WAIT:-60}" ]; do sleep 1; _n=$((_n + 1)); done
   if is_running; then
@@ -657,7 +657,7 @@ do_delete() {
     exit 0
   fi
   if [ "${YES:-0}" -ne 1 ]; then
-    say "this would delete the virtual PC $NAME with everything in it (${_used:-0} MB). Windows and what was saved in it cannot be got back. Add --yes to do it."
+    say "this would delete the virtual PC $NAME with everything in it (${_used:-0} MB). The system inside it, and what was saved in it, cannot be got back. Add --yes to do it."
     exit 2
   fi
   rm -rf -- "${VM:?}" "$(run_dir)"
@@ -684,7 +684,7 @@ C_SB=yes
 C_NET=yes
 C_DISC=
 C_DRIVERS=
-OPEN_NAME=windows
+OPEN_NAME=my-pc
 POS1=
 POS2=
 while [ $# -gt 0 ]; do

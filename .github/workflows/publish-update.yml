@@ -1,0 +1,85 @@
+# Publish an update of Personal OS itself, so that the computers that run it find
+# it (they look every day; Settings, under Updates, tells the person and installs
+# it). Run it by hand: Actions tab, "Publish a Personal OS update", Run workflow.
+# Nothing starts it by itself.
+#
+# What it does: checks the programs that update a computer, builds the one
+# package "personal-os" from this commit (image/build.sh --stage-only), signs the
+# update source with the secret key, checks the result the way a computer will, and
+# puts it in the release called update-stable, which is the address the images
+# look at (UPDATE_URL in image/settings.sh).
+#
+# Only someone who may change the repository can run it, and only from the branch
+# main. It uses ONE secret, UPDATE_SIGNING_KEY: the secret half of the key whose
+# public half is image/update/personal-os-archive.asc. Whoever has that secret
+# can send programs to every computer, so it is used in one step only, never
+# written to a file of the repository, and the key ring it is imported into is
+# removed when the step ends. The version box exists so that a run is never made
+# by accident: it must be the same as OS_VERSION in image/settings.sh.
+#
+# The signature is good for a year (image/update/publish.sh --valid-days): run this
+# at least once a year, even with nothing new (the same version again signs it
+# afresh), or the computers will say that the update source cannot be checked.
+
+name: Publish a Personal OS update
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to publish: it must be the same as OS_VERSION in image/settings.sh (digits and dots)"
+        required: true
+        type: string
+
+permissions:
+  contents: write   # to put the files in the release called update-stable
+
+concurrency:
+  group: publish-update
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, sign and publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the programs that update a computer
+        run: |
+          set -eu
+          sh image/update/tests/package-tests.sh
+          sh image/update/tests/publish-tests.sh
+          sh launcher/tests/update-tests.sh
+
+      # The version reaches the script through an environment variable, never through its text.
+      - name: Build the package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          case $VERSION in ''|[!0-9]*|*[!0-9.]*) echo "The version is digits and dots only, for example 0.2.1."; exit 1 ;; esac
+          . image/settings.sh
+          [ "$VERSION" = "$OS_VERSION" ] || { echo "The version typed ($VERSION) is not OS_VERSION in image/settings.sh ($OS_VERSION)."; exit 1; }
+          [ "$UPDATE_URL" = "https://github.com/$GITHUB_REPOSITORY/releases/download/update-stable/" ] ||
+            { echo "UPDATE_URL in image/settings.sh is not the address of this repository's update-stable release."; exit 1; }
+          [ -s image/update/personal-os-archive.asc ] ||
+            { echo "image/update/personal-os-archive.asc (the public key the images trust) is missing."; exit 1; }
+          WORK="$RUNNER_TEMP/stage" sh image/build.sh --stage-only
+          ls -l "$RUNNER_TEMP/stage/pkgroot.deb"
+
+      - name: Sign and publish the update source
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          set -- "$RUNNER_TEMP"/stage/pkgroot.deb/personal-os_*_all.deb
+          { [ "$#" -eq 1 ] && [ -f "$1" ]; } || { echo "Expected exactly one package."; exit 1; }
+          sh image/update/publish.sh --repo "$GITHUB_REPOSITORY" --deb "$1" \
+            --public-key image/update/personal-os-archive.asc --work "$RUNNER_TEMP/publish" --target "$GITHUB_SHA"

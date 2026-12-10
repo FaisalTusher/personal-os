@@ -16,7 +16,7 @@ document that is not part of this repository.
 **Read [SECURITY.md](SECURITY.md) before trusting any of it.** It says what is
 hardened, how to check it, and what is not covered.
 
-## Status (9 December 2026)
+## Status (10 December 2026)
 
 The image is built in the cloud, and every build is then started in a virtual
 PC and installed there by a test that reads the screen and clicks like a
@@ -30,7 +30,7 @@ not been started on a real computer yet.**
 | Installer (Calamares) | Seen in the virtual PC with the default answers and "Erase disk" on an empty 24 GB disk: the installation takes about two minutes and the PC restarts from the disk with Secure Boot on. On that installed system the live user, the automatic login, the passwordless `sudo` and the installer are gone, the root password is locked, the audit reports no failure (one warning: the disk is not encrypted), 2.1 GB of the disk is used and about 500 MB of memory. A program that asks for administrator rights gets the password window, and the screen lock locks with its shortcut, stays shut for a wrong password and opens for the right one. **Not tried:** installing next to Windows, manual partitioning, disk encryption. |
 | Start-up picture and login screen | Seen in the virtual PC: an installed system shows the Personal OS picture from the first moment and then its own login screen. The test types a wrong password (refused, and the screen says so), then the right one, and the desktop is there five seconds later. If the login screen cannot start, a text login takes its place. The firmware's own list of boot entries still says "debian": Debian's signed boot loader looks for its files under that name. The boot menu of an installed system is hidden (hold Shift to see it); its entry reads "Personal OS GNU/Linux". |
 | Desktop ("Dawn": the rail at the left, launcher, wallpaper, window theme, lock screen, icons) | Seen on the image in the virtual PC; the test prints pictures of it into the build log. |
-| Settings (Apps, Virtual PCs, Network, Sound and screen, Look, About) | Seen on the installed system in the virtual PC (pictures in the build log; the Virtual PCs page too: it was opened while a virtual PC ran and listed that one as running, with its Shut down and Switch off buttons, and another as stopped, with Start and Delete; on the busy test computer its window needed more than 3 seconds to appear, and the same page has 34 more checks on a made-up screen). The test joined a Wi-Fi network with a password through the Network page and the password window; that network was made with the kernel's test radios, not a real Wi-Fi card. The password ended up in a file only the administrator can read, and none was left behind elsewhere. The switches for Windows apps and for Android apps were clicked by the test, each to the end: the question (for Android with the warning about memory), the password window, the set-up. The pages Sound and screen, Look and About were only looked at. |
+| Settings (Apps, Virtual PCs, Network, Sound and screen, Look, Updates, About) | Seen on the installed system in the virtual PC (pictures in the build log; the Virtual PCs page too: it was opened while a virtual PC ran and listed that one as running, with its Shut down and Switch off buttons, and another as stopped, with Start and Delete; on the busy test computer its window needed more than 3 seconds to appear, and the same page has 34 more checks on a made-up screen). The test joined a Wi-Fi network with a password through the Network page and the password window; that network was made with the kernel's test radios, not a real Wi-Fi card. The password ended up in a file only the administrator can read, and none was left behind elsewhere. The switches for Windows apps and for Android apps were clicked by the test, each to the end: the question (for Android with the warning about memory), the password window, the set-up. The pages Sound and screen and About were only looked at. The pages Look and Updates were rebuilt or added after that run (see the rows on the look and on updates below). |
 | Windows apps (Wine) | Tried for real on the installed system in the virtual PC: turning them on took 33 to 50 seconds (275 packages, 405 MB to download, 2.1 GB on the disk, plus 1.4 GB for each person's Windows drive; the .NET runtime from Wine's makers adds 85 MB to the download and, in the Windows drive of each person who opens a .NET program, 0.3 GB), a 64-bit and a 32-bit Windows program ran, Notepad opened, 7-Zip 24.09 was fetched from its makers' site, installed by its own installer and opened, and a Windows program could not read a file in the home folder nor ask anything of the desktop (it is shown through the X11 helper only). Switched off, they cannot be started; switched on again, they can. About 220 to 260 MB of memory for the Windows side with Notepad open. The 3D drivers and the OpenGL library for 32-bit programs and the Vulkan drivers are installed (the test counts them). **Not tried:** large programs (office suites, games), any program that draws in 3D, sound, printing, anything on real hardware. |
 | Android apps (Waydroid) | Tried for real on the installed system in the virtual PC, through the switch in Settings: the warning about memory that a 4 GB computer gets, the password window, then Waydroid from its makers' package source and an Android 13 system (1 GB to download, 2.3 GB on the disk) in 58 to 76 seconds. F-Droid's app file from its makers' site, opened like a double-click, started Android, was installed and showed F-Droid itself after 35 to 43 seconds, in a window of its own among the other windows. About 1.2 GB more memory in use with that app open, and 240 MB of data for each person. Apps and memory showed Android's line and stopped Android from there. The audit reports no failure with Android on (three warnings, see SECURITY.md); switched off, Android stops and its memory is free again. **Not tried:** more than that one app, sound, the camera, real graphics hardware. Apps made only for phone processors (ARM) do not run, and there is no Google Play. |
 | Windows itself, in a virtual PC (QEMU) | Tried for real on the installed system in the virtual PC, with a small test disc of ours (no Windows was installed or started). The layer was refused with 4 GB of memory and turned on when the computer was said to have 8 GB (40 packages, 38 MB to download, 186 MB on the disk: QEMU 10.0.13, the TPM emulator 0.7.1 and the firmware files from Debian's archive). Two virtual PCs were made and started: with Secure Boot the firmware refused the disc, which is not signed ("Access Denied"); without it the same disc started and said so in its window. The processor's hardware help was in use, the TPM 2.0 card was there with one TPM program, no port was open on this computer, the window was in the desktop's list of windows and the PC in Apps and memory with a memory ceiling of its own. Seen from outside, QEMU's safety cage had no special powers and no way to get them, its own space for files, programs and the rest, and showed it no file of the real home folder (files made for the test were not seen), no settings of the PC, no TPM files and no graphics card. Stopping by force, also by killing the cage's first program, left nothing running and no file; deleting left no file; taking the layer away removed QEMU. A disc image opened like a double-click on the 4 GB test computer was refused with the reason (too little memory for a virtual PC of 4 GB) and made nothing. **Not tried:** a real Windows (installation, drivers, shutting it down from inside), sound and 3D in the guest, a second monitor, real hardware. |
@@ -40,9 +40,12 @@ not been started on a real computer yet.**
 | One app cannot take the whole computer (`personal-os-run`) | Seen on the installed system in the virtual PC (4 GB, two processors): a program started with the desktop's shortcut sits in a compartment of its own. A program made to take all the memory, with data that cannot be squeezed, was slowed to a crawl at its mark: in the 150 seconds the test let it run, a clock in another app never paused for more than 24 ms (56 and 9 ms in the two runs before), a small window opened in 36 to 218 ms (41 ms on an idle PC; now and then an opening took 120 to 220 ms), at least 583 MB of the 3884 stayed free, and the desktop was untouched. Without the compartment's limits the same program was ended by the system's last resort after 14 seconds (9 to 14 seconds in the three runs), the clock paused for up to 2.3 seconds (0.9 to 2.3 in the three runs) and one small window needed 2.5 seconds. (An earlier run with higher marks, 60 and 80 per cent, let the program through: 40 MB were free when it was ended. Hence the marks of today.) Eight busy loops on the two processors, as one app: the clock paused for 17 ms at most (9 ms in the run before), a small window opened in 81 to 235 ms. |
 | Apps and memory (`personal-os-tasks`) | Seen on the installed system in the virtual PC, with a real browser and file manager: the test clicked the dial on a window's title, the window opened and knew which app was in front, and the test pressed Sleep in a row. A browser with four pages open went from 366 MB to 19 MB in memory (259 MB in the compressed store) in 1.8 seconds, and the PC had 197 MB more free (180 to 200 MB in the three runs); asleep it took no processor time, and it went on 0.4 seconds after its window was called back (0.06 to 0.4 seconds in the three runs). The file manager, which takes only 11 MB, freed about nothing by sleeping: the gain is in big apps. Make fast, Give it everything, Wake all and Close did what they say. **Not tried:** big apps, many apps at once, hours of sleep, real hardware. |
 | A patient desktop (`patient-desktop.so`) | Seen in the virtual PC: the library is in the desktop program and in nothing the desktop starts, and a terminal that was stopped on purpose kept its connection through 12000 pointer moves over its window. Without the library, in a test set-up with an older version of the desktop program, a stopped program lost its connection after 1500. |
+| The look: every colour, typeface, size, corner, place and text (`personal-os-look`, Settings, Look) | 234 settings in 14 parts (clock, rail, windows and their frames, launcher, notices, terminal, lock screen, programs, login screen and more), four looks and your own, Undo, Original look, saving and using a look as a file, and a folder for your own style files for what has no setting. 817 checks of the helper (every setting, every file it makes, undo, files from others refused whole, hostile text, two changes at once, the root refusal, the login screen's administrator job) and more than 60 on the real Settings page in a window on a virtual screen pass; the files that come with the system are checked against the original look when the image is built. **Not yet seen on the image:** the next cloud run changes the clock's colours in the virtual PC, looks at the rail, takes the light look and goes back, and prints pictures; until that run is green and the pictures are looked at, this is tested with stand-ins only. |
+| Updates (`personal-os-update`, Settings, Updates, the package `personal-os`) | Looks every day, tells you with a mark on the rail and a notice, installs by itself if you let it, puts the earlier version back (see "Updates"). 221 checks of the program with the real `apt` on a source of its own (signed, unsigned, another key, expired, a wrong clock, tampered; the three modes; battery; half-done installations; going back; your changed files kept), 129 of building, installing, updating and removing the package and 94 of signing and publishing pass. **Not yet seen on the image or on a real source:** no update key exists yet, so an image is built without an update source and the page says so; the cloud run serves a made-up source signed with a key made for the test. |
+| What it weighs | The installed system (cloud run before this one): 600 packages, 1.8 GB of programs and 2.1 GB of the disk, about 450 to 490 MB of memory with the desktop and a terminal, 5.5 seconds from switching on to the login screen, the ISO 940 MB. The biggest parts are needed for the rest to work: the browser (380 MB), the graphics libraries (123 MB for LLVM alone), the firmware for Wi-Fi and graphics cards (about 300 MB; real computers need it), the kernel (106 MB). The only saving made since is a cap on the journal (100 MB on the disk, 32 MB in memory). The next cloud run also lists the translations, the package lists and the browser's folder, to find what else can go. |
 | Launcher (`open-app`, `cmd`, `mac`, `android`) | 238 checks pass, using stand-ins for Wine, Darling and Waydroid. The Windows and Android routes are also tried for real (see above); the Mac route is not. |
-| App-layer switch, Settings, login screen, look tools, limits for apps, Apps and memory | 615 checks pass with stand-ins (`desktop/tests/`; a part of them opens the real Settings window on a virtual screen and clicks through its pages), among them a made-up desktop that speaks the protocol for the list of windows. 21 deliberate breaks of Apps and memory were each noticed by the checks. |
-| Security settings, audit tool, image scripts and the two cloud recipes | 872 checks pass on made-up file trees and with stand-ins; on the image the audit runs for real (see above). |
+| App-layer switch, Settings, login screen, look tools, limits for apps, Apps and memory | 1250 checks pass with stand-ins (`desktop/tests/`; 817 of them are the look helper's and more than 60 open the real Settings window on a virtual screen and click through the Look page; others click through the other pages), among them a made-up desktop that speaks the protocol for the list of windows; another 292 check the app-layer switch with a made-up `apt-get` and `dpkg`. 21 deliberate breaks of Apps and memory were each noticed by the checks. |
+| Security settings, audit tool, image scripts and the three cloud recipes | 1050 checks pass on made-up file trees and with stand-ins (among them a new account's home made with the look helper, the log's size limit, the installer's password rule and the rules the recipe for updates must keep); on the image the audit runs for real (see above). |
 | Windows/macOS helper that writes the USB stick | Not written yet. Use Rufus (see "Try it"). |
 
 What "seen in the virtual PC" does not cover: real Wi-Fi, sound and graphics
@@ -158,6 +161,108 @@ What to know before relying on it:
   memory (about 1.2 GB with one app open).
 - The desktop itself and the system's own services are not in the list.
 
+## Updates
+
+Personal OS looks for updates by itself and tells you about them the way a
+phone or a desktop does: a small mark appears on the rail (the **U**, or an
+**R** when the computer should be restarted), a notice says what is ready
+(once for each new thing), and Settings, then **Updates**, shows what it is,
+installs it, and puts the previous version back if you want that. One switch
+lets the computer do all of it by itself.
+
+**What is updated.** Two things, on one page. Personal OS itself: its desktop,
+Settings, look and tools, as one signed package called `personal-os`. And the
+programs the system is made of: the base system's own updates, with its
+security fixes marked. Nothing is installed from anywhere else.
+
+**Three modes** (Settings, Updates; or `sudo personal-os-update set mode
+off|notify|auto`):
+
+| Mode | What happens |
+|---|---|
+| Off | The computer never looks. |
+| Tell me (the default) | It looks every day and tells you. You press Install. |
+| Install by itself | It looks every day and installs, with the limits below. |
+
+A second switch, "Security fixes by themselves" (on by default), installs the
+base system's security fixes whatever the mode is. Neither switch ever
+restarts the computer: after a new kernel the rail shows an **R** and a notice
+says so, and you restart when it suits you.
+
+**When it looks.** A quarter of an hour after the computer starts and once a
+night (at a random time within two hours, so that not every computer asks at
+once); a look that was missed because the computer was off happens when it is
+next on. The program runs with low priority and never in the live session.
+"Check now" in Settings looks at once.
+
+**What "install by itself" will not do.** It installs nothing when the battery
+is discharging below 40 per cent (it only looks), nothing that would have to
+*remove* programs (those wait for you; the page says so), and it finishes a
+half-done installation before it begins a new one. A computer whose clock is
+wrong is told so instead of being refused with a confusing message.
+
+**What makes it safe to trust.**
+
+- The source is an https address, and the list of what it has is signed. The
+  package system checks that signature with the key in
+  `/usr/share/keyrings/personal-os-archive.asc`, which came with the system; a
+  list signed by another key, an unsigned list, an expired list and a list
+  that has been tampered with are all refused.
+- That source may deliver **one** package, `personal-os`, and nothing else: a
+  rule in `/etc/apt/preferences.d/personal-os` puts every other package of the
+  source out of reach. The audit checks that rule (SECURITY.md).
+- What is installed is exactly the file that was fetched and checked against
+  the signed list, and an older version is never installed by an update (going
+  back is its own button, below).
+- A file of yours that an update would change is **never overwritten**: if you
+  changed it since it was installed, the new version is put beside it with
+  `.personal-os-new` at the end; Settings, Updates says how many files were
+  kept and where the list is (`/var/lib/personal-os/update/kept-files`).
+
+**Going back.** The version from before an installation is kept. Settings,
+Updates, "Put the earlier version back" (or `sudo personal-os-update
+rollback`) installs it again; the version you went back from is not offered
+again until a newer one comes.
+
+**From a terminal.** `personal-os-update status` says what is known;
+`sudo personal-os-update check`, `apply` and `rollback` do what they say;
+`sudo personal-os-update set mode auto` and `set security no` change the two
+switches (they are kept in `/etc/personal-os/update.conf`, which holds the
+update source's address too). The program's own log is
+`/var/log/personal-os-update.log`.
+
+**The owner's part: publishing an update.** The computers look at the address
+`UPDATE_URL` in `image/settings.sh` (a GitHub release called `update-stable`
+of this repository). Until the project has its own update key, **images are
+built without an update source** and the Updates page says "updates are not set
+up in this build". To switch it on, once:
+
+1. On a computer you trust, run `sh image/update/make-signing-key.sh DIR`. It
+   writes the public key (`personal-os-archive.asc`) and keeps the secret key in
+   `DIR`.
+2. Store the secret key as the repository secret `UPDATE_SIGNING_KEY` (Settings
+   of the repository, Secrets), and commit the public key as
+   `image/update/personal-os-archive.asc`. Anyone who holds the secret key can
+   send programs to every computer that trusts it: keep it nowhere else and
+   give it to nobody.
+3. Build and publish an image that has the key in it (the first computers need
+   it to trust anything).
+
+For each update after that: raise `OS_VERSION` in `image/settings.sh`, push to
+`main`, and run the recipe "Publish a Personal OS update" (Actions tab,
+`.github/workflows/publish-update.yml`) with the same version. It tests the
+update programs, builds the package from that commit, signs the source, checks
+the result the way a computer will, and puts it in the release. Computers find
+it within a day. The signature of the source is good for a year, so run the
+recipe at least once a year even with nothing new, or computers will say they
+cannot check the source.
+
+**Environment variables for tests.** Everything the program reads or writes
+can be moved with `PERSONAL_OS_UPDATE_*` variables (listed at the top of
+`launcher/bin/personal-os-update`); the tests use them to work in a folder of
+their own. `PERSONAL_OS_UPDATE_ALLOW_ANY_URL=1` lets a test read an `http`
+address; a real computer never sets it.
+
 ## What is in this folder
 
 ```
@@ -167,8 +272,10 @@ desktop/        the session starter, login screen, Settings, the app-layer switc
 image/          live-build configuration, build.sh, run-vm.sh, verify-iso.sh, check-packages.sh,
                 boot-test.py (starts and installs the image in a virtual PC), art/ (draws the pictures),
                 bootloaders/ (the boot menus of the stick)
+image/update/   the package personal-os and its updates: building the package, making and signing
+                the update source, making the key, publishing, and their tests
 security/       audit tool, first-start hardening, and their tests
-.github/        the cloud-build recipe (workflows/build-iso.yml)
+.github/        the recipes: build the image, publish a release, publish an update (workflows/)
 SECURITY.md     what is hardened, how to check it, what is not covered
 ```
 
@@ -268,7 +375,12 @@ virtual PC (QEMU, 4 GB of memory, two processor cores):
    "Erase disk", makes an account, waits for the end and lets the PC restart
    from the disk. At the login screen it types a wrong password, which must
    be refused, then the right one, and checks the installed system from
-   inside. Then it asks for administrator rights the way a desktop program
+   inside, among them the whole way of an update: the test computer serves a
+   made-up update source (a newer Personal OS, signed with a key made for
+   the test) and the installed system has to refuse a source signed with
+   another key, find the newer version, show the mark on the rail and the
+   notice, install it, put the old version back, and leave everything as it
+   was. Then it asks for administrator rights the way a desktop program
    does and expects the password window, and it works the screen lock with
    the keyboard: lock, a wrong password, the right one.
 4. **Kinds of apps, on that installed system.** It turns Windows apps on with
@@ -281,7 +393,13 @@ virtual PC (QEMU, 4 GB of memory, two processor cores):
    It also uses Settings the way a person does, with the pointer and the
    keyboard: a click on the Windows switch, its question, the password
    window; and on the Network page a Wi-Fi network (made with the kernel's
-   test radios) is joined with its password.
+   test radios) is joined with its password. The look is changed the way a
+   person or a script changes it: the clock's hour and minute get colours of
+   their own and its seconds are switched on, a picture of the rail follows,
+   then the light look is taken (the notices program is given a notice) and
+   the original look comes back. The rail, the notices program and the window
+   manager must be running after each step, and the colours must be in the
+   files they read.
 5. **Android apps, on the same system.** The Android switch in Settings is
    clicked, the warning about memory that a 4 GB computer gets is read and
    accepted, the password given. That sets up Waydroid from its makers'
@@ -459,10 +577,14 @@ sh security/tests/run-tests.sh        # audit, first-start step, build script, i
 sh launcher/tests/run-tests.sh        # launcher, wrappers, hostile file names, root refusal
 sh launcher/tests/sandbox-tests.sh    # the sandbox, with real bubblewrap
 sh launcher/tests/chrome-tests.sh     # the Google Chrome add-on, with real gpg
-sh launcher/tests/android-tests.sh    # the Android set-up program, with real gpg
+sh launcher/tests/phone-tests.sh    # the Android set-up program, with real gpg
 sh launcher/tests/vm-tests.sh         # virtual PCs and their safety cage, with real bubblewrap around a stand-in for QEMU
 sh desktop/tests/run-tests.sh         # session starter, login screen, Settings logic, look helper, limits for apps, Apps and memory, build switches
 sh desktop/tests/module-tests.sh      # the app-layer switch, with made-up apt-get and dpkg
+sh launcher/tests/update-tests.sh     # the update program, with the real apt in a folder of its own, a signed source and a made-up PC
+sh image/update/tests/package-tests.sh   # building the package personal-os, installing, updating and removing it
+sh image/update/tests/publish-tests.sh   # signing and publishing an update, with a stand-in for GitHub's gh
+python3 -I security/tests/check-update-workflow.py .github/workflows/publish-update.yml   # the safety rules of that recipe (prints nothing when they hold)
 ```
 
 Each ends with a line like `872 passed, 0 failed`. A check whose tool is not
@@ -498,7 +620,7 @@ refuse to run as root.
 
 Windows programs live in your Windows drive, a folder of your own
 (`~/.local/share/personal-os/wine/default`, about 1.4 GB when new). It is made
-the first time, or with `open-app --prepare-windows`. A Windows program sees
+the first time, or with `open-app --prepare-exe`. A Windows program sees
 that drive and the file it was started with, not the rest of your home folder.
 
 An Android app file (`.apk`) starts the Android system if it is not running
@@ -517,23 +639,57 @@ Android container did not start, or the Windows drive could not be made),
 
 Three levels, from the quickest to the deepest.
 
-**In the running system, for one person.** Settings, then Look: the wallpaper,
-the one bright colour of the desktop, and the side the rail sits at (the same
-from a terminal: `personal-os-look wallpaper FILE`, `personal-os-look accent
-'#5aa9ff'`, `personal-os-look rail right`). Everything else about the desktop
-is in plain files in `~/.config` that are yours to edit: `labwc/rc.xml` (keys,
-window rules), `labwc/menu.xml` (the right-click menu), `waybar/config` and
-`waybar/style.css` (the rail), `fuzzel/fuzzel.ini` (the launcher),
-`gtk-3.0/gtk.css` (how programs look). Android apps each get a window of their
-own; for the one big Android screen instead:
-`waydroid prop set persist.waydroid.multi_windows false`.
+**In the running system, for one person: Settings, then Look.** Everything
+that Personal OS itself draws is a setting, 234 of them in 14 parts: the
+colour, typeface, size and thickness of each part of the clock (the hour, the
+minutes, the seconds, the date), the rail's edge, width, gaps, order and what
+is on it, the words under its buttons, the launcher, the notifications, the
+window frames and their buttons, the terminal, the lock screen, the style of
+the programs, this Settings window and the login screen. A change shows at
+once; programs that are already open take it when they are started again.
+Four looks come with it (Dawn, Daylight, Midnight, Forest). Choosing one
+replaces the colours, typefaces and shapes you changed (not the places and
+texts), and **Undo** takes it back. "Reset" next to a setting, "Reset this
+part" and "Original look" go back to what came with the system. "Save as a
+file..." keeps your look in one small file to share, and "Use a file..." takes
+one somebody gave you (such a file can only hold settings, nothing that runs).
+The login screen is made like the look only when you press its button, and
+asks for the administrator's password.
+
+The same from a terminal (`personal-os-look --help` has the whole list):
+
+```sh
+personal-os-look list [--changed] [PART]     # every setting and its value
+personal-os-look set clock.hour.color '#22dd66' clock.seconds yes
+personal-os-look reset clock.hour.color      # or a whole part (clock), or: all
+personal-os-look preset midnight             # without a name: the looks there are
+personal-os-look undo                        # the last 30 changes can be taken back
+personal-os-look export my.theme             # and: import my.theme
+personal-os-look wallpaper FILE              # a JPEG or PNG; "default" for ours
+personal-os-look check                       # looks for problems in your files
+```
+
+Your choices are kept in `~/.config/personal-os/look.conf`, plain
+`name=value` lines. The files in `~/.config` that say "personal-os-look" at the
+top are made from it (the rail, the launcher, the notifications, the terminal,
+the lock screen, the window theme, the programs' style) and are made again
+whenever a setting changes, so they are not edited by hand. **For what no
+control covers,** each program has a file of your own in
+`~/.config/personal-os/custom/` (`personal-os-look custom` lists them: style
+files for the rail, the windows, the programs and Settings; settings for the
+launcher, the notifications, the terminal and the lock screen; extra rail
+settings). It is added at the end of the made file and survives every change of
+look. Android apps each get a window of their own; for the one big Android
+screen instead: `waydroid prop set persist.waydroid.multi_windows false`.
+What a program draws itself (a web page, an app's own colours) is that
+program's to set.
 
 **In the running system, for everyone on the PC** (as administrator):
 
 | What | File |
 |---|---|
-| The login screen: its picture, the clock, what a session starts | `/etc/personal-os/greeter.conf` |
-| The login screen's colours and sizes | `/etc/personal-os/greeter.css` (replaces the built-in style sheet) |
+| The login screen: its picture, the clock, what a session starts | `/etc/personal-os/greeter.conf` (the lines between the two "personal-os-look" marks are written by the button "Use this look on the login screen"; your own lines outside them stay) |
+| The login screen's colours and sizes | made from a person's look by that button into `/etc/personal-os/greeter.css` (replaces the built-in style sheet); your own additions, added at its end and never overwritten: `/etc/personal-os/greeter-custom.css` |
 | A kind of app: its packages, memory numbers, wording | `/etc/personal-os/modules/NAME.module` (replaces the file of that name in `/usr/share/personal-os/modules`) |
 | How much of the PC one app may take | `/etc/personal-os/apps.conf` (each person's own numbers: `~/.config/personal-os/apps.conf`) |
 | The start-up picture | the folder `/usr/share/plymouth/themes/personal-os`, then `sudo update-initramfs -u` |

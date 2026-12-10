@@ -1,8 +1,10 @@
 <?xml version="1.0"?>
 <!--
-  Personal OS desktop settings (labwc). This is your own copy: edit it freely.
-  After editing, choose "Reload settings" in the menu you get by right-clicking
-  the desktop.
+  Personal OS desktop settings (labwc). This is your own copy: edit it freely,
+  except the part between the two "personal-os-look" marks, which is made from
+  your look settings (Settings, Look) and made again when they change. The keys
+  below are yours to change; after editing, choose "Reload settings" in the
+  menu you get by right-clicking the desktop.
 -->
 <labwc_config>
   <core>
@@ -10,9 +12,9 @@
          as administrator rely on a permission that is lost when it restarts. -->
     <xwaylandPersistence>yes</xwaylandPersistence>
   </core>
+  <!-- personal-os-look: begin. This part is made from your look settings (Settings, Look);
+       whatever you write between these two marks is replaced. The rest of the file is yours. -->
   <theme>
-    <!-- The Personal OS look. The colours are in
-         /usr/share/themes/PersonalOS/labwc/themerc. -->
     <name>PersonalOS</name>
     <cornerRadius>14</cornerRadius>
     <dropShadows>yes</dropShadows>
@@ -26,8 +28,9 @@
     <font place="MenuItem"><name>Inter Variable</name><size>11</size></font>
     <font place="OnScreenDisplay"><name>Inter Variable</name><size>11</size></font>
   </theme>
+  <!-- personal-os-look: end -->
   <windowRules>
-    <!-- Windows programs ask to be put in the top left corner of the screen.
+    <!-- .exe programs ask to be put in the top left corner of the screen.
          Their ordinary windows are placed like every other window instead;
          their small question windows stay where the program put them. -->
     <windowRule identifier="*.exe" type="normal">
@@ -60,7 +63,7 @@
       <action name="Execute"><command>personal-os-run pcmanfm</command></action>
     </keybind>
     <keybind key="W-l">
-      <action name="Execute"><command>swaylock -f -c 10131c</command></action>
+      <action name="Execute"><command>swaylock -f</command></action>
     </keybind>
     <!-- The sound and brightness keys of a laptop keyboard. The desktop's
          built-in settings for these keys call two programs this system does

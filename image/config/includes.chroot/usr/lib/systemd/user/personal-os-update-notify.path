@@ -1,0 +1,11 @@
+# Personal OS: when the list of what is ready changes, the person who is logged in
+# is told (once for each new thing). See personal-os-update notify.
+[Unit]
+Description=Tell about new Personal OS updates
+
+[Path]
+PathChanged=/var/lib/personal-os/update/status
+Unit=personal-os-update-notify.service
+
+[Install]
+WantedBy=default.target

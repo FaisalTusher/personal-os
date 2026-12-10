@@ -1,0 +1,35 @@
+#!/bin/sh
+# Personal OS package: after unpacking.
+set -e
+
+ROOT=${DPKG_ROOT:-}
+# Nothing below may stop the update: a missing helper only means that
+# something is refreshed at the next start.
+quiet() { "$@" >/dev/null 2>&1 || true; }
+
+case "$1" in
+  configure)
+    # the settings files: the part that must not fail
+    "$ROOT/usr/share/personal-os/package-overrides" install
+    if [ -z "$ROOT" ]; then
+      if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/share/icons/hicolor ]; then
+        quiet gtk-update-icon-cache -q -f /usr/share/icons/hicolor
+      fi
+      if command -v update-desktop-database >/dev/null 2>&1; then
+        quiet update-desktop-database -q /usr/share/applications /usr/local/share/applications
+      fi
+      if [ -d /run/systemd/system ]; then
+        quiet systemctl daemon-reload
+      fi
+      quiet systemctl enable personal-os-update.timer
+      quiet systemctl --global enable personal-os-update-notify.path
+      if [ -d /run/systemd/system ]; then
+        quiet systemctl start personal-os-update.timer
+      fi
+      # what the update changed, for the note the person gets
+      if command -v personal-os-update >/dev/null 2>&1; then
+        quiet personal-os-update after-install
+      fi
+    fi ;;
+esac
+exit 0

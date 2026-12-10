@@ -19,7 +19,10 @@ What can be changed without touching this program:
                                   session=COMMAND  what a login starts
                                   clock=yes|no     the time in the corner
   /etc/personal-os/greeter.css    colours and shapes (replaces
-                                  /usr/share/personal-os/greeter.css)
+                                  /usr/share/personal-os/greeter.css; made by
+                                  "personal-os-look login apply")
+  /etc/personal-os/greeter-custom.css
+                                  your own additions, read after the two above
 
 Exit codes: 0 a session is starting, 2 bad usage, 3 greetd cannot be reached
 or the toolkit is missing (the text login then takes over).
@@ -39,6 +42,7 @@ PROG = "personal-os-greeter"
 CONF = os.environ.get("PERSONAL_OS_GREETER_CONF", "/etc/personal-os/greeter.conf")
 CSS_FILES = (os.environ.get("PERSONAL_OS_GREETER_CSS", "/etc/personal-os/greeter.css"),
              "/usr/share/personal-os/greeter.css")
+CUSTOM_CSS = os.environ.get("PERSONAL_OS_GREETER_CUSTOM_CSS", "/etc/personal-os/greeter-custom.css")
 MARK = "/usr/share/personal-os/mark.png"
 DEFAULTS = {"wallpaper": "/usr/share/personal-os/wallpaper.jpg", "session": "personal-os-desktop", "clock": "yes"}
 # What the desktop is told about itself; pam_systemd reads the first of them.
@@ -234,12 +238,17 @@ def css_text(conf):
             break
         except OSError:
             continue
+    try:
+        with open(CUSTOM_CSS, encoding="utf-8") as sheet:
+            text += "\n" + sheet.read(65536)
+    except OSError:
+        pass
     wallpaper = conf["wallpaper"]
     if os.path.isfile(wallpaper) and '"' not in wallpaper and "\\" not in wallpaper and "\n" not in wallpaper:
-        address = "file://" + wallpaper
-    else:
-        address = ""
-    return text.replace("@WALLPAPER@", address)
+        return text.replace("@WALLPAPER@", "file://" + wallpaper)
+    # no picture (none chosen, or it has gone): leave its layer out, so the rest of the
+    # background (the colour, the darkening) is still drawn
+    return text.replace(', url("@WALLPAPER@")', "").replace("@WALLPAPER@", "")
 
 
 class Screen:

@@ -27,4 +27,24 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/sbin/personal-os-audit</annotate>
   </action>
+  <action id="org.personal-os.update">
+    <description>Look for updates, install them, or change how they are handled</description>
+    <message>Your password is needed to install updates or to change how updates are handled</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-update</annotate>
+  </action>
+  <action id="org.personal-os.look">
+    <description>Change how the login screen looks</description>
+    <message>Your password is needed to change how the login screen looks, for everyone who uses this computer</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-look</annotate>
+  </action>
 </policyconfig>

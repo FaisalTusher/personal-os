@@ -1,0 +1,12 @@
+#!/bin/sh
+# Personal OS package: before removing (not for an update, which keeps the files).
+set -e
+ROOT=${DPKG_ROOT:-}
+case "$1" in
+  remove|deconfigure)
+    if [ -z "$ROOT" ] && [ -d /run/systemd/system ]; then
+      systemctl disable --now personal-os-update.timer >/dev/null 2>&1 || true
+    fi
+    "$ROOT/usr/share/personal-os/package-overrides" remove ;;
+esac
+exit 0

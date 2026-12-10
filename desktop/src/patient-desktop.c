@@ -10,7 +10,7 @@
  * desktop keeps what it could not pass on in a store of 4096 bytes. When
  * that is full, the desktop ends the program's connection: its windows are
  * gone at once, and most programs then end, with whatever was not saved.
- * With the version of the desktop program in Debian 13 that takes about a
+ * With the version of the desktop program that this system comes with that takes about a
  * second and a half of pointer movement over the window of a program that
  * does not answer.
  *

@@ -312,7 +312,7 @@ check no-command-exit 2 "$rc"
 check_has no-command-usage "$out" 'personal-os-vm create NAME'
 out=$(V --help); rc=$?
 check help-exit 0 "$rc"
-check_has help-says-own-licence "$out" 'Your own Windows licence is needed'
+check_has help-says-own-licence "$out" 'Your own licence is needed'
 check_has help-says-the-limits "$out" 'What this does NOT do'
 out=$(V frobnicate); rc=$?
 check unknown-command-exit 2 "$rc"
@@ -344,7 +344,7 @@ out=$(V create win "$T/disc.iso"); rc=$?
 check create-exit 0 "$rc"
 check_has create-says-made "$out" 'made the virtual PC win: 4096 MB of memory, 2 processors, a disk of up to 64 GB'
 check_has create-says-how-to-start "$out" 'personal-os-vm start win'
-check_has create-says-licence "$out" 'Windows needs your own licence'
+check_has create-says-licence "$out" 'the system inside needs your own licence'
 check_has create-says-press-a-key "$out" 'press any key to boot from CD or DVD'
 check create-config "NAME=win
 RAM_MB=4096
@@ -400,26 +400,26 @@ for gone in qemu-system-x86_64 qemu-img swtpm swtpm_setup; do
   P=$(without "$gone")
   out=$(env PATH="$P" timeout 25 sh "$VM" create "Without-$gone" 2>&1); rc=$?
   check "create-without-$gone-exit" 3 "$rc"
-  check_has "create-without-$gone-says" "$out" "is not installed \\(missing: $gone\\)\\. Turn it on in Settings, under Apps \\(or: sudo personal-os-module on windows-pc\\)"
+  check_has "create-without-$gone-says" "$out" "is not installed \\(missing: $gone\\)\\. Turn it on in Settings, under Apps \\(or: sudo personal-os-module on vpc\\)"
 done
 mv "$T/ovmf/OVMF_CODE_4M.secboot.fd" "$T/ovmf/hidden"
 out=$(V create NoFirmware 2>&1); rc=$?
 mv "$T/ovmf/hidden" "$T/ovmf/OVMF_CODE_4M.secboot.fd"
 check create-without-firmware-exit 3 "$rc"
 check_has create-without-firmware-says "$out" 'missing: OVMF_CODE_4M.secboot.fd'
-echo off > "$T/root/var/lib/personal-os/modules/windows-pc"
+echo off > "$T/root/var/lib/personal-os/modules/vpc"
 out=$(V create Off); rc=$?
 check create-switched-off-exit 3 "$rc"
-check_has create-switched-off-says "$out" 'Windows in a virtual PC is switched off\. Turn it on in Settings'
+check_has create-switched-off-says "$out" 'Virtual PC support is switched off\. Turn it on in Settings'
 out=$(V start win); rc=$?
 check start-switched-off-exit 3 "$rc"
-echo on > "$T/root/var/lib/personal-os/modules/windows-pc"
+echo on > "$T/root/var/lib/personal-os/modules/vpc"
 check create-after-on 0 "$(timeout 25 sh "$VM" create On --dry-run >/dev/null 2>&1; echo $?)"
 check refused-made-nothing "$before" "$(find "$VDIR" -mindepth 1 -maxdepth 1 | sort | tr '\n' ' ')"
 # no room, too little memory
 out=$(env PERSONAL_OS_FREE_MB=3000 timeout 25 sh "$VM" create Tight 2>&1); rc=$?
 check create-no-room-exit 5 "$rc"
-check_has create-no-room-says "$out" 'not enough room: 3000 MB free, and a Windows installation needs at least 25000 MB'
+check_has create-no-room-says "$out" 'not enough room: 3000 MB free, and a installation needs at least 25000 MB'
 check create-no-room-made-nothing no "$([ -e "$VDIR/Tight" ] && echo yes || echo no)"
 check create-no-room-force 0 "$(env PERSONAL_OS_FREE_MB=3000 timeout 25 sh "$VM" create Tight --force >/dev/null 2>&1; echo $?)"
 out=$(env PERSONAL_OS_MEMINFO="$T/meminfo-small" timeout 25 sh "$VM" create Small 2>&1); rc=$?
@@ -594,9 +594,9 @@ check start-no-runtime-folder-not-tmp no "$(ls /tmp/personal-os-vm-* >/dev/null 
 out=$(env PERSONAL_OS_TEST_UID=0 timeout 25 sh "$VM" start win 2>&1); rc=$?
 check start-root-exit 6 "$rc"
 check start-root-dry-run 0 "$(env PERSONAL_OS_TEST_UID=0 timeout 25 sh "$VM" start win --dry-run >/dev/null 2>&1; echo $?)"
-echo off > "$T/root/var/lib/personal-os/modules/windows-pc"
+echo off > "$T/root/var/lib/personal-os/modules/vpc"
 check start-off-dry-run 3 "$(timeout 25 sh "$VM" start win --dry-run >/dev/null 2>&1; echo $?)"
-echo on > "$T/root/var/lib/personal-os/modules/windows-pc"
+echo on > "$T/root/var/lib/personal-os/modules/vpc"
 
 # ---- 6. settings that are not to be trusted -------------------------------------------------------------------
 mkdir -p "$VDIR/Odd/tpm"
@@ -1056,7 +1056,7 @@ check list-nothing-yet "" "$(env XDG_DATA_HOME="$T/empty" timeout 25 sh "$VM" li
 # ---- 9. deleting ----------------------------------------------------------------------------------------------------------
 out=$(V delete Tight); rc=$?
 check delete-asks-exit 2 "$rc"
-check_has delete-asks-says "$out" 'this would delete the virtual PC Tight with everything in it \([0-9]+ MB\)\. Windows and what was saved in it cannot be got back\. Add --yes to do it'
+check_has delete-asks-says "$out" 'this would delete the virtual PC Tight with everything in it \([0-9]+ MB\)\. The system inside it, and what was saved in it, cannot be got back\. Add --yes to do it'
 check delete-asks-kept yes "$([ -d "$VDIR/Tight" ] && echo yes || echo no)"
 out=$(V delete Tight --yes --dry-run); rc=$?
 check delete-dry-run-exit 0 "$rc"
@@ -1073,32 +1073,32 @@ check delete-no-name 2 "$(timeout 25 sh "$VM" delete >/dev/null 2>&1; echo $?)"
 check delete-bad-name-kept-the-folder yes "$([ -d "$T/data" ] && echo yes || echo no)"
 
 # ---- 10. a disc image: made, if need be, and started -------------------------------------------------------------------
-rm -rf "${VDIR:?}/windows" "$T/data/applications/personal-os-vm-windows.desktop"
+rm -rf "${VDIR:?}/my-pc" "$T/data/applications/personal-os-vm-my-pc.desktop"
 out=$(V open "$T/disc.iso" --dry-run); rc=$?
 check open-dry-run-exit 0 "$rc"
-check_has open-dry-run-says "$out" '^# would make the virtual PC windows first, with this disc, and then start it$'
-check open-dry-run-made-nothing no "$([ -e "$VDIR/windows" ] && echo yes || echo no)"
+check_has open-dry-run-says "$out" '^# would make the virtual PC my-pc first, with this disc, and then start it$'
+check open-dry-run-made-nothing no "$([ -e "$VDIR/my-pc" ] && echo yes || echo no)"
 rm -f "$LOG/swtpm.log" "$LOG/qemu-img.log"
 sh "$VM" open "$T/disc.iso" > "$T/start.out" 2>&1 &
 BGPID=$!
 n=0
-while [ ! -S "$RDIR/windows/qmp.sock" ] && kill -0 "$BGPID" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-check open-made-it yes "$([ -f "$VDIR/windows/config" ] && echo yes || echo no)"
-check open-made-it-with-the-disc "DISC=$T/disc.iso" "$(grep '^DISC=' "$VDIR/windows/config")"
-check open-started-it yes "$([ -S "$RDIR/windows/qmp.sock" ] && echo yes || echo no)"
+while [ ! -S "$RDIR/my-pc/qmp.sock" ] && kill -0 "$BGPID" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+check open-made-it yes "$([ -f "$VDIR/my-pc/config" ] && echo yes || echo no)"
+check open-made-it-with-the-disc "DISC=$T/disc.iso" "$(grep '^DISC=' "$VDIR/my-pc/config")"
+check open-started-it yes "$([ -S "$RDIR/my-pc/qmp.sock" ] && echo yes || echo no)"
 check open-started-with-the-disc "id=cd0,if=none,media=cdrom,readonly=on,format=raw,file=$T/disc.iso" "$(args_after -drive | sed -n 4p)"
-timeout 25 sh "$VM" stop windows --force >/dev/null 2>&1
+timeout 25 sh "$VM" stop my-pc --force >/dev/null 2>&1
 reap
 # a second disc goes into the same virtual PC, the first one stays kept
 printf 'second\n' > "$T/two.iso"
 sh "$VM" open "$T/two.iso" > "$T/start.out" 2>&1 &
 BGPID=$!
 n=0
-while [ ! -S "$RDIR/windows/qmp.sock" ] && kill -0 "$BGPID" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-check open-again-same-pc "1" "$(find "$VDIR" -mindepth 1 -maxdepth 1 -name windows | wc -l | tr -d ' ')"
-check open-again-new-disc "DISC=$T/two.iso" "$(grep '^DISC=' "$VDIR/windows/config")"
+while [ ! -S "$RDIR/my-pc/qmp.sock" ] && kill -0 "$BGPID" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+check open-again-same-pc "1" "$(find "$VDIR" -mindepth 1 -maxdepth 1 -name my-pc | wc -l | tr -d ' ')"
+check open-again-new-disc "DISC=$T/two.iso" "$(grep '^DISC=' "$VDIR/my-pc/config")"
 check open-again-made-one-disk "1" "$(wc -l < "$LOG/qemu-img.log" | tr -d ' ')"
-timeout 25 sh "$VM" stop windows --force >/dev/null 2>&1
+timeout 25 sh "$VM" stop my-pc --force >/dev/null 2>&1
 reap
 # another name
 sh "$VM" open "$T/two.iso" --name Other > "$T/start.out" 2>&1 &
@@ -1114,10 +1114,10 @@ check open-bad-name 2 "$(timeout 25 sh "$VM" open "$T/two.iso" --name '../x' >/d
 check open-as-root 6 "$(env PERSONAL_OS_TEST_UID=0 timeout 25 sh "$VM" open "$T/two.iso" --name Rootless >/dev/null 2>&1; echo $?)"
 check open-as-root-made-nothing no "$([ -e "$VDIR/Rootless" ] && echo yes || echo no)"
 # the layer is off: nothing is made
-echo off > "$T/root/var/lib/personal-os/modules/windows-pc"
+echo off > "$T/root/var/lib/personal-os/modules/vpc"
 check open-switched-off 3 "$(timeout 25 sh "$VM" open "$T/two.iso" --name Never >/dev/null 2>&1; echo $?)"
 check open-switched-off-made-nothing no "$([ -e "$VDIR/Never" ] && echo yes || echo no)"
-echo on > "$T/root/var/lib/personal-os/modules/windows-pc"
+echo on > "$T/root/var/lib/personal-os/modules/vpc"
 
 # ---- 11. started from the menu: windows instead of messages ---------------------------------------------------------------
 rm -f "$LOG/settings.log"

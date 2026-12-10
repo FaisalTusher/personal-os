@@ -18,7 +18,7 @@ choice=$(printf 'Lock\nLog out\nRestart\nShut down\n' |
   fuzzel --dmenu --lines 4 --width 18 --prompt '' 2>/dev/null) || exit 0
 
 case $choice in
-  Lock)        exec swaylock -f -c 10131c ;;
+  Lock)        exec swaylock -f ;;
   "Log out")   exec labwc --exit ;;
   Restart)     exec systemctl reboot ;;
   "Shut down") exec systemctl poweroff ;;

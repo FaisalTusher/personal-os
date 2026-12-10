@@ -10,7 +10,7 @@
 #   -h, --help
 #
 # Profiles
-#   overlay  the files Personal OS adds on top of Debian (the staged includes.chroot folder)
+#   overlay  the files Personal OS adds on top of the base system (the staged package folder)
 #   image    an unpacked root file system, for example the one inside the ISO
 #   live     a running system: everything in "image", plus what the kernel and
 #            the network are really doing right now
@@ -232,7 +232,7 @@ check_firewall() {
       fi
     done
     if grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset' "$conf"; then
-      warn FIREWALL "the file flushes the whole ruleset; that also removes rules added by NetworkManager and the Android layer"
+      warn FIREWALL "the file flushes the whole ruleset; that also removes rules added by NetworkManager and the phone-app layer"
     fi
   fi
   if runtime; then
@@ -373,20 +373,31 @@ check_apt() {
     fi
   fi
 
-  # Package sources signed by a key that is not Debian's (for example Google's,
+  # Package sources signed by a key that is not the system's own (for example Google's,
   # added with personal-os-add-chrome). A choice, not a broken promise, but it
   # widens who can put programs on the computer, so it is always shown.
   { sed -n 's/^[[:space:]]*[Ss]igned-[Bb]y:[[:space:]]*//p' "$T/apttext"
     grep -Eio 'signed-by=[^] ,]+' "$T/apttext" | sed 's/^[^=]*=//'
   } | sort -u > "$T/keyrings"
+  ours=0
   while IFS= read -r k; do
     case $k in
       ''|/usr/share/keyrings/debian-archive-*) ;;
-      *) warn APT "a package source is signed by $k, not by Debian's key; its owner can put programs on this computer" ;;
+      /usr/share/keyrings/personal-os-archive.asc) ours=1 ;;   # the key of Personal OS's own updates: see below
+      *) warn APT "a package source is signed by $k, not by the key that came with the system; its owner can put programs on this computer" ;;
     esac
   done < "$T/keyrings"
+  # The source of Personal OS's own updates is the system's own, as long as it can deliver
+  # the package personal-os and nothing else: the rules that say so are in the apt pin file.
+  if [ "$ours" -eq 1 ]; then
+    if update_pin_ok; then
+      pass APT "the source of Personal OS's own updates may deliver the package personal-os and nothing else"
+    else
+      fail APT "the source of Personal OS's own updates is not limited to the package personal-os (the rules in /etc/apt/preferences.d/personal-os are missing or changed)"
+    fi
+  fi
 
-  # Which origins may install by themselves? Debian's security archive must be
+  # Which origins may install by themselves? The system's own security archive must be
   # among them. Google's (added by personal-os-add-chrome) is reported under APT
   # above. Anything else is somebody's addition and is shown.
   uu_patterns > "$T/uu.patterns"
@@ -401,7 +412,12 @@ check_apt() {
   done < "$T/uu.patterns"
   au=$(p /etc/apt/apt.conf.d/20auto-upgrades)
   if [ "$sec" -eq 1 ] && [ -f "$au" ] && grep -Eq 'Unattended-Upgrade[[:space:]]+"1"' "$au"; then
-    pass UPDATES "security updates install by themselves"
+    if [ "$(uu_periodic)" = 0 ]; then
+      # the person's own choice in Settings, Updates (or a file that comes later in apt's settings)
+      warn UPDATES "security updates do not install by themselves: they are switched off (Settings, Updates, or a file that comes later in apt's settings)"
+    else
+      pass UPDATES "security updates install by themselves"
+    fi
   else
     fail UPDATES "automatic security updates are not set up"
   fi
@@ -413,7 +429,63 @@ check_apt() {
         fail UPDATES "$t is not switched on, so nothing starts the automatic updates"
       fi
     done
+    # the timer of the update program (the person decides in Settings what it does: look, tell, install)
+    if [ -e "$(p /usr/local/bin/personal-os-update)" ]; then
+      if unit_enabled personal-os-update.timer; then
+        pass UPDATES "personal-os-update.timer is switched on"
+      else
+        fail UPDATES "personal-os-update.timer is not switched on, so Personal OS never looks for its own updates"
+      fi
+    fi
   fi
+}
+
+# uu_periodic -> the value that apt ends up with for APT::Periodic::Unattended-Upgrade: the last
+# one in name order of the files of apt's settings folder (nothing if none says)
+uu_periodic() {
+  for f in "$(p /etc/apt/apt.conf.d)"/*; do
+    [ -f "$f" ] || continue
+    case ${f##*/} in
+      *.conf) ;;
+      *.*) continue ;;
+    esac
+    cat "$f"
+    echo
+  done | sed -n 's|^[[:space:]]*APT::Periodic::Unattended-Upgrade[[:space:]]*"\([^"]*\)"[[:space:]]*;.*|\1|p' | tail -n 1
+}
+
+# update_pin_ok -> true if the apt pin file that limits the source of Personal OS's own updates
+# is as we ship it: every package of that source is out of reach (priority -1), and the package
+# personal-os is the one thing in reach; and no other rule mentions that source
+update_pin_ok() {
+  _pf=$(p /etc/apt/preferences.d/personal-os)
+  [ -f "$_pf" ] || return 1
+  { for f in "$(p /etc/apt/preferences)" "$(p /etc/apt/preferences.d)"/*; do
+      [ -f "$f" ] || continue
+      case ${f##*/} in
+        *.*) case ${f##*/} in *.pref) ;; *) continue ;; esac ;;
+      esac
+      cat "$f"
+      echo
+      echo
+    done
+  } | awk '
+    function flush(   ours) {
+      ours = (pin ~ /(^|[ \t,])o=PersonalOS([ \t,]|$)/)
+      if (ours) {
+        if (pkg == "*" && prio == "-1") star++
+        else if (pkg == "personal-os" && prio ~ /^[0-9]+$/ && prio + 0 > 0 && prio + 0 <= 1000) one++
+        else other++
+      }
+      pkg = ""; pin = ""; prio = ""
+    }
+    /^[ \t]*#/ { next }
+    /^[ \t]*$/ { flush(); next }
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    line ~ /^Package:[ \t]*/ { pkg = line; sub(/^Package:[ \t]*/, "", pkg); sub(/[ \t]+$/, "", pkg) }
+    line ~ /^Pin:[ \t]*/ { pin = line; sub(/^Pin:[ \t]*release[ \t]*/, "", pin) }
+    line ~ /^Pin-Priority:[ \t]*/ { prio = line; sub(/^Pin-Priority:[ \t]*/, "", prio); sub(/[ \t]+$/, "", prio) }
+    END { flush(); exit !(star == 1 && one == 1 && other == 0) }'
 }
 
 # uu_patterns -> the package origins that may be installed without asking, one
@@ -573,7 +645,7 @@ check_perms() {
   for f in /etc/sudoers /etc/nftables.conf /etc/profile.d/personal-os-session.sh \
            /usr/share/personal-os/settings.sh /etc/systemd/system/personal-os-firstboot.service \
            /etc/greetd/config.toml /etc/personal-os/greeter.conf /etc/personal-os/greeter.css \
-           /etc/personal-os/apps.conf /etc/default/earlyoom \
+           /etc/personal-os/apps.conf /etc/personal-os/update.conf /var/lib/personal-os/update/status /etc/default/earlyoom \
            /usr/share/personal-os/greeter.css /etc/systemd/system/greetd.service.d/personal-os.conf \
            /usr/share/polkit-1/actions/org.personal-os.policy /usr/share/personal-os/initramfs/plymouth-hook; do
     perm_one "$f"
@@ -873,14 +945,14 @@ check_runtime() {
       while read -r proto addr; do
         case $addr in
           192.168.240.1:53|*%waydroid0:*)
-            # the Android layer's own name and address service, on the
+            # the phone-app layer's own name and address service, on the
             # private network between this computer and its container
             android=1 ;;
           *) warn LISTEN "something is listening on $proto $addr" ;;
         esac
       done < "$T/listen"
       if [ "$android" = 1 ]; then
-        warn LISTEN "the Android layer's name and address service is listening, on the private network of its container only (Android apps are turned on)"
+        warn LISTEN "the phone-app layer's name and address service is listening, on the private network of its container only (phone apps are turned on)"
       fi
     else
       pass LISTEN "nothing listens on the network (apart from the address-assignment client)"

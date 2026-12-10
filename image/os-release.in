@@ -1,0 +1,9 @@
+PRETTY_NAME="Personal OS @VERSION@"
+NAME="Personal OS"
+VERSION_ID="@VERSION@"
+VERSION="@VERSION@"
+VERSION_CODENAME=@CODENAME@
+ID=personal-os
+ID_LIKE=debian
+HOME_URL="https://github.com/FaisalTusher/personal-os"
+BUG_REPORT_URL="https://github.com/FaisalTusher/personal-os/issues"

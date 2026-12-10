@@ -8,6 +8,18 @@
 
 # shellcheck disable=SC2034  # these variables are used by the scripts that source this file
 IMAGE_NAME="personal-os"
+# The version of Personal OS itself. It is in /usr/lib/os-release, in the
+# version of the update package, and so on; raise it for every update that is
+# to reach computers that already have the system (see image/update/).
+OS_VERSION="0.2.0"
+
+# Where the computers look for updates of Personal OS itself: a folder on the web
+# that image/update/make-repo.sh made (the workflow "Publish a Personal OS update"
+# puts it there). It must be an https address. Updates only work in an image that
+# also has the public key of the signature in image/update/personal-os-archive.asc;
+# without that file, the image is built without this source (the updates of the
+# base system's programs still work).
+UPDATE_URL="https://github.com/FaisalTusher/personal-os/releases/download/update-stable/"
 ISO_APPLICATION="Personal OS"
 ISO_VOLUME="PERSONAL_OS"
 LIVE_HOSTNAME="personal-os"

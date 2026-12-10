@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Open with Personal OS
-Comment=Opens Linux, Windows, Mac and Android apps, and disc images, with the right layer
+Comment=Opens programs, .exe and .app files, phone apps and disc images with the right layer
 Exec=open-app %f
 Terminal=false
 NoDisplay=true

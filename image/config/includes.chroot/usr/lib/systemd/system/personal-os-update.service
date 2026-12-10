@@ -1,0 +1,19 @@
+# Personal OS: look for updates (and install them, when "Install updates by
+# themselves" is chosen in Settings, under Updates). Started by the timer of the
+# same name; "personal-os-update run" says what it does.
+[Unit]
+Description=Look for Personal OS updates
+Documentation=man:personal-os-update(8)
+After=network-online.target
+Wants=network-online.target
+# Not in the live session: nothing that is installed there lasts.
+ConditionKernelCommandLine=!boot=live
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/personal-os-update run
+# An update must never slow down what the person is doing.
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+TimeoutStartSec=2h

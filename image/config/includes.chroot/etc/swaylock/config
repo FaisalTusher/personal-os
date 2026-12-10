@@ -1,6 +1,8 @@
-# Personal OS: the look of the locked screen: the wallpaper, and a ring in the
-# middle that is always there, so a locked screen is not mistaken for a PC
-# that has stopped. Typing the password turns the ring; Enter unlocks.
+# Personal OS: the look of the locked screen: the wallpaper, and a ring in the middle that is
+# always there, so a locked screen is not mistaken for a PC that has stopped. Typing the
+# password turns the ring; Enter unlocks. Made by personal-os-look from your look settings
+# (Settings, Look). Your own lines go in ~/.config/personal-os/custom/lock.conf, which is
+# added at the end.
 color=10131c
 image=/usr/share/personal-os/wallpaper.jpg
 scaling=fill

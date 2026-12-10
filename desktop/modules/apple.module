@@ -1,0 +1,13 @@
+# Personal OS app layer: .app programs.
+ORDER="30"
+TITLE="Apple-computer programs (.app)"
+SUMMARY="Runs some programs made for Apple computers with Intel processors, through Darling. Today that means command-line programs; very few programs with windows work."
+STATE="planned"
+NOTE="Darling is not part of the system's package sources and has to be checked and packaged first."
+PACKAGES=""
+PROBE="darling"
+WEIGHT="light"
+RAM_NEED_MB="300"
+RAM_FLOOR_MB="0"
+DOWNLOAD_MB="0"
+DISK_MB="0"

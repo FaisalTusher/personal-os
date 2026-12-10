@@ -1,0 +1,726 @@
+#!/bin/sh
+# personal-os-add-phone-apps - set up what runs phone apps: Waydroid and a
+# phone system.
+#
+# phone apps run inside a whole phone system (an open-source build, without
+# Google's apps) that Waydroid keeps in a container beside the desktop. The
+# system's own package archive does not have Waydroid, so it comes from the Waydroid project's own package
+# source, and the phone system from the project's servers. This program
+# sets that up, with these safeguards:
+#
+#   - The source's package-signing key is downloaded over HTTPS and then
+#     compared with a fingerprint written into this file (PINNED_FPR below),
+#     not just trusted because it came from that address. If the key is
+#     anything else, nothing on the computer is changed.
+#   - Only that key may sign packages from that source (Signed-By), and the
+#     source may deliver only the four packages named in REPO_PKGS. All else,
+#     including the container tools Waydroid builds on, comes from the
+#     system's own package archive.
+#   - A plain list of everything that will change is shown first, and nothing
+#     happens until you answer "y" (or use --yes).
+#   - If the source cannot be read or the install fails, the changes are undone.
+#   - Nothing from that source updates by itself: whoever holds its key gets
+#     to put programs on this computer only when you run --update.
+#
+# What stays a matter of trust is listed in SECURITY.md ("phone apps").
+#
+# Usage: sudo personal-os-add-phone-apps [options]
+#   --plan      show what would be changed, and stop (no sudo needed)
+#   --check     show what is set up and change nothing (no sudo needed)
+#   --stop      stop the phone system and its background service
+#   --update    fetch newer Waydroid packages and a newer phone system
+#   --remove    remove Waydroid, the phone system, the package source and key
+#   -y, --yes   do not ask before changing things
+#   -h, --help
+# Without an option it sets everything up; when that was done before, it only
+# starts the background service again.
+#
+# Exit codes: 0 done (or --check found nothing wrong), 1 --check found a
+# problem, 2 bad usage, 3 not possible on this computer, 4 the key did not
+# match the pinned fingerprint, 5 download, free space, apt or Waydroid
+# problem, 6 not run as root, 7 you answered no.
+#
+# The variables PERSONAL_OS_ROOT, PERSONAL_OS_TEST_UID, PERSONAL_OS_CMDLINE and
+# PERSONAL_OS_PHONE_MIN_KB exist for the tests; they only move the files,
+# pretend to be root, fake the kernel command line, or lower the free-space
+# check. The pinned fingerprint cannot be changed from outside.
+#
+# Status: tests/phone-tests.sh covers every step with made-up apt-get, wget,
+# systemctl and waydroid programs and a real gpg. The key, the packages and the
+# phone system were tried by hand-typed commands in the cloud build's install
+# test on 9 December 2026 (the phone system started and an app from outside opened).
+
+set -u
+umask 022
+LC_ALL=C
+export LC_ALL
+
+PROG=personal-os-add-phone-apps
+
+# The key that signs Waydroid's package source ("Czarek Nakamoto
+# <ci@mrcyjanek.net>", made in August 2023). This is the key the server gave
+# on 9 December 2026; its last sixteen digits are the key id that apt names
+# when people report this source without its key. The Waydroid project does
+# not publish the fingerprint on a page of its own, so this pin guards against
+# a later swap, not against a wrong first reading.
+PINNED_FPR=7CE0331F71E0A238BB1002D70E406D181DCEE19C
+KEY_URL=https://repo.waydro.id/waydroid.gpg
+REPO_URI=https://repo.waydro.id/
+REPO_HOST=repo.waydro.id
+SUITE=trixie
+# The only packages that source may deliver.
+REPO_PKGS="waydroid python3-gbinder libgbinder libglibutil"
+# From the system's own package archive: Waydroid's own little name and address
+# service needs it.
+DEB_PKGS="dnsmasq-base"
+PKG=waydroid
+
+KEYRING=/usr/share/keyrings/waydroid.gpg
+SOURCES=/etc/apt/sources.list.d/waydroid.sources
+PIN=/etc/apt/preferences.d/personal-os-waydroid
+DATA=/var/lib/waydroid
+SERVICE=waydroid-container.service
+# The container tools bring a network service of their own (a bridge, a name
+# service, firewall rules). Waydroid has its own; this one is not needed.
+UNNEEDED="lxc-net.service lxc.service"
+# They also bring a helper that runs with the administrator's rights for
+# ordinary users who make containers of their own. Waydroid, which is run by
+# the administrator, does not use it, so it loses that right.
+SETUID_HELPERS="/usr/libexec/lxc/lxc-user-nic /usr/lib/x86_64-linux-gnu/lxc/lxc-user-nic"
+
+ROOT=${PERSONAL_OS_ROOT:-}
+RUN_UID=${PERSONAL_OS_TEST_UID:-$(id -u)}
+CMDLINE=${PERSONAL_OS_CMDLINE:-/proc/cmdline}
+MIN_KB=${PERSONAL_OS_PHONE_MIN_KB:-3800000}
+
+MODE=install
+ASSUME_YES=0
+WORK=
+NTOUCH=0
+HELPERS=
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { _rc=$1; shift; say "$*"; exit "$_rc"; }
+step() { printf 'STEP: %s\n' "$*"; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+set_mode() {
+  if [ "$MODE" != install ] && [ "$MODE" != "$1" ]; then
+    say "use only one of --plan, --check, --stop, --update and --remove"
+    exit 2
+  fi
+  MODE=$1
+}
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --plan)    set_mode plan ;;
+    --check)   set_mode check ;;
+    --stop)    set_mode stop ;;
+    --update)  set_mode update ;;
+    --remove)  set_mode remove ;;
+    -y|--yes)  ASSUME_YES=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *)         say "unknown option: $1"; usage; exit 2 ;;
+  esac
+  shift
+done
+
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+# Interrupted before Waydroid is in place: put the files back the way they were.
+trap 'rollback; exit 130' INT TERM HUP
+
+# A private work folder; gpg gets its own home inside it, so the key checks
+# never read or change anybody's real key rings.
+setup_work() {
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/personal-os-phone.XXXXXX") || die 5 "cannot make a temporary folder"
+  mkdir -m 700 "$WORK/gnupg" || die 5 "cannot make a temporary folder"
+}
+
+gpgq() {
+  GNUPGHOME=$WORK/gnupg gpg --no-options --batch --no-tty --quiet --no-autostart "$@"
+}
+
+# key_summary FILE -> "PRIMARY-KEYS SECRET-KEYS FINGERPRINT-OF-THE-FIRST-ONE".
+# The file is only read, never imported.
+key_summary() {
+  gpgq --show-keys --with-colons --fingerprint "$1" 2>/dev/null | awk -F: '
+    $1 == "pub" { pubs++; want = 1; next }
+    $1 == "sec" { secs++; want = 0; next }
+    $1 == "sub" || $1 == "ssb" { want = 0; next }
+    $1 == "fpr" && want == 1 { fpr = $10; want = 0 }
+    END { printf "%d %d %s\n", pubs, secs, fpr }'
+}
+
+# key_is_pinned FILE -> true only for exactly one public key with the pinned fingerprint
+key_is_pinned() {
+  _summary=$(key_summary "$1")
+  IFS=' ' read -r _pubs _secs _fpr <<EOF
+$_summary
+EOF
+  [ "${_pubs:-0}" = 1 ] && [ "${_secs:-0}" = 0 ] && [ "${_fpr:-}" = "$PINNED_FPR" ]
+}
+
+have_fetcher() { command -v wget >/dev/null 2>&1 || command -v curl >/dev/null 2>&1; }
+
+# fetch URL FILE: HTTPS with the system's certificate list; never skips the check
+fetch() {
+  if command -v wget >/dev/null 2>&1; then
+    wget --quiet --tries=3 --timeout=30 --output-document="$2" "$1"
+  else
+    curl --silent --show-error --fail --location --retry 3 --max-time 120 \
+      --proto '=https' --tlsv1.2 --output "$2" "$1"
+  fi
+}
+
+apt_run() { DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+
+pkg_installed() {
+  [ "$(dpkg-query -W -f='${db:Status-Status}' "${1:-$PKG}" 2>/dev/null)" = installed ]
+}
+
+system_there() {
+  [ -s "$ROOT$DATA/images/system.img" ] && [ -s "$ROOT$DATA/images/vendor.img" ]
+}
+
+need_root() {
+  [ "$RUN_UID" = 0 ] || die 6 "this changes system files; run it with sudo: sudo $PROG $*"
+}
+
+need_apt() {
+  for _c in apt-get apt-cache dpkg dpkg-query; do
+    command -v "$_c" >/dev/null 2>&1 || die 3 "$_c is not available; this program is for systems with this package system"
+  done
+}
+
+need_arch() {
+  _arch=$(dpkg --print-architecture 2>/dev/null)
+  [ "$_arch" = amd64 ] || die 3 "the phone-app layer is offered here for 64-bit PCs (amd64) only; this computer reports '${_arch:-unknown}'"
+}
+
+need_release() {
+  _name=$(sed -n 's/^VERSION_CODENAME=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"' | head -n 1)
+  [ "$_name" = "$SUITE" ] ||
+    die 3 "this is set up for the release called '$SUITE'; this system says '${_name:-unknown}', and Waydroid's packages for another release may not fit"
+}
+
+# The phone system's programs talk to each other through the kernel's "binder" driver.
+need_binder() {
+  [ -e "$ROOT/dev/binderfs" ] && return 0
+  [ -e "$ROOT/dev/anbox-binder" ] && return 0
+  if command -v modinfo >/dev/null 2>&1 && modinfo binder_linux >/dev/null 2>&1; then return 0; fi
+  die 3 "this kernel has no binder driver (the module binder_linux), which the phone system cannot do without; nothing was changed"
+}
+
+need_installed_system() {
+  if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then
+    die 3 "this is the live session: the phone system (more than 2 GB) would have to be kept in memory. Install Personal OS first, then turn phone apps on there. Nothing was changed."
+  fi
+}
+
+check_space() {
+  _dir=${ROOT:-/}
+  _free=$(df -Pk "$_dir" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  case $_free in
+    ''|*[!0-9]*) die 5 "cannot tell how much free space there is" ;;
+  esac
+  if [ "$_free" -lt "$MIN_KB" ]; then
+    die 5 "not enough free space: about $((MIN_KB / 1024)) MB is needed on the system drive and $((_free / 1024)) MB is free; nothing was changed"
+  fi
+}
+
+confirm() {
+  [ "$ASSUME_YES" = 1 ] && return 0
+  printf 'Go ahead? [y/N] '
+  _ans=
+  read -r _ans || _ans=
+  case $_ans in
+    y|Y|yes|YES|Yes) return 0 ;;
+  esac
+  return 1
+}
+
+svc() { command -v systemctl >/dev/null 2>&1 && systemctl "$@"; }
+
+# ---- undo support ---------------------------------------------------------
+
+# touch_file DEST: remember what is there now, so rollback can put it back
+touch_file() {
+  NTOUCH=$((NTOUCH + 1))
+  printf '%s\n' "$1" > "$WORK/touched.$NTOUCH.path"
+  if [ -e "$1" ]; then cp -p "$1" "$WORK/touched.$NTOUCH.old"; fi
+}
+
+rollback() {
+  _i=$NTOUCH
+  while [ "$_i" -ge 1 ]; do
+    _dest=$(cat "$WORK/touched.$_i.path")
+    if [ -e "$WORK/touched.$_i.old" ]; then
+      cp -p "$WORK/touched.$_i.old" "$_dest"
+    else
+      rm -f "$_dest"
+    fi
+    _i=$((_i - 1))
+  done
+  NTOUCH=0
+}
+
+# put_file MODE DEST SRC: write DEST in one step, after noting what was there
+put_file() {
+  touch_file "$2"
+  if install -m "$1" "$3" "$2.new.$$" && mv -f "$2.new.$$" "$2"; then
+    return 0
+  fi
+  rm -f "$2.new.$$"
+  rollback
+  die 5 "could not write $2"
+}
+
+write_sources() {
+  cat <<EOF
+# Written by $PROG. Remove it with: sudo $PROG --remove
+X-Repolib-Name: Waydroid
+Types: deb
+URIs: $REPO_URI
+Suites: $SUITE
+Components: main
+Architectures: amd64
+Signed-By: $KEYRING
+EOF
+}
+
+# Nothing from that source unless it is one of the named packages: a package
+# of any other name there, however new, is never chosen over the system's own.
+write_pin() {
+  cat <<EOF
+Explanation: Written by $PROG. Waydroid's package source may deliver
+Explanation: only the packages named in the second entry.
+Package: *
+Pin: origin $REPO_HOST
+Pin-Priority: -1
+
+Package: $REPO_PKGS
+Pin: origin $REPO_HOST
+Pin-Priority: 500
+EOF
+}
+
+# ---- install ----------------------------------------------------------------
+
+show_plan() {
+  _spaced=$(printf '%s' "$PINNED_FPR" | sed 's/..../& /g; s/ $//')
+  cat <<EOF
+$PROG will change this computer as follows:
+
+  1. Download the key that signs Waydroid's packages (from $REPO_HOST)
+     and accept it only if its fingerprint is exactly
+         $_spaced
+     Anything else stops the program before anything is changed.
+  2. Add Waydroid's package source ($REPO_URI), which only that
+     key may sign and which may deliver only: $REPO_PKGS
+  3. Install Waydroid from it, and from the system's package archive the container tools it needs
+     (lxc, iptables, $DEB_PKGS): about 3 MB to download.
+EOF
+  if [ -n "$HELPERS" ]; then
+    printf "     First it installs the helper program(s)%s from the system's package archive.\n" "$HELPERS"
+  fi
+  cat <<EOF
+  4. Fetch the phone system (an open-source build, without Google's apps)
+     from the Waydroid project's servers: about 1.1 GB to download, about
+     2.3 GB on the disk.
+  5. Start Waydroid's background service. The phone system itself only runs
+     while one of its apps is open.
+
+Waydroid and the phone system come from the Waydroid project, not from
+the system's package archive, and are not updated by themselves: sudo $PROG --update
+fetches newer ones. Whoever holds that project's signing key can put programs
+on this computer through that source when you update.
+Undo everything later with: sudo $PROG --remove
+EOF
+  echo
+}
+
+# The container tools start services of their own that Waydroid does not use.
+quiet_extras() {
+  for _u in $UNNEEDED; do
+    svc disable --now "$_u" >/dev/null 2>&1 || true
+  done
+  svc mask lxc-net.service >/dev/null 2>&1 || true
+  for _f in $SETUID_HELPERS; do
+    [ -u "$ROOT$_f" ] || continue
+    # recorded with the package system, so that an update of the package keeps it
+    if [ -z "$ROOT" ] && command -v dpkg-statoverride >/dev/null 2>&1; then
+      dpkg-statoverride --update --add root root 0755 "$_f" >/dev/null 2>&1 || chmod u-s "$_f" 2>/dev/null || true
+    else
+      chmod u-s "$ROOT$_f" 2>/dev/null || true
+    fi
+  done
+}
+
+# Started only if it is not running: a restart would end a phone-system session
+# that somebody has open.
+start_service() {
+  step "Starting the phone-system service"
+  svc enable "$SERVICE" >/dev/null 2>&1 || say "note: could not switch $SERVICE on for the next start"
+  if ! svc is-active --quiet "$SERVICE"; then
+    svc start "$SERVICE" >/dev/null 2>&1 || say "note: $SERVICE did not start; look at: systemctl status $SERVICE"
+  fi
+}
+
+fetch_system() {
+  step "Fetching the phone system (about 1.1 GB; this takes a few minutes)"
+  install -d -m 0755 "$ROOT/var/log" 2>/dev/null || true
+  _log=$ROOT/var/log/personal-os-phone.log
+  if ! waydroid init > "$_log" 2>&1 || ! system_there; then
+    tr '\r' '\n' < "$_log" 2>/dev/null | grep -v 'Downloading' | tail -n 6 >&2
+    die 5 "the phone system could not be fetched (the whole report is in /var/log/personal-os-phone.log). Waydroid itself is installed; run this program again to try the download once more."
+  fi
+}
+
+do_install() {
+  setup_work
+  if pkg_installed && [ -f "$ROOT$SOURCES" ] && [ -f "$ROOT$KEYRING" ]; then
+    # Set up before: only the phone system (if a download broke off) and the service.
+    quiet_extras
+    system_there || fetch_system
+    start_service
+    step "done"
+    echo "phone apps are ready."
+    return 0
+  fi
+
+  check_space
+  have_fetcher || HELPERS="$HELPERS wget"
+  command -v gpg >/dev/null 2>&1 || HELPERS="$HELPERS gpg"
+
+  show_plan
+  confirm || die 7 "stopped; nothing was changed"
+
+  if [ -n "$HELPERS" ]; then
+    step "Installing what is needed to fetch and check the key"
+    apt_run update || die 5 "could not read the system's package lists (is the network up?); nothing was changed"
+    # shellcheck disable=SC2086  # HELPERS is a list of plain package names
+    apt_run install -y --no-install-recommends $HELPERS || die 5 "could not install$HELPERS; nothing else was changed"
+  fi
+
+  # 1. the key: downloaded, then compared with the pin. Apart from the helper
+  #    programs above, nothing is changed until the key has passed.
+  step "Checking the key of Waydroid's package source"
+  fetch "$KEY_URL" "$WORK/key.in" || die 5 "could not download the key from $KEY_URL; nothing was changed"
+  _size=$(wc -c < "$WORK/key.in")
+  if [ "${_size:-0}" -lt 100 ] || [ "$_size" -gt 200000 ]; then
+    die 4 "the download is not a key file ($_size bytes); nothing was changed"
+  fi
+  key_is_pinned "$WORK/key.in" ||
+    die 4 "the downloaded key does not have the fingerprint this program expects ($PINNED_FPR), so it was NOT accepted; nothing was changed. Do not work around this: the source may have a new key, or somebody may be in the way."
+
+  # What is installed is a clean copy that gpg itself rebuilt (only valid
+  # parts of the one pinned key), then checked again.
+  gpgq --import "$WORK/key.in" 2>"$WORK/gpg.err" || die 4 "gpg could not read the downloaded key; nothing was changed"
+  gpgq --export --export-options export-minimal "$PINNED_FPR" > "$WORK/keyring.gpg" 2>>"$WORK/gpg.err" ||
+    die 4 "gpg could not prepare the key; nothing was changed"
+  key_is_pinned "$WORK/keyring.gpg" || die 4 "the prepared key file is not the pinned key; nothing was changed"
+
+  # 2. the package source and the rule that keeps it to its four packages
+  install -d -m 0755 "$ROOT/usr/share/keyrings" "$ROOT/etc/apt/sources.list.d" "$ROOT/etc/apt/preferences.d" ||
+    die 5 "could not make the folders for the key and the source"
+  write_sources > "$WORK/waydroid.sources"
+  write_pin > "$WORK/pin"
+  put_file 0644 "$ROOT$KEYRING" "$WORK/keyring.gpg"
+  put_file 0644 "$ROOT$PIN" "$WORK/pin"
+  put_file 0644 "$ROOT$SOURCES" "$WORK/waydroid.sources"
+
+  step "Reading the package lists"
+  if ! apt_run update; then
+    rollback
+    die 5 "apt could not read Waydroid's package list, so the new source and key were removed again. Check the network and try again."
+  fi
+  _policy=$(apt-cache policy "$PKG" 2>/dev/null)
+  if ! printf '%s\n' "$_policy" | grep -q '^ *Candidate: [^(]' ||
+     ! printf '%s\n' "$_policy" | grep -Fq "$REPO_HOST"; then
+    rollback
+    apt_run update >/dev/null 2>&1
+    die 5 "apt does not offer $PKG from Waydroid's source, so the new source and key were removed again."
+  fi
+
+  # 3. Waydroid itself
+  step "Installing Waydroid"
+  # shellcheck disable=SC2086  # DEB_PKGS is a list of plain package names
+  if ! apt_run install -y --no-install-recommends "$PKG" $DEB_PKGS; then
+    if ! pkg_installed; then
+      rollback
+      apt_run update >/dev/null 2>&1
+      die 5 "the install of $PKG failed, so the new source and key were removed again. Check the messages above and try again."
+    fi
+    die 5 "apt reported a problem while installing $PKG; look at the messages above"
+  fi
+  apt_run clean >/dev/null 2>&1 || true
+  # Waydroid is in place: a failure further on must not take its source and
+  # key away again.
+  NTOUCH=0
+  quiet_extras
+
+  # 4. the phone system, 5. the service
+  system_there || fetch_system
+  start_service
+  step "done"
+  cat <<EOF
+
+Done. Phone apps can be opened now.
+  open an app file:   open-app FILE.apk   (or a double-click in the file manager)
+  the whole phone system:  waydroid show-full-ui
+  look it over:       $PROG --check
+  newer versions:     sudo $PROG --update
+  take it away:       sudo $PROG --remove
+EOF
+}
+
+# ---- stop, update, remove ---------------------------------------------------
+
+do_stop() {
+  step "Stopping the phone system"
+  if command -v waydroid >/dev/null 2>&1; then
+    waydroid container stop >/dev/null 2>&1 || true
+  fi
+  svc disable --now "$SERVICE" >/dev/null 2>&1 || true
+  echo "The phone system and its background service are stopped."
+}
+
+do_update() {
+  pkg_installed || die 3 "Waydroid is not installed; there is nothing to update (set it up with: sudo $PROG)"
+  step "Reading the package lists"
+  apt_run update || die 5 "could not read the package lists (is the network up?); nothing was changed"
+  step "Looking for newer Waydroid packages"
+  # shellcheck disable=SC2086  # REPO_PKGS is a list of plain package names
+  apt_run install -y --only-upgrade --no-install-recommends $REPO_PKGS ||
+    die 5 "apt could not update Waydroid; look at the messages above"
+  apt_run clean >/dev/null 2>&1 || true
+  step "Looking for a newer phone system"
+  install -d -m 0755 "$ROOT/var/log" 2>/dev/null || true
+  if ! waydroid upgrade > "$ROOT/var/log/personal-os-phone.log" 2>&1; then
+    tr '\r' '\n' < "$ROOT/var/log/personal-os-phone.log" 2>/dev/null | grep -v 'Downloading' | tail -n 6 >&2
+    die 5 "Waydroid could not update the phone system (the whole report is in /var/log/personal-os-phone.log)"
+  fi
+  step "done"
+  echo "Waydroid and the phone system are up to date."
+}
+
+do_remove() {
+  _found=0
+  if pkg_installed; then _found=1; fi
+  for _f in "$ROOT$SOURCES" "$ROOT$KEYRING" "$ROOT$PIN" "$ROOT$DATA"; do
+    [ -e "$_f" ] && _found=1
+  done
+  if [ "$_found" = 0 ]; then
+    echo "Nothing to remove: the phone-app layer is not set up on this computer."
+    return 0
+  fi
+  cat <<EOF
+$PROG will:
+  - stop the phone system and remove the packages $REPO_PKGS
+    and the container tools that were installed only for them
+  - delete the phone system ($DATA, more than 2 GB)
+  - delete Waydroid's package source, its key and the rule that goes with it
+phone apps you installed, and their data, are kept in the folder
+.local/share/waydroid of each person's home folder; delete that folder to
+free the space as well.
+EOF
+  echo
+  confirm || die 7 "stopped; nothing was changed"
+
+  do_stop >/dev/null
+  step "Removing the programs"
+  _have=
+  for _p in $REPO_PKGS $DEB_PKGS; do
+    if pkg_installed "$_p"; then _have="$_have $_p"; fi
+  done
+  if [ -n "$_have" ]; then
+    # shellcheck disable=SC2086  # a list of plain package names
+    apt_run purge -y $_have || die 5 "apt could not remove the packages; the source, the key and the phone system were left in place"
+    apt_run autoremove -y --purge || say "note: the clean-up after removing did not finish (apt autoremove)"
+  fi
+  step "Removing the phone system"
+  case $ROOT$DATA in
+    */var/lib/waydroid) rm -rf "$ROOT$DATA" ;;
+  esac
+  rm -f "$ROOT$PIN" "$ROOT$SOURCES" "$ROOT$KEYRING"
+  svc unmask lxc-net.service >/dev/null 2>&1 || true
+  if [ -z "$ROOT" ] && command -v dpkg-statoverride >/dev/null 2>&1; then
+    for _f in $SETUID_HELPERS; do
+      dpkg-statoverride --remove "$_f" >/dev/null 2>&1 || true
+    done
+  fi
+  apt_run update >/dev/null 2>&1 || say "note: could not refresh the package lists just now; run 'sudo apt-get update' later"
+  step "done"
+  echo
+  echo "Done. Waydroid, the phone system, the package source and its key are gone."
+}
+
+# ---- check ------------------------------------------------------------------
+
+NPASS=0
+NFAIL=0
+NWARN=0
+res() { # LEVEL ID TEXT
+  case $1 in
+    PASS) NPASS=$((NPASS + 1)) ;;
+    FAIL) NFAIL=$((NFAIL + 1)) ;;
+    WARN) NWARN=$((NWARN + 1)) ;;
+  esac
+  printf '%-5s %-9s %s\n' "$1" "$2" "$3"
+}
+
+do_check() {
+  setup_work
+  _src=$ROOT$SOURCES
+  _key=$ROOT$KEYRING
+  _pin=$ROOT$PIN
+  _inst=0
+  if pkg_installed; then _inst=1; fi
+  _cfg=0
+  for _f in "$_src" "$_key" "$_pin"; do
+    [ -e "$_f" ] && _cfg=1
+  done
+
+  if [ "$_inst" = 0 ] && [ "$_cfg" = 0 ]; then
+    echo "The phone-app layer is not set up on this computer (turn it on in Settings, under Apps, or with: sudo $PROG)."
+    return 0
+  fi
+
+  if [ "$_inst" = 1 ]; then
+    res PASS PACKAGE "$PKG $(dpkg-query -W -f='${Version}' "$PKG" 2>/dev/null) is installed"
+  else
+    res WARN PACKAGE "Waydroid's package source is set up but $PKG is not installed (clean up with: sudo $PROG --remove)"
+  fi
+
+  if [ -f "$_src" ]; then
+    _hosts=$(sed -n 's/^[[:space:]]*[Uu][Rr][Ii][Ss]:[[:space:]]*//p' "$_src")
+    _other=
+    for _h in $_hosts; do
+      case $_h in
+        "https://$REPO_HOST/"|"https://$REPO_HOST") ;;
+        *) _other="$_other $_h" ;;
+      esac
+    done
+    if [ -z "$_hosts" ]; then
+      res FAIL SOURCE "$SOURCES has no address"
+    elif [ -n "$_other" ]; then
+      res FAIL SOURCE "$SOURCES points somewhere other than $REPO_HOST:$_other"
+    else
+      res PASS SOURCE "the package source points only at $REPO_HOST"
+    fi
+    _sb=$(sed -n 's/^[[:space:]]*[Ss]igned-[Bb]y:[[:space:]]*//p' "$_src" | sed 's/[[:space:]]*$//')
+    if [ "$_sb" = "$KEYRING" ]; then
+      res PASS SIGNEDBY "only the key file $KEYRING may sign packages from it"
+    else
+      res FAIL SIGNEDBY "$SOURCES does not limit the source to $KEYRING"
+    fi
+    if grep -Eiq '\[[^]]*trusted=yes|^[[:space:]]*Trusted:[[:space:]]*yes' "$_src"; then
+      res FAIL SIGNATURE "$SOURCES skips the signature check (trusted=yes)"
+    else
+      res PASS SIGNATURE "the source does not skip the signature check"
+    fi
+  else
+    res FAIL SOURCE "$SOURCES is missing"
+  fi
+
+  if [ -f "$_key" ]; then
+    if command -v gpg >/dev/null 2>&1; then
+      if key_is_pinned "$_key"; then
+        res PASS KEY "the key file holds exactly the pinned key"
+      else
+        res FAIL KEY "$KEYRING is not the one pinned key (expected fingerprint $PINNED_FPR)"
+      fi
+    else
+      res WARN KEY "gpg is not installed, so the key cannot be compared with the pin (sudo apt-get install gpg)"
+    fi
+  else
+    res FAIL KEY "$KEYRING is missing"
+  fi
+
+  # the rule that keeps the source to its own packages
+  if [ -f "$_pin" ]; then
+    _all=$(awk '/^Package:/ { p = $0 } /^Pin-Priority:/ { if (p == "Package: *") print $2 }' "$_pin" | head -n 1)
+    _named=$(sed -n 's/^Package: //p' "$_pin" | grep -v '^\*$' | head -n 1)
+    _pins=$(grep -c "^Pin: origin $REPO_HOST\$" "$_pin")
+    if [ "$_all" = -1 ] && [ "$_named" = "$REPO_PKGS" ] && [ "$_pins" = 2 ]; then
+      res PASS LIMIT "the source may deliver only: $REPO_PKGS"
+    else
+      res FAIL LIMIT "$PIN does not keep the source to its own packages any more"
+    fi
+  else
+    res FAIL LIMIT "$PIN is missing, so Waydroid's source could replace packages of the system"
+  fi
+
+  if system_there; then
+    _when=$(sed -n 's/^system_datetime *= *//p' "$ROOT$DATA/waydroid.cfg" 2>/dev/null | head -n 1)
+    _now=$(date +%s)
+    case $_when in
+      ''|*[!0-9]*) res PASS SYSTEM "the phone system is on the disk" ;;
+      *)
+        _days=$(( (_now - _when) / 86400 ))
+        _date=$(date -u -d "@$_when" +%Y-%m-%d 2>/dev/null || echo "day $_when")
+        if [ "$_days" -gt 120 ]; then
+          res WARN SYSTEM "the phone system is from $_date ($_days days old); look for a newer one with: sudo $PROG --update"
+        else
+          res PASS SYSTEM "the phone system is on the disk (made on $_date)"
+        fi ;;
+    esac
+  else
+    res WARN SYSTEM "the phone system is not on the disk yet; fetch it with: sudo $PROG"
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    if [ "$(systemctl is-enabled "$SERVICE" 2>/dev/null)" = enabled ]; then
+      res PASS SERVICE "Waydroid's background service is switched on"
+    else
+      res WARN SERVICE "Waydroid's background service is switched off, so phone apps cannot start (sudo $PROG)"
+    fi
+    if [ "$(systemctl is-active lxc-net.service 2>/dev/null)" = active ]; then
+      res WARN EXTRAS "the container tools' own network service (lxc-net) is running; Waydroid does not need it"
+    else
+      res PASS EXTRAS "the container tools' own network service is not running"
+    fi
+  fi
+
+  printf 'summary: %s passed, %s failed, %s warnings\n' "$NPASS" "$NFAIL" "$NWARN"
+  [ "$NFAIL" -eq 0 ]
+}
+
+# ---- main -------------------------------------------------------------------
+
+case $MODE in
+  plan)
+    have_fetcher || HELPERS="$HELPERS wget"
+    command -v gpg >/dev/null 2>&1 || HELPERS="$HELPERS gpg"
+    show_plan
+    ;;
+  check)
+    do_check
+    exit $?
+    ;;
+  stop)
+    need_root --stop
+    do_stop
+    ;;
+  update)
+    need_root --update
+    need_apt
+    do_update
+    ;;
+  remove)
+    need_root --remove
+    need_apt
+    do_remove
+    ;;
+  install)
+    need_root
+    need_apt
+    need_arch
+    need_release
+    need_installed_system
+    need_binder
+    do_install
+    ;;
+esac

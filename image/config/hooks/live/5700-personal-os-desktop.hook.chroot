@@ -9,7 +9,7 @@ stop() {
 }
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
-         personal-os-add-android android personal-os-run personal-os-tasks personal-os-vm; do
+         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
@@ -28,6 +28,21 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango' ||
   stop "Python cannot load the GTK toolkit (packages python3-gi and gir1.2-gtk-3.0)."
 python3 /usr/local/bin/personal-os-settings --help >/dev/null || stop "the Settings program does not run."
 python3 /usr/local/bin/personal-os-tasks --help >/dev/null || stop "the Apps and memory program does not run."
+
+# The look: personal-os-look makes the desktop's settings files (rail, launcher, notifications, terminal,
+# lock screen, window theme, programs' style) from the templates and looks it ships with. The templates
+# and looks are there, and the files that came with the system are exactly what it makes for the
+# original look, so somebody who chose nothing sees what was designed.
+for f in rail.css tasks.css gtk.css settings.css themerc rc-theme.xml foot.ini fuzzel.ini mako swaylock gtk-settings.ini; do
+  [ -s "/usr/share/personal-os/look/$f.in" ] || stop "the look template $f.in is not in the image."
+done
+for f in dawn daylight midnight forest; do
+  [ -s "/usr/share/personal-os/themes/$f.theme" ] || stop "the look $f.theme is not in the image."
+done
+if [ -e /usr/share/personal-os/greeter.css ]; then
+  [ -s /usr/share/personal-os/look/greeter.css.in ] || stop "the login screen's template greeter.css.in is not in the image."
+fi
+python3 /usr/local/bin/personal-os-look render --check / || stop "the files that came with the system are not what personal-os-look makes for the original look."
 
 # The kinds of apps: the list can be read, and nothing is on that was not asked for.
 layers=$(personal-os-module list) || stop "personal-os-module cannot list the kinds of apps."

@@ -301,7 +301,7 @@ reset; SUT=$ADD
 out=$(printf 'n\n' | add 2>&1); rc=$?
 check ask-no-exit 7 "$rc"
 check_has ask-shows-pinned-fingerprint "$out" 'EB4C 1BFD 4F04 2F6D DDCC EC91 7721 F63B D38B 4796'
-check_has ask-explains-trust "$out" 'come from Google, not from Debian'
+check_has ask-explains-trust "$out" 'come from Google, not from the system'"'"'s own package'
 check_has ask-says-how-to-undo "$out" 'personal-os-add-chrome --remove'
 check_has ask-asks "$out" 'Go ahead\? \[y/N\]'
 check ask-no-changes 0 "$(nfiles)"

@@ -1,0 +1,33 @@
+# Personal OS app layer: a whole other system in a window.
+# For the .exe programs that Wine cannot run, and for anything else that
+# comes on a disc image: a virtual PC with its own disk, a firmware that has
+# Secure Boot and a TPM 2.0 chip (what some systems ask for), made and started
+# by personal-os-vm. The other system itself is NOT part of this layer: you bring your
+# own installation disc (an .iso file) and your own licence. It needs memory
+# for two systems at once, so it is a heavy kind of app.
+# The packages: QEMU (the program that plays the computer) with its screen and
+# sound part, the disk tools, the firmware (OVMF) and the TPM emulator (swtpm).
+# All come from the system's package archive and are kept up to date with the rest of the
+# system.
+ORDER="40"
+TITLE="Another system, in a virtual PC (.iso)"
+SUMMARY="Runs a whole other system inside a window, for the programs Wine cannot run, from any system that comes on a disc image (.iso). You bring your own installation disc and licence; the virtual PC takes about 4 GB of memory while it runs."
+STATE="ready"
+PACKAGES="qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools"
+PROBE="qemu-system-x86_64"
+WEIGHT="heavy"
+# The system inside it asks for 4 GB, and the program that plays the computer takes about
+# 0.7 GB more. Below 5.5 GB in the computer the layer stays off.
+RAM_NEED_MB="4800"
+RAM_FLOOR_MB="5500"
+# apt's own numbers on the installed system, 9 December 2026 (40 packages: 38.4 MB
+# to fetch, 186 MB on the disk; in a bare system of this kind it was 227 packages, 142 MB and
+# 594 MB, because Personal OS has much of it on the disk already).
+DOWNLOAD_MB="40"
+DISK_MB="190"
+# Nothing is made for a person until they make a virtual PC, and the room one
+# needs (at least 25 GB for a large system; the virtual disk takes only what is
+# used) is checked by personal-os-vm when they do, so it is not asked for here.
+PER_USER_MB="0"
+AFTER_ON="The other system does not come with this: you bring your own installation disc (an .iso file) and licence. Open the disc image from the file manager and a virtual PC is made and started from it. Afterwards it has its own entry in the app menu, called 'NAME (virtual PC)'. From a terminal: personal-os-vm open FILE.iso. Shut the other system down from its own menu."
+COMES_FROM="QEMU, the firmware and the TPM emulator come from the system's package sources and are kept up to date with the rest of the system. The other system does not come with it: you bring your own installation disc and licence. A system installed in it takes at least 25 GB of your disk."

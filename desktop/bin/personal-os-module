@@ -1,7 +1,7 @@
 #!/bin/sh
 # personal-os-module - turn the kinds of apps this computer can run on and off.
 #
-# Linux programs always run. Each other kind (Windows, Android, Mac) is an
+# Programs made for Personal OS always run. Each other kind (.exe, phone apps, .app) is an
 # "app layer": a set of packages that is only on the disk, and only usable,
 # after it has been turned on here or in Settings, under Apps.
 #
@@ -15,7 +15,7 @@
 #   on          download and install the layer, then mark it as on
 #   off         stop its running parts and mark it as off; open-app then
 #               refuses to use it. With --remove its packages are taken off
-#               the disk as well. Your own files (a Windows drive, say) stay.
+#               the disk as well. Your own files (a .exe drive, say) stay.
 #   -y, --yes   do not ask before changing things
 #
 # States: on, off (not on this computer yet, or switched off), planned (not
@@ -39,19 +39,19 @@
 #   TITLE, SUMMARY            words for people
 #   STATE                     ready | planned | impossible
 #   NOTE                      why, for planned and impossible
-#   PACKAGES                  Debian package names (name or name:architecture)
-#   HELPER                    for a layer that is more than Debian packages: the
+#   PACKAGES                  package names (name or name:architecture)
+#   HELPER                    for a layer that is more than packages: the
 #                             name of the program that sets it up. Only names
 #                             that begin with personal-os-add- are taken, and
 #                             only a program in /usr/local/bin that nobody but
 #                             the administrator can change. It is run with
 #                             --plan, --yes, --stop and --remove.
 #   COMES_FROM                words about where the layer comes from, when
-#                             that is not Debian's archive
+#                             that is not the system's package archive
 #   AFTER_ON                  words for the person once the layer is on: what
 #                             to do next (Settings shows them)
 #   ARCHITECTURES             extra package architectures to switch on (i386)
-#   ADDONS                    names of extra files that Debian's archive does not
+#   ADDONS                    names of extra files that the system's package archive does not
 #                             have and the layer needs (Wine's .NET runtime, say).
 #                             Each name has a line of its own,
 #                                 ADDON_NAME="address fingerprint place"
@@ -64,7 +64,7 @@
 #   RAM_NEED_MB, RAM_FLOOR_MB see above
 #   DOWNLOAD_MB, DISK_MB      about how much it downloads and takes on the disk
 #   PER_USER_MB               about how much more each person who uses it needs,
-#                             in their own folder (the Windows drive, for one)
+#                             in their own folder (the .exe drive, for one)
 #
 # Exit codes: 0 done, 1 "show" for a name that is not a layer, 2 bad usage,
 # 3 not possible on this computer, 4 the layer is not ready or impossible,
@@ -76,7 +76,7 @@
 # pretend to be root, or fake the memory and the kernel command line.
 #
 # Status: tests/module-tests.sh covers every step with made-up apt-get and
-# dpkg programs. Turning the Windows layer on is also tried for real by the
+# dpkg programs. Turning the .exe layer on is also tried for real by the
 # cloud build's install test.
 
 set -u
@@ -313,7 +313,7 @@ need_root() {
 
 need_apt() {
   for _c in apt-get dpkg dpkg-query; do
-    command -v "$_c" >/dev/null 2>&1 || die 3 "$_c is not available; this program is for Debian-based systems"
+    command -v "$_c" >/dev/null 2>&1 || die 3 "$_c is not available; the package system is missing"
   done
 }
 
@@ -523,11 +523,11 @@ do_on() {
   for _a in $M_ARCHES; do
     if ! have_arch "$_a"; then
       echo "  $_n. Let the package system install programs of the '$_a' kind too"
-      echo "     (many Windows programs and installers are 32-bit and need them)."
+      echo "     (many programs and installers of this kind are 32-bit and need them)."
       _n=$((_n + 1))
     fi
   done
-  echo "  $_n. Install from Debian's archive: $M_PACKAGES"
+  echo "  $_n. Install from the system's package archive: $M_PACKAGES"
   echo "     and what they need (about $M_DOWNLOAD MB to download, about $M_DISK MB on the disk)."
   if [ "$M_PERUSER" -gt 0 ]; then
     echo "     Each person who uses them needs about $M_PERUSER MB more, in a folder of"
@@ -535,7 +535,7 @@ do_on() {
   fi
   if [ -n "$M_ADDONS" ]; then
     _n=$((_n + 1))
-    echo "  $_n. Fetch these extra files, which Debian's archive does not have, from their"
+    echo "  $_n. Fetch these extra files, which the package archive does not have, from their"
     echo "     makers (over https, only from dl.winehq.org) and put them under /usr/share/wine:"
     for _x in $M_ADDONS; do
       echo "       $(addon_get "$_x" 3 | sed 's|.*/||')"
@@ -545,11 +545,11 @@ do_on() {
   fi
   echo
   if [ -n "$M_ADDONS" ]; then
-    echo "The programs come from Debian's package sources and are updated with the rest"
+    echo "The programs come from the system's package sources and are updated with the rest"
     echo "of the system; the extra files stay as they are. Undo it later with:"
     echo "sudo $PROG off $M_NAME --remove"
   else
-    echo "Everything comes from Debian's package sources and is updated with the rest"
+    echo "Everything comes from the system's package sources and is updated with the rest"
     echo "of the system. Undo it later with: sudo $PROG off $M_NAME --remove"
   fi
   if [ "$_live" = 1 ]; then
@@ -584,7 +584,7 @@ do_on() {
   step "Reading the package lists"
   if ! apt_run update; then
     undo_arch
-    die 5 "could not read Debian's package lists (is the network up?); nothing was installed"
+    die 5 "could not read the package lists (is the network up?); nothing was installed"
   fi
   step "Downloading and installing (this takes a few minutes)"
   # shellcheck disable=SC2086  # a list of checked package names
@@ -593,7 +593,7 @@ do_on() {
     die 5 "the installation did not finish. Try again later; what was installed so far stays until you run: sudo $PROG off $M_NAME --remove"
   fi
   # The package files that were downloaded are not needed once they are
-  # installed; apt keeps them otherwise (325 MB for the Windows layer).
+  # installed; apt keeps them otherwise (325 MB for the .exe layer).
   apt_run clean >/dev/null 2>&1 || true
   if [ -n "$M_PROBE" ] && ! command -v "$M_PROBE" >/dev/null 2>&1; then
     die 5 "the packages were installed, but the program '$M_PROBE' is not there; the layer was not turned on"
@@ -659,8 +659,8 @@ do_off() {
 
   step "Stopping what is running"
   case $M_NAME in
-    windows)
-      # Wine's background service; with it every Windows program ends.
+    exe)
+      # Wine's background service; with it every .exe program ends.
       pkill -x wineserver 2>/dev/null || true
       pkill -x wineserver64 2>/dev/null || true ;;
   esac

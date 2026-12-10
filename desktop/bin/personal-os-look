@@ -1,215 +1,2009 @@
-#!/bin/sh
-# personal-os-look - change how your desktop looks: the wallpaper, the accent
-# colour and the side the rail is on.
-#
-# Usage: personal-os-look show
-#        personal-os-look wallpaper FILE | default
-#        personal-os-look accent '#rrggbb'
-#        personal-os-look rail left | right
-#        personal-os-look start
-#
-#   show       the current choices, as name=value lines
-#   wallpaper  a picture file (JPEG or PNG) for the desktop and the lock
-#              screen; "default" goes back to the Personal OS picture
-#   accent     the one bright colour of the desktop: the marks on the rail,
-#              chosen entries of menus and lists, buttons that confirm
-#   rail       the edge of the screen the rail sits at
-#   start      show the chosen wallpaper; the desktop runs this when it starts
-#
-# Settings: your choices are kept in ~/.config/personal-os/look.conf, as plain
-# name=value lines. The colour and the rail's side are also written into your
-# own copies of the desktop's settings files, which you can go on editing:
-#   ~/.config/gtk-3.0/gtk.css       ~/.config/waybar/config and style.css
-#   ~/.config/fuzzel/fuzzel.ini     ~/.config/labwc/themerc-override
-#   ~/.config/swaylock/config
-# Only the old accent colour's own code is replaced in them, nothing else.
-# Programs that are already open take a new colour when they are started
-# again.
-#
-# Exit codes: 0 done, 2 bad usage, 3 not a picture this can use, 4 a settings
-# file could not be written.
+#!/usr/bin/python3
+"""personal-os-look - how Personal OS looks: every colour, font, size, corner,
+place and text of what Personal OS itself draws, from one list of settings.
 
-set -u
+Usage: personal-os-look show
+       personal-os-look list [--changed] [--json] [GROUP]
+       personal-os-look get NAME
+       personal-os-look set NAME VALUE [NAME VALUE ...]
+       personal-os-look reset NAME [NAME ...] | all
+       personal-os-look preset [NAME]
+       personal-os-look wallpaper FILE | default
+       personal-os-look accent '#rrggbb'
+       personal-os-look rail left | right | top | bottom
+       personal-os-look export FILE
+       personal-os-look import FILE
+       personal-os-look undo
+       personal-os-look apply [--force]
+       personal-os-look start
+       personal-os-look check
+       personal-os-look custom [NAME]
+       personal-os-look css NAME
+       personal-os-look icons
+       personal-os-look login apply | reset
 
-PROG=personal-os-look
-CONF_DIR=${XDG_CONFIG_HOME:-${HOME:-}/.config}
-CONF=$CONF_DIR/personal-os/look.conf
-DEFAULT_WALLPAPER=${PERSONAL_OS_DEFAULT_WALLPAPER:-/usr/share/personal-os/wallpaper.jpg}
-DEFAULT_ACCENT=ffc23d
-BACK=10131c         # shown while a picture loads, or if it cannot be read
+  show       the main choices, as name=value lines
+  list       every setting with its value (--changed: only what you changed;
+             --json: for programs; GROUP: only one group, such as clock)
+  get        one setting's value
+  set        change settings; all the files that need it are made again and
+             the programs that are open take the change at once
+  reset      go back to the preset's value (or the original one)
+  preset     without a name: the looks there are; with a name: use that look
+  wallpaper  a picture file (JPEG or PNG) for the desktop and the lock screen
+  accent     the one bright colour (the same as: set color.accent)
+  rail       the edge of the screen the rail sits at (rail.position)
+  export     write the colours, fonts and shapes in use to a file you can
+             share; import: use such a file (it is kept as one of your looks)
+  undo       take back the last change
+  apply      make the files again from the settings (they are made again by
+             themselves whenever a setting changes; --force: the programs that
+             are open read their files again, even if no file is different)
+  start      the desktop runs this when it starts: files, wallpaper, lock timer
+  check      look for problems in your settings and files
+  custom     the folder for your own additions (a style file for each program,
+             added at the end of the made file); with a name, makes that file
+  css        print a style sheet (settings, tasks), for the windows that use it
+  icons      print the folder of the icon pictures in use
+  login      make the login screen look like this (asks for the administrator's
+             password), or put it back to the original
 
-say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
-usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+Settings: your choices are kept in ~/.config/personal-os/look.conf, as plain
+name=value lines (a "preset=" line names the look they start from). The files
+in ~/.config that have the words "personal-os-look" at the top are made from
+these settings and are made again whenever one changes, so do not edit them;
+put your own additions in the folder shown by "personal-os-look custom". A
+file of your own that was in the place of a made one is kept next to it, with
+".mine" at the end.
 
-[ -n "${HOME:-}" ] && [ -d "$HOME" ] || { say "HOME is not set to a folder"; exit 2; }
+Exit codes: 0 done, 2 bad usage or a value that is not allowed, 3 not a
+picture this can use, 4 a file could not be written.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zlib
 
-# conf_get NAME -> the value kept for NAME (empty if none)
-conf_get() {
-  [ -f "$CONF" ] || return 0
-  sed -n "s/^$1=//p" "$CONF" | head -n 1
-}
+PROG = "personal-os-look"
+FORMAT = 3                  # bump when the files made from the settings change in form
 
-# conf_set NAME VALUE: keep it, leaving the other lines as they are
-conf_set() {
-  mkdir -p "${CONF%/*}" || return 1
-  if {
-    if [ -f "$CONF" ]; then grep -v "^$1=" "$CONF"; fi
-    printf '%s=%s\n' "$1" "$2"
-  } > "$CONF.new.$$"; then
-    mv -f "$CONF.new.$$" "$CONF"
-  else
-    rm -f "$CONF.new.$$"
+
+def env_path(name, default):
+    return os.environ.get(name) or default
+
+
+HOME = os.environ.get("HOME") or ""
+SHARE = env_path("PERSONAL_OS_SHARE", "/usr/share/personal-os")
+TEMPLATES = env_path("PERSONAL_OS_LOOK_TEMPLATES", os.path.join(SHARE, "look"))
+THEMES = env_path("PERSONAL_OS_LOOK_THEMES", os.path.join(SHARE, "themes"))
+SHELL_ICONS = env_path("PERSONAL_OS_LOOK_ICONS", os.path.join(SHARE, "shell"))
+DEFAULT_WALLPAPER = env_path("PERSONAL_OS_DEFAULT_WALLPAPER", os.path.join(SHARE, "wallpaper.jpg"))
+LOGIN_DIR = env_path("PERSONAL_OS_LOGIN_DIR", "/etc/personal-os")
+GREETER_DEFAULT_CSS = env_path("PERSONAL_OS_GREETER_DEFAULT_CSS", os.path.join(SHARE, "greeter.css"))
+MAX_PICTURE = 40 * 1024 * 1024
+MAX_HOOK = 256 * 1024
+
+
+def say(text):
+    sys.stderr.write("%s: %s\n" % (PROG, text))
+
+
+# ---- the list of settings ------------------------------------------------------
+
+class Key:
+    """One setting: its name, what kind of value it takes and where it comes from."""
+
+    def __init__(self, name, kind, default, label, group, theme, opts):
+        self.name, self.kind, self.default, self.label = name, kind, default, label
+        self.group, self.theme = group, theme
+        self.lo, self.hi = opts.get("lo"), opts.get("hi")
+        self.choices = opts.get("choices")
+        self.places = opts.get("places", ())         # [name] words a text may hold
+        self.unit = opts.get("unit", "")
+        self.help = opts.get("help", "")
+
+    @property
+    def ref(self):
+        return self.default[1:] if isinstance(self.default, str) and self.default.startswith("=") else None
+
+
+KEYS = {}           # name -> Key, in the order they are listed
+GROUPS = []         # (id, title, about)
+_group = ["", True]
+
+
+def group(gid, title, about, theme=True):
+    GROUPS.append((gid, title, about))
+    _group[:] = [gid, theme]
+
+
+def add(name, kind, default, label, theme=None, **opts):
+    assert name not in KEYS, name
+    if not isinstance(default, str):
+        default = ("%.4f" % default).rstrip("0").rstrip(".") if default != int(default) else str(int(default))
+    KEYS[name] = Key(name, kind, default, label, _group[0], _group[1] if theme is None else theme, opts)
+
+
+def colour(name, default, label, **kw):
+    add(name, "color", default, label, **kw)
+
+
+def number(name, default, lo, hi, label, **kw):
+    add(name, "int", default, label, lo=lo, hi=hi, **kw)
+
+
+def fraction(name, default, lo, hi, label, **kw):
+    add(name, "float", default, label, lo=lo, hi=hi, **kw)
+
+
+def yesno(name, default, label, **kw):
+    add(name, "bool", default, label, **kw)
+
+
+def choose(name, default, choices, label, **kw):
+    add(name, "choice", default, label, choices=tuple(choices), **kw)
+
+
+def typeface(name, default, label, **kw):
+    add(name, "font", default, label, **kw)
+
+
+def themename(name, default, label, **kw):
+    add(name, "name", default, label, **kw)
+
+
+def words(name, default, label, places=(), **kw):
+    add(name, "text", default, label, places=tuple(places), **kw)
+
+
+RAIL_ITEMS = ("orb", "files", "web", "terminal", "taskbar", "network", "sound", "battery", "updates", "dial",
+              "settings", "clock", "power")
+SIDES = ("left", "right", "top", "bottom")
+MODES = ("fill", "fit", "stretch", "center", "tile")
+CORNERS = ("center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right")
+NOTICE_CORNERS = ("top-right", "top-center", "top-left", "bottom-right", "bottom-center", "bottom-left",
+                  "center-right", "center-left", "center")
+TITLE_BUTTONS = ("icon", "menu", "iconify", "max", "close", "shade", "desk")
+
+group("colours", "Colours", "The colours every part is made from. Each part below takes its colour from here "
+                            "unless you give it one of its own.")
+colour("color.ink0", "#10131c", "Desktop base (behind the picture, the locked screen)")
+colour("color.ink1", "#171a24", "Panels, menus and cards")
+colour("color.ink2", "#1e2231", "Window background")
+colour("color.ink3", "#262a3d", "Raised parts (chosen rows, parts under the pointer)")
+colour("color.line", "#2e3348", "Lines and borders")
+colour("color.text", "#edeff5", "Text")
+colour("color.soft", "#c9cede", "Softer text")
+colour("color.muted", "#9097ab", "Quiet text")
+colour("color.dim", "#747b90", "Faint text")
+colour("color.accent", "#ffc23d", "Accent colour (marks, chosen entries, buttons that confirm)")
+colour("color.on_accent", "#14161f", "Text on the accent colour")
+colour("color.danger", "#ff6f5e", "Warning colour")
+colour("color.danger.soft", "#ffb4a8", "Warning text")
+colour("color.hover", "#30354b", "Button under the pointer (programs)")
+colour("color.pressed", "#3a405c", "Pressed or active parts")
+colour("color.slider", "#5a6285", "Scroll bar handle")
+colour("color.slider_hover", "#7b84ab", "Scroll bar handle under the pointer")
+colour("color.field_line", "#4a5170", "Edge of text fields")
+
+group("fonts", "Fonts and shapes", "The typeface everything uses, and how round the corners are.")
+typeface("font.ui", "Inter Variable", "Typeface of the desktop and its programs")
+typeface("font.mono", "monospace", "Typeface of the terminal")
+number("shape.radius", 10, 0, 30, "Corners of buttons and fields (px)")
+number("shape.radius.card", 12, 0, 40, "Corners of menus and cards in programs (px)")
+number("gtk.scrollbar", 9, 3, 30, "Width of scroll bars (px)")
+number("ui.transition", 0, 0, 600, "Fade when the pointer moves over things (ms, 0 is none)", theme=False)
+
+group("desktop", "Wallpaper", "The picture behind your windows.", theme=False)
+add("wallpaper", "file", "", "Picture (JPEG or PNG)")
+colour("wallpaper.color", "=color.ink0", "Colour behind the picture", theme=True)
+choose("wallpaper.mode", "fill", MODES, "How the picture fills the screen")
+
+group("rail", "Rail", "The bar with the launcher, the open windows, the network, the sound and the clock.")
+add("rail.items", "list", ",".join(RAIL_ITEMS), "What is on the rail, in this order", choices=RAIL_ITEMS, theme=False)
+choose("rail.position", "left", SIDES, "Edge of the screen", theme=False)
+number("rail.gap", 10, 0, 300, "Distance from the edge (px)")
+number("rail.button", 42, 24, 96, "Size of a button (px)")
+number("rail.icon", 24, 12, 64, "Size of an icon (px)")
+number("rail.taskbar.icon", 30, 16, 64, "Size of the icons of open windows (px)")
+number("rail.spacing", 8, 0, 24, "Space beside the buttons (px)")
+number("rail.padding", 9, 0, 40, "Space at the ends (px)")
+number("rail.radius", 30, 0, 60, "Corners of the rail (px)")
+yesno("rail.button.round", "yes", "Round buttons")
+number("rail.button.radius", 8, 0, 48, "Corners of a button when they are not round (px)")
+colour("rail.bg", "=color.ink1", "Background")
+fraction("rail.opacity", 1, 0.1, 1, "Opacity of the background")
+colour("rail.border", "=color.line", "Border and dividing lines")
+number("rail.border.width", 1, 0, 8, "Border width (px)")
+colour("rail.hover", "=color.ink3", "Button under the pointer, and the window in use")
+colour("rail.mark", "=color.accent", "Mark beside the window in use")
+number("rail.mark.size", 3, 0, 8, "Thickness of that mark (px)")
+typeface("rail.font", "=font.ui", "Typeface")
+number("rail.font.size", 12, 8, 32, "Text size (px)")
+colour("rail.icon.color", "=color.text", "Icons")
+colour("rail.icon.muted", "=color.muted", "Icons that are switched off")
+colour("rail.icon.accent", "=color.accent", "Icon that says there is an update")
+colour("rail.icon.warn", "#ffc23d", "Memory dial when memory gets short")
+colour("rail.icon.danger", "#ff5c5c", "Memory dial and battery when nearly gone")
+colour("rail.icon.ok", "#5fd38d", "Battery when charging")
+number("rail.dial.tight", 80, 30, 99, "Memory in use that turns the dial to the warning colour (%)", theme=False)
+number("rail.dial.full", 92, 40, 100, "Memory in use that turns the dial to the danger colour (%)", theme=False)
+yesno("rail.tooltips", "yes", "Say what a button does when the pointer rests on it", theme=False)
+
+group("clock", "Clock", "The clock on the rail: its colours, its typeface and what it shows.")
+colour("clock.hour.color", "=color.text", "Colour of the hour")
+colour("clock.minute.color", "=color.accent", "Colour of the minutes")
+colour("clock.second.color", "=color.muted", "Colour of the seconds")
+colour("clock.date.color", "=color.muted", "Colour of the date")
+colour("clock.ampm.color", "=color.muted", "Colour of AM or PM")
+typeface("clock.font", "=rail.font", "Typeface")
+number("clock.size", 16, 8, 48, "Size of the digits (px)")
+number("clock.weight", 700, 100, 900, "Thickness of the digits (100 thin, 400 normal, 700 bold)")
+choose("clock.layout", "stacked", ("stacked", "line"), "The hour above the minutes, or in one line", theme=False)
+choose("clock.hours", "24", ("24", "12"), "24 hours, or 12 with AM and PM", theme=False)
+yesno("clock.seconds", "no", "Show the seconds", theme=False)
+yesno("clock.date", "no", "Show the date under the time", theme=False)
+add("clock.date.format", "format", "%d %b", "How the date is written (%d day, %b month, %a weekday, %Y year)", theme=False)
+add("clock.tooltip", "format", "%A, %d %B %Y", "What the pointer resting on the clock shows", theme=False)
+yesno("clock.line", "yes", "A dividing line before the clock")
+
+group("windows", "Window frames", "The frame and the title of every window, and the menus of the desktop.")
+number("window.radius", 14, 0, 40, "Corners (px)")
+yesno("window.shadow", "yes", "Shadow")
+number("window.shadow.size", 50, 0, 100, "Size of the shadow of the window in use (px)")
+number("window.shadow.size.inactive", 30, 0, 100, "Size of the shadow of the other windows (px)")
+colour("window.shadow.color", "#000000", "Colour of the shadow")
+fraction("window.shadow.opacity", 0.44, 0, 1, "Strength of the shadow of the window in use")
+fraction("window.shadow.opacity.inactive", 0.25, 0, 1, "Strength of the shadow of the other windows")
+number("window.border.width", 1, 0, 10, "Width of the frame (px)")
+colour("window.border.active", "=color.pressed", "Frame of the window in use")
+colour("window.border.inactive", "#262a3a", "Frame of the other windows")
+colour("window.title.bg.active", "=color.ink1", "Title bar of the window in use")
+colour("window.title.bg.inactive", "=color.ink1", "Title bar of the other windows")
+colour("window.title.text.active", "=color.text", "Title of the window in use")
+colour("window.title.text.inactive", "=color.dim", "Title of the other windows")
+typeface("window.title.font", "=font.ui", "Typeface of titles")
+number("window.title.size", 10, 6, 32, "Size of titles (pt)")
+choose("window.title.weight", "bold", ("normal", "bold"), "Title of the window in use")
+choose("window.title.align", "center", ("left", "center", "right"), "Where the title stands", theme=False)
+number("window.title.padding.x", 10, 0, 40, "Space at the sides of the title bar (px)")
+number("window.title.padding.y", 4, 0, 30, "Space above and below the title (px)")
+number("window.button.size", 28, 12, 64, "Size of the window buttons (px)")
+number("window.button.spacing", 2, 0, 20, "Space between them (px)")
+colour("window.button.color", "=color.text", "Colour of the window buttons")
+colour("window.button.color.inactive", "=color.dim", "... in the other windows")
+add("window.buttons", "layout", "menu:iconify,max,close", "Which buttons, left of the colon, then right (menu iconify max close shade desk icon)",
+    theme=False)
+colour("menu.bg", "=color.ink1", "Menus: background")
+colour("menu.text", "=color.text", "Menus: text")
+colour("menu.border", "=color.line", "Menus: border and dividing lines")
+number("menu.border.width", 1, 0, 8, "Menus: border width (px)")
+colour("menu.active.bg", "=color.accent", "Menus: chosen entry")
+colour("menu.active.text", "=color.on_accent", "Menus: text of the chosen entry")
+number("menu.padding.x", 14, 0, 40, "Menus: space at the sides of an entry (px)")
+number("menu.padding.y", 7, 0, 30, "Menus: space above and below an entry (px)")
+number("menu.width.min", 210, 80, 800, "Menus: narrowest (px)")
+number("menu.width.max", 280, 120, 1200, "Menus: widest (px)")
+typeface("menu.font", "=font.ui", "Menus: typeface")
+number("menu.size", 11, 6, 32, "Menus: text size (pt)")
+colour("osd.border", "=color.accent", "Pop-ups such as volume: border")
+number("osd.border.width", 1, 0, 8, "Pop-ups such as volume: border width (px)")
+
+group("launcher", "Launcher", "The list of programs that opens from the sun button.")
+typeface("launcher.font", "=font.ui", "Typeface")
+number("launcher.size", 13, 6, 40, "Text size (pt)")
+words("launcher.prompt", "  ", "Text before what you type")
+themename("launcher.icons", "Adwaita", "Icon set")
+number("launcher.width", 40, 10, 120, "Width (letters)")
+number("launcher.lines", 8, 1, 30, "Entries shown at once")
+number("launcher.line", 30, 14, 80, "Height of an entry (px)")
+number("launcher.radius", 18, 0, 60, "Corners (px)")
+number("launcher.border.width", 2, 0, 12, "Border width (px)")
+number("launcher.pad.x", 22, 0, 80, "Space at the sides (px)")
+number("launcher.pad.y", 18, 0, 80, "Space above and below (px)")
+number("launcher.pad.inner", 10, 0, 60, "Space around an entry (px)")
+choose("launcher.anchor", "center", CORNERS, "Where on the screen", theme=False)
+colour("launcher.bg", "=color.ink1", "Background")
+fraction("launcher.opacity", 0.97, 0.1, 1, "Opacity of the background")
+colour("launcher.text", "=color.text", "Text")
+colour("launcher.match", "=color.accent", "The letters you typed")
+colour("launcher.selection", "=color.ink3", "Chosen entry")
+colour("launcher.selection.text", "#ffffff", "Text of the chosen entry")
+colour("launcher.border", "=color.accent", "Border")
+
+group("notices", "Notifications", "What programs say in a corner of the screen.")
+typeface("notices.font", "=font.ui", "Typeface")
+number("notices.size", 11, 6, 40, "Text size (pt)")
+number("notices.width", 340, 150, 900, "Width (px)")
+number("notices.radius", 14, 0, 60, "Corners (px)")
+number("notices.padding", 14, 0, 60, "Space inside (px)")
+number("notices.margin", 14, 0, 100, "Distance from the edges (px)")
+number("notices.border.width", 1, 0, 12, "Border width (px)")
+choose("notices.anchor", "top-right", NOTICE_CORNERS, "Where on the screen", theme=False)
+number("notices.timeout", 8, 0, 120, "Seconds before one goes away (0 is: stays until you click it)", theme=False)
+yesno("notices.icons", "yes", "Show the program's icon", theme=False)
+number("notices.icon.size", 40, 16, 128, "Size of that icon (px)")
+colour("notices.bg", "=color.ink1", "Background")
+fraction("notices.opacity", 1, 0.1, 1, "Opacity of the background")
+colour("notices.text", "=color.text", "Text")
+colour("notices.border", "=color.line", "Border")
+colour("notices.urgent.border", "#ff5c5c", "Border of an urgent one")
+
+group("terminal", "Terminal", "The terminal window.")
+typeface("terminal.font", "=font.mono", "Typeface")
+number("terminal.size", 11, 6, 40, "Text size (pt)")
+number("terminal.pad.x", 14, 0, 80, "Space at the sides (px)")
+number("terminal.pad.y", 12, 0, 80, "Space above and below (px)")
+words("terminal.title", "Terminal", "Title of the window", theme=False)
+choose("terminal.cursor", "beam", ("beam", "block", "underline"), "Cursor", theme=False)
+yesno("terminal.blink", "yes", "Cursor blinks", theme=False)
+colour("terminal.bg", "#131622", "Background")
+colour("terminal.fg", "#e6e9f2", "Text")
+fraction("terminal.opacity", 1, 0.1, 1, "Opacity of the background")
+for _n, _c, _l in ((0, "#1e2231", "black"), (1, "#ff6f5e", "red"), (2, "#5fd38d", "green"), (3, "#ffc23d", "yellow"),
+                   (4, "#6aa7ff", "blue"), (5, "#c792ea", "purple"), (6, "#5ccfe6", "cyan"), (7, "#c9cede", "white"),
+                   (8, "#5b6178", "bright black"), (9, "#ff8a7a", "bright red"), (10, "#7fe0a5", "bright green"),
+                   (11, "#ffd36b", "bright yellow"), (12, "#8fbdff", "bright blue"), (13, "#d7adf2", "bright purple"),
+                   (14, "#86e1f2", "bright cyan"), (15, "#edeff5", "bright white")):
+    colour("terminal.color%d" % _n, _c, "Colour: " + _l)
+colour("terminal.selection.fg", "=color.ink0", "Chosen text: letters")
+colour("terminal.selection.bg", "=color.accent", "Chosen text: background")
+
+group("lock", "Lock screen", "The screen that waits for your password.")
+yesno("lock.picture", "yes", "Show the wallpaper picture", theme=False)
+colour("lock.bg", "=color.ink0", "Colour behind the picture")
+typeface("lock.font", "=font.ui", "Typeface")
+number("lock.radius", 64, 20, 300, "Size of the ring (px)")
+number("lock.thickness", 8, 1, 40, "Thickness of the ring (px)")
+colour("lock.inside", "=color.ink1", "Inside of the ring")
+colour("lock.ring", "=color.line", "Ring")
+colour("lock.ring.clear", "=color.muted", "Ring after the password was cleared")
+colour("lock.ring.verify", "=color.accent", "Ring while the password is checked")
+colour("lock.ring.wrong", "#ff5c5c", "Ring when the password was wrong")
+colour("lock.keypress", "=color.accent", "Mark when a key is pressed")
+colour("lock.backspace", "=color.danger", "Mark when a letter is deleted")
+colour("lock.text", "=color.text", "Text")
+number("lock.timeout", 5, 0, 240, "Lock by itself after this many minutes without input (0 is never)", theme=False)
+
+group("programs", "Programs", "Programs built with the GTK toolkit, such as the file manager.")
+typeface("gtk.font", "=font.ui", "Typeface")
+fraction("gtk.font.size", 10.5, 6, 32, "Text size (pt)")
+themename("gtk.icons", "Adwaita", "Icon set")
+yesno("gtk.dark", "yes", "Dark look for programs that ask for it")
+themename("gtk.cursor", "", "Mouse pointer set (empty is the system's own)", theme=False)
+number("gtk.cursor.size", 0, 0, 128, "Mouse pointer size (0 is the system's own)", theme=False)
+
+group("apps", "Programs the rail starts", "Which program a button starts.", theme=False)
+add("app.launcher", "command", "fuzzel", "Launcher (the sun button)")
+add("app.files", "command", "pcmanfm", "Files")
+add("app.web", "command", "chromium", "Web")
+add("app.terminal", "command", "foot", "Terminal")
+
+group("texts", "Texts on the rail", "What the pointer resting on a button says. Words in [brackets] are filled in "
+                                    "by the system.", theme=False)
+words("text.orb", "All programs", "Launcher")
+words("text.files", "Files", "Files")
+words("text.web", "Web", "Web")
+words("text.terminal", "Terminal", "Terminal")
+words("text.settings", "Settings", "Settings")
+words("text.power", "Lock, log out, restart, shut down", "Power")
+words("text.network.none", "No network", "Network: not connected")
+words("text.network.wired", "[ifname]  [ipaddr]", "Network: cable", places=("ifname", "ipaddr"))
+words("text.network.wifi", "[essid]  [signal]%", "Network: Wi-Fi", places=("essid", "signal"))
+words("text.sound", "Volume [volume]%  (scroll to change, click to mute, right-click for more)", "Sound",
+      places=("volume",))
+words("text.battery", "Battery [capacity]%", "Battery", places=("capacity",))
+words("text.dial", "Apps and memory: [used] of [total] GB in use", "Memory dial", places=("used", "total"))
+
+group("login", "Login screen", "The screen where you choose who logs in. It is the same for everyone, so changing it "
+                               "asks for the administrator's password (button \"Use this look on the login screen\").")
+choose("login.picture", "default", ("default", "desktop", "none"), "Picture behind it (the Personal OS picture, "
+       "your wallpaper, or none)", theme=False)
+yesno("login.clock", "yes", "Show the time and date", theme=False)
+colour("login.bg", "=color.ink0", "Colour behind the picture")
+fraction("login.dim.top", 0.30, 0, 1, "Darkening at the top")
+fraction("login.dim.bottom", 0.82, 0, 1, "Darkening at the bottom")
+typeface("login.font", "=font.ui", "Typeface")
+colour("login.text", "=color.text", "Text")
+colour("login.text.soft", "=color.soft", "Softer text")
+colour("login.muted", "=color.muted", "Quiet text")
+colour("login.accent", "=color.accent", "Accent colour")
+colour("login.accent.hover", "#ffd06a", "Accent colour under the pointer")
+colour("login.accent.off", "#6b5f3c", "Accent colour when the button cannot be used")
+colour("login.on_accent", "=color.on_accent", "Text on the accent colour")
+colour("login.line", "=color.pressed", "Edge of the password field")
+colour("login.border", "=color.line", "Border of the panels")
+colour("login.panel", "=color.ink1", "Panels")
+colour("login.hover", "=color.ink3", "Entry under the pointer")
+colour("login.danger.soft", "#ff9c8f", "Message that something went wrong")
+number("login.name.size", 24, 12, 60, "Size of the name (px)")
+number("login.clock.size", 46, 16, 120, "Size of the clock (px)")
+colour("login.clock.color", "=color.text", "Colour of the clock")
+colour("login.avatar.from", "=color.danger", "Round picture: from")
+colour("login.avatar.to", "=color.accent", "Round picture: to")
+colour("login.avatar.text", "=color.on_accent", "Round picture: letter")
+
+PLACEHOLDERS = {"ifname": "{ifname}", "ipaddr": "{ipaddr}", "essid": "{essid}", "signal": "{signalStrength}",
+                "volume": "{volume}", "capacity": "{capacity}", "used": "{used:0.1f}", "total": "{total:0.1f}"}
+
+# What the old versions called things.
+LEGACY = {"accent": "color.accent", "rail": "rail.position"}
+
+
+# ---- what a value may be -------------------------------------------------------
+
+class Bad(ValueError):
+    """A value that is not allowed; the text says why, in plain words."""
+    code = 2
+
+
+class BadPicture(Bad):
+    code = 3
+
+
+FONT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+\-]{0,63}")
+COMMAND_RE = re.compile(r"[A-Za-z0-9_./+\-]+")
+NAME_RE = re.compile(r"[a-z][a-z0-9_]*(\.[a-z0-9_]+)*")
+THEME_RE = re.compile(r"[a-z0-9][a-z0-9\-]{0,39}")
+TEXT_BAD = re.compile(r"[\x00-\x1f\x7f\"\\<>&]")
+FORMAT_BAD = re.compile(r"[\x00-\x1f\x7f\"'\\<>&{}]")
+
+
+def number_text(value):
+    """a number the way people write it: 10.5, 0.97, 1"""
+    return ("%.4f" % value).rstrip("0").rstrip(".") if value != int(value) else str(int(value))
+
+
+def clean_colour(text):
+    match = re.fullmatch(r"#?([0-9a-fA-F]{6})", text.strip())
+    if match:
+        return "#" + match.group(1).lower()
+    match = re.fullmatch(r"#?([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])", text.strip())
+    if match:
+        return "#" + "".join(c * 2 for c in match.groups()).lower()
+    raise Bad("a colour looks like #ffc23d (a # and six of 0-9 and a-f), not '%s'" % text)
+
+
+def clean_picture(text):
+    if text.strip() in ("", "default"):
+        return ""
+    path = text if os.path.isabs(text) else os.path.join(os.getcwd(), text)
+    path = os.path.normpath(path)
+    if "\n" in path or '"' in path or "\\" in path:
+        raise BadPicture("a file name with a line break, a quote or a backslash in it cannot be used")
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(4)
+            size = os.fstat(handle.fileno()).st_size
+    except OSError:
+        raise BadPicture("no such picture file: %s" % path)
+    if not (head[:3] == b"\xff\xd8\xff" or head == b"\x89PNG"):
+        raise BadPicture("%s is not a JPEG or PNG picture" % path)
+    if size > MAX_PICTURE:
+        raise BadPicture("%s is too big for a picture (over 40 MB)" % path)
+    return path
+
+
+def missing_picture(text):
+    """-> the path of a picture that is simply not there now (so it is kept as a choice), or None"""
+    path = text.strip()
+    if not os.path.isabs(path) or re.search(r'[\x00-\x1f\x7f"\\]', path) or os.path.lexists(path):
+        return None
+    return os.path.normpath(path)
+
+
+def clean_value(key, text):
+    """-> the value in its one written form, or raise Bad"""
+    kind = key.kind
+    if not isinstance(text, str) or "\n" in text or "\r" in text:
+        raise Bad("%s takes one line" % key.name)
+    if kind == "color":
+        return clean_colour(text)
+    if kind == "int":
+        if not re.fullmatch(r"\s*-?[0-9]{1,6}\s*(px|pt|ms)?\s*", text):
+            raise Bad("%s needs a whole number, not '%s'" % (key.name, text))
+        number_ = int(re.sub(r"[^0-9\-]", "", text))
+        if number_ < key.lo or number_ > key.hi:
+            raise Bad("%s must be between %d and %d" % (key.name, key.lo, key.hi))
+        return str(number_)
+    if kind == "float":
+        try:
+            number_ = float(text.strip())
+        except ValueError:
+            raise Bad("%s needs a number, not '%s'" % (key.name, text))
+        if number_ != number_ or number_ < key.lo or number_ > key.hi:
+            raise Bad("%s must be between %s and %s" % (key.name, number_text(key.lo), number_text(key.hi)))
+        return number_text(number_)
+    if kind == "bool":
+        word = text.strip().lower()
+        if word in ("yes", "on", "true", "1"):
+            return "yes"
+        if word in ("no", "off", "false", "0"):
+            return "no"
+        raise Bad("%s is yes or no, not '%s'" % (key.name, text))
+    if kind == "choice":
+        word = text.strip().lower()
+        if word not in key.choices:
+            raise Bad("%s is one of: %s" % (key.name, ", ".join(key.choices)))
+        return word
+    if kind in ("font", "name"):
+        word = text.strip()
+        if word == "" and key.default == "":
+            return ""
+        if not FONT_RE.fullmatch(word):
+            raise Bad("a %s name is letters, digits, spaces and . _ + -, not '%s'" % ("typeface" if kind == "font" else "theme", text))
+        return word
+    if kind == "text":
+        if len(text) > 80 or TEXT_BAD.search(text):
+            raise Bad("%s: at most 80 letters, and none of \" \\ < > &" % key.name)
+        return text
+    if kind == "format":
+        word = text.strip()
+        if not word or len(word) > 40 or FORMAT_BAD.search(word):
+            raise Bad("%s: a date or time format such as %%d %%b, at most 40 letters, without quotes or braces" % key.name)
+        return word
+    if kind == "layout":
+        word = text.strip().lower()
+        match = re.fullmatch(r"([a-z]+(?:,[a-z]+)*)?(?::([a-z]+(?:,[a-z]+)*)?)?", word)
+        if not match or any(t not in TITLE_BUTTONS for part in match.groups() if part for t in part.split(",")):
+            raise Bad("%s: buttons from %s, with a colon between the left and the right ones" % (key.name, " ".join(TITLE_BUTTONS)))
+        return word
+    if kind == "command":
+        word = text.strip()
+        try:
+            import shlex
+            parts = shlex.split(word)
+        except ValueError:
+            raise Bad("%s: the quotes in '%s' do not match" % (key.name, text))
+        if not parts or len(word) > 200 or not COMMAND_RE.fullmatch(parts[0]) or re.search(r"[\x00-\x1f\x7f]", word):
+            raise Bad("%s: a program name, and what it needs, on one line" % key.name)
+        return word
+    if kind == "file":
+        return clean_picture(text)
+    if kind == "list":
+        items = [part.strip().lower() for part in text.split(",") if part.strip()]
+        for item in items:
+            if item not in key.choices:
+                raise Bad("%s: '%s' is not one of: %s" % (key.name, item, ", ".join(key.choices)))
+        if len(set(items)) != len(items):
+            raise Bad("%s: a name comes twice" % key.name)
+        return ",".join(items)
+    raise Bad("%s has an unknown kind" % key.name)
+
+
+def check_registry():
+    """-> a list of mistakes in the list of settings (empty when it is sound)"""
+    problems = []
+    for key in KEYS.values():
+        if not NAME_RE.fullmatch(key.name):
+            problems.append("bad name " + key.name)
+        if key.ref:
+            if key.ref not in KEYS:
+                problems.append("%s refers to %s, which does not exist" % (key.name, key.ref))
+            elif KEYS[key.ref].kind != key.kind:
+                problems.append("%s refers to %s, which is another kind" % (key.name, key.ref))
+        else:
+            try:
+                if clean_value(key, key.default) != key.default:
+                    problems.append("%s: its own default is not written in the one form" % key.name)
+            except Bad as why:
+                problems.append("%s: the default is not allowed: %s" % (key.name, why))
+        seen, name = set(), key.name
+        while KEYS[name].ref and name not in seen:
+            seen.add(name)
+            name = KEYS[name].ref
+            if name not in KEYS:
+                break
+        if name in seen:
+            problems.append("%s refers to itself" % key.name)
+    return problems
+
+
+# ---- files of settings ---------------------------------------------------------
+
+def config_home():
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+
+
+def state_home():
+    return os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state")
+
+
+def cache_home():
+    return os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache")
+
+
+def conf_path():
+    return os.path.join(config_home(), "personal-os", "look.conf")
+
+
+def user_themes():
+    return os.path.join(config_home(), "personal-os", "themes")
+
+
+def custom_dir():
+    return os.path.join(config_home(), "personal-os", "custom")
+
+
+def read_file(path, limit=MAX_HOOK):
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(limit + 1)
+    except OSError:
+        return None
+    if len(data) > limit:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def write_atomic(path, text, mode=0o644):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    tmp = "%s.new.%d" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def parse_lines(text):
+    """name=value lines -> [(line number, name, value)], leaving out blank and # lines"""
+    found = []
+    for number_, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        found.append((number_, name.strip(), value))
+    return found
+
+
+def parse_theme(text, strict):
+    """-> (title, about, values, problems) from the text of a look file"""
+    title, about, values, problems = "", "", {}, []
+    for number_, name, value in parse_lines(text):
+        if name == "title":
+            title = value.strip()[:60]
+        elif name == "description":
+            about = TEXT_BAD.sub("", value.strip())[:200]
+        elif name in KEYS and KEYS[name].theme:
+            try:
+                values[name] = clean_value(KEYS[name], value)
+            except Bad as why:
+                problems.append("line %d: %s" % (number_, why))
+        elif strict:
+            problems.append("line %d: '%s' is not a setting a look can hold" % (number_, name))
+    return title, about, values, problems
+
+
+def preset_path(name):
+    if not THEME_RE.fullmatch(name):
+        return None
+    for folder in (user_themes(), THEMES):
+        path = os.path.join(folder, name + ".theme")
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def preset_list():
+    """-> [(name, title, about, own)] of the looks there are, yours first"""
+    found, seen = [], set()
+    for folder, own in ((user_themes(), True), (THEMES, False)):
+        try:
+            names = sorted(f[:-6] for f in os.listdir(folder) if f.endswith(".theme"))
+        except OSError:
+            continue
+        for name in names:
+            if name in seen or not THEME_RE.fullmatch(name):
+                continue
+            text = read_file(os.path.join(folder, name + ".theme"))
+            if text is None:
+                continue
+            title, about, _values, _problems = parse_theme(text, False)
+            seen.add(name)
+            found.append((name, title or name, about, own))
+    order = {"dawn": 0, "daylight": 1, "midnight": 2, "forest": 3}
+    found.sort(key=lambda item: (item[3], order.get(item[0], 9), item[0]))
+    return found
+
+
+class Look:
+    """The look in use: the original values, the chosen look, and your own changes."""
+
+    def __init__(self):
+        self.preset = "dawn"
+        self.over = {}          # name -> value you chose yourself
+        self.extra = []         # lines of look.conf this version does not know, kept as they are
+        self.problems = []
+
+    def load(self, text=None):
+        if text is None:
+            text = read_file(conf_path()) or ""
+        for number_, name, value in parse_lines(text):
+            name = name.strip()
+            if name in LEGACY:
+                new = LEGACY[name]
+                value = ("#" + value) if name == "accent" and re.fullmatch(r"[0-9a-fA-F]{6}", value.strip()) else value
+                name = new
+            if name == "preset":
+                value = value.strip()
+                if preset_path(value):
+                    self.preset = value
+                else:
+                    self.problems.append("look.conf line %d: there is no look called '%s'" % (number_, value))
+            elif name in KEYS:
+                try:
+                    self.over[name] = clean_value(KEYS[name], value)
+                except Bad as why:
+                    where = missing_picture(value) if name == "wallpaper" else None
+                    if where:           # a stick that is not plugged in: the choice is kept for when it is
+                        self.over[name] = where
+                    elif name == "wallpaper":
+                        self.problems.append("look.conf line %d: the wallpaper picture cannot be used (%s)" % (number_, why))
+                    else:
+                        self.problems.append("look.conf line %d: %s" % (number_, why))
+            else:
+                self.extra.append("%s=%s" % (name, value))
+                self.problems.append("look.conf line %d: '%s' is not a setting of this version" % (number_, name))
+        return self
+
+    def base(self):
+        path = preset_path(self.preset)
+        text = read_file(path) if path else None
+        if text is None:
+            return {}, self.preset
+        title, _about, values, problems = parse_theme(text, False)
+        self.problems.extend("look '%s' %s" % (self.preset, p) for p in problems)
+        return values, title or self.preset
+
+    def values(self):
+        base, _title = self.base()
+        done = {}
+
+        def get(name, trail=()):
+            if name in done:
+                return done[name]
+            key = KEYS[name]
+            if name in self.over:
+                value = self.over[name]
+            elif name in base:
+                value = base[name]
+            elif key.ref:
+                value = get(key.ref, trail + (name,)) if key.ref not in trail else KEYS[key.ref].default
+            else:
+                value = key.default
+            done[name] = value
+            return value
+
+        for name in KEYS:
+            get(name)
+        # a picture that has been moved or deleted since it was chosen: the original one
+        picture = done.get("wallpaper", "")
+        if picture and not (os.path.isfile(picture) and os.access(picture, os.R_OK)):
+            self.problems.append("the wallpaper picture %s is not there; the Personal OS picture is shown" % picture)
+            done["wallpaper"] = ""
+        return done
+
+    def title(self):
+        return self.base()[1]
+
+    def text(self):
+        lines = ["# Personal OS look: what you chose. Made by personal-os-look; plain name=value lines.",
+                 "# Change it with Settings, Look, or personal-os-look set NAME VALUE. Remove a line to go back.",
+                 "preset=" + self.preset]
+        lines += ["%s=%s" % (name, self.over[name]) for name in KEYS if name in self.over]
+        lines += self.extra
+        return "\n".join(lines) + "\n"
+
+
+# ---- icons: the pictures, coloured for the look in use ---------------------------
+
+# the colours the shipped icon pictures are drawn in (one or two shades each), and which setting owns each
+ICON_ROLES = (("rail.icon.color", ((237, 239, 245),)), ("rail.icon.muted", ((144, 151, 171),)),
+              ("rail.icon.accent", ((255, 194, 61),)), ("rail.icon.danger", ((255, 92, 92), (255, 111, 94))),
+              ("rail.icon.ok", ((95, 211, 141),)))
+ICON_KEEP = ("orb.png",)            # the sun keeps its own colours
+ICON_WARN = ("dial-tight.png",)     # drawn in the accent colour, but it is the warning colour
+
+
+def rgb_of(colour_):
+    return tuple(int(colour_[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def png_read(data):
+    """-> (width, height, [rows of RGBA bytes]) of a plain 8-bit RGBA picture, or None"""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos, header, idat = 8, None, []
+    while pos + 8 <= len(data):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + size]
+        pos += 12 + size
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body[:13])
+        elif kind == b"IDAT":
+            idat.append(body)
+    if not header or header[2:] != (8, 6, 0, 0, 0):
+        return None
+    width, height = header[0], header[1]
+    try:
+        raw = zlib.decompress(b"".join(idat))
+    except zlib.error:
+        return None
+    stride, rows, prior, at = width * 4, [], bytearray(width * 4), 0
+    for _ in range(height):
+        if at + 1 + stride > len(raw):
+            return None
+        mode, line, at = raw[at], bytearray(raw[at + 1:at + 1 + stride]), at + 1 + stride
+        for i in range(stride):
+            left = line[i - 4] if i >= 4 else 0
+            up = prior[i]
+            corner = prior[i - 4] if i >= 4 else 0
+            if mode == 1:
+                line[i] = (line[i] + left) & 255
+            elif mode == 2:
+                line[i] = (line[i] + up) & 255
+            elif mode == 3:
+                line[i] = (line[i] + ((left + up) >> 1)) & 255
+            elif mode == 4:
+                guess = left + up - corner
+                near_l, near_u, near_c = abs(guess - left), abs(guess - up), abs(guess - corner)
+                pick = left if near_l <= near_u and near_l <= near_c else (up if near_u <= near_c else corner)
+                line[i] = (line[i] + pick) & 255
+            elif mode != 0:
+                return None
+        rows.append(line)
+        prior = line
+    return width, height, rows
+
+
+def png_write(width, height, rows):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xffffffff)
+    raw = b"".join(b"\x00" + bytes(row) for row in rows)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def icon_colours(values):
+    return [(name, rgb_of(values[name])) for name, _was in ICON_ROLES] + [("rail.icon.warn", rgb_of(values["rail.icon.warn"]))]
+
+
+def icons_need_colouring(values):
+    wanted = [(name, shades[0]) for name, shades in ICON_ROLES] + [("rail.icon.warn", ICON_ROLES[2][1][0])]
+    for name, was in wanted:
+        now = rgb_of(values[name])
+        if max(abs(now[i] - was[i]) for i in range(3)) > 6:
+            return True
+    return False
+
+
+def colour_icon(data, values, warn):
+    picture = png_read(data)
+    if picture is None:
+        return data
+    width, height, rows = picture
+    target = []
+    for name, shades in ICON_ROLES:
+        new = rgb_of(values["rail.icon.warn" if warn and name == "rail.icon.accent" else name])
+        target.extend((new, was) for was in shades)
+    out = []
+    for row in rows:
+        row = bytearray(row)
+        for at in range(0, len(row), 4):
+            if row[at + 3] == 0:
+                continue
+            best, best_gap = None, 70 * 70 + 1
+            for new, was in target:
+                gap = sum((row[at + i] - was[i]) ** 2 for i in range(3))
+                if gap < best_gap:
+                    best, best_gap = new, gap
+            if best:
+                row[at:at + 3] = bytes(best)
+        out.append(row)
+    return png_write(width, height, out)
+
+
+def icons_folder(values):
+    """-> the folder of icon pictures to use: the shipped ones, or copies in the colours of the look"""
+    if not icons_need_colouring(values):
+        return SHELL_ICONS
+    key = hashlib.sha1((str(FORMAT) + repr(icon_colours(values))).encode()).hexdigest()[:10]
+    folder = os.path.join(cache_home(), "personal-os", "look-icons-" + key)
+    if os.path.isfile(os.path.join(folder, "done")):
+        return folder
+    try:
+        names = sorted(f for f in os.listdir(SHELL_ICONS) if f.endswith(".png"))
+        os.makedirs(os.path.dirname(folder), exist_ok=True)
+        tmp = "%s.new.%d" % (folder, os.getpid())
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        for name in names:
+            with open(os.path.join(SHELL_ICONS, name), "rb") as handle:
+                data = handle.read()
+            if name not in ICON_KEEP:
+                data = colour_icon(data, values, name in ICON_WARN)
+            with open(os.path.join(tmp, name), "wb") as handle:
+                handle.write(data)
+        with open(os.path.join(tmp, "done"), "w") as handle:
+            handle.write("done\n")
+        shutil.rmtree(folder, ignore_errors=True)
+        os.replace(tmp, folder)
+        for old in os.listdir(os.path.dirname(folder)):
+            if old.startswith("look-icons-") and os.path.join(os.path.dirname(folder), old) != folder:
+                shutil.rmtree(os.path.join(os.path.dirname(folder), old), ignore_errors=True)
+    except OSError:
+        return SHELL_ICONS
+    return folder
+
+
+# ---- making files from templates -----------------------------------------------
+
+PLACE = re.compile(r"@([a-z_][a-z0-9_]*(?:\.[a-z0-9_]+)*)(?::([a-z]+))?@")
+
+
+def modify(value, how, name):
+    if how is None:
+        return str(value)
+    if how == "px":
+        return "%spx" % value
+    if how == "hex":
+        return str(value).lstrip("#")
+    if how == "rgb":
+        return "%d, %d, %d" % rgb_of(value)
+    if how == "alpha":
+        return "%02x" % int(round(float(value) * 255))
+    raise Bad("template: '%s' is not a way to write %s" % (how, name))
+
+
+def fill(template, values, derived, where):
+    def one(match):
+        name, how = match.group(1), match.group(2)
+        if name.startswith("_"):
+            if name not in derived:
+                raise Bad("template %s: %s is not made by this program" % (where, name))
+            return modify(derived[name], how, name)
+        if name not in values:
+            raise Bad("template %s: %s is not a setting" % (where, name))
+        return modify(values[name], how, name)
+    return PLACE.sub(one, template)
+
+
+def has_login_screen():
+    """a system built without a login screen has no template for it"""
+    return os.path.isfile(os.path.join(TEMPLATES, "greeter.css.in"))
+
+
+def template_text(name):
+    text = read_file(os.path.join(TEMPLATES, name), 512 * 1024)
+    if text is None:
+        raise Bad("the template %s is not there (%s)" % (name, TEMPLATES))
+    return text
+
+
+def hook_raw(name):
+    text = read_file(os.path.join(custom_dir(), name))
+    return text if text is not None else ""
+
+
+def hook_in_use(name):
+    """True when your own file holds more than the header this program wrote"""
+    text = hook_raw(name)
+    if name == "rail.json":
+        try:
+            return bool(json.loads(text))
+        except ValueError:
+            return bool(text.strip())
+    if HOOK_COMMENT[name][0].startswith("/*"):      # a style sheet: notes are /* ... */, and # starts an id
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        return bool(text.strip())
+    return any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines())
+
+
+def hook_text(name):
+    """-> the text of one of your own additions, or "" (a file that cannot be used, or that holds only the
+    header this program wrote, is left out: then what is made is the same as without one)"""
+    return hook_raw(name) if hook_in_use(name) else ""
+
+
+HOOKS = (("rail.css", "the rail's style (CSS)"), ("rail.json", "the rail's settings, merged into the made ones (JSON)"),
+         ("windows.themerc", "window and menu colours and shapes (labwc theme lines)"),
+         ("gtk.css", "programs built with GTK (CSS)"), ("settings.css", "the Settings window (CSS)"),
+         ("launcher.ini", "the launcher (fuzzel settings)"), ("notices.conf", "notifications (mako settings)"),
+         ("terminal.ini", "the terminal (foot settings)"), ("lock.conf", "the lock screen (swaylock settings)"))
+HOOK_COMMENT = {"rail.css": ("/* ", " */"), "gtk.css": ("/* ", " */"), "settings.css": ("/* ", " */"),
+                "rail.json": None, "windows.themerc": ("# ", ""), "launcher.ini": ("# ", ""),
+                "notices.conf": ("# ", ""), "terminal.ini": ("# ", ""), "lock.conf": ("# ", "")}
+
+
+def render(template_name, values, derived, hook=None):
+    template = template_text(template_name)
+    slot = "@_custom@" in template
+    derived = dict(derived)
+    derived["_custom"] = hook or ""
+    text = fill(template, values, derived, template_name)
+    if not slot and hook:
+        text = text if text.endswith("\n") else text + "\n"
+        text += hook if hook.endswith("\n") else hook + "\n"
+    return text
+
+
+def derive(v, title, icons):
+    """the values the templates need that are worked out from several settings"""
+    def n(name):
+        return int(v[name])
+
+    def yes(name):
+        return v[name] == "yes"
+
+    d = {"_preset_title": title, "_icons": icons}
+    pos = v["rail.position"]
+    vertical = pos in ("left", "right")
+    bw, btn, sp, pad = n("rail.border.width"), n("rail.button"), n("rail.spacing"), n("rail.padding")
+    line = "%dpx solid %s" % (bw, v["rail.border"]) if bw else "none"
+    d["_capsule_border"] = line
+    d["_rail_size"] = btn + 2 * sp + 2 * bw
+    d["_capsule_padding"] = "%dpx 0" % pad if vertical else "0 %dpx" % pad
+    d["_button_margin"] = "2px %dpx" % sp if vertical else "%dpx 2px" % sp
+    d["_button_radius"] = btn // 2 if yes("rail.button.round") else min(n("rail.button.radius"), btn // 2)
+    d["_orb_size"] = max(btn - 2, 12)
+    d["_icon_small"] = max(n("rail.icon") - 2, 10)
+    small = max(btn - 6, 12)
+    d["_small_dims"] = ("min-height: %dpx;" if vertical else "min-width: %dpx;") % small
+    d["_orb_gap"] = "margin-bottom: 8px;" if vertical else "margin-right: 8px;"
+    d["_network_gap"] = "margin-top: 10px;" if vertical else "margin-left: 10px;"
+    if vertical:
+        d["_taskbar_edge"] = "margin: 8px 0 0 0; padding: 8px 0 0 0; border-top: %s;" % line
+    else:
+        d["_taskbar_edge"] = "margin: 0 0 0 8px; padding: 0 0 0 8px; border-left: %s;" % line
+    ms = n("rail.mark.size")
+    colour_ = v["rail.mark"]
+    d["_mark_shadow"] = "none" if not ms else {"left": "inset %dpx 0 0 %s", "right": "inset -%dpx 0 0 %s",
+                                                "top": "inset 0 %dpx 0 %s", "bottom": "inset 0 -%dpx 0 %s"}[pos] % (ms, colour_)
+    ms_ = n("ui.transition")
+    d["_transition"] = "all %dms ease" % ms_ if ms_ else "none"
+    d["_radius_small"] = max(int(round(n("shape.radius") * 0.8)), 0)
+    # the clock
+    layout, twelve = v["clock.layout"], v["clock.hours"] == "12"
+    parts = ["hour"] if layout == "line" else ["hour", "minute"] + (["ampm"] if twelve else []) + (["second"] if yes("clock.seconds") else [])
+    if yes("clock.date"):
+        parts.append("date")
+    gap = "margin-bottom: 6px;" if vertical else "margin-right: 6px;"
+    for part in ("hour", "minute", "ampm", "second", "date"):
+        d["_gap_" + part] = gap if parts and parts[-1] == part else ""
+    cline = line if yes("clock.line") else "none"
+    d["_hour_edge"] = ("margin-top: 8px; padding-top: 8px; border-top: %s;" if vertical
+                       else "margin-left: 8px; padding-left: 8px; border-left: %s;") % cline
+    d["_small_clock"] = max(n("clock.size") - 4, 7)
+    d["_clock_parts"] = parts
+    # windows
+    d["_title_weight"] = v["window.title.weight"]
+    d["_button_hover_radius"] = n("window.button.size") // 2
+    # programs
+    d["_gtk_dark"] = "true" if yes("gtk.dark") else "false"
+    cursor = ""
+    if v["gtk.cursor"]:
+        cursor += "gtk-cursor-theme-name = %s\n" % v["gtk.cursor"]
+    if n("gtk.cursor.size"):
+        cursor += "gtk-cursor-theme-size = %d\n" % n("gtk.cursor.size")
+    d["_gtk_cursor_lines"] = cursor
+    d["_foot_alpha"] = "" if v["terminal.opacity"] == "1" else "alpha=%s\n" % v["terminal.opacity"]
+    d["_notices_icons"] = "1" if yes("notices.icons") else "0"
+    d["_notices_timeout"] = n("notices.timeout") * 1000
+    picture = v["wallpaper"] or DEFAULT_WALLPAPER
+    d["_lock_image_line"] = "image=%s" % picture if yes("lock.picture") and "\n" not in picture else ""
+    d["_lock_scaling"] = v["wallpaper.mode"] if yes("lock.picture") else "solid_color"
+    return d
+
+
+# ---- the rail's own settings file (waybar reads JSON) ------------------------------
+
+def waybar_text(key, text):
+    """a text for the rail, written the way waybar wants it: its braces doubled, [words] filled in"""
+    out = text.replace("{", "{{").replace("}", "}}")
+    for word in key.places:
+        out = out.replace("[%s]" % word, PLACEHOLDERS[word])
+    return out
+
+
+def merge(base, extra):
+    for name, value in extra.items():
+        if isinstance(value, dict) and isinstance(base.get(name), dict):
+            merge(base[name], value)
+        else:
+            base[name] = value
+    return base
+
+
+def rail_json(v, d, hook):
+    pos = v["rail.position"]
+    vertical = pos in ("left", "right")
+    tips = v["rail.tooltips"] == "yes"
+
+    def tip(key):
+        return {"tooltip-format": waybar_text(KEYS[key], v[key])} if tips else {"tooltip": False}
+
+    def run_(command):
+        return "personal-os-run " + command
+
+    modules, configs = [], {}
+
+    def module(name, config):
+        modules.append(name)
+        configs[name] = config
+
+    for item in [i for i in v["rail.items"].split(",") if i]:
+        if item == "orb":
+            module("custom/orb", dict({"format": " "}, **tip("text.orb")))
+            configs["custom/orb"]["on-click"] = v["app.launcher"]
+        elif item in ("files", "web", "terminal"):
+            module("custom/" + item, dict({"format": " "}, **tip("text." + item)))
+            configs["custom/" + item]["on-click"] = run_(v["app." + item])
+        elif item == "taskbar":
+            module("wlr/taskbar", {"format": "{icon}", "icon-size": int(v["rail.taskbar.icon"]),
+                                   "icon-theme": ["hicolor", "Adwaita"], "ignore-list": ["lxpolkit"],
+                                   "app_ids-mapping": {"io.calamares.calamares": "personal-os-install",
+                                                       "calamares": "personal-os-install",
+                                                       "Calamares": "personal-os-install"},
+                                   "tooltip-format": "{title}", "on-click": "activate", "on-click-middle": "close"})
+        elif item == "network":
+            config = {"format": " ", "format-wifi": " ", "format-ethernet": " ", "format-disconnected": " ",
+                      "on-click": run_("personal-os-settings network")}
+            if tips:
+                config.update({"tooltip-format": waybar_text(KEYS["text.network.wired"], v["text.network.wired"]),
+                               "tooltip-format-wifi": waybar_text(KEYS["text.network.wifi"], v["text.network.wifi"]),
+                               "tooltip-format-disconnected": waybar_text(KEYS["text.network.none"], v["text.network.none"])})
+            else:
+                config["tooltip"] = False
+            module("network", config)
+        elif item == "sound":
+            module("pulseaudio", dict({"format": " ", "format-muted": " ",
+                                       "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+                                       "on-click-right": run_("personal-os-settings sound")}, **tip("text.sound")))
+        elif item == "battery":
+            module("battery", dict({"format": " ", "format-charging": " ", "states": {"warning": 20, "critical": 10}},
+                                   **tip("text.battery")))
+        elif item == "updates":
+            module("custom/updates", {"format": " ", "exec": "personal-os-update badge", "return-type": "json",
+                                      "interval": 900, "signal": 8, "tooltip": True,
+                                      "on-click": run_("personal-os-settings updates")})
+        elif item == "dial":
+            module("memory", dict({"interval": 5, "format": " ",
+                                   "states": {"tight": int(v["rail.dial.tight"]), "full": int(v["rail.dial.full"])},
+                                   "on-click": run_("personal-os-tasks")}, **tip("text.dial")))
+        elif item == "settings":
+            module("custom/settings", dict({"format": " ", "on-click": run_("personal-os-settings")}, **tip("text.settings")))
+        elif item == "clock":
+            twelve = v["clock.hours"] == "12"
+            hour_f = "%I" if twelve else "%H"
+            when = {"tooltip-format": "{:%s}" % v["clock.tooltip"]} if tips else {"tooltip": False}
+            if v["clock.layout"] == "line":
+                def span(colour_, text):
+                    return "<span color='%s'>%s</span>" % (colour_, text)
+                text = span(v["clock.hour.color"], "{:%s}" % hour_f) + span(v["clock.hour.color"], ":") + span(v["clock.minute.color"], "{:%M}")
+                if v["clock.seconds"] == "yes":
+                    text += span(v["clock.second.color"], ":{:%S}")
+                if twelve:
+                    text += span(v["clock.ampm.color"], " {:%p}")
+                module("clock#hour", dict({"format": text, "interval": 1 if v["clock.seconds"] == "yes" else 60}, **when))
+            else:
+                module("clock#hour", dict({"format": "{:%s}" % hour_f}, **when))
+                module("clock#minute", dict({"format": "{:%M}"}, **when))
+                if twelve:
+                    module("clock#ampm", dict({"format": "{:%p}"}, **when))
+                if v["clock.seconds"] == "yes":
+                    module("clock#second", dict({"format": "{:%S}", "interval": 1}, **when))
+            if v["clock.date"] == "yes":
+                module("clock#date", dict({"format": "{:%s}" % v["clock.date.format"]}, **when))
+        elif item == "power":
+            module("custom/power", dict({"format": " ", "on-click": "personal-os-power"}, **tip("text.power")))
+    config = {"layer": "top", "name": PROG, "position": pos}
+    config["width" if vertical else "height"] = int(d["_rail_size"])
+    config["margin-" + pos] = int(v["rail.gap"])
+    config.update({"spacing": 0, "modules-left": [], "modules-center": modules, "modules-right": []})
+    config.update(configs)
+    if hook.strip():
+        try:
+            extra = json.loads(hook)
+        except ValueError:
+            extra = None
+        if isinstance(extra, dict):
+            merge(config, extra)
+    return json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+
+
+# ---- everything that is made from the settings -------------------------------------
+
+BLOCK = re.compile(r"[ \t]*<!-- personal-os-look: begin.*?<!-- personal-os-look: end -->", re.S)
+
+
+def theme_block(v, d):
+    return fill(template_text("rc-theme.xml.in"), v, d, "rc-theme.xml.in").rstrip("\n")
+
+
+def put_block(text, block):
+    """-> rc.xml with its made part replaced, or None when it has no place for it"""
+    if not BLOCK.search(text):
+        return None
+    return BLOCK.sub(lambda _m: block, text, count=1)
+
+
+def targets(v, d):
+    """-> [(path, text, how it is taken up)] for every file made from the settings"""
+    cfg = config_home()
+    hooks = dict((name, hook_text(name)) for name, _about in HOOKS)
+    out = [(os.path.join(cfg, "waybar", "config"), rail_json(v, d, hooks["rail.json"]), "rail"),
+           (os.path.join(cfg, "waybar", "style.css"), render("rail.css.in", v, d, hooks["rail.css"]), "rail"),
+           (os.path.join(cfg, "fuzzel", "fuzzel.ini"), render("fuzzel.ini.in", v, d, hooks["launcher.ini"]), None),
+           (os.path.join(cfg, "mako", "config"), render("mako.in", v, d, hooks["notices.conf"]), "notices"),
+           (os.path.join(cfg, "foot", "foot.ini"), render("foot.ini.in", v, d, hooks["terminal.ini"]), None),
+           (os.path.join(cfg, "swaylock", "config"), render("swaylock.in", v, d, hooks["lock.conf"]), None),
+           (os.path.join(cfg, "gtk-3.0", "gtk.css"), render("gtk.css.in", v, d, hooks["gtk.css"]), None),
+           (os.path.join(cfg, "gtk-3.0", "settings.ini"), render("gtk-settings.ini.in", v, d), None),
+           (os.path.join(cfg, "gtk-4.0", "settings.ini"), render("gtk-settings.ini.in", v, d), None),
+           (os.path.join(cfg, "labwc", "themerc-override"), render("themerc.in", v, d, hooks["windows.themerc"]), "windows")]
+    return out
+
+
+# ---- putting the files in place -----------------------------------------------------
+
+def is_ours(text):
+    return PROG in text[:700]
+
+
+def put(path, text, notes):
+    """write one made file; -> True when it changed. A file of yours in its place is kept as NAME.mine."""
+    old = read_file(path, 4 * 1024 * 1024)
+    if old == text:
+        return False
+    if os.path.exists(path) and (old is None or not is_ours(old)):
+        keep = path + ".mine"
+        if not os.path.exists(keep):
+            os.replace(path, keep)
+            notes.append("your own %s was kept as %s" % (path, keep))
+    write_atomic(path, text)
+    return True
+
+
+def quiet(command, wait=True):
+    """run a program of the desktop, saying nothing; -> True when it ran and succeeded"""
+    if not shutil.which(command[0]):
+        return False
+    try:
+        if wait:
+            return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=20).returncode == 0
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def in_session():
+    return bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
+def live_session():
+    text = read_file(env_path("PERSONAL_OS_CMDLINE", "/proc/cmdline"), 8192) or ""
+    return "boot=live" in text.split()
+
+
+def show_wallpaper(v):
+    if not in_session() or not shutil.which("swaybg"):
+        return
+    quiet(["pkill", "-u", str(os.getuid()), "-x", "swaybg"])
+    quiet(["swaybg", "-c", v["wallpaper.color"], "-i", v["wallpaper"] or DEFAULT_WALLPAPER, "-m", v["wallpaper.mode"]], wait=False)
+
+
+def start_idle(v):
+    if live_session() or not in_session() or not shutil.which("swayidle"):
+        return
+    quiet(["pkill", "-u", str(os.getuid()), "-x", "swayidle"])
+    minutes = int(v["lock.timeout"])
+    command = ["swayidle", "-w"] + (["timeout", str(minutes * 60), "swaylock -f"] if minutes else []) + ["before-sleep", "swaylock -f"]
+    quiet(command, wait=False)
+
+
+def apply(look, reload=True, force=False):
+    """make every file from the settings; -> (what was changed, notes). force: let the programs
+    that are open read their files again even when no file is different"""
+    values = look.values()
+    derived = derive(values, look.title(), icons_folder(values))
+    notes, changed = [], set()
+    for path, text, how in targets(values, derived):
+        if put(path, text, notes):
+            changed.add(how or path)
+    rc = os.path.join(config_home(), "labwc", "rc.xml")
+    old = read_file(rc, 2 * 1024 * 1024)
+    if old is not None:
+        new = put_block(old, theme_block(values, derived))
+        if new is None:
+            notes.append("%s has no place marked for the window theme, so window fonts and corners cannot change" % rc)
+        elif new != old:
+            write_atomic(rc, new)
+            changed.add("windows")
+    if force:
+        changed.update(("rail", "notices", "windows"))
+    if reload:
+        if "rail" in changed:
+            quiet(["pkill", "-u", str(os.getuid()), "-USR2", "-x", "waybar"])
+        if "notices" in changed:
+            quiet(["makoctl", "reload"])
+        if "windows" in changed and in_session():
+            quiet(["labwc", "--reconfigure"])
+    return changed, notes
+
+
+WALLPAPER_KEYS = ("wallpaper", "wallpaper.color", "wallpaper.mode")
+
+
+def settle(look, before):
+    """after a change: make the files, and let the programs that are open know"""
+    after = look.values()
+    changed, notes = apply(look)
+    if any(before.get(name) != after[name] for name in WALLPAPER_KEYS):
+        show_wallpaper(after)
+    if before.get("lock.timeout") != after["lock.timeout"]:
+        start_idle(after)
+    for note in notes:
+        say(note)
+    return after
+
+
+class Locked:
+    """Only one change at a time, even when Settings sends several quickly."""
+
+    def __enter__(self):
+        folder = os.path.join(state_home(), "personal-os")
+        os.makedirs(folder, exist_ok=True)
+        self.fd = os.open(os.path.join(folder, "look.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_):
+        os.close(self.fd)
+
+
+def undo_folder():
+    return os.path.join(state_home(), "personal-os", "look-undo")
+
+
+def snapshot(text):
+    """keep the settings file as it was, for undo (at most 30 copies)"""
+    folder = undo_folder()
+    os.makedirs(folder, exist_ok=True)
+    write_atomic(os.path.join(folder, "%020d.conf" % time.time_ns()), text, 0o600)
+    for old in sorted(os.listdir(folder))[:-30]:
+        try:
+            os.unlink(os.path.join(folder, old))
+        except OSError:
+            pass
+
+
+def save(look):
+    write_atomic(conf_path(), look.text())
+
+
+def tidy(look):
+    """a choice that equals what the look gives anyway is not kept as a choice"""
+    saved, look.over = look.over, {}
+    base = look.values()
+    look.over = dict((name, value) for name, value in saved.items() if value != base[name])
+
+
+# ---- the commands --------------------------------------------------------------------
+
+def key_for(name):
+    name = LEGACY.get(name, name)
+    if name not in KEYS:
+        close = sorted(n for n in KEYS if n.startswith(name.split(".")[0] + "."))[:6]
+        raise Bad("there is no setting called '%s'%s" % (name, (" (try: %s)" % ", ".join(close)) if close else
+                                                         "; personal-os-look list shows them all"))
+    return KEYS[name]
+
+
+def cmd_show(_args):
+    look = Look().load()
+    values = look.values()
+    sys.stdout.write("wallpaper=%s\naccent=%s\nrail=%s\ndefault_wallpaper=%s\npreset=%s\nchanged=%d\nicons=%s\ncustom_folder=%s\n" % (
+        values["wallpaper"] or DEFAULT_WALLPAPER, values["color.accent"], values["rail.position"], DEFAULT_WALLPAPER,
+        look.preset, len(look.over), icons_folder(values), custom_dir()))
+    return 0
+
+
+def key_info(look, bare):
+    values, base = look.values(), bare.values()
+    out = []
+    for key in KEYS.values():
+        out.append({"name": key.name, "kind": key.kind, "label": key.label, "group": key.group, "theme": key.theme,
+                    "value": values[key.name], "base": base[key.name], "changed": key.name in look.over,
+                    "follows": key.ref or "", "choices": list(key.choices or ()), "lo": key.lo, "hi": key.hi,
+                    "places": list(key.places)})
+    return out
+
+
+def cmd_list(args):
+    changed_only, as_json, only = False, False, None
+    for word in args:
+        if word == "--changed":
+            changed_only = True
+        elif word == "--json":
+            as_json = True
+        elif word.startswith("-"):
+            raise Bad("list: unknown option %s" % word)
+        else:
+            only = word
+    look = Look().load()
+    bare = Look()
+    bare.preset = look.preset
+    if as_json:
+        sys.stdout.write(json.dumps({
+            "preset": look.preset, "title": look.title(),
+            "presets": [{"name": n, "title": t, "about": a, "own": o} for n, t, a, o in preset_list()],
+            "groups": [{"id": g, "title": t, "about": a} for g, t, a in GROUPS],
+            "keys": key_info(look, bare), "problems": look.problems, "icons": icons_folder(look.values()),
+            "login_screen": has_login_screen(),
+            "custom_folder": custom_dir(), "default_wallpaper": DEFAULT_WALLPAPER}, ensure_ascii=False) + "\n")
+        return 0
+    values = look.values()
+    for key in KEYS.values():
+        if only and only != key.group and not key.name.startswith(only.rstrip(".") + "."):
+            continue
+        if changed_only and key.name not in look.over:
+            continue
+        sys.stdout.write("%s=%s%s\n" % (key.name, values[key.name], "   (changed)" if key.name in look.over else ""))
+    return 0
+
+
+def cmd_get(args):
+    if len(args) != 1:
+        raise Bad("get needs one name")
+    key = key_for(args[0])
+    sys.stdout.write(Look().load().values()[key.name] + "\n")
+    return 0
+
+
+def change(edit):
+    """take the look, let edit() change it, keep the old one for undo, save and apply"""
+    with Locked():
+        look = Look().load()
+        before = look.values()
+        edit(look)
+        tidy(look)
+        old = read_file(conf_path())
+        if look.text() != old:          # a change that changes nothing is not something to take back
+            snapshot(old or "")
+            save(look)
+        settle(look, before)
+    return 0
+
+
+def cmd_set(args):
+    if not args or len(args) % 2:
+        raise Bad("set needs pairs of NAME VALUE")
+    pairs = []
+    for at in range(0, len(args), 2):
+        key = key_for(args[at])
+        pairs.append((key, clean_value(key, args[at + 1])))
+
+    def edit(look):
+        for key, value in pairs:
+            look.over[key.name] = value
+    return change(edit)
+
+
+def cmd_reset(args):
+    if not args:
+        raise Bad("reset needs names, a group or: all")
+    names = set()
+    for word in args:
+        if word == "all":
+            names.update(KEYS)
+        elif word in [g[0] for g in GROUPS]:
+            names.update(n for n, k in KEYS.items() if k.group == word)
+        else:
+            names.add(key_for(word).name)
+
+    def edit(look):
+        for name in names:
+            look.over.pop(name, None)
+        if "all" in args:
+            look.preset = "dawn"
+    return change(edit)
+
+
+def cmd_preset(args):
+    if not args:
+        look = Look().load()
+        for name, title, about, own in preset_list():
+            sys.stdout.write("%s %s  %s%s%s\n" % ("*" if name == look.preset else " ", name, title,
+                                                  "  (yours)" if own else "", ("  - " + about) if about else ""))
+        return 0
+    if len(args) != 1 or not preset_path(args[0]):
+        raise Bad("there is no look called '%s' (personal-os-look preset shows them)" % " ".join(args))
+
+    def edit(look):
+        look.preset = args[0]
+        for name in [n for n in look.over if KEYS[n].theme]:
+            del look.over[name]
+    return change(edit)
+
+
+def cmd_wallpaper(args):
+    if len(args) != 1:
+        raise Bad("wallpaper needs a picture file, or: default")
+    value = clean_picture(args[0])
+    if value == "":
+        return change(lambda look: look.over.pop("wallpaper", None))
+    return change(lambda look: look.over.__setitem__("wallpaper", value))
+
+
+def cmd_accent(args):
+    if len(args) != 1:
+        raise Bad("accent needs one colour")
+    return cmd_set(["color.accent", args[0]])
+
+
+def cmd_rail(args):
+    if len(args) != 1:
+        raise Bad("rail needs: %s" % ", ".join(SIDES))
+    return cmd_set(["rail.position", args[0]])
+
+
+def slug(text):
+    text = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].strip("-")
+    return text or "my-look"
+
+
+def theme_text(look, title, about):
+    values = look.values()
+    lines = ["# Personal OS look. Made by personal-os-look export; use it with: personal-os-look import FILE",
+             "title=" + title] + (["description=" + about] if about else [])
+    lines += ["%s=%s" % (name, values[name]) for name, key in KEYS.items() if key.theme]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_export(args):
+    if not 1 <= len(args) <= 2:
+        raise Bad("export needs a file name, and may take a title")
+    title = (args[1] if len(args) > 1 else "My look").strip()[:60]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._\-]*", title):
+        raise Bad("a title is letters, digits, spaces and . _ -")
+    path = args[0] if os.path.isabs(args[0]) else os.path.join(os.getcwd(), args[0])
+    try:
+        write_atomic(path, theme_text(Look().load(), title, ""))
+    except OSError as why:
+        say("cannot write %s: %s" % (path, why.strerror))
+        return 4
+    sys.stdout.write("%s\n" % path)
+    return 0
+
+
+def cmd_import(args):
+    if len(args) != 1:
+        raise Bad("import needs one file")
+    text = read_file(args[0] if os.path.isabs(args[0]) else os.path.join(os.getcwd(), args[0]), 128 * 1024)
+    if text is None:
+        raise Bad("%s cannot be read as a look file" % args[0])
+    title, about, values, problems = parse_theme(text, True)
+    if problems:
+        raise Bad("%s cannot be used:\n  %s" % (args[0], "\n  ".join(problems[:6])))
+    if not values:
+        raise Bad("%s holds no colours, fonts or shapes" % args[0])
+    if not title or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._\-]*", title):
+        title = os.path.splitext(os.path.basename(args[0]))[0][:40] or "My look"
+        title = re.sub(r"[^A-Za-z0-9 ._\-]", "", title) or "My look"
+    name, number_ = slug(title), 1
+    while os.path.exists(os.path.join(user_themes(), name + ".theme")) or os.path.exists(os.path.join(THEMES, name + ".theme")):
+        number_ += 1
+        name = "%s-%d" % (slug(title)[:36], number_)
+    lines = ["# Personal OS look, imported with personal-os-look.", "title=" + title]
+    if about and not re.search(r"[\x00-\x1f]", about):
+        lines.append("description=" + about)
+    lines += ["%s=%s" % (n, values[n]) for n in KEYS if n in values]
+    write_atomic(os.path.join(user_themes(), name + ".theme"), "\n".join(lines) + "\n")
+    sys.stdout.write("%s\n" % name)
+    return cmd_preset([name])
+
+
+def cmd_undo(_args):
+    with Locked():
+        folder = undo_folder()
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            names = []
+        if not names:
+            say("nothing to take back")
+            return 1
+        last = os.path.join(folder, names[-1])
+        text = read_file(last)
+        if text is None:
+            raise Bad("the saved copy %s cannot be read" % last)
+        look = Look().load()
+        before = look.values()
+        write_atomic(conf_path(), text)
+        os.unlink(last)
+        settle(Look().load(), before)
+    return 0
+
+
+def cmd_apply(args):
+    if args not in ([], ["--force"]):
+        raise Bad("apply takes only --force")
+    with Locked():
+        look = Look().load()
+        values = look.values()
+        _changed, notes = apply(look, force=args == ["--force"])
+        show_wallpaper(values)
+        start_idle(values)
+    for note in notes:
+        say(note)
+    return 0
+
+
+def cmd_start(_args):
+    look = Look().load()
+    values = look.values()
+    changed, notes = apply(look, reload=False)
+    for note in notes + look.problems:
+        say(note)
+    if look.over or look.preset != "dawn":
+        if in_session():
+            quiet(["labwc", "--reconfigure"])
+    show_wallpaper(values)
+    start_idle(values)
+    return 0
+
+
+def cmd_custom(args):
+    folder = custom_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as why:
+        say("cannot make %s: %s" % (folder, why.strerror))
+        return 4
+    if not args:
+        sys.stdout.write("%s\n" % folder)
+        for name, about in HOOKS:
+            sys.stdout.write("  %-16s %s  %s\n" % (name, "in use" if hook_in_use(name) else "empty ", about))
+        return 0
+    names = [n for n, _a in HOOKS]
+    if len(args) != 1 or args[0] not in names:
+        raise Bad("the files you can add are: %s" % ", ".join(names))
+    path = os.path.join(folder, args[0])
+    if not os.path.exists(path):
+        about = dict(HOOKS)[args[0]]
+        comment = HOOK_COMMENT[args[0]]
+        head = "{}\n" if comment is None else "%sPersonal OS: your own additions to %s. What you write here is added at the end of what personal-os-look makes.%s\n" % (comment[0], about, comment[1])
+        write_atomic(path, head)
+    sys.stdout.write("%s\n" % path)
+    return 0
+
+
+def cmd_css(args):
+    if len(args) != 1 or args[0] not in ("settings", "tasks"):
+        raise Bad("css prints: settings or tasks")
+    look = Look().load()
+    values = look.values()
+    derived = derive(values, look.title(), icons_folder(values))
+    text = render("settings.css.in", values, derived, hook_text("settings.css"))
+    if args[0] == "tasks":
+        text += render("tasks.css.in", values, derived)
+    sys.stdout.write(text)
+    return 0
+
+
+def cmd_icons(_args):
+    sys.stdout.write(icons_folder(Look().load().values()) + "\n")
+    return 0
+
+
+def cmd_check(_args):
+    look = Look().load()
+    values = look.values()
+    problems = list(look.problems)
+    for name, _about in HOOKS:
+        path = os.path.join(custom_dir(), name)
+        if os.path.exists(path):
+            text = read_file(path)
+            if text is None:
+                problems.append("%s cannot be read (it must be text, at most 256 KB)" % path)
+            elif name == "rail.json" and text.strip():
+                try:
+                    if not isinstance(json.loads(text), dict):
+                        problems.append("%s must be one JSON object between { and }" % path)
+                except ValueError as why:
+                    problems.append("%s is not valid JSON (%s)" % (path, why))
+    derived = derive(values, look.title(), icons_folder(values))
+    for path, _text, _how in targets(values, derived):
+        if os.path.exists(path + ".mine"):
+            problems.append("your own file %s.mine was put aside; look at it and delete it when you do not need it" % path)
+    rc = read_file(os.path.join(config_home(), "labwc", "rc.xml"), 2 * 1024 * 1024)
+    if rc is not None and not BLOCK.search(rc):
+        problems.append("~/.config/labwc/rc.xml has no place marked for the window theme (personal-os-look: begin and end)")
+    if not problems:
+        sys.stdout.write("Nothing wrong with the look.\n")
+        return 0
+    for line in problems:
+        sys.stdout.write(line + "\n")
     return 1
-  fi
-}
 
-wallpaper_now() {
-  _w=$(conf_get wallpaper)
-  if [ -n "$_w" ] && [ -f "$_w" ] && [ -r "$_w" ]; then
-    printf '%s\n' "$_w"
-  else
-    printf '%s\n' "$DEFAULT_WALLPAPER"
-  fi
-}
 
-accent_now() {
-  _a=$(conf_get accent)
-  case $_a in
-    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) printf '%s\n' "$_a" ;;
-    *) printf '%s\n' "$DEFAULT_ACCENT" ;;
-  esac
-}
+# ---- the original look, for the build and the tests ------------------------------------
 
-rail_now() {
-  case $(conf_get rail) in
-    right) echo right ;;
-    *)     echo left ;;
-  esac
-}
+def default_files():
+    look = Look()
+    values = look.values()
+    derived = derive(values, look.title(), SHELL_ICONS_SYSTEM)
+    files = [("usr/share/themes/PersonalOS/labwc/themerc", render("themerc.in", values, derived)),
+             ("etc/xdg/foot/foot.ini", render("foot.ini.in", values, derived)),
+             ("etc/swaylock/config", render("swaylock.in", values, derived)),
+             ("etc/gtk-3.0/settings.ini", render("gtk-settings.ini.in", values, derived)),
+             ("etc/gtk-4.0/settings.ini", render("gtk-settings.ini.in", values, derived)),
+             ("usr/share/personal-os/settings.css", render("settings.css.in", values, derived)),
+             ("usr/share/personal-os/tasks.css", render("tasks.css.in", values, derived))]
+    if has_login_screen():
+        files.append(("usr/share/personal-os/greeter.css", render("greeter.css.in", values, derived)))
+    return files, values, derived
 
-# replace_in FILE SED-PROGRAM: change a settings file in one step, if it is there
-replace_in() {
-  [ -f "$1" ] || return 0
-  sed "$2" "$1" > "$1.new.$$" && cat "$1.new.$$" > "$1"
-  _rc=$?
-  rm -f "$1.new.$$"
-  return "$_rc"
-}
 
-show_wallpaper() {
-  command -v swaybg >/dev/null 2>&1 || return 0
-  [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
-  pkill -u "$(id -u)" -x swaybg 2>/dev/null
-  swaybg -c "#$BACK" -i "$(wallpaper_now)" -m fill >/dev/null 2>&1 &
-}
+def cmd_render(args):
+    check = False
+    if args[:1] == ["--check"]:
+        check, args = True, args[1:]
+    if len(args) != 1:
+        raise Bad("render needs the folder of the image's files, and may start with --check")
+    root = args[0]
+    files, values, derived = default_files()
+    differ = []
+    for name, text in files:
+        path = os.path.join(root, name)
+        if read_file(path, 4 * 1024 * 1024) != text:
+            differ.append(name)
+            if not check:
+                write_atomic(path, text)
+    rc = os.path.join(root, "etc/skel/.config/labwc/rc.xml")
+    old = read_file(rc, 2 * 1024 * 1024)
+    if old is not None:
+        new = put_block(old, theme_block(values, derived))
+        if new is None:
+            differ.append("etc/skel/.config/labwc/rc.xml (it has no place marked for the window theme)")
+        elif new != old:
+            differ.append("etc/skel/.config/labwc/rc.xml")
+            if not check:
+                write_atomic(rc, new)
+    if check and differ:
+        for name in differ:
+            sys.stdout.write("differs from the original look: %s\n" % name)
+        return 1
+    for name in differ:
+        sys.stdout.write("made %s\n" % name)
+    return 0
 
-do_show() {
-  printf 'wallpaper=%s\naccent=#%s\nrail=%s\ndefault_wallpaper=%s\n' "$(wallpaper_now)" "$(accent_now)" "$(rail_now)" "$DEFAULT_WALLPAPER"
-}
 
-do_wallpaper() {
-  if [ "$1" = default ]; then
-    file=$DEFAULT_WALLPAPER
-  else
-    file=$1
-    case $file in
-      /*) ;;
-      *)  file=$(pwd)/$file ;;
-    esac
-    case $file in
-      *"
-"*) say "a file name with a line break in it cannot be used"; exit 3 ;;
-    esac
-    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
-      say "no such picture file: $file"
-      exit 3
-    fi
-    # JPEG starts with ff d8 ff, PNG with 89 "PNG"
-    case $(od -An -tx1 -N4 "$file" 2>/dev/null | tr -d ' \n') in
-      ffd8ff*|89504e47) ;;
-      *) say "$file is not a JPEG or PNG picture"; exit 3 ;;
-    esac
-  fi
-  if [ "$file" = "$DEFAULT_WALLPAPER" ]; then
-    conf_set wallpaper "" || { say "cannot write $CONF"; exit 4; }
-  else
-    conf_set wallpaper "$file" || { say "cannot write $CONF"; exit 4; }
-  fi
-  # The lock screen shows the same picture.
-  mkdir -p "$CONF_DIR/swaylock" || exit 4
-  printf '# Written by %s: the lock screen shows your wallpaper.\ncolor=%s\nimage=%s\nscaling=fill\nindicator-idle-visible\n' \
-    "$PROG" "$BACK" "$file" > "$CONF_DIR/swaylock/config" || { say "cannot write the lock screen's settings"; exit 4; }
-  show_wallpaper
-}
+SHELL_ICONS_SYSTEM = "/usr/share/personal-os/shell"
 
-do_accent() {
-  new=$(printf '%s' "$1" | tr 'A-F' 'a-f')
-  new=${new#\#}
-  case $new in
-    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-    *) say "a colour looks like #ffc23d (a # and six of 0-9 and a-f), not '$1'"; exit 2 ;;
-  esac
-  old=$(accent_now)
-  if [ "$old" != "$new" ]; then
-    replace_in "$CONF_DIR/gtk-3.0/gtk.css" "s/#$old/#$new/g" || { say "cannot write gtk.css"; exit 4; }
-    replace_in "$CONF_DIR/waybar/style.css" "s/#$old/#$new/g" || { say "cannot write the rail's style"; exit 4; }
-    replace_in "$CONF_DIR/fuzzel/fuzzel.ini" "s/=${old}ff\$/=${new}ff/" || { say "cannot write the launcher's settings"; exit 4; }
-  fi
-  # The desktop's own menus: one line in your override file.
-  mkdir -p "$CONF_DIR/labwc" || exit 4
-  over=$CONF_DIR/labwc/themerc-override
-  if ! {
-    if [ -f "$over" ]; then grep -v '^menu\.items\.active\.bg\.color:' "$over"; fi
-    printf 'menu.items.active.bg.color: #%s\n' "$new"
-  } > "$over.new.$$" || ! mv -f "$over.new.$$" "$over"; then
-    rm -f "$over.new.$$"
-    say "cannot write $over"
-    exit 4
-  fi
-  conf_set accent "$new" || { say "cannot write $CONF"; exit 4; }
-  reload
-}
 
-do_rail() {
-  case $1 in
-    left|right) ;;
-    *) say "the rail can sit at the left or the right edge, not '$1'"; exit 2 ;;
-  esac
-  other=left
-  [ "$1" = left ] && other=right
-  # The rail's place, its distance from that edge, and the side its mark for
-  # the window in use is drawn on.
-  replace_in "$CONF_DIR/waybar/config" "s/\"position\": \"$other\"/\"position\": \"$1\"/; s/\"margin-$other\":/\"margin-$1\":/" ||
-    { say "cannot write the rail's settings"; exit 4; }
-  if [ "$1" = right ]; then
-    replace_in "$CONF_DIR/waybar/style.css" 's/box-shadow: inset 3px 0 0 /box-shadow: inset -3px 0 0 /' || exit 4
-  else
-    replace_in "$CONF_DIR/waybar/style.css" 's/box-shadow: inset -3px 0 0 /box-shadow: inset 3px 0 0 /' || exit 4
-  fi
-  conf_set rail "$1" || { say "cannot write $CONF"; exit 4; }
-  reload
-}
+# ---- the login screen (needs the administrator) -----------------------------------------
 
-# The rail reads its files again on this signal; the desktop on this command.
-reload() {
-  pkill -u "$(id -u)" -USR2 -x waybar 2>/dev/null
-  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v labwc >/dev/null 2>&1; then
-    labwc --reconfigure >/dev/null 2>&1
-  fi
-  return 0
-}
+LOGIN_BEGIN = "# personal-os-look: begin (made by personal-os-look login apply; the lines in between are replaced)"
+LOGIN_END = "# personal-os-look: end"
+LOGIN_BLOCK = re.compile(r"^# personal-os-look: begin.*?^# personal-os-look: end\n?", re.S | re.M)
+PKEXEC = env_path("PERSONAL_OS_PKEXEC", "pkexec")
 
-case ${1-} in
-  show)
-    [ $# -eq 1 ] || { usage; exit 2; }
-    do_show ;;
-  wallpaper|accent|rail)
-    [ $# -eq 2 ] || { say "'$1' needs one value"; usage; exit 2; }
-    "do_$1" "$2" ;;
-  start)
-    show_wallpaper ;;
-  -h|--help|help)
-    usage; exit 0 ;;
-  *)
-    usage; exit 2 ;;
-esac
+
+def login_keys():
+    names = set(m.group(1) for m in PLACE.finditer(template_text("greeter.css.in")) if not m.group(1).startswith("_"))
+    names.update(("login.picture", "login.clock"))
+    return sorted(names)
+
+
+def as_user(pw, job):
+    """-> what job() returns as bytes, run by a copy of this program that has given up the administrator's rights"""
+    read_end, write_end = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(read_end)
+            if os.geteuid() == 0:
+                os.setgroups([])
+                os.setgid(pw.pw_gid)
+                os.setuid(pw.pw_uid)
+            os.chdir("/")
+            home = os.environ.get("PERSONAL_OS_LOOK_LOGIN_HOME") or pw.pw_dir
+            os.environ["HOME"] = home
+            os.environ.pop("XDG_CONFIG_HOME", None)
+            globals()["HOME"] = home
+            data = job()
+            with os.fdopen(write_end, "wb") as out:
+                out.write(data)
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    os.close(write_end)
+    blob, size = [], 0
+    with os.fdopen(read_end, "rb") as handle:
+        while True:
+            block = handle.read(1 << 20)
+            if not block:
+                break
+            size += len(block)
+            if size > MAX_PICTURE + (1 << 20):
+                os.kill(pid, 9)
+                break
+            blob.append(block)
+    _pid, status = os.waitpid(pid, 0)
+    return b"".join(blob) if status == 0 and size <= MAX_PICTURE + (1 << 20) else None
+
+
+def login_job(names):
+    def job():
+        look = Look().load()
+        values = look.values()
+        picture = b""
+        if values["login.picture"] == "desktop" and values["wallpaper"]:
+            with open(values["wallpaper"], "rb") as handle:
+                picture = handle.read(MAX_PICTURE + 1)
+        meta = json.dumps({"values": dict((n, values[n]) for n in names), "title": look.title()}).encode("utf-8")
+        return struct.pack(">I", len(meta)) + meta + picture
+    return job
+
+
+def cmd_login(args):
+    if args not in (["apply"], ["reset"]):
+        raise Bad("login needs: apply (use this look on the login screen) or reset (the original one)")
+    if not has_login_screen():
+        raise Bad("this system was built without a login screen of its own")
+    forced = os.environ.get("PERSONAL_OS_LOOK_LOGIN_UID")
+    if os.geteuid() != 0 and not forced:
+        program = os.path.realpath(sys.argv[0])
+        try:
+            os.execvp(PKEXEC, [PKEXEC, program, "login"] + args)
+        except OSError:
+            raise Bad("the password window (%s) cannot be started" % PKEXEC)
+    uid = forced or os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID") or ""
+    if not re.fullmatch(r"[0-9]{1,9}", uid) or int(uid) == 0:
+        raise Bad("run this as yourself (it asks for the administrator's password): personal-os-look login %s" % args[0])
+    try:
+        pw = pwd.getpwuid(int(uid))
+    except KeyError:
+        raise Bad("there is no account with the number %s" % uid)
+    folder = LOGIN_DIR
+    try:
+        if not os.path.isdir(folder) or os.path.islink(folder):
+            os.makedirs(folder, mode=0o755, exist_ok=True)
+        if os.path.islink(folder):
+            raise Bad("%s must not be a link" % folder)
+        if os.geteuid() == 0 and os.lstat(folder).st_uid != 0:
+            raise Bad("%s does not belong to the administrator; it is not used" % folder)
+    except OSError as why:
+        raise Bad("cannot use %s: %s" % (folder, why.strerror))
+    conf = os.path.join(folder, "greeter.conf")
+    old = read_file(conf, 128 * 1024) or ""
+    stripped = LOGIN_BLOCK.sub("", old)
+    if args == ["reset"]:
+        for name in ("greeter.css", "login-wallpaper.jpg", "login-wallpaper.png"):
+            try:
+                os.unlink(os.path.join(folder, name))
+            except FileNotFoundError:
+                pass
+        if stripped != old:
+            write_atomic(conf, stripped)
+        sys.stdout.write("The login screen is the original one again.\n")
+        return 0
+    names = login_keys()
+    blob = as_user(pw, login_job(names))
+    if blob is None or len(blob) < 4:
+        raise Bad("your look could not be read")
+    size = struct.unpack(">I", blob[:4])[0]
+    try:
+        meta = json.loads(blob[4:4 + size].decode("utf-8"))
+        values = dict((n, clean_value(KEYS[n], meta["values"][n])) for n in names)
+        title = str(meta.get("title", ""))
+    except (ValueError, KeyError, UnicodeDecodeError, AttributeError):
+        raise Bad("your look could not be read")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._\-]{0,59}", title):
+        title = "Custom"
+    picture = blob[4 + size:]
+    if picture and not (picture[:3] == b"\xff\xd8\xff" or picture[:4] == b"\x89PNG"):
+        raise Bad("the wallpaper is not a JPEG or PNG picture")
+    if len(picture) > MAX_PICTURE:
+        raise Bad("the wallpaper is too big for the login screen (over 40 MB)")
+    derived = {"_preset_title": title}
+    css = fill(template_text("greeter.css.in"), values, derived, "greeter.css.in")
+    lines = [LOGIN_BEGIN]
+    for name in ("login-wallpaper.jpg", "login-wallpaper.png"):
+        try:
+            os.unlink(os.path.join(folder, name))
+        except FileNotFoundError:
+            pass
+    if values["login.picture"] == "none":
+        lines.append("wallpaper=none")
+    elif values["login.picture"] == "desktop" and picture:
+        ext = "jpg" if picture[:3] == b"\xff\xd8\xff" else "png"
+        path = os.path.join(folder, "login-wallpaper." + ext)
+        write_atomic(path, "", 0o644)
+        with open(path, "wb") as handle:
+            handle.write(picture)
+        lines.append("wallpaper=" + path)
+    lines.append("clock=" + values["login.clock"])
+    lines.append(LOGIN_END)
+    write_atomic(os.path.join(folder, "greeter.css"), css)
+    if stripped and not stripped.endswith("\n"):
+        stripped += "\n"
+    write_atomic(conf, stripped + "\n".join(lines) + "\n")
+    sys.stdout.write("The login screen uses the look '%s'.\n" % title)
+    return 0
+
+
+# ---- the program ---------------------------------------------------------------------------
+
+COMMANDS = {"show": cmd_show, "list": cmd_list, "get": cmd_get, "set": cmd_set, "reset": cmd_reset,
+            "preset": cmd_preset, "wallpaper": cmd_wallpaper, "accent": cmd_accent, "rail": cmd_rail,
+            "export": cmd_export, "import": cmd_import, "undo": cmd_undo, "apply": cmd_apply, "start": cmd_start,
+            "check": cmd_check, "custom": cmd_custom, "css": cmd_css, "icons": cmd_icons, "login": cmd_login,
+            "render": cmd_render}
+ROOT_MAY = ("login", "render")
+
+
+def usage(stream):
+    text = __doc__.split("\nExit codes")[0].split("\n", 1)[1]
+    stream.write("\n".join(line for line in text.splitlines()) + "\nExit codes: 0 done, 2 bad usage or a value that is not allowed, "
+                 "3 not a picture this can use, 4 a file could not be written.\n")
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        usage(sys.stdout if argv else sys.stderr)
+        return 0 if argv else 2
+    command, args = argv[0], argv[1:]
+    if command not in COMMANDS:
+        say("'%s' is not something this program does" % command)
+        usage(sys.stderr)
+        return 2
+    if os.geteuid() == 0 and command not in ROOT_MAY and not os.environ.get("PERSONAL_OS_LOOK_ALLOW_ROOT"):
+        say("this changes the look of one person's desktop; run it as that person (only 'login' and 'render' run as the administrator)")
+        return 2
+    if command not in ROOT_MAY and not (HOME and os.path.isdir(HOME)):
+        say("HOME is not set to a folder")
+        return 2
+    try:
+        return COMMANDS[command](args)
+    except Bad as why:
+        say(str(why))
+        return why.code
+    except OSError as why:
+        if command == "start":
+            say("the look could not be set up: %s" % why)
+            return 0
+        say("a file could not be written: %s" % (why.strerror or why))
+        return 4
+    except Exception as why:        # the desktop must always come up
+        if command == "start":
+            say("the look could not be set up: %s" % why)
+            return 0
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

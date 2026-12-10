@@ -67,8 +67,44 @@ run_audit() {
 
 WORK=$T/work sh "$BUILD" --stage-only >"$T/stage.log" 2>&1
 check stage-exit 0 "$?"
-OV=$T/work/config/includes.chroot_after_packages
+OV=$T/work/pkgroot
 [ -d "$OV" ] || { echo "cannot continue: the overlay was not staged"; cat "$T/stage.log"; exit 1; }
+
+# What the desktop shows (the rail, the launcher, the notices, the programs' style) is made at every start
+# by the look tool from its templates, into the account's own folder; the new-account folder holds none of
+# it. So the checks below that look at those files look at what the staged tool makes for a new account.
+# Nothing real is signalled or started: stand-ins take the place of the programs it would tell.
+RH=$T/new-account
+STUBS=$T/stubs
+mkdir -p "$RH" "$STUBS"
+for c in pkill makoctl labwc swaybg swayidle; do
+  printf '#!/bin/sh\nexit 0\n' > "$STUBS/$c"
+  chmod +x "$STUBS/$c"
+done
+cp -R "$OV/etc/skel/." "$RH/"
+look_for_new_account() {
+  env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u WAYLAND_DISPLAY \
+    HOME="$RH" PATH="$STUBS:/usr/bin:/bin" LANG=C.UTF-8 PERSONAL_OS_LOOK_ALLOW_ROOT=1 \
+    PERSONAL_OS_SHARE="$OV/usr/share/personal-os" PERSONAL_OS_CMDLINE=/dev/null \
+    python3 "$OV/usr/local/bin/personal-os-look" "$@"
+}
+look_for_new_account apply >"$T/new-account.log" 2>&1
+check look-makes-a-new-accounts-files-exit 0 "$?"
+missing=
+for f in waybar/config waybar/style.css fuzzel/fuzzel.ini mako/config foot/foot.ini swaylock/config gtk-3.0/gtk.css gtk-3.0/settings.ini gtk-4.0/settings.ini; do
+  [ -s "$RH/.config/$f" ] || missing="$missing $f"
+done
+check look-makes-a-new-accounts-files "" "$missing"
+# The files that come with the system are what the tool makes for the original look (the hook that builds
+# the image checks the same on the real thing).
+check look-shipped-files-are-the-original-look "" "$(env -u XDG_CONFIG_HOME PERSONAL_OS_SHARE="$OV/usr/share/personal-os" \
+  PERSONAL_OS_DEFAULT_WALLPAPER=/usr/share/personal-os/wallpaper.jpg PERSONAL_OS_LOOK_ALLOW_ROOT=1 \
+  python3 "$OV/usr/local/bin/personal-os-look" render --check "$OV" 2>&1)"
+RAIL=$RH/.config/waybar/config
+RAILCSS=$RH/.config/waybar/style.css
+# The tool read its pictures from the staged folder: the folder's name is cut from the paths, to read
+# them as they are on the computer (/usr/share/personal-os/shell/...).
+sed -i "s|$OV||g" "$RAIL" "$RAILCSS" "$RH/.config/fuzzel/fuzzel.ini" "$RH/.config/gtk-3.0/gtk.css"
 
 run_audit --profile overlay --root "$OV"
 check overlay-exit 0 "$RC"
@@ -78,8 +114,59 @@ passed=$(printf '%s\n' "$OUT" | sed -n 's/^summary: \([0-9][0-9]*\) passed.*/\1/
 check overlay-many-checks yes "$([ "${passed:-0}" -ge 60 ] && echo yes || echo "no ($passed)")"
 
 # the same tree through a relative path and with a trailing slash
-(cd "$OV/.." && run_audit --profile overlay --root includes.chroot_after_packages/)
+(cd "$OV/.." && run_audit --profile overlay --root pkgroot/)
 check overlay-trailing-slash 0 "$RC"
+
+# No other system's name in anything that goes onto the computer
+NAMES=$REPO/security/check-names.sh
+out=$(sh "$NAMES" --root "$OV" 2>&1); rc=$?
+check names-staged-tree-exit 0 "$rc"
+check_has names-staged-tree-says-ok "$out" 'no other system.s name in [0-9]+ files'
+check names-checks-many-files yes "$([ "$(printf '%s\n' "$out" | sed -n 's/.* in \([0-9][0-9]*\) files.*/\1/p')" -ge 60 ] && echo yes || echo no)"
+mkdir -p "$T/names/etc" "$T/names/usr/bin" "$T/names/etc/grub.d"
+printf 'a harmless line\n# a comment about Windows programs\n' > "$T/names/etc/comment-hit"
+out=$(sh "$NAMES" --root "$T/names" 2>&1); rc=$?
+check names-comment-hit-exit 1 "$rc"
+check_has names-comment-hit-names-file-and-line "$out" '^etc/comment-hit:2:# a comment about Windows programs$'
+check_has names-hit-summary "$out" 'written in 1 file\(s\)'
+rm -f "$T/names/etc/comment-hit"
+for word in Debian Ubuntu Linux GNU Windows Android macOS iOS iPhone Fedora FreeBSD ChromeOS "Mac OS" "OS X" "Red Hat" LineageOS; do
+  printf 'Name=Opens %s files\n' "$word" > "$T/names/usr/bin/x"
+  sh "$NAMES" --root "$T/names" >/dev/null 2>&1; rc=$?
+  check "names-finds-$(printf '%s' "$word" | tr ' ' '-')" 1 "$rc"
+done
+for ok in 'binder_linux module' 'debian_version' 'EFI/debian' 'windowsill' 'Linuxlike' 'Androids' 'the linux-image package' 'GNUlike' 'drive_c/windows/mono'; do
+  printf '%s\n' "$ok" > "$T/names/usr/bin/x"
+  sh "$NAMES" --root "$T/names" >/dev/null 2>&1; rc=$?
+  check "names-ignores-$(printf '%s' "$ok" | tr ' /' '__')" 0 "$rc"
+done
+printf '"origin=Debian,codename=${distro_codename}-security,label=Debian-Security";\n' > "$T/names/usr/bin/x"
+sh "$NAMES" --root "$T/names" >/dev/null 2>&1; check names-allows-security-origin 0 "$?"
+printf 'GRUB_DISTRIBUTOR="Debian"\n' > "$T/names/usr/bin/x"
+sh "$NAMES" --root "$T/names" >/dev/null 2>&1; check names-allows-grub-distributor 0 "$?"
+printf 'x "$f/Contents/MacOS/$name"\n# AndroidManifest.xml\n' > "$T/names/usr/bin/x"
+sh "$NAMES" --root "$T/names" >/dev/null 2>&1; check names-allows-app-and-manifest 0 "$?"
+printf 'GNU/Linux\n' > "$T/names/etc/grub.d/10_linux"; : > "$T/names/usr/bin/x"
+sh "$NAMES" --root "$T/names" >/dev/null 2>&1; check names-exempts-the-boot-menu-wrapper 0 "$?"
+printf 'GNU/Linux\n' > "$T/names/etc/grub.d/20_other"
+sh "$NAMES" --root "$T/names" >/dev/null 2>&1; check names-exempts-only-that-wrapper 1 "$?"
+rm -f "$T/names/etc/grub.d/20_other"
+printf '[Desktop Entry]\nName=Files\nKeywords=files;windows;folders;\n' > "$T/names/usr/bin/entry.desktop"; : > "$T/names/usr/bin/x"
+out=$(sh "$NAMES" --root "$T/names" 2>&1); rc=$?
+check names-finds-small-letter-search-word-exit 1 "$rc"
+check_has names-finds-small-letter-search-word-text "$out" 'entry\.desktop:3:Keywords=files;windows;folders;'
+printf '[Desktop Entry]\nName=Files\nKeywords=files;folders;exe;apk;\n' > "$T/names/usr/bin/entry.desktop"
+sh "$NAMES" --root "$T/names" >/dev/null 2>&1; check names-search-words-without-names-pass 0 "$?"
+rm -f "$T/names/usr/bin/entry.desktop"
+printf 'Debian\n' > "$T/names/usr/bin/x"; printf '\000\001Debian\000' > "$T/names/usr/bin/blob"
+out=$(sh "$NAMES" --root "$T/names" 2>&1)
+check_lacks names-skips-binary-files "$out" 'blob'
+out=$(sh "$NAMES" --root "$T/nothing" 2>&1); rc=$?
+check names-missing-root-exit 2 "$rc"
+out=$(sh "$NAMES" --frob 2>&1); rc=$?
+check names-bad-option-exit 2 "$rc"
+out=$(sh "$NAMES" 2>&1); rc=$?
+check names-needs-root-exit 2 "$rc"
 
 # ---- 2. breaking the overlay -------------------------------------------------
 # mutated NAME ID REGEX FUNCTION [PROFILE]: copy the tree, break it with
@@ -243,8 +330,8 @@ clean   apt-http-fine-in-overlay m_apt_http
 m_apt_google()   { mkdir -p "$M/etc/apt/sources.list.d"; printf 'Types: deb\nURIs: https://dl.google.com/linux/chrome-stable/deb/\nSuites: stable\nComponents: main\nSigned-By: /usr/share/keyrings/google-chrome.gpg\n' > "$M/etc/apt/sources.list.d/google-chrome.sources"; }
 m_apt_oldstyle() { mkdir -p "$M/etc/apt/sources.list.d"; echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/x.gpg] https://example.invalid/ x main' > "$M/etc/apt/sources.list.d/x.list"; }
 m_apt_debkey()   { mkdir -p "$M/etc/apt/sources.list.d"; printf 'Types: deb\nURIs: https://deb.debian.org/debian/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' > "$M/etc/apt/sources.list.d/debian.sources"; }
-warned  apt-other-signer-warns APT 'signed by /usr/share/keyrings/google-chrome.gpg, not by Debian' m_apt_google
-warned  apt-other-signer-oldstyle APT 'signed by /etc/apt/keyrings/x.gpg, not by Debian' m_apt_oldstyle
+warned  apt-other-signer-warns APT 'signed by /usr/share/keyrings/google-chrome.gpg, not by the key that came with the system' m_apt_google
+warned  apt-other-signer-oldstyle APT 'signed by /etc/apt/keyrings/x.gpg, not by the key that came with the system' m_apt_oldstyle
 clean   apt-debian-signer-ok   m_apt_debkey
 
 # package sources that may be unsigned in other spellings, and https checks off
@@ -320,10 +407,10 @@ mutated login-settings-writable         PERMS '/etc/greetd/config.toml can be ch
 mutated login-style-writable            PERMS 'greeter.css can be changed' m_login_css
 mutated login-conf-writable             PERMS 'greeter.conf can be changed' m_login_conf
 # what a kind of app is made of, and what the password window may be asked for
-m_layer_perm()    { chmod 0666 "$M/usr/share/personal-os/modules/windows.module"; }
+m_layer_perm()    { chmod 0666 "$M/usr/share/personal-os/modules/exe.module"; }
 m_layer_own()     { printf 'TITLE="x"\n' > "$M/etc/personal-os/modules/extra.module"; chmod 0606 "$M/etc/personal-os/modules/extra.module"; }
 m_policy_perm()   { chmod 0646 "$M/usr/share/polkit-1/actions/org.personal-os.policy"; }
-mutated layer-file-writable             PERMS 'windows.module can be changed' m_layer_perm
+mutated layer-file-writable             PERMS 'exe.module can be changed' m_layer_perm
 mutated layer-own-file-writable         PERMS 'extra.module can be changed' m_layer_own
 mutated policy-writable                 PERMS 'org.personal-os.policy can be changed' m_policy_perm
 # what is loaded into the desktop program itself
@@ -581,6 +668,7 @@ chmod 0640 "$IMG/etc/shadow"
 mkdir -p "$IMG/etc/systemd/system/timers.target.wants"
 : > "$IMG/etc/systemd/system/timers.target.wants/apt-daily.timer"
 : > "$IMG/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer"
+: > "$IMG/etc/systemd/system/timers.target.wants/personal-os-update.timer"
 ln -s /dev/null "$IMG/etc/systemd/system/ctrl-alt-del.target"
 printf 'Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n%%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > "$IMG/etc/sudoers"
 chmod 0440 "$IMG/etc/sudoers"
@@ -719,6 +807,46 @@ m_img_polkit()    { printf 'polkit.addRule(function(action, subject) {\n  if (su
 m_usr_world()     { mkdir -p "$M/usr/share/thing"; : > "$M/usr/share/thing/data"; chmod 0666 "$M/usr/share/thing/data"; }
 mutated updates-timer-gone      UPDATES 'apt-daily-upgrade.timer is not switched on' m_tmr_gone image
 mutated updates-timer-masked    UPDATES 'apt-daily.timer is not switched on' m_tmr_masked image
+# the update program's own timer, and the person's switch for security updates
+m_utmr_gone()     { rm -f "$M/etc/systemd/system/timers.target.wants/personal-os-update.timer"; }
+m_utmr_masked()   { ln -sf /dev/null "$M/etc/systemd/system/personal-os-update.timer"; }
+m_sec_off()       { printf 'APT::Periodic::Unattended-Upgrade "0";\n' > "$M/etc/apt/apt.conf.d/99personal-os-security"; }
+m_sec_off_early() { printf 'APT::Periodic::Unattended-Upgrade "0";\n' > "$M/etc/apt/apt.conf.d/10early"; }
+m_sec_off_dotted(){ printf 'APT::Periodic::Unattended-Upgrade "0";\n' > "$M/etc/apt/apt.conf.d/99personal-os-security.disabled"; }
+mutated updates-own-timer-gone   UPDATES 'personal-os-update.timer is not switched on' m_utmr_gone image
+mutated updates-own-timer-masked UPDATES 'personal-os-update.timer is not switched on' m_utmr_masked image
+warned  updates-security-switched-off UPDATES 'security updates do not install by themselves' m_sec_off image
+clean   updates-security-off-in-an-earlier-file-is-overridden m_sec_off_early image
+clean   updates-security-off-in-a-file-apt-does-not-read m_sec_off_dotted image
+# the source of Personal OS's own updates: its key is the system's own only with the pin that limits it
+m_own_source() {
+  mkdir -p "$M/etc/apt/sources.list.d" "$M/usr/share/keyrings"
+  printf 'Types: deb\nURIs: https://example.invalid/updates/\nSuites: ./\nSigned-By: /usr/share/keyrings/personal-os-archive.asc\n' > "$M/etc/apt/sources.list.d/personal-os.sources"
+  : > "$M/usr/share/keyrings/personal-os-archive.asc"
+  chmod 0644 "$M/usr/share/keyrings/personal-os-archive.asc" "$M/etc/apt/sources.list.d/personal-os.sources"
+}
+m_own_source_nopin()    { m_own_source; rm -f "$M/etc/apt/preferences.d/personal-os"; }
+m_own_source_openpin()  { m_own_source; sed -i 's/Pin-Priority: -1/Pin-Priority: 500/' "$M/etc/apt/preferences.d/personal-os"; }
+m_own_source_nostar()   { m_own_source; sed -i '/^Package: \*$/,/^$/d' "$M/etc/apt/preferences.d/personal-os"; }
+m_own_source_extra()    { m_own_source; printf '\nPackage: evil\nPin: release o=PersonalOS\nPin-Priority: 990\n' >> "$M/etc/apt/preferences.d/personal-os"; }
+m_own_source_twice()    { m_own_source; printf '\nPackage: *\nPin: release o=PersonalOS\nPin-Priority: 990\n' > "$M/etc/apt/preferences.d/zz-more"; }
+m_own_source_zero()     { m_own_source; sed -i 's/Pin-Priority: 990/Pin-Priority: 0/' "$M/etc/apt/preferences.d/personal-os"; }
+m_other_source()        { mkdir -p "$M/etc/apt/sources.list.d"; printf 'Types: deb\nURIs: https://example.invalid/other/\nSuites: ./\nSigned-By: /usr/share/keyrings/someone-else.asc\n' > "$M/etc/apt/sources.list.d/other.sources"; }
+clean   updates-own-source-with-its-pin-ok       m_own_source image
+mutated updates-own-source-without-its-pin       APT 'not limited to the package personal-os' m_own_source_nopin image
+mutated updates-own-source-with-an-open-pin      APT 'not limited to the package personal-os' m_own_source_openpin image
+mutated updates-own-source-without-the-star-rule APT 'not limited to the package personal-os' m_own_source_nostar image
+mutated updates-own-source-with-a-second-package APT 'not limited to the package personal-os' m_own_source_extra image
+mutated updates-own-source-with-a-wider-rule     APT 'not limited to the package personal-os' m_own_source_twice image
+mutated updates-own-source-with-no-way-in        APT 'not limited to the package personal-os' m_own_source_zero image
+warned  updates-another-key-is-still-shown       APT 'signed by /usr/share/keyrings/someone-else.asc' m_other_source image
+# who may change the settings of the update program and its saved status
+m_upd_conf_open() { mkdir -p "$M/etc/personal-os"; [ -f "$M/etc/personal-os/update.conf" ] || printf 'MODE=notify\n' > "$M/etc/personal-os/update.conf"; chmod 0666 "$M/etc/personal-os/update.conf"; }
+m_upd_status_open() { mkdir -p "$M/var/lib/personal-os/update"; printf 'ok=1\n' > "$M/var/lib/personal-os/update/status"; chmod 0666 "$M/var/lib/personal-os/update/status"; }
+m_upd_key_open() { m_own_source; chmod 0666 "$M/usr/share/keyrings/personal-os-archive.asc"; }
+mutated perms-update-settings-writable PERMS '/etc/personal-os/update.conf can be changed' m_upd_conf_open image
+mutated perms-update-status-writable   PERMS '/var/lib/personal-os/update/status can be changed' m_upd_status_open image
+mutated perms-update-key-writable      PERMS '/usr/share/keyrings/personal-os-archive.asc can be changed' m_upd_key_open image
 mutated services-ctrl-alt-del   SERVICES 'Ctrl\+Alt\+Delete on a text console restarts' m_cad_unmasked image
 mutated services-ctrl-alt-del-other-link SERVICES 'Ctrl\+Alt\+Delete on a text console restarts' m_cad_other image
 mutated perms-shadow-readable   PERMS '/etc/shadow .* can be read by everyone' m_shadow_open image
@@ -1031,6 +1159,118 @@ check first-root-needs-value 2 "$?"
 sh "$FIRST" --nope >/dev/null 2>&1
 check first-unknown-option 2 "$?"
 sh "$FIRST" -h >/dev/null 2>&1
+
+# ---- the name in the computer's own start-up list (UEFI) -----------------------------
+# Stand-ins: efibootmgr keeps its entries in a file; findmnt and lsblk say where the
+# system partition is; /sys/class/block/vda1/partition says which one it is.
+EFI=$T/efi
+mkdir -p "$EFI/bin" "$EFI/sys/vda1" "$EFI/uefi"
+cat > "$EFI/bin/efibootmgr" <<'STANDIN'
+#!/bin/sh
+# state file: ID<TAB>LABEL<TAB>WHERE ; calls are written to $EFI_CALLS
+S=$EFI_STATE
+echo "$*" >> "$EFI_CALLS"
+case "$1" in
+  -v) i=0
+      while IFS="$(printf '\t')" read -r id label where; do
+        printf 'Boot%s* %s\t%s\n' "$id" "$label" "$where"
+      done < "$S"
+      echo "BootCurrent: 0001" ;;
+  -c) [ -z "${EFI_FAIL_CREATE:-}" ] || exit 1
+      d=; p=; L=; l=
+      shift
+      while [ $# -gt 0 ]; do case $1 in -d) d=$2; shift ;; -p) p=$2; shift ;; -L) L=$2; shift ;; -l) l=$2; shift ;; esac; shift; done
+      [ -z "${EFI_WRONG_LABEL:-}" ] || L="something else"
+      printf '0009\t%s\tHD(%s,GPT,GUID1,0x800,0x100000)/File(%s)\n' "$L" "$p" "$l" >> "$S" ;;
+  -B) [ -z "${EFI_FAIL_DELETE:-}" ] || exit 1
+      awk -F'\t' -v i="$3" '$1 != i' "$S" > "$S.new" && mv "$S.new" "$S" ;;
+esac
+exit 0
+STANDIN
+cat > "$EFI/bin/findmnt" <<'STANDIN'
+#!/bin/sh
+[ -z "${EFI_NO_ESP:-}" ] || exit 1
+echo /dev/vda1
+STANDIN
+cat > "$EFI/bin/lsblk" <<'STANDIN'
+#!/bin/sh
+echo vda
+STANDIN
+chmod 0755 "$EFI/bin/"*
+efi_run() { # runs the first-boot step against the stand-ins; STATE is given as text
+  : > "$EFI/calls"
+  printf '%b' "$1" > "$EFI/state"
+  printf '1\n' > "$EFI/sys/vda1/partition"
+  rm -rf "$T/first-efi"; mkfirst "$T/first-efi"
+  EFI_STATE="$EFI/state" EFI_CALLS="$EFI/calls" PATH="$EFI/bin:$PATH" \
+    PERSONAL_OS_EFIBOOTMGR="$EFI/bin/efibootmgr" PERSONAL_OS_EFI_DIR="${2:-$EFI/uefi}" \
+    PERSONAL_OS_SYS_BLOCK="$EFI/sys" PERSONAL_OS_AUDIT="$AUDIT" \
+    sh "$FIRST" --root "$T/first-efi" 2>&1
+}
+OLD='0001\tdebian\tHD(1,GPT,GUID1,0x800,0x100000)/File(\\EFI\\debian\\shimx64.efi)\n0002\tUEFI Other\tPciRoot(0x0)/Pci(0x1,0x0)\n'
+out=$(efi_run "$OLD"); rc=$?
+check efi-exit 0 "$rc"
+check_has efi-says-renamed "$out" 'start-up list: entry 0001 renamed to Personal OS \(new entry 0009\)'
+check efi-new-entry-made "Personal OS" "$(awk -F'\t' '$1 == "0009" { print $2 }' "$EFI/state")"
+check efi-new-entry-same-place "$(awk -F'\t' '$1 == "0001" { print $3 }' <<EOF2
+$(printf '%b' "$OLD")
+EOF2
+)" "$(awk -F'\t' '$1 == "0009" { print $3 }' "$EFI/state")"
+check efi-old-entry-gone "" "$(awk -F'\t' '$1 == "0001"' "$EFI/state")"
+check efi-other-entry-kept "UEFI Other" "$(awk -F'\t' '$1 == "0002" { print $2 }' "$EFI/state")"
+check_has efi-create-call "$(cat "$EFI/calls")" '^-c -d /dev/vda -p 1 -L Personal OS -l \\EFI\\debian\\shimx64\.efi$'
+check_has efi-delete-call "$(cat "$EFI/calls")" '^-B -b 0001$'
+# again: nothing to do, nothing made
+cp "$EFI/state" "$EFI/state.after"
+out=$(efi_run "$(sed 's/$/\\n/' "$EFI/state.after" | tr -d '\n')"); rc=$?
+check efi-second-run-exit 0 "$rc"
+check efi-second-run-makes-nothing "" "$(grep -E '^-[cB]' "$EFI/calls")"
+# no "debian" entry at all
+out=$(efi_run '0002\tUEFI Other\tPciRoot(0x0)/Pci(0x1,0x0)\n')
+check efi-none-makes-nothing "" "$(grep -E '^-[cB]' "$EFI/calls")"
+# the new entry could not be made: the old one stays
+out=$(EFI_FAIL_CREATE=1 efi_run "$OLD")
+check_has efi-create-fails-says "$out" 'the new entry could not be made; left as it is'
+check efi-create-fails-keeps-old "debian" "$(awk -F'\t' '$1 == "0001" { print $2 }' "$EFI/state")"
+check efi-create-fails-no-delete "" "$(grep -E '^-B' "$EFI/calls")"
+# the new entry is not what was meant: the old one stays
+out=$(EFI_WRONG_LABEL=1 efi_run "$OLD")
+check_has efi-wrong-says "$out" 'the new entry is not what was meant; the old one is kept'
+check efi-wrong-keeps-old "debian" "$(awk -F'\t' '$1 == "0001" { print $2 }' "$EFI/state")"
+check efi-wrong-no-delete "" "$(grep -E '^-B' "$EFI/calls")"
+# the partition is not the one named
+printf '2\n' > "$EFI/sys/vda1/partition"
+out=$(: > "$EFI/calls"; printf '%b' "$OLD" > "$EFI/state"; rm -rf "$T/first-efi"; mkfirst "$T/first-efi"
+  EFI_STATE="$EFI/state" EFI_CALLS="$EFI/calls" PATH="$EFI/bin:$PATH" PERSONAL_OS_EFIBOOTMGR="$EFI/bin/efibootmgr" \
+  PERSONAL_OS_EFI_DIR="$EFI/uefi" PERSONAL_OS_SYS_BLOCK="$EFI/sys" PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$T/first-efi" 2>&1)
+check_has efi-other-partition-says "$out" 'is not the one the entry names; left as it is'
+check efi-other-partition-makes-nothing "" "$(grep -E '^-[cB]' "$EFI/calls")"
+# the system partition is not mounted
+out=$(EFI_NO_ESP=1 efi_run "$OLD")
+check_has efi-not-mounted-says "$out" '/boot/efi is not mounted; left as it is'
+check efi-not-mounted-makes-nothing "" "$(grep -E '^-[cB]' "$EFI/calls")"
+# an entry that names no loader file
+out=$(efi_run '0001\tdebian\tPciRoot(0x0)/Pci(0x1,0x0)\n')
+check_has efi-no-loader-says "$out" 'does not name a loader file and a partition; left as it is'
+# not a UEFI start
+out=$(efi_run "$OLD" "$EFI/not-there")
+check efi-bios-makes-nothing "" "$(grep -E '^-[cB]|^-v' "$EFI/calls")"
+# two old entries: both go, one new one is made
+out=$(efi_run "$OLD"'0003\tDebian\tHD(1,GPT,GUID1,0x800,0x100000)/File(\\EFI\\debian\\shimx64.efi)\n')
+check efi-two-old-one-new 1 "$(grep -c '^-c' "$EFI/calls")"
+check efi-two-old-both-deleted 2 "$(grep -c '^-B' "$EFI/calls")"
+# the new name is already there: only the old entry is taken away
+out=$(efi_run "$OLD"'0005\tPersonal OS\tHD(1,GPT,GUID1,0x800,0x100000)/File(\\EFI\\debian\\shimx64.efi)\n')
+check efi-already-new-makes-none 0 "$(grep -c '^-c' "$EFI/calls")"
+check_has efi-already-new-deletes-old "$out" 'entry 0001 renamed to Personal OS \(new entry 0005\)'
+# deleting fails: no complaint, nothing else happens
+out=$(EFI_FAIL_DELETE=1 efi_run "$OLD"); rc=$?
+check efi-delete-fails-exit 0 "$rc"
+check_lacks efi-delete-fails-says-nothing-false "$out" 'renamed to'
+# the usual run, without the stand-ins, on a made-up file tree, does not touch the start-up list
+out=$(PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$T/first-plain" 2>&1 || true)
+check_lacks efi-plain-run-silent "$out" 'start-up list'
+
 check first-help 0 "$?"
 
 # the service file
@@ -1231,7 +1471,7 @@ check build-grub-words yes "$(
   echo $ok
 )"
 check build-settings-copied yes "$(cmp -s "$REPO/image/settings.sh" "$OV/usr/share/personal-os/settings.sh" && echo yes || echo no)"
-for f in open-app personal-os-sandbox personal-os-vm cmd mac android; do
+for f in open-app personal-os-sandbox personal-os-vm exe-prompt apple-shell phone-system personal-os-add-phone-apps; do
   check "build-launcher-$f" 755 "$(stat -c %a "$OV/usr/local/bin/$f" 2>/dev/null)"
 done
 check build-audit-installed 755 "$(stat -c %a "$OV/usr/local/sbin/personal-os-audit" 2>/dev/null)"
@@ -1252,7 +1492,7 @@ check build-browser-list yes "$([ -f "$T/work/config/package-lists/browser.list.
 WORK=$T/work2 WITH_BROWSER=0 KEEP_DOCS=1 sh "$BUILD" --stage-only >/dev/null 2>&1
 check build-no-browser-list no "$([ -f "$T/work2/config/package-lists/browser.list.chroot" ] && echo yes || echo no)"
 check build-keep-docs-hook no "$([ -f "$T/work2/config/hooks/live/5400-personal-os-trim.hook.chroot" ] && echo yes || echo no)"
-check build-keep-docs-nodoc no "$([ -f "$T/work2/config/includes.chroot_after_packages/etc/dpkg/dpkg.cfg.d/01-personal-os-nodoc" ] && echo yes || echo no)"
+check build-keep-docs-nodoc no "$([ -f "$T/work2/pkgroot/etc/dpkg/dpkg.cfg.d/01-personal-os-nodoc" ] && echo yes || echo no)"
 check build-default-trim-hook yes "$([ -f "$T/work/config/hooks/live/5400-personal-os-trim.hook.chroot" ] && echo yes || echo no)"
 
 # EXTRA_PACKAGES becomes one more package list, and only plain names get in
@@ -1280,13 +1520,19 @@ cd "$ORIG" || exit 1
 # restaging replaces our files and leaves live-build's own alone
 mkdir -p "$T/work/config/package-lists" "$T/work/config/hooks/live"
 echo foo > "$T/work/config/package-lists/live.list.chroot"
-echo "stale" > "$T/work/config/includes.chroot_after_packages/etc/stale-file"
+echo "stale" > "$T/work/pkgroot/etc/stale-file"
 # live-build refuses to build when the folder with the old name holds files too
 mkdir -p "$T/work/config/includes.chroot/etc"; echo "old" > "$T/work/config/includes.chroot/etc/left-over"
 WORK=$T/work sh "$BUILD" --stage-only >/dev/null 2>&1
 check build-restage-keeps-lb-files yes "$([ -f "$T/work/config/package-lists/live.list.chroot" ] && echo yes || echo no)"
-check build-restage-drops-stale no "$([ -e "$T/work/config/includes.chroot_after_packages/etc/stale-file" ] && echo yes || echo no)"
+check build-restage-drops-stale no "$([ -e "$T/work/pkgroot/etc/stale-file" ] && echo yes || echo no)"
 check build-restage-empties-old-name no "$([ -e "$T/work/config/includes.chroot" ] && echo yes || echo no)"
+# the only file live-build is given to copy in is the package
+check build-include-folder-holds-only-the-package "/var/tmp/personal-os-package/personal-os.deb" \
+  "$(cd "$T/work/config/includes.chroot_after_packages" && find . -type f | sed 's|^\./|/|')"
+OSV=$(sed -n 's/^OS_VERSION="\(.*\)"$/\1/p' "$REPO/image/settings.sh")
+check build-package-is-in-the-staging-folder yes "$([ -f "$T/work/pkgroot.deb/personal-os_${OSV}_all.deb" ] && echo yes || echo no)"
+check build-package-version-set no "$([ -z "$OSV" ] && echo yes || echo no)"
 
 # refusing to delete a folder that is not the build folder
 mkdir -p "$T/precious"; echo keep > "$T/precious/file"
@@ -1327,7 +1573,8 @@ for f in $(find "$OV" -name '*.xml' | sort); do
 done
 
 if command -v python3 >/dev/null 2>&1; then
-  check json-waybar "" "$(python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$OV/etc/skel/.config/waybar/config" 2>&1 | tail -n 1)"
+  check json-waybar "" "$(python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$RAIL" 2>&1 | tail -n 1)"
+  check json-waybar-is-not-empty yes "$([ -s "$RAIL" ] && echo yes || echo no)"
 fi
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
@@ -1673,6 +1920,93 @@ else
   echo "SKIP publish workflow checks: python3 with PyYAML, or bash, is not available"
 fi
 
+# ---- 13c. the recipe that publishes an update of Personal OS --------------------------
+# It holds the most dangerous secret of the project (the key that signs updates), so its rules
+# (check-update-workflow.py) are strict, and the step that guards the build is run with stand-ins.
+
+UWF=$REPO/.github/workflows/publish-update.yml
+check update-workflow-exists yes "$([ -f "$UWF" ] && echo yes || echo no)"
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null; then
+  UCHK=$HERE/check-update-workflow.py
+  check update-workflow-rules-hold "" "$(python3 -I "$UCHK" "$UWF" 2>&1)"
+  ubreak() { # NAME SED-EXPRESSION REGEX-FOR-THE-COMPLAINT
+    sed "$2" "$UWF" > "$T/uwf-$1.yml"
+    check_has "update-workflow-checker-catches-$1" "$(python3 -I "$UCHK" "$T/uwf-$1.yml" 2>&1)" "$3"
+  }
+  ubreak on-push 's/^  workflow_dispatch:$/  push:\n  workflow_dispatch:/' 'something other than the button'
+  ubreak on-schedule 's/^  workflow_dispatch:$/  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:/' 'something other than the button'
+  ubreak on-release 's/^  workflow_dispatch:$/  release:\n  workflow_dispatch:/' 'something other than the button'
+  ubreak more-permissions 's/^  contents: write.*$/  contents: write\n  packages: write/' 'permissions must be exactly'
+  ubreak id-token 's/^  contents: write.*$/  contents: write\n  id-token: write/' 'permissions must be exactly'
+  ubreak read-only 's/^  contents: write.*$/  contents: read/' 'permissions must be exactly'
+  ubreak another-secret 's#github.token#secrets.PERSONAL_TOKEN#' 'a secret other than UPDATE_SIGNING_KEY'
+  ubreak key-twice 's#^          GH_TOKEN: ${{ github.token }}#          GH_TOKEN: ${{ github.token }}\n          OTHER: ${{ secrets.UPDATE_SIGNING_KEY }}#' 'named exactly once'
+  ubreak key-in-the-text 's#^          set -eu$#          echo ${{ secrets.UPDATE_SIGNING_KEY }}#' 'named exactly once|expression inside a script'
+  ubreak key-in-the-wrong-step 's#UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}#UPDATE_SIGNING_KEY: nothing#' 'exactly one step|named exactly once'
+  ubreak third-party 's#^    steps:$#    steps:\n      - uses: someone/else@v1#' 'not published by GitHub'
+  ubreak unversioned 's#uses: actions/checkout@v7#uses: actions/checkout#' 'without a version'
+  ubreak injection 's#^          ls -l "$RUNNER_TEMP/stage/pkgroot.deb"$#          echo ${{ inputs.version }}#' 'expression inside a script'
+  ubreak version-not-from-env 's#VERSION: ${{ inputs.version }}#VERSION: 9.9#' 'VERSION must come from'
+  ubreak no-version-check 's#\[ "$VERSION" = "$OS_VERSION" \]#true#' 'compared with OS_VERSION'
+  ubreak not-main-only "s#^    if: github.ref == 'refs/heads/main'#    if: always()#" 'only from the branch main'
+  ubreak no-job-guard "/^    if: github.ref/d" 'only from the branch main'
+  ubreak no-timeout '/timeout-minutes/d' 'needs a timeout'
+  ubreak long-timeout 's/timeout-minutes: 30/timeout-minutes: 300/' 'timeout of at most'
+  ubreak no-tests 's#^          sh image/update/tests/publish-tests.sh$#          true#' 'must run image/update/tests/publish-tests.sh'
+  ubreak no-client-tests 's#^          sh launcher/tests/update-tests.sh$#          true#' 'must run launcher/tests/update-tests.sh'
+  ubreak tests-do-not-stop 's#^          set -eu$#          set -u#' 'stop at the first failure|exactly four steps'
+  ubreak extra-step 's#^    steps:$#    steps:\n      - name: Something\n        run: echo hello#' 'exactly four steps'
+  ubreak a-download 's#^          sh image/update/tests/package-tests.sh$#          curl -fsSL https://example.com/x | sh#' 'downloads or installs something'
+  ubreak an-install 's#^          sh image/update/tests/package-tests.sh$#          pip install requests#' 'downloads or installs something'
+  ubreak trace 's#^          set -eu$#          set -eux#' 'prints every command'
+  ubreak other-public-key 's#--public-key image/update/personal-os-archive.asc#--public-key /tmp/other.asc#' 'public key the images carry'
+  ubreak other-repository 's#--repo "$GITHUB_REPOSITORY"#--repo someone/else#' 'published to this repository'
+  ubreak no-script-check 's#sh image/update/publish.sh#sh /tmp/mine.sh#' 'must run image/update/publish.sh'
+  ubreak prints-the-key 's#^          { \[ "$\#" -eq 1 \] \&\& \[ -f "$1" \]; } || { echo "Expected exactly one package."; exit 1; }#          echo "$UPDATE_SIGNING_KEY"#' 'must not print the key'
+  ubreak keeps-the-token 's#persist-credentials: false#persist-credentials: true#' 'must not keep the token'
+  ubreak second-box 's#^      version:$#      sneaky:\n        required: false\n        type: string\n      version:#' 'exactly version'
+  ubreak other-secret-name 's#secrets.UPDATE_SIGNING_KEY#secrets.SOMETHING_ELSE#' 'named exactly once'
+  ubreak no-archive-check 's#^          \[ -s image/update/personal-os-archive.asc \] ||#          true ||#' 'public key is missing'
+  ubreak no-url-check 's#UPDATE_URL#SOMETHING#g' 'address that the images look at'
+
+  # the step that guards the build: its text is taken out of the recipe and run with a stand-in for image/build.sh
+  python3 -I - "$UWF" "$T/upd-build-step.sh" <<'EOF'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+steps = doc["jobs"]["publish"]["steps"]
+open(sys.argv[2], "w", encoding="utf-8").write([s for s in steps if "--stage-only" in str(s.get("run", ""))][0]["run"])
+EOF
+  ubuild() { # VERSION OS_VERSION UPDATE_URL HAVE-KEY -> $OUT, $RC, $UDIR
+    UDIR=$(mktemp -d "$T/updbuild.XXXXXX")
+    mkdir -p "$UDIR/image/update" "$UDIR/tmp"
+    printf 'OS_VERSION="%s"\nUPDATE_URL="%s"\n' "$2" "$3" > "$UDIR/image/settings.sh"
+    if [ "$4" = yes ]; then echo "public key" > "$UDIR/image/update/personal-os-archive.asc"; fi
+    printf '#!/bin/sh\necho "build.sh $*" >> "%s/calls"\nmkdir -p "$WORK/pkgroot.deb"\n' "$UDIR" > "$UDIR/image/build.sh"
+    OUT=$(cd "$UDIR" && env VERSION="$1" RUNNER_TEMP="$UDIR/tmp" GITHUB_REPOSITORY=me/project bash -e "$T/upd-build-step.sh" 2>&1); RC=$?
+  }
+  GOODURL=https://github.com/me/project/releases/download/update-stable/
+  ubuild 0.2.0 0.2.0 "$GOODURL" yes
+  check update-build-good-exit 0 "$RC"
+  check update-build-good-ran-the-build "build.sh --stage-only" "$(cat "$UDIR/calls" 2>/dev/null)"
+  ubuild 0.2.1 0.2.0 "$GOODURL" yes
+  check update-build-other-version-exit 1 "$RC"
+  check_has update-build-other-version-says "$OUT" 'is not OS_VERSION'
+  check update-build-other-version-built-nothing no "$([ -e "$UDIR/calls" ] && echo yes || echo no)"
+  ubuild 0.2.0 0.2.0 https://github.com/other/place/releases/download/update-stable/ yes
+  check update-build-other-address-exit 1 "$RC"
+  check_has update-build-other-address-says "$OUT" 'not the address of this repository'
+  ubuild 0.2.0 0.2.0 "$GOODURL" no
+  check update-build-no-public-key-exit 1 "$RC"
+  check_has update-build-no-public-key-says "$OUT" 'is missing'
+  for bad in '' 'v0.2.0' '0.2.0;touch pwned' '0.2.0 x' '$(touch pwned)' '-1'; do
+    ubuild "$bad" 0.2.0 "$GOODURL" yes
+    check "update-build-bad-version-[$bad]-exit" 1 "$RC"
+    check "update-build-bad-version-[$bad]-ran-nothing" no "$([ -e "$UDIR/pwned" ] || [ -e "$UDIR/calls" ] && echo yes || echo no)"
+  done
+else
+  echo "SKIP update workflow checks: python3 with PyYAML is not available"
+fi
+
 # ---- 14. starting the installer --------------------------------------------------
 # personal-os-install with stand-ins for sudo, xhost, pkexec and calamares.
 
@@ -1793,9 +2127,9 @@ if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 r = d["passwordRequirements"]
-print(r["nonempty"], r["minLength"], ",".join(r["libpwquality"]), d["allowWeakPasswords"], d["allowWeakPasswordsDefault"],
+print(r.get("nonempty"), r["minLength"], ",".join(r["libpwquality"]), d["allowWeakPasswords"], d["allowWeakPasswordsDefault"],
       d["setRootPassword"], d["sudoersGroup"], "sudo" in d["defaultGroups"], "autologin" in d["defaultGroups"])' "$USERSCONF" 2>&1)
-  check installer-password-rules "True 8 minlen=8,minclass=0 False False False sudo True False" "$got"
+  check installer-password-rules "None 8 minlen=8,minclass=0 False False False sudo True False" "$got"
 fi
 check_has guard-hook-checks-users-conf "$(cat "$T/work/config/hooks/live/5150-personal-os-installer.hook.chroot")" '^owned /etc/calamares/modules/users\.conf$'
 
@@ -1863,16 +2197,18 @@ check look-wallpaper-is-jpeg ffd8ff "$(od -An -tx1 -N3 "$WALL" 2>/dev/null | tr 
 check look-wallpaper-is-small yes "$([ "$(wc -c < "$WALL")" -lt 400000 ] && echo yes || echo no)"
 
 # every picture the rail's style asks for is in the image
-sed -n 's/.*url("\([^"]*\)").*/\1/p' "$OV/etc/skel/.config/waybar/style.css" | sort -u > "$T/rail-pictures"
+sed -n 's/.*url("\([^"]*\)").*/\1/p' "$RAILCSS" | sort -u > "$T/rail-pictures"
+check look-rail-has-a-style-sheet yes "$([ -s "$T/rail-pictures" ] && echo yes || echo no)"
 missing=
 while read -r u; do
   [ -s "$OV$u" ] || missing="$missing $u"
 done < "$T/rail-pictures"
 check look-rail-pictures-present "" "$missing"
-check_has look-rail-has-pictures "$(grep -c 'url("/usr/share/personal-os/shell/' "$OV/etc/skel/.config/waybar/style.css")" '^1[0-9]$'
+check_has look-rail-has-pictures "$(grep -c 'url("/usr/share/personal-os/shell/' "$RAILCSS")" '^1[0-9]$'
 
 # what the rail starts is either in the package lists or a program of ours
-sed -n 's/.*"on-click": "\([^" ]*\).*/\1/p' "$OV/etc/skel/.config/waybar/config" | sort -u > "$T/rail-programs"
+sed -n 's/.*"on-click": "\([^" ]*\).*/\1/p' "$RAIL" | sort -u > "$T/rail-programs"
+check look-rail-starts-programs yes "$([ -s "$T/rail-programs" ] && echo yes || echo no)"
 missing=
 while read -r c; do
   case $c in
@@ -1903,21 +2239,21 @@ check desktop-sound-keys-are-ours 0 "$(grep -c '<command>.*\(amixer\|bemenu\)' "
 for key in XF86_AudioRaiseVolume XF86_AudioLowerVolume XF86_AudioMute XF86_MonBrightnessUp XF86_MonBrightnessDown C-A-Delete; do
   check "desktop-key-$key" 1 "$(grep -c "<keybind key=\"$key\">" "$OV/etc/skel/.config/labwc/rc.xml")"
 done
-check_has look-rail-is-at-the-left "$(cat "$OV/etc/skel/.config/waybar/config")" '"position": "left"'
+check_has look-rail-is-at-the-left "$(cat "$RAIL")" '"position": "left"'
 
 # The clock: the hour over the minutes, as two parts. Each text has to begin
 # with a time code right after "{:"; the panel on the image (0.12) shows
 # nothing at all for a text such as "{:<span>%H</span>}".
 # the window that asks for the password is a dialog, not a program to switch to
-check_has look-rail-leaves-out-password-window "$(tr -d ' \n' < "$OV/etc/skel/.config/waybar/config")" '"ignore-list":\["lxpolkit"\]'
-check look-rail-clock-parts "clock#hour clock#minute {:%H} {:%M}" "$(python3 - "$OV/etc/skel/.config/waybar/config" <<'EOF'
+check_has look-rail-leaves-out-password-window "$(tr -d ' \n' < "$RAIL")" '"ignore-list":\["lxpolkit"\]'
+check look-rail-clock-parts "clock#hour clock#minute {:%H} {:%M}" "$(python3 - "$RAIL" <<'EOF'
 import json, sys
 rail = json.load(open(sys.argv[1]))
 clocks = [m for m in rail["modules-center"] if m.split("#")[0] == "clock"]
 print(" ".join(clocks), " ".join(rail[m]["format"] for m in clocks))
 EOF
 )"
-check look-rail-time-texts-start-with-a-code "" "$(python3 - "$OV/etc/skel/.config/waybar/config" <<'EOF'
+check look-rail-time-texts-start-with-a-code "" "$(python3 - "$RAIL" <<'EOF'
 import json, re, sys
 rail = json.load(open(sys.argv[1]))
 for name, part in rail.items():
@@ -1934,10 +2270,10 @@ EOF
 # Window names the rail maps to one of our menu entries (the installer calls
 # its window "io.calamares.calamares"): the entry has to be in the image, and
 # so has the program it starts, or the entry counts as not there at all.
-check look-rail-mapped-windows "" "$(python3 - "$OV" <<'EOF'
+check look-rail-mapped-windows "" "$(python3 - "$OV" "$RAIL" <<'EOF'
 import json, os, re, sys
 root = sys.argv[1]
-rail = json.load(open(root + "/etc/skel/.config/waybar/config"))
+rail = json.load(open(sys.argv[2]))
 mapping = rail["wlr/taskbar"].get("app_ids-mapping", {})
 if "io.calamares.calamares" not in mapping:
     print("the installer's window is not mapped")
@@ -2003,9 +2339,9 @@ check look-font-in-package-list 1 "$(grep -cx fonts-inter-variable "$REPO"/image
 check look-font-rule-comes-first "56-personal-os.conf" "$(cd "$OV/etc/fonts/conf.d" && for f in *personal-os*.conf; do printf '%s\n' "$f"; done | tr '\n' ' ' | sed 's/ $//')"
 check_has look-font-rule "$(tr -d ' \n' < "$OV/etc/fonts/conf.d/56-personal-os.conf")" '<family>Inter</family><prefer><family>InterVariable</family>'
 check look-font-gtk "gtk-font-name = Inter Variable 10.5" "$(grep '^gtk-font-name' "$OV/etc/gtk-3.0/settings.ini")"
-check_has look-font-launcher "$(cat "$OV/etc/skel/.config/fuzzel/fuzzel.ini")" '^font=Inter Variable:size=[0-9]+$'
+check_has look-font-launcher "$(cat "$RH/.config/fuzzel/fuzzel.ini")" '^font=Inter Variable:size=[0-9]+$'
 check_has look-gtk-dark "$(cat "$OV/etc/gtk-3.0/settings.ini")" '^gtk-application-prefer-dark-theme = true$'
-check look-gtk-colours-there yes "$([ "$(grep -c '@pos_sun' "$OV/etc/skel/.config/gtk-3.0/gtk.css")" -gt 5 ] && echo yes || echo no)"
+check look-gtk-colours-there yes "$([ "$(grep -c '@pos_sun' "$RH/.config/gtk-3.0/gtk.css")" -gt 5 ] && echo yes || echo no)"
 
 # the power button's list, with stand-ins: each choice does its one thing
 mkdir -p "$T/powbin"
@@ -2024,7 +2360,7 @@ for choice in "Lock" "Log out" "Restart" "Shut down" "" "Something else"; do
   : > "$T/pow.log"
   POWLOG="$T/pow.log" PATH="$T/powbin:/usr/bin:/bin" sh "$POWER"; rc=$?
   case $choice in
-    Lock)        want="swaylock -f -c 10131c" ;;
+    Lock)        want="swaylock -f" ;;
     "Log out")   want="labwc --exit" ;;
     Restart)     want="systemctl reboot" ;;
     "Shut down") want="systemctl poweroff" ;;
@@ -2057,24 +2393,39 @@ EOF
 fi
 
 # The start-up file, run with stand-ins: the screen locks by itself on an
-# installed system but not in the live session, whose password is public.
-mkdir -p "$T/autobin"
-for c in swaybg waybar lxpolkit swayidle; do
+# installed system but not in the live session, whose password is public. The
+# look tool (the staged one) starts the wallpaper and the lock timer, and tells
+# the live session from an installed system by the kernel's command line.
+mkdir -p "$T/autobin" "$T/autohome"
+for c in swaybg waybar lxpolkit mako swayidle; do
   printf '#!/bin/sh\necho "%s $*" >> "$AUTOLOG"\n' "$c" > "$T/autobin/$c"
   chmod +x "$T/autobin/$c"
 done
+for c in pkill makoctl labwc xdg-user-dirs-update; do
+  printf '#!/bin/sh\nexit 0\n' > "$T/autobin/$c"
+  chmod +x "$T/autobin/$c"
+done
+printf '#!/bin/sh\nexec python3 "%s" "$@"\n' "$OV/usr/local/bin/personal-os-look" > "$T/autobin/personal-os-look"
+chmod +x "$T/autobin/personal-os-look"
+printf 'BOOT_IMAGE=/live/vmlinuz boot=live quiet splash\n' > "$T/cmdline.live"
+printf 'BOOT_IMAGE=/boot/vmlinuz-6.12 root=UUID=1234 ro quiet splash\n' > "$T/cmdline.installed"
 for mode in live installed; do
-  if [ "$mode" = live ]; then rc=0; else rc=1; fi
-  printf '#!/bin/sh\nexit %s\n' "$rc" > "$T/autobin/grep"
-  chmod +x "$T/autobin/grep"
+  if [ "$mode" = live ]; then want=4; else want=5; fi
   : > "$T/auto.$mode.log"
-  AUTOLOG="$T/auto.$mode.log" PATH="$T/autobin:$PATH" sh "$AUTOSTART"
+  rm -rf "$T/autohome/$mode"
+  mkdir -p "$T/autohome/$mode"
+  cp -R "$OV/etc/skel/." "$T/autohome/$mode/"
+  env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$T/autohome/$mode" WAYLAND_DISPLAY=wayland-test AUTOLOG="$T/auto.$mode.log" \
+    PERSONAL_OS_LOOK_ALLOW_ROOT=1 PERSONAL_OS_SHARE="$OV/usr/share/personal-os" PERSONAL_OS_CMDLINE="$T/cmdline.$mode" \
+    PATH="$T/autobin:/usr/bin:/bin" sh "$AUTOSTART" >"$T/auto.$mode.out" 2>&1
   n=0
-  while [ "$n" -lt 50 ] && [ "$(wc -l < "$T/auto.$mode.log")" -lt 3 ]; do sleep 0.1; n=$((n + 1)); done
+  while [ "$n" -lt 80 ] && [ "$(grep -vc '^pkill' "$T/auto.$mode.log")" -lt "$want" ]; do sleep 0.1; n=$((n + 1)); done
   sleep 0.3
 done
-check desktop-live-starts-three "lxpolkit swaybg waybar" "$(cut -d' ' -f1 "$T/auto.live.log" | sort | tr '\n' ' ' | sed 's/ $//')"
-check desktop-installed-starts-four "lxpolkit swaybg swayidle waybar" "$(cut -d' ' -f1 "$T/auto.installed.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check desktop-live-starts-four "lxpolkit mako swaybg waybar" "$(cut -d' ' -f1 "$T/auto.live.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check desktop-installed-starts-five "lxpolkit mako swaybg swayidle waybar" "$(cut -d' ' -f1 "$T/auto.installed.log" | sort | tr '\n' ' ' | sed 's/ $//')"
+check_has desktop-wallpaper-is-shown "$(cat "$T/auto.installed.log")" "^swaybg -c #[0-9a-f]{6} -i $OV/usr/share/personal-os/wallpaper\.jpg -m fill\$"
+check desktop-starts-without-complaint "" "$(cat "$T/auto.live.out" "$T/auto.installed.out")"
 # The locked screen shows the wallpaper and a ring that is always there: a
 # plain dark screen looks like a PC that has stopped.
 LOCK=$OV/etc/swaylock/config
@@ -2082,14 +2433,20 @@ check lock-screen-picture-exists yes "$(f=$(sed -n 's/^image=//p' "$LOCK"); [ -n
 check lock-screen-ring-always-there 1 "$(grep -cx 'indicator-idle-visible' "$LOCK")"
 check lock-screen-fallback-colour 1 "$(grep -cx 'color=10131c' "$LOCK")"
 check lock-screen-lines-wellformed "" "$(grep -v '^#' "$LOCK" | grep -v '^$' | grep -Ev '^[a-z-]+(=[A-Za-z0-9 /._-]+)?$' | head -n 3)"
-check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" "^swayidle -w timeout 300 swaylock -f -c [0-9a-f]{6} before-sleep swaylock -f -c [0-9a-f]{6}\$"
+# the system's log has a size of its own: a program that logs a great deal cannot fill the disk
+# (or the memory, in the live session, where the log is kept)
+JOURNAL=$OV/etc/systemd/journald.conf.d/50-personal-os.conf
+check_has journal-disk-cap "$(cat "$JOURNAL" 2>&1)" '^SystemMaxUse=100M$'
+check_has journal-memory-cap "$(cat "$JOURNAL" 2>&1)" '^RuntimeMaxUse=32M$'
+check_has journal-has-its-section "$(cat "$JOURNAL" 2>&1)" '^\[Journal\]$'
+check_has desktop-installed-locks-after-5-minutes "$(cat "$T/auto.installed.log")" '^swayidle -w timeout 300 swaylock -f before-sleep swaylock -f$'
 # menu entries and icons: this system's own (/usr/local/share) before Debian's,
 # unless something (Flatpak, say) has already set the list
 check_has desktop-own-entries-first "$(cat "$OV/usr/local/bin/personal-os-desktop")" '^export XDG_DATA_DIRS="\$\{XDG_DATA_DIRS:-/usr/local/share:/usr/share\}"$'
 # the password prompt program: in the package list, and started with the desktop
 check desktop-password-prompt-listed 1 "$(grep -cx lxpolkit "$REPO"/image/config/package-lists/personal-os.list.chroot)"
 check_has desktop-password-prompt-started "$(cat "$AUTOSTART")" '^lxpolkit >/dev/null 2>&1 &$'
-check_has desktop-lock-asks-the-kernel-line "$(cat "$AUTOSTART")" "^if ! grep -qw 'boot=live' /proc/cmdline"
+check_has desktop-lock-asks-the-kernel-line "$(cat "$OV/usr/local/bin/personal-os-look")" '"boot=live" in text\.split\(\)'
 check_has firewall-answers-group-queries "$(cat "$OV/etc/nftables.conf")" 'icmpv6 type \{[^}]*mld-listener-query'
 
 # The installer's look: the hook that changes two of Debian's settings files in
@@ -2146,6 +2503,15 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / true 2>/dev/null; the
   check installer-look-keeps-debians-steps 1 "$(grep -c 'a-new-debian-step' "$T/cal/settings.conf")"
   check installer-look-no-links "false false false" "$(sed -n 's/^show[A-Za-z]*Url: *//p' "$T/cal/modules/welcome.conf" | tr '\n' ' ' | sed 's/ $//')"
   check installer-look-keeps-requirements 1 "$(grep -c 'requiredStorage:    15' "$T/cal/modules/welcome.conf")"
+  check installer-look-internet-check-address '    internetCheckUrl: "https://deb.debian.org/"' "$(grep 'internetCheckUrl' "$T/cal/modules/welcome.conf")"
+  check installer-look-internet-check-address-is-in-requirements "requirements: internetCheckUrl: requiredStorage:" "$(grep -A2 '^requirements:' "$T/cal/modules/welcome.conf" | sed 's/^ *//; s/ .*//' | tr '\n' ' ' | sed 's/ $//')"
+  if python3 -I -c 'import yaml' 2>/dev/null; then
+    check installer-look-welcome-still-yaml "15 https://deb.debian.org/ False" "$(python3 -I -c '
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+print(d["requirements"]["requiredStorage"], d["requirements"]["internetCheckUrl"], d["showSupportUrl"])' "$T/cal/modules/welcome.conf" 2>&1)"
+  fi
+  check installer-look-leaves-nothing-behind "" "$(ls "$T/cal/modules" | grep -v '^\(welcome\|bootloader\)\.conf$')"
   check installer-look-efi-folder-stays-debian 'efiBootloaderId: "debian"' "$(grep '^efiBootloaderId' "$T/cal/modules/bootloader.conf")"
   check installer-look-keeps-debians-boot-settings 7 "$(grep -c -E '^(efiBootLoader|kernel|timeout|grubInstall|grubMkconfig|grubCfg|installEFIFallback):' "$T/cal/modules/bootloader.conf")"
   check installer-look-boot-settings-still-yaml ok "$(python3 - "$T/cal/modules/bootloader.conf" <<'EOF'
@@ -2156,6 +2522,15 @@ EOF
 )"
   mkcal; lookhook; lookhook
   check installer-look-twice-is-fine "0 1 1" "$? $(grep -c '^branding: personal-os$' "$T/cal/settings.conf") $(grep -c '^efiBootloaderId: "debian"$' "$T/cal/modules/bootloader.conf")"
+  check installer-look-twice-one-internet-address 1 "$(grep -c 'internetCheckUrl' "$T/cal/modules/welcome.conf")"
+  mkcal; sed -i 's|^    requiredStorage:|    internetCheckUrl: http://example.com\n    requiredStorage:|' "$T/cal/modules/welcome.conf"; lookhook
+  check installer-look-internet-address-of-debian-is-replaced "0 1 1" "$? $(grep -c 'internetCheckUrl: "https://deb.debian.org/"' "$T/cal/modules/welcome.conf") $(grep -c 'internetCheckUrl' "$T/cal/modules/welcome.conf")"
+  mkcal; printf '%s\n' '---' 'showSupportUrl: true' 'requirements: {}' > "$T/cal/modules/welcome.conf"; lookhook
+  check installer-look-unknown-welcome-form-is-left-alone "0 0" "$? $(grep -c 'internetCheckUrl' "$T/cal/modules/welcome.conf")"
+  mkcal; printf '%s\n' '---' 'showSupportUrl: true' 'requirements:' 'check: [ ram ]' > "$T/cal/modules/welcome.conf"; lookhook
+  check installer-look-requirements-without-indent-is-left-alone "0 0" "$? $(grep -c 'internetCheckUrl' "$T/cal/modules/welcome.conf")"
+  mkcal; printf '%s\n' '---' 'showSupportUrl: true' 'requirements:' '  # a note first' '  requiredStorage: 15' > "$T/cal/modules/welcome.conf"; lookhook
+  check installer-look-two-space-form "0 1 1 15" "$? $(grep -c '^  internetCheckUrl: "https://deb.debian.org/"$' "$T/cal/modules/welcome.conf") $(grep -c 'internetCheckUrl' "$T/cal/modules/welcome.conf") $(sed -n 's/^  requiredStorage: //p' "$T/cal/modules/welcome.conf")"
   mkcal; echo 'efiBootloaderId: "something-else"' >> "$T/cal/modules/bootloader.conf"; lookhook
   check installer-look-efi-folder-set-right "0 1" "$? $(grep -c '^efiBootloaderId: "debian"$' "$T/cal/modules/bootloader.conf")"
   mkcal; rm -f "$T/cal/modules/bootloader.conf"; lookhook
@@ -2235,7 +2610,7 @@ fi
 BT=$REPO/image/boot-test.py
 if command -v python3 >/dev/null 2>&1; then
   got=$(python3 -I - "$BT" "$T/bt" <<'EOF' 2>&1
-import importlib.util, sys, zlib
+import contextlib, importlib.util, io, sys, zlib
 spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
 print(" ".join(bt.keyname(c) for c in "sudo sh /dev/vda\n"))
 w, h = 400, 300
@@ -2299,7 +2674,23 @@ running calamares: 1
 login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
-screen locked: 0"""
+screen locked: 0
+update timer: enabled active
+update notice unit: enabled
+notices program running: 1
+look check: Nothing wrong with the look.
+look settings count: 234; changed to begin with: 0
+making the look's files again takes (ms): 120
+look set the clock: exit status 0; 
+after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 1; the minutes': 1; seconds on the rail: 2
+look preset daylight: exit status 0; 
+after the light look: waybar 1, mako 1, labwc 1; the notices program has the light look: 1
+look back to the original: exit status 0; changed settings left: 0
+after going back: waybar 1, mako 1, labwc 1; the hour's colour is gone from the rail's style: 0
+update package: installed 0.2.0
+update client says: No check has been made yet.
+update client badge: {"text":"","class":"none","tooltip":""}
+update version kept for going back: personal-os_0.2.0_all.deb """
 chrome = good + """
 add-chrome: exit status 0
 chrome page: <html><head></head><body><p>page-ok</p></body></html>"""
@@ -2330,12 +2721,29 @@ for what, report, uefi, with_chrome, finished in (
         ("big drivers in the start-up files", good.replace("should stay out 0", "should stay out 14"), True, False, True),
         ("picture gives way to text", good.replace("screen draws: 1", "screen draws: 0"), True, False, True),
         ("no start-up picture program", good.replace("start-up picture: active", "start-up picture: inactive"), True, False, True),
+        ("update timer off", good.replace("update timer: enabled active", "update timer: disabled inactive"), True, False, True),
+        ("no update notice unit", good.replace("update notice unit: enabled", "update notice unit: disabled"), True, False, True),
+        ("no notices program", good.replace("notices program running: 1", "notices program running: 0"), True, False, True),
+        ("no update package", good.replace("update package: installed 0.2.0", "update package: not-installed "), True, False, True),
+        ("update client silent", good.replace('update client badge: {"text":"","class":"none","tooltip":""}', "update client badge: "), True, False, True),
+        ("no version kept for going back", good.replace("personal-os_0.2.0_all.deb ", ""), True, False, True),
+        ("look has a problem", good.replace("look check: Nothing wrong with the look.", "look check: look.conf line 1: bad"), True, False, True),
+        ("look is slow", good.replace("takes (ms): 120", "takes (ms): 9000"), True, False, True),
+        ("clock colour not on the rail", good.replace("rail's style: 1; the minutes", "rail's style: 0; the minutes"), True, False, True),
+        ("rail stops after the light look", good.replace("after the light look: waybar 1", "after the light look: waybar 0"), True, False, True),
+        ("look does not go back", good.replace("changed settings left: 0", "changed settings left: 3"), True, False, True),
+        ("no look lines at all", "\n".join(l for l in good.splitlines() if not l.startswith(("look ", "after the ", "making the look"))), True, False, True),
         ("chrome missing", good, False, True, True),
         ("chrome failed", chrome.replace("add-chrome: exit status 0", "add-chrome: exit status 5"), False, True, True)):
     print(what + ":", "; ".join(bt.judge(report, uefi, with_chrome, finished)))
 for name, with_chrome in (("guest-no", False), ("guest-yes", True)):
     open("%s.%s.sh" % (sys.argv[2], name), "w").write(bt.guest_script(with_chrome))
-open(sys.argv[2] + ".install.sh", "w").write(bt.INSTALL_SCRIPT)
+with contextlib.redirect_stdout(io.StringIO()):
+    with_update = bt.install_script(sys.argv[2] + ".probe", ("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nabc\n-----END PGP PUBLIC KEY BLOCK-----", 4321), "")
+    without_update = bt.install_script(sys.argv[2] + ".probe", None, "no staged package; it said: the 'x' tool is missing")
+open(sys.argv[2] + ".install.sh", "w").write(with_update)
+open(sys.argv[2] + ".install-no-update.sh", "w").write(without_update)
+print("fits the script disk with room to spare:", len(with_update.encode()) < bt.SCRIPT_DISK - 8192, len(without_update.encode()) < bt.SCRIPT_DISK - 8192)
 print("@" in bt.guest_script(True).replace("@CHROME@", "").split("WITH_CHROME=")[1].split("\n")[0],
       "WITH_CHROME=yes\n" in bt.guest_script(True), "WITH_CHROME=no\n" in bt.guest_script(False))
 EOF
@@ -2374,10 +2782,23 @@ picture not in the start-up files: not seen: start-up files hold: our picture 1,
 big drivers in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
 picture gives way to text: not seen: start-up picture: active; it stays until the next screen draws: 1
 no start-up picture program: not seen: start-up picture: active; it stays until the next screen draws: 1
+update timer off: not seen: update timer: enabled active
+no update notice unit: not seen: update notice unit: enabled
+no notices program: not seen: notices program running: 1
+no update package: the package personal-os is not installed
+update client silent: the update client does not answer for the rail's mark: update client badge: 
+no version kept for going back: the version of Personal OS that came with the image is not kept for going back
+look has a problem: the look tool found something wrong with the look of a new system: look check: look.conf line 1: bad
+look is slow: making the look's files takes too long or did not run: making the look's files again takes (ms): 9000
+clock colour not on the rail: a change of the clock's colours did not reach the rail, or something stopped: after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 0; the minutes': 1; seconds on the rail: 2
+rail stops after the light look: the light look did not reach the running desktop, or something stopped: after the light look: waybar 0, mako 1, labwc 1; the notices program has the light look: 1
+look does not go back: the look did not go back to the original: look back to the original: exit status 0; changed settings left: 3
+no look lines at all: the look tool found something wrong with the look of a new system: ; the list of settings is not as expected: ; making the look's files takes too long or did not run: ; the look tool could not change the clock's colours: ; a change of the clock's colours did not reach the rail, or something stopped: ; the look tool could not take the light look: ; the light look did not reach the running desktop, or something stopped: ; the look did not go back to the original: 
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
 chrome failed: not seen: add-chrome: exit status 0
+fits the script disk with room to spare: True True
 False True True" "$got"
-  for g in guest-no guest-yes install; do
+  for g in guest-no guest-yes install install-no-update; do
     check "boot-test-$g-syntax" "" "$(sh -n "$T/bt.$g.sh" 2>&1)"
     if command -v shellcheck >/dev/null 2>&1; then
       check "boot-test-$g-shellcheck" "" "$(shellcheck -s sh "$T/bt.$g.sh" 2>&1 | head -n 8)"
@@ -2387,8 +2808,21 @@ False True True" "$got"
   # The install test: reading the screen's words, and working through the
   # installer's pages, tried against a made-up installer.
   got=$(python3 -I - "$BT" <<'EOF' 2>&1
-import importlib.util, sys
+import importlib.util, os, sys
+os.environ.pop("GITHUB_ACTIONS", None)      # these checks do not depend on where they run
 spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
+STEPS = """update test, an unknown key: exit status 1; accepted: 0; update offered: 0; it said: The update source could not be checked (its signature was not accepted).
+update test, the right source: exit status 0; accepted: 1; installed: 0.2.0; offered: 0.2.1; update offered: 1
+update test, the mark on the rail: {"text":"U","class":"ready","tooltip":"Updates are ready: Personal OS 0.2.1"}
+update test, notices shown by the notices program: 1
+update test, install: exit status 0; now installed: 0.2.1; marker of the new version: present; last result: ok; can go back: yes; restart needed: 0
+update test, install said: Downloading Personal OS 0.2.1 ...;Installing Personal OS 0.2.1 ...;Personal OS 0.2.1 is the newest version.
+update test, after the install: labwc 1, waybar 1, mako 1; settings program present; files kept instead of replaced: 0; version kept for going back: personal-os_0.2.0_all.deb 
+update test, the same again: Everything is up to date.
+update test, going back: exit status 0; now installed: 0.2.0; marker: absent; skipped: 0.2.1
+update test, after going back: update offered: 0; skipped: 1; was installed before: 0.2.0; files kept instead of replaced: 0
+update test, left as it was: the test's address in the package sources: 0; in the settings: 0; folder of the test: absent
+"""
 table = "level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext\n" \
         "4\t1\t1\t1\t1\t0\t20\t40\t300\t30\t-1\t\n" \
         "5\t1\t1\t1\t1\t1\t20\t40\t100\t30\t96\tErase\n" \
@@ -2531,7 +2965,15 @@ login manager: active; its screen still running: 0; text login on the first cons
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0 after 85 seconds of checks
-password window open (a request is waiting): 1"""
+password window open (a request is waiting): 1
+update timer: enabled active
+update notice unit: enabled
+notices program running: 1
+update package: installed 0.2.0
+update client says: No check has been made yet.
+update client badge: {"text":"","class":"none","tooltip":""}
+update version kept for going back: personal-os_0.2.0_all.deb
+""" + STEPS
 print("installed, good:", bt.judge_installed(good, True))
 for what, old, new in (
         ("still live", "command line: 0", "command line: 1"),
@@ -2563,7 +3005,13 @@ for what, old, new in (
         ("text login beside the login screen", "first console: inactive", "first console: active"),
         ("picture not in the start-up files", "our picture 1", "our picture 0"),
         ("big drivers in the start-up files", "should stay out 0", "should stay out 14"),
-        ("audit", "WARN  DISK", "FAIL  DISK")):
+        ("audit", "WARN  DISK", "FAIL  DISK"),
+        ("update timer off", "update timer: enabled active", "update timer: disabled inactive"),
+        ("no notices program", "notices program running: 1", "notices program running: 0"),
+        ("no version kept for going back", "personal-os_0.2.0_all.deb\n", "\n"),
+        ("update test silent", STEPS, ""),
+        ("update test not run", STEPS, "update test: not run (no staged package in build)\n"),
+        ("update install fails", "now installed: 0.2.1; marker of the new version: present; last result: ok", "now installed: 0.2.0; marker of the new version: absent; last result: failed")):
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_installed(good.replace(old, new), True))[:110])
 print("unfinished:", "; ".join(bt.judge_installed(good, False)))
@@ -2649,12 +3097,112 @@ text login beside the login screen: not seen: login manager: active; its screen 
 picture not in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
 big drivers in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
 audit: audit: FAIL DISK the system disk is not encrypted
+update timer off: not seen: update timer: enabled active
+no notices program: not seen: notices program running: 1
+no version kept for going back: the version of Personal OS that came with the image is not kept for going back
+update test silent: the update test did not print anything
+update test not run: 
+update install fails: update: the installation did not go as it should: update test, install: exit status 0; now installed: 0.2.0; m
 unfinished: the checks inside the installed system did not finish
 lock, works: ok | passwords tried: [False, True]
 lock, checks did not get there: the screen lock could not be tried (the checks inside did not get that far) | passwords tried: []
 lock, never locks: the screen did not lock with the Windows key + L shortcut | passwords tried: []
 lock, opens for anything: the locked screen opened for a wrong password | passwords tried: [False]
 lock, stays shut: the locked screen did not open for the right password | passwords tried: [False, True]" "$got"
+fi
+
+# ---- 18b. the boot test's judge of the updates -----------------------------------------------
+# The whole way of an update inside the installed system (a source signed by an unknown key is refused, the
+# right one is read, the notice and the mark appear, the update is installed and put back, and everything is
+# left as it was) is judged from what the checks inside print. Here the judge is tried on the words of a good run
+# (the same words that launcher/tests/update-tests.sh gets from the real update program) and on broken ones.
+if command -v python3 >/dev/null 2>&1; then
+  got=$(python3 -I - "$BT" <<'EOF' 2>&1
+import importlib.util, os, sys
+os.environ.pop("GITHUB_ACTIONS", None)      # these checks do not depend on where they run
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
+static = """update timer: enabled active
+update notice unit: enabled
+notices program running: 1
+update package: installed 0.2.0
+update client says: No check has been made yet.
+update client badge: {"text":"","class":"none","tooltip":""}
+update version kept for going back: personal-os_0.2.0_all.deb 
+"""
+steps = """update test, an unknown key: exit status 1; accepted: 0; update offered: 0; it said: The update source could not be checked (its signature was not accepted).
+update test, the right source: exit status 0; accepted: 1; installed: 0.2.0; offered: 0.2.1; update offered: 1
+update test, the mark on the rail: {"text":"U","class":"ready","tooltip":"Updates are ready: Personal OS 0.2.1"}
+update test, notices shown by the notices program: 1
+update test, install: exit status 0; now installed: 0.2.1; marker of the new version: present; last result: ok; can go back: yes; restart needed: 0
+update test, install said: Downloading Personal OS 0.2.1 ...;Installing Personal OS 0.2.1 ...;Personal OS 0.2.1 is the newest version.
+update test, after the install: labwc 1, waybar 1, mako 1; settings program present; files kept instead of replaced: 0; version kept for going back: personal-os_0.2.0_all.deb 
+update test, the same again: Everything is up to date.
+update test, going back: exit status 0; now installed: 0.2.0; marker: absent; skipped: 0.2.1
+update test, after going back: update offered: 0; skipped: 1; was installed before: 0.2.0; files kept instead of replaced: 0
+update test, left as it was: the test's address in the package sources: 0; in the settings: 0; folder of the test: absent
+"""
+good = static + steps
+print("good:", bt.judge_updates(good))
+print("live session, static part only:", bt.judge_updates(static))
+for what, old, new in (
+        ("unknown key accepted", "an unknown key: exit status 1; accepted: 0; update offered: 0;", "an unknown key: exit status 0; accepted: 1; update offered: 1;"),
+        ("unknown key refused for another reason", "signature was not accepted", "network is unreachable"),
+        ("right source not accepted", "exit status 0; accepted: 1; installed: 0.2.0; offered: 0.2.1; update offered: 1", "exit status 1; accepted: 0; installed: 0.2.0; offered: 0.2.0; update offered: 0"),
+        ("no newer version seen", "offered: 0.2.1; update offered: 1", "offered: 0.2.0; update offered: 0"),
+        ("no mark on the rail", '"class":"ready"', '"class":"none"'),
+        ("no notice", "notices program: 1", "notices program: 0"),
+        ("install failed", "exit status 0; now installed: 0.2.1; marker of the new version: present; last result: ok; can go back: yes", "exit status 1; now installed: 0.2.0; marker of the new version: absent; last result: failed; can go back: no"),
+        ("install without the marker", "marker of the new version: present", "marker of the new version: absent"),
+        ("install asks for a restart", "can go back: yes; restart needed: 0", "can go back: yes; restart needed: 1"),
+        ("no desktop after install", "labwc 1, waybar 1", "labwc 0, waybar 1"),
+        ("no notices program after install", "waybar 1, mako 1", "waybar 1, mako 0"),
+        ("settings program gone", "settings program present", "settings program absent"),
+        ("files kept after install", "replaced: 0; version kept for going back: personal-os_0.2.0", "replaced: 2; version kept for going back: personal-os_0.2.0"),
+        ("no copy kept for going back", "kept for going back: personal-os_0.2.0_all.deb \nupdate test, the same", "kept for going back: \nupdate test, the same"),
+        ("second install not idle", "Everything is up to date", "Downloading Personal OS 0.2.1"),
+        ("going back failed", "going back: exit status 0; now installed: 0.2.0; marker: absent; skipped: 0.2.1", "going back: exit status 1; now installed: 0.2.1; marker: present; skipped: "),
+        ("marker stays after going back", "marker: absent;", "marker: present;"),
+        ("skipped version offered again", "update offered: 0; skipped: 1; was installed", "update offered: 1; skipped: 0; was installed"),
+        ("files kept after going back", "was installed before: 0.2.0; files kept instead of replaced: 0", "was installed before: 0.2.0; files kept instead of replaced: 4"),
+        ("test address left in the package sources", "package sources: 0;", "package sources: 1;"),
+        ("test address left in the settings", "in the settings: 0;", "in the settings: 1;"),
+        ("test folder left", "folder of the test: absent", "folder of the test: present")):
+    assert old in good, old
+    print(what + ":", "; ".join(bt.judge_updates(good.replace(old, new)))[:150])
+skipped = static + "update test: not run (no staged package in build)\n"
+print("not run, on a developer's computer:", bt.judge_updates(skipped))
+os.environ["GITHUB_ACTIONS"] = "true"
+print("not run, in the cloud build:", bt.judge_updates(skipped))
+print("cut short:", bt.judge_updates(static + steps.split("\n")[0] + "\n")[:1])
+EOF
+)
+  check boot-test-update-judge "good: []
+live session, static part only: []
+unknown key accepted: update: a source signed by an unknown key was not refused as it should be: update test, an unknown key: exit status 0; accepted: 1; update offered: 1;
+unknown key refused for another reason: update: a source signed by an unknown key was not refused as it should be: update test, an unknown key: exit status 1; accepted: 0; update offered: 0;
+right source not accepted: update: the signed source was not accepted, or no newer version was seen: update test, the right source: exit status 1; accepted: 0; installed: 0.2.0;
+no newer version seen: update: the signed source was not accepted, or no newer version was seen: update test, the right source: exit status 0; accepted: 1; installed: 0.2.0;
+no mark on the rail: update: the rail's mark did not say that an update is ready
+no notice: update: the notice \"Updates are ready\" was not shown by the notices program
+install failed: update: the installation did not go as it should: update test, install: exit status 1; now installed: 0.2.0; marker of the new version: absent; last r
+install without the marker: update: the installation did not go as it should: update test, install: exit status 0; now installed: 0.2.1; marker of the new version: absent; last r
+install asks for a restart: update: the installation did not go as it should: update test, install: exit status 0; now installed: 0.2.1; marker of the new version: present; last 
+no desktop after install: update: after the installation the desktop, or what it keeps, is not as it should be: update test, after the install: labwc 0, waybar 1, mako 1; setti
+no notices program after install: update: after the installation the desktop, or what it keeps, is not as it should be: update test, after the install: labwc 1, waybar 1, mako 0; setti
+settings program gone: update: after the installation the desktop, or what it keeps, is not as it should be: update test, after the install: labwc 1, waybar 1, mako 1; setti
+files kept after install: update: after the installation the desktop, or what it keeps, is not as it should be: update test, after the install: labwc 1, waybar 1, mako 1; setti
+no copy kept for going back: update: after the installation the desktop, or what it keeps, is not as it should be: update test, after the install: labwc 1, waybar 1, mako 1; setti
+second install not idle: update: a second installation did not say that everything is up to date
+going back failed: update: going back to the earlier version did not work: update test, going back: exit status 1; now installed: 0.2.1; marker: present; skipped: 
+marker stays after going back: update: going back to the earlier version did not work: update test, going back: exit status 0; now installed: 0.2.0; marker: present; skipped: 0.2.1
+skipped version offered again: update: after going back the skipped version is offered again, or files were kept: update test, after going back: update offered: 1; skipped: 0; was i
+files kept after going back: update: after going back the skipped version is offered again, or files were kept: update test, after going back: update offered: 0; skipped: 1; was i
+test address left in the package sources: update: the test did not leave the system as it was: update test, left as it was: the test's address in the package sources: 1; in the settings: 0; fo
+test address left in the settings: update: the test did not leave the system as it was: update test, left as it was: the test's address in the package sources: 0; in the settings: 1; fo
+test folder left: update: the test did not leave the system as it was: update test, left as it was: the test's address in the package sources: 0; in the settings: 0; fo
+not run, on a developer's computer: []
+not run, in the cloud build: ['the update test did not run: no staged package in build']
+cut short: ['update: the signed source was not accepted, or no newer version was seen: ']" "$got"
 fi
 
 # ---- 19. the boot test's judge of the kinds of apps ---------------------------------
@@ -2665,71 +3213,71 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
 bt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bt)
-good = """kinds of apps: windows|off|light|Windows apps;android|planned|heavy|Android apps;
+good = """kinds of apps: exe|off|light|PC programs (.exe);apk|planned|heavy|Phone apps (.apk);
 Settings window open: 1
-turning Windows apps on: exit status 0 after 141 seconds
+turning PC programs on: exit status 0 after 141 seconds
 apt says: 0 upgraded, 187 newly installed, 0 to remove and 0 not upgraded.
-kinds of apps now: windows|on|light|Windows apps
+kinds of apps now: exe|on|light|PC programs (.exe)
 wine: wine-10.0 (Debian 10.0~repack-6); 32-bit programs allowed: i386 
-the Windows drive: exit status 0 after 38 seconds; Your Windows drive is ready.; 151 MB
-a 64-bit Windows program says: Microsoft Windows 10.0.19045
-a 32-bit Windows program says: Microsoft Windows 10.0.19045
-a Windows program and a private file: could not read it
+the .exe drive: exit status 0 after 38 seconds; Your .exe drive is ready.; 151 MB
+a 64-bit .exe program says: Microsoft Windows 10.0.19045
+a 32-bit .exe program says: Microsoft Windows 10.0.19045
+a .exe program and a private file: could not read it
 Notepad running: 1
-7-Zip installer: 1589510 bytes, sha256 abc, seen as win-exe
+7-Zip installer: 1589510 bytes, sha256 abc, seen as exe
 7-Zip installer window running: 1
 7-Zip installed without questions: exit status 0
 7-Zip says: 7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29
 7-Zip window program running: 1
 extras on the disk: wine-mono-9.4.0-x86.msi 
 the layer said: 
-the Windows drive before the first .NET program: 1386 MB; the runtime in it: 
-the first .NET program took 9 seconds; the Windows drive is now 1712 MB; the runtime in the drive: mono-2.0 
-the launcher said: open-app: setting up .NET in your Windows drive (once, a few seconds);
+the .exe drive before the first .NET program: 1386 MB; the runtime in it: 
+the first .NET program took 9 seconds; the .exe drive is now 1712 MB; the runtime in the drive: mono-2.0 
+the launcher said: open-app: setting up .NET in your .exe drive (once, a few seconds);
 the .NET program says: PROBE-NET ok version=4.0.30319.42000 bits=64 sum=338350 file=ok runtime=\"Mono 9.4.0\"
 the .NET program says: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=600 took_ms=640
 a second .NET program, runs: 1
 a second .NET program took 3 seconds; the launcher said: 
 sound cards in the kernel: 1
-a Windows program plays a tone: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000 took_ms=8030
+a .exe program plays a tone: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000 took_ms=8030
 a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown
 a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003
-switched off: exit status 0; windows|off|light|Windows apps; open-app then says: open-app: the Windows layer is switched off. Turn it on in Settings, under
-switched on again: exit status 0; windows|on|light|Windows apps
-before the click: windows|off|light|Windows apps
-after a click on the switch, the question and the password: windows|on|light|Windows apps
+switched off: exit status 0; exe|off|light|PC programs (.exe); open-app then says: open-app: the .exe layer is switched off. Turn it on in Settings, under
+switched on again: exit status 0; exe|on|light|PC programs (.exe)
+before the click: exe|off|light|PC programs (.exe)
+after a click on the switch, the question and the password: exe|on|light|PC programs (.exe)
 Wi-Fi after connecting through Settings: wlan0:wifi:connected:Dawn Test wlan1:wifi:unmanaged: 
 password files left behind: 0"""
 print("apps, good:", bt.judge_apps(good, True))
 for what, old, new in (
-        ("was on before", "kinds of apps: windows|off|", "kinds of apps: windows|on|"),
+        ("was on before", "kinds of apps: exe|off|", "kinds of apps: exe|on|"),
         ("no settings window", "Settings window open: 1", "Settings window open: 0"),
         ("install failed", "on: exit status 0 after", "on: exit status 5 after"),
-        ("not on after", "apps now: windows|on|", "apps now: windows|off|"),
+        ("not on after", "apps now: exe|on|", "apps now: exe|off|"),
         ("no wine", "wine: wine-10.0 (Debian 10.0~repack-6)", "wine: sh: 1: wine: not found"),
         ("no 32-bit side", "allowed: i386", "allowed: "),
         ("no drive", "drive: exit status 0", "drive: exit status 5"),
-        ("64-bit does not run", "64-bit Windows program says: Microsoft Windows 10.0.19045", "64-bit Windows program says: "),
-        ("32-bit does not run", "32-bit Windows program says: Microsoft Windows 10.0.19045", "32-bit Windows program says: "),
+        ("64-bit does not run", "64-bit .exe program says: Microsoft Windows 10.0.19045", "64-bit .exe program says: "),
+        ("32-bit does not run", "32-bit .exe program says: Microsoft Windows 10.0.19045", "32-bit .exe program says: "),
         ("sandbox leaks", "could not read it", "IT READ THE FILE"),
         ("no window", "Notepad running: 1", "Notepad running: 0"),
         ("installer does not open", "installer window running: 1", "installer window running: 0"),
         ("7-Zip does not run", "7-Zip says: 7-Zip 24.09", "7-Zip says: "),
         ("7-Zip window missing", "window program running: 1", "window program running: 0"),
-        ("off does not stop", "the Windows layer is switched off", "Notepad started"),
-        ("off fails", "switched off: exit status 0; windows|off|", "switched off: exit status 5; windows|on|"),
-        ("on again fails", "switched on again: exit status 0; windows|on|", "switched on again: exit status 0; windows|off|"),
-        ("click did nothing", "the password: windows|on|", "the password: windows|off|"),
-        ("on before the click", "before the click: windows|off|", "before the click: windows|on|"),
+        ("off does not stop", "the .exe layer is switched off", "Notepad started"),
+        ("off fails", "switched off: exit status 0; exe|off|", "switched off: exit status 5; exe|on|"),
+        ("on again fails", "switched on again: exit status 0; exe|on|", "switched on again: exit status 0; exe|off|"),
+        ("click did nothing", "the password: exe|on|", "the password: exe|off|"),
+        ("on before the click", "before the click: exe|off|", "before the click: exe|on|"),
         ("Wi-Fi not connected", "wlan0:wifi:connected:Dawn Test", "wlan0:wifi:disconnected:"),
         ("extras not there", "extras on the disk: wine-mono-9.4.0-x86.msi", "extras on the disk: "),
         (".NET does not run", "PROBE-NET ok", "PROBE-NET failed"),
         (".NET gives a wrong sum", "sum=338350", "sum=1"),
-        ("launcher did not set up .NET", "setting up .NET in your Windows drive", "nothing to say"),
+        ("launcher did not set up .NET", "setting up .NET in your .exe drive", "nothing to say"),
         ("runtime not in the drive", "the runtime in the drive: mono-2.0", "the runtime in the drive: "),
         ("second .NET does not run", "a second .NET program, runs: 1", "a second .NET program, runs: 0"),
         ("runtime put in twice", "took 3 seconds; the launcher said: ",
-         "took 3 seconds; the launcher said: open-app: setting up .NET in your Windows drive (once, a few seconds);"),
+         "took 3 seconds; the launcher said: open-app: setting up .NET in your .exe drive (once, a few seconds);"),
         ("no sound card", "sound cards in the kernel: 1", "sound cards in the kernel: 0"),
         ("no sound devices", "PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000",
          "PROBE-SOUND devices=0 played=no"),
@@ -2759,36 +3307,36 @@ print("nothing:", len(bt.judge_apps("", False)))
 EOF
 )
 check boot-test-apps-parts "apps, good: []
-was on before: Windows apps were not off (or not listed) before they were turned on
+was on before: PC programs were not off (or not listed) before they were turned on
 no settings window: not seen: Settings window open: 1
-install failed: not seen: turning Windows apps on: exit status 0
-not on after: not seen: kinds of apps now: windows|on|light|Windows apps
-no wine: Wine, or its 32-bit side, is not there after turning Windows apps on
-no 32-bit side: Wine, or its 32-bit side, is not there after turning Windows apps on
-no drive: the Windows drive could not be set up
-64-bit does not run: a 64-bit Windows program did not run
-32-bit does not run: a 32-bit Windows program did not run
-sandbox leaks: not seen: a Windows program and a private file: could not read it
-no window: a Windows program with a window (Notepad) did not start
+install failed: not seen: turning PC programs on: exit status 0
+not on after: not seen: kinds of apps now: exe|on|light|PC programs (.exe)
+no wine: Wine, or its 32-bit side, is not there after turning PC programs on
+no 32-bit side: Wine, or its 32-bit side, is not there after turning PC programs on
+no drive: the .exe drive could not be set up
+64-bit does not run: a 64-bit .exe program did not run
+32-bit does not run: a 32-bit .exe program did not run
+sandbox leaks: not seen: a .exe program and a private file: could not read it
+no window: a .exe program with a window (Notepad) did not start
 installer does not open: the 7-Zip installer (a program from outside) did not open
 7-Zip does not run: 7-Zip, installed by its own installer, did not run
 7-Zip window missing: 7-Zip's window program did not start
-off does not stop: switching Windows apps off did not stop them from being used
-off fails: switching Windows apps off did not stop them from being used
-on again fails: Windows apps could not be switched on again
-click did nothing: the switch in Settings, clicked, with its question and the password window, did not turn Windows apps on
-on before the click: the switch in Settings, clicked, with its question and the password window, did not turn Windows apps on
+off does not stop: switching PC programs off did not stop them from being used
+off fails: switching PC programs off did not stop them from being used
+on again fails: PC programs could not be switched on again
+click did nothing: the switch in Settings, clicked, with its question and the password window, did not turn PC programs on
+on before the click: the switch in Settings, clicked, with its question and the password window, did not turn PC programs on
 Wi-Fi not connected: connecting to a Wi-Fi network in Settings (name, password) did not work
-extras not there: the .NET runtime was not put on the disk when Windows apps were turned on (the layer said: )
-.NET does not run: a .NET program did not run in the Windows drive
-.NET gives a wrong sum: a .NET program did not run in the Windows drive
-launcher did not set up .NET: opening the first .NET program did not put the .NET runtime into the Windows drive (the launcher said: op
-runtime not in the drive: the .NET runtime is not in the Windows drive after the first .NET program
+extras not there: the .NET runtime was not put on the disk when PC programs were turned on (the layer said: )
+.NET does not run: a .NET program did not run in the .exe drive
+.NET gives a wrong sum: a .NET program did not run in the .exe drive
+launcher did not set up .NET: opening the first .NET program did not put the .NET runtime into the .exe drive (the launcher said: open-
+runtime not in the drive: the .NET runtime is not in the .exe drive after the first .NET program
 second .NET does not run: a second .NET program did not run at once, or the .NET runtime was put in a second time
 runtime put in twice: a second .NET program did not run at once, or the .NET runtime was put in a second time
 no sound card: the virtual PC's sound card was not seen by the system
-no sound devices: a Windows program could not play a sound
-tone not played: a Windows program could not play a sound
+no sound devices: a .exe program could not play a sound
+tone not played: a .exe program could not play a sound
 no .NET window: a .NET program could not show a window and close it
 window not in the list: the window of a .NET program was never in the desktop's list of windows
 the Windows extras: the .NET test program was not built on the test computer, so .NET and sound were not tried
@@ -2801,7 +3349,7 @@ offline: []
 unfinished: ['the part about the kinds of apps did not finish']
 nothing: 26" "$got"
 
-# ---- 20. the boot test's judge of Android apps -------------------------------------
+# ---- 20. the boot test's judge of phone apps -------------------------------------
 
 got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'
 import importlib.util, sys
@@ -2809,59 +3357,59 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
 bt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bt)
-good = """kinds of apps: windows|on|light|Windows apps;android|off|heavy|Android apps;mac|planned|light|Mac apps;
+good = """kinds of apps: exe|on|light|PC programs (.exe);apk|off|heavy|Phone apps (.apk);apple|planned|light|Apple-computer programs (.app);
 the switch in Settings started the set-up: 1
-turning Android apps on: finished 95 seconds after the click
-kinds of apps now: android|on|heavy|Android apps
+turning phone apps on: finished 95 seconds after the click
+kinds of apps now: apk|on|heavy|Phone apps (.apk)
 its own check: summary: 9 passed, 0 failed, 0 warnings
 where apt would take things from: waydroid 1 line(s) from Waydroid's source; lxc: 1:6.0.4-4+b3
-an app from outside, F-Droid: 12774751 bytes, sha256 abc, seen as android-apk
+an app from outside, F-Droid: 12774751 bytes, sha256 abc, seen as apk
 Android's list of apps has it: 1, 52 seconds after the double-click
 Android started for the app: 1
-audit with Android apps on: summary: 95 passed, 0 failed, 3 warnings, 1 skipped
-switched off: exit status 0; android|off|heavy|Android apps; open-app then says: open-app: the Android layer is switched off. Turn it on in Settings
+audit with phone apps on: summary: 95 passed, 0 failed, 3 warnings, 1 skipped
+switched off: exit status 0; apk|off|heavy|Phone apps (.apk); open-app then says: open-app: the phone-app layer is switched off. Turn it on in Settings
 after switching off: Android running 0, its service inactive"""
 print("android, good:", bt.judge_android(good, True))
 for what, old, new in (
-        ("was on before", "android|off|heavy|Android apps;mac", "android|on|heavy|Android apps;mac"),
+        ("was on before", "apk|off|heavy|Phone apps (.apk);apple", "apk|on|heavy|Phone apps (.apk);apple"),
         ("click did nothing", "started the set-up: 1", "started the set-up: 0"),
-        ("not on after", "apps now: android|on|", "apps now: android|off|"),
+        ("not on after", "apps now: apk|on|", "apps now: apk|off|"),
         ("own check fails", "9 passed, 0 failed, 0 warnings", "8 passed, 1 failed, 0 warnings"),
         ("not from its source", "waydroid 1 line(s)", "waydroid 0 line(s)"),
         ("app not installed", "apps has it: 1", "apps has it: 0"),
         ("Android not started", "started for the app: 1", "started for the app: 0"),
         ("audit fails", "95 passed, 0 failed, 3 warnings", "94 passed, 1 failed, 3 warnings"),
-        ("off fails", "switched off: exit status 0; android|off|", "switched off: exit status 5; android|on|"),
-        ("off does not stop", "the Android layer is switched off", "F-Droid opened"),
+        ("off fails", "switched off: exit status 0; apk|off|", "switched off: exit status 5; apk|on|"),
+        ("off does not stop", "the phone-app layer is switched off", "F-Droid opened"),
         ("still running", "Android running 0", "Android running 1")):
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_android(good.replace(old, new), True)))
 # the other project's servers do not answer: said, the rest not tried, and not held against the image
-down = good.replace("apps now: android|on|", "apps now: android|off|") + "\nswitch says: personal-os-add-android: the Android system could not be fetched (the whole report is in ...)"
+down = good.replace("apps now: apk|on|", "apps now: apk|off|") + "\nswitch says: personal-os-add-phone-apps: the phone system could not be fetched (the whole report is in ...)"
 print("servers down:", bt.judge_android(down, True))
 no_app = "\n".join(line for line in good.splitlines() if not line.startswith(("Android's list", "Android started", "audit with", "an app from")))
-no_app += "\nan app from outside, F-Droid: not tried (Android apps are not on, or the file could not be downloaded)"
+no_app += "\nan app from outside, F-Droid: not tried (phone apps are not on, or the file could not be downloaded)"
 print("no app file:", bt.judge_android(no_app, True))
 print("unfinished:", bt.judge_android(good, False))
 print("nothing:", len(bt.judge_android("", False)))
 EOF
 )
 check boot-test-android-parts "android, good: []
-was on before: Android apps were not listed as off before they were turned on
-click did nothing: the switch in Settings, clicked, with its warning about memory and the password window, did not start turning Android apps on
-not on after: turning Android apps on did not work
+was on before: phone apps were not listed as off before they were turned on
+click did nothing: the switch in Settings, clicked, with its warning about memory and the password window, did not start turning phone apps on
+not on after: turning phone apps on did not work
 own check fails: the Android set-up's own check found something wrong
 not from its source: apt does not see Waydroid in its makers' source
-app not installed: an Android app file, opened like a double-click, was not installed
-Android not started: opening an Android app file did not start Android
-audit fails: the audit reports a failure while Android apps are on
-off fails: switching Android apps off did not stop them from being used
-off does not stop: switching Android apps off did not stop them from being used
+app not installed: a phone app file, opened like a double-click, was not installed
+Android not started: opening a phone app file did not start Android
+audit fails: the audit reports a failure while phone apps are on
+off fails: switching phone apps off did not stop them from being used
+off does not stop: switching phone apps off did not stop them from being used
 still running: Android was still running after its kind of app was switched off
-Android apps: a download did not work this time, so the rest of this part was not tried
+phone apps: a download did not work this time, so the rest of this part was not tried
 servers down: []
 no app file: []
-unfinished: ['the part about Android apps did not finish']
+unfinished: ['the part about phone apps did not finish']
 nothing: 4" "$got"
 
 # ---- 21. the boot test's judge of virtual PCs ----------------------------------------
@@ -2889,7 +3437,7 @@ good = """this computer: processors with hardware help for virtual PCs: 0; /dev/
 turned on at 4 GB: exit status 5; it said: personal-os-module: need at least 5.4 GB of memory
 QEMU there after that: no
 turned on, told that the computer has 8 GB: exit status 0 after 70 seconds
-the layer now: windows-pc|on|heavy|Windows itself, in a virtual PC
+the layer now: vpc|on|heavy|the other system itself, in a virtual PC
 QEMU: QEMU emulator version 10.0.13; swtpm: TPM emulator version 0.7.1
 firmware files: OVMF_CODE_4M.fd OVMF_CODE_4M.ms.fd OVMF_CODE_4M.secboot.fd OVMF_VARS_4M.fd OVMF_VARS_4M.ms.fd
 TPM cards QEMU has: name "tpm-crb" name "tpm-tis"
@@ -2907,7 +3455,7 @@ for what, old, new in (
         ("refused at 4 GB", "turned on at 4 GB: exit status 5", "turned on at 4 GB: exit status 0"),
         ("QEMU there after the refusal", "QEMU there after that: no", "QEMU there after that: /usr/bin/qemu-system-x86_64"),
         ("not turned on", "8 GB: exit status 0", "8 GB: exit status 100"),
-        ("layer not on", "windows-pc|on|", "windows-pc|off|"),
+        ("layer not on", "vpc|on|", "vpc|off|"),
         ("no TPM program", "swtpm: TPM emulator version 0.7.1", "swtpm: sh: swtpm: not found"),
         ("no secure boot firmware", "OVMF_CODE_4M.secboot.fd ", ""),
         ("no TPM card", 'name "tpm-crb" ', ""),

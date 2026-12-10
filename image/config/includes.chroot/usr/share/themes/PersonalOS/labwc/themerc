@@ -1,10 +1,10 @@
-# Personal OS window theme ("Dawn"): dark ink surfaces and one warm accent.
-# The three window buttons are the pictures next to this file (drawn by
-# image/art/make-art.py): a bar puts a window away, a ring makes it fill the
-# screen, the dot closes it.
-#
-# To change colours for yourself, put the lines you want in
-# ~/.config/labwc/themerc-override and choose "Reload settings" in the desktop menu.
+# Personal OS window theme ("Dawn"). Made by personal-os-look from your look
+# settings (Settings, Look), together with the pictures next to it. Do not edit this
+# file: it is made again whenever the look changes. Your own lines go in
+# ~/.config/personal-os/custom/windows.themerc, which is added at the end (or in
+# ~/.config/labwc/themerc-override, which the desktop reads after everything else).
+# The three window buttons are pictures: a bar puts a window away, a ring makes it fill
+# the screen, the dot closes it.
 
 border.width: 1
 window.titlebar.padding.width: 10

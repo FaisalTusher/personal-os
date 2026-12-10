@@ -40,6 +40,35 @@ check_has() { # name text regex
   fi
 }
 
+# ---- 0. the look tool, as the tests below use it -----------------------------------
+# personal-os-look makes the settings files of the rail, the launcher, the windows and the other programs
+# from one list of settings. A copy of the original look is made here once, as a new account gets it, for
+# the tests that read what the rail and the launcher are made from. The programs that the tool tells to
+# read their files again are made-up ones that write down what they were asked.
+
+PY=$(command -v python3)
+L=$BIN/personal-os-look
+mkdir -p "$T/lookbin"
+for _p in swaybg swayidle pkill makoctl labwc; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/look-calls"\n' "$_p" "$T" > "$T/lookbin/$_p"
+  chmod +x "$T/lookbin/$_p"
+done
+printf '\377\330\377\340 a jpeg' > "$T/default.jpg"
+echo "quiet splash" > "$T/cmdline"
+lookhome() { # a fresh home folder with the settings files as a new account gets them
+  rm -rf "$1"; mkdir -p "$1"; cp -R "$INC/etc/skel/.config" "$1/.config"
+}
+lookrun() { # HOME-FOLDER args... : the tool, in an environment of its own
+  _h=$1; shift
+  env -i HOME="$_h" PATH="$T/lookbin:/usr/bin:/bin" LANG=C.UTF-8 PERSONAL_OS_LOOK_ALLOW_ROOT=1 \
+    PERSONAL_OS_LOOK_TEMPLATES="$REPO/desktop/data/look" PERSONAL_OS_LOOK_THEMES="$REPO/desktop/data/themes" \
+    PERSONAL_OS_DEFAULT_WALLPAPER="$T/default.jpg" PERSONAL_OS_CMDLINE="$T/cmdline" "$PY" "$L" "$@"
+}
+lookhome "$T/made"
+lookrun "$T/made" apply >"$T/made.log" 2>&1
+check look-original-made-exit 0 "$?"
+check look-original-made-files 10 "$(find "$T/made/.config" -type f \( -path '*/waybar/*' -o -path '*/fuzzel/*' -o -path '*/mako/*' -o -path '*/foot/*' -o -path '*/swaylock/*' -o -path '*/gtk-*/*' -o -name themerc-override \) | wc -l | tr -d ' ')"
+
 # ---- 1. starting the desktop -------------------------------------------------
 
 mkdir -p "$T/bin"
@@ -246,10 +275,11 @@ print("conf missing:", g.read_conf(os.path.join(tmp, "nothing")) == g.DEFAULTS)
 picture = os.path.join(tmp, "pic.jpg")
 open(picture, "w").write("x")
 sheet = os.path.join(tmp, "sheet.css")
-open(sheet, "w").write('window { background-image: url("@WALLPAPER@"); }')
+open(sheet, "w").write('window { background-image: linear-gradient(red, blue), url("@WALLPAPER@"); }')
 g.CSS_FILES = (os.path.join(tmp, "no.css"), sheet)
-print("css:", g.css_text({"wallpaper": picture}) == 'window { background-image: url("file://%s"); }' % picture,
-      g.css_text({"wallpaper": os.path.join(tmp, "gone.jpg")}), g.css_text({"wallpaper": picture + '");x'}))
+print("css:", g.css_text({"wallpaper": picture}) == 'window { background-image: linear-gradient(red, blue), url("file://%s"); }' % picture,
+      g.css_text({"wallpaper": os.path.join(tmp, "gone.jpg")}), g.css_text({"wallpaper": picture + '");x'}),
+      g.css_text({"wallpaper": "none"}))
 os.environ["XDG_RUNTIME_DIR"] = tmp
 g.leave_mark()
 print("mark:", os.path.exists(os.path.join(tmp, g.DONE_MARK)), os.path.getsize(os.path.join(tmp, g.DONE_MARK)))
@@ -276,7 +306,7 @@ people: [('amir', 'amir'), ('zoe', 'Zoe Example')]
 range: (500, 1001) (1000, 60000)
 conf: [('clock', 'no'), ('session', 'my-desktop --flag'), ('wallpaper', '/srv/pic.jpg')]
 conf missing: True
-css: True window { background-image: url(\"\"); } window { background-image: url(\"\"); }
+css: True window { background-image: linear-gradient(red, blue); } window { background-image: linear-gradient(red, blue); } window { background-image: linear-gradient(red, blue); }
 mark: True 0
 mark without a folder: False
 demo: (True, '') (False, 'wrong')" "$got"
@@ -413,25 +443,27 @@ stage() { # NAME [VAR=value...] -> the staged tree in $T/NAME
 S=all; stage S=all
 check stage-all-exit 0 "$?"
 A=$T/all/config
-I=$A/includes.chroot_after_packages
+I=$T/all/pkgroot                 # the files of the system: the tree that is made into the package
 for f in package-lists/splash.list.chroot package-lists/login.list.chroot hooks/live/5500-personal-os-splash.hook.chroot \
-         hooks/live/5600-personal-os-login.hook.chroot includes.chroot_after_packages/usr/local/bin/personal-os-greeter \
-         includes.chroot_after_packages/usr/local/bin/personal-os-desktop includes.chroot_after_packages/etc/greetd/config.toml \
-         includes.chroot_after_packages/usr/share/personal-os/greeter.css includes.chroot_after_packages/etc/personal-os/greeter.conf \
-         includes.chroot_after_packages/usr/share/plymouth/themes/personal-os/watermark.png; do
+         hooks/live/5600-personal-os-login.hook.chroot; do
   check "stage-all-has-${f##*/}" yes "$([ -s "$A/$f" ] && echo yes || echo no)"
 done
+for f in usr/local/bin/personal-os-greeter usr/local/bin/personal-os-desktop etc/greetd/config.toml \
+         usr/share/personal-os/greeter.css etc/personal-os/greeter.conf usr/share/plymouth/themes/personal-os/watermark.png; do
+  check "stage-all-has-${f##*/}" yes "$([ -s "$I/$f" ] && echo yes || echo no)"
+done
+check stage-all-makes-the-package yes "$([ -s "$A/includes.chroot_after_packages/var/tmp/personal-os-package/personal-os.deb" ] && echo yes || echo no)"
 check stage-all-programs-can-run "" "$(find "$I/usr/local/bin" "$I/usr/share/personal-os/initramfs" "$A/hooks/live" -type f ! -perm -0111 \( -name '*personal-os*' -o -name 'plymouth-hook' \) | head -n 3)"
 check_has stage-all-quiet-start "$(cat "$I/etc/default/grub.d/50-personal-os.cfg")" ' quiet splash loglevel=3"$'
 S=nosplash; stage S=nosplash WITH_SPLASH=0
 check stage-nosplash-exit 0 "$?"
-check stage-nosplash-leaves-out "" "$(find "$T/nosplash/config" -name 'splash.list.chroot' -o -name '*plymouth*' -o -name '*personal-os-splash*' -o -name 'initramfs' | head -n 3)"
-check stage-nosplash-no-quiet-words 0 "$(grep -c 'splash\|quiet' "$T/nosplash/config/includes.chroot_after_packages/etc/default/grub.d/50-personal-os.cfg")"
+check stage-nosplash-leaves-out "" "$(find "$T/nosplash/config" "$T/nosplash/pkgroot" -name 'splash.list.chroot' -o -name '*plymouth*' -o -name '*personal-os-splash*' -o -name 'initramfs' | head -n 3)"
+check stage-nosplash-no-quiet-words 0 "$(grep -c 'splash\|quiet' "$T/nosplash/pkgroot/etc/default/grub.d/50-personal-os.cfg")"
 check stage-nosplash-keeps-login yes "$([ -s "$T/nosplash/config/package-lists/login.list.chroot" ] && echo yes || echo no)"
 S=nologin; stage S=nologin WITH_LOGIN_SCREEN=0
 check stage-nologin-exit 0 "$?"
-check stage-nologin-leaves-out "" "$(find "$T/nologin/config" -name 'login.list.chroot' -o -name '*greet*' -o -name '*personal-os-login*' -o -path '*getty@*' | head -n 3)"
-check stage-nologin-keeps-desktop-start yes "$([ -x "$T/nologin/config/includes.chroot_after_packages/usr/local/bin/personal-os-desktop" ] && echo yes || echo no)"
+check stage-nologin-leaves-out "" "$(find "$T/nologin/config" "$T/nologin/pkgroot" -name 'login.list.chroot' -o -name '*greet*' -o -name '*personal-os-login*' -o -path '*getty@*' | head -n 3)"
+check stage-nologin-keeps-desktop-start yes "$([ -x "$T/nologin/pkgroot/usr/local/bin/personal-os-desktop" ] && echo yes || echo no)"
 S=bad; stage S=bad WITH_SPLASH=yes
 check stage-bad-switch-stops 1 "$?"
 check_has stage-bad-switch-says "$(cat "$T/bad.log")" "switches take 0 or 1, not 'yes'"
@@ -452,9 +484,11 @@ for _d in /usr/bin /bin; do
   done
 done
 printf '#!/bin/sh\nPATH="%s/hostbin" PERSONAL_OS_ROOT="%s/sroot" exec sh "%s/personal-os-module" "$@"\n' "$T" "$T" "$BIN" > "$T/bin/the-module"
-printf '#!/bin/sh\necho "wallpaper=/x.jpg"; echo "accent=%s"; echo "rail=left"\n' '${LOOK_ACCENT:-#5aa9ff}' > "$T/bin/the-look"
+lookhome "$T/settings-home"
+printf '#!/bin/sh\nexec env -i HOME="%s" PATH="%s/lookbin:/usr/bin:/bin" LANG=C.UTF-8 PERSONAL_OS_LOOK_ALLOW_ROOT=1 PERSONAL_OS_LOOK_TEMPLATES="%s/desktop/data/look" PERSONAL_OS_LOOK_THEMES="%s/desktop/data/themes" PERSONAL_OS_DEFAULT_WALLPAPER="%s/default.jpg" PERSONAL_OS_CMDLINE="%s/cmdline" "%s" "%s" "$@"\n' \
+  "$T/settings-home" "$T" "$REPO" "$REPO" "$T" "$T" "$PY" "$L" > "$T/bin/the-look"
 chmod +x "$T/bin/the-module" "$T/bin/the-look"
-got=$(PERSONAL_OS_MODULE="$T/bin/the-module" PERSONAL_OS_LOOK="$T/bin/the-look" PERSONAL_OS_SHARE="$REPO/desktop/data" \
+got=$(PERSONAL_OS_MODULE="$T/bin/the-module" PERSONAL_OS_LOOK="$T/bin/the-look" PERSONAL_OS_SHARE="$INC/usr/share/personal-os" \
   XDG_CONFIG_HOME="$T/no-config" python3 - "$BIN/personal-os-settings" <<'EOF'
 import importlib.machinery, importlib.util, os, sys
 sys.dont_write_bytecode = True
@@ -465,27 +499,27 @@ loader.exec_module(s)
 print("fields:", s.fields("a=1\nb=x=y\nnote=one\nnote=two\nplain line\n"))
 print("sizes:", [s.size_words(v) for v in (350, "1900", 999, 1000, 0, None, "many")])
 print("layers:", [(e["name"], e["state"], e["weight"]) for e in s.layers()])
-windows = s.layer("windows")
+windows = s.layer("exe")
 print("windows:", windows["title"], windows["download_mb"], windows["verdict"], s.layer("nothing"))
 print("light:", s.on_question(windows))
 again = dict(windows, installed="yes")
 print("again:", s.on_question(again)[1:])
 live = dict(windows, live="yes")
 print("live:", "live session" in s.on_question(live)[1], s.on_question(live)[2:])
-heavy = {"title": "Android apps", "verdict": "tight+busy", "download_mb": "1200", "disk_mb": "3500", "installed": "no",
-         "memory_words": ["Android apps take about 2.0 GB.", "The PC can become slow, or hang."]}
+heavy = {"title": "phone apps", "verdict": "tight+busy", "download_mb": "1200", "disk_mb": "3500", "installed": "no",
+         "memory_words": ["phone apps take about 2.0 GB.", "The PC can become slow, or hang."]}
 title, text, button, warning = s.on_question(heavy)
-print("heavy:", title, "|", button, warning, "|", text.endswith("Android apps take about 2.0 GB. The PC can become slow, or hang."))
-# the real Android layer says where it comes from, in place of the words about Debian
-android = s.layer("android")
+print("heavy:", title, "|", button, warning, "|", text.endswith("phone apps take about 2.0 GB. The PC can become slow, or hang."))
+# the real phone-app layer says where it comes from, in place of the words about Debian
+android = s.layer("apk")
 question = s.on_question(dict(android, verdict="ok"))[1]
 print("android:", android["helper"], "come from the Waydroid project" in question,
-      "Debian's package sources" in question, "about 1.0 GB" in question, "about 2.2 GB" in question)
-print("after:", s.after_on_words(windows).startswith("Open a Windows program"), "disc image" in s.after_on_words(s.layer("windows-pc")),
+      "the system's package sources" in question, "about 1.0 GB" in question, "about 2.2 GB" in question)
+print("after:", s.after_on_words(windows).startswith("Open an .exe or .msi"), "disc image" in s.after_on_words(s.layer("vpc")),
       s.after_on_words({}).startswith("Open a file of that kind"), s.after_on_words({"after_on": "  "}).startswith("Open a file"))
 print("busy:", s.parse_arguments(["busy", "--text", "T", "--seconds", "30"])["seconds"], s.parse_arguments(["busy"]),
       "|", s.parse_arguments(["busy", "--text", "T", "--seconds", "soon"]))
-print("refused:", s.on_question({"title": "Android apps", "verdict": "refuse", "memory_words": "They stay off."}))
+print("refused:", s.on_question({"title": "phone apps", "verdict": "refuse", "memory_words": "They stay off."}))
 print("terse:", s.split_terse(r"*:Home\: upstairs:82:WPA2"), s.split_terse(r"a\\b:c"))
 found = s.wifi_networks(" :Cafe:64:WPA2 WPA3\n*:Home\\: up:51:WPA2\n :Home\\: up:82:WPA2\n :Open:47:\n ::90:WPA2\n :Weak:x:WPA3\nrubbish\n :Cafe:70:WPA2\n")
 print("wifi:", [(e["ssid"], e["signal"], e["in_use"]) for e in found])
@@ -494,28 +528,45 @@ print("bars:", [s.bars(v) for v in (0, 25, 26, 50, 51, 75, 76, 100)])
 print("volume:", s.volume_of("Volume: 0.45"), s.volume_of("Volume: 1.00 [MUTED]"), s.volume_of("no such node"))
 print("brightness:", s.brightness_of("intel_backlight,backlight,12000,50%,24000"), s.brightness_of("led,leds,0,0%,1"), s.brightness_of(""))
 print("arguments:", s.parse_arguments([])["page"], s.parse_arguments(["network"])["page"], s.parse_arguments(["nowhere"]),
-      "|", s.parse_arguments(["apps", "--want", "windows", "--file", "/a b/x.exe"])["file"],
+      "|", s.parse_arguments(["apps", "--want", "exe", "--file", "/a b/x.exe"])["file"],
       "|", s.parse_arguments(["ask", "--text", "T", "--ok", "Go", "--warning"])["ok"], s.parse_arguments(["ask"]),
       "|", s.parse_arguments(["apps", "--sideways"]), "|", s.parse_arguments(["apps", "--want"]))
-print("accent:", s.accent_now(), s.accent_now("accent=#12345\n"), s.accent_now("accent=#ABCDEF\n"), s.accent_now(""))
+pages = ('{"keys": [{"name": "a", "kind": "color", "value": "#fff", "group": "g1"}, {"name": "b", "kind": "int", "value": "3", "group": "g2"}, '
+         '{"name": "c", "kind": "int", "value": "3", "group": "login"}], "groups": [{"id": "g1", "title": "One", "about": ""}, '
+         '{"id": "g2", "title": "Two", "about": ""}, {"id": "login", "title": "Login", "about": ""}, {"id": "g3", "title": "Empty", "about": ""}]}')
+state = s.look_state(pages)
+print("look state:", s.look_state("not json"), s.look_state("[]"), s.look_state('{"keys": [1], "groups": []}'), state is not None)
+print("look groups:", [(g["id"], [k["name"] for k in ks]) for g, ks in s.look_groups(state)], [g["id"] for g, ks in s.look_groups(state, leave_out=("g1",))])
+state["login_screen"] = False
+print("no login screen:", [g["id"] for g, ks in s.look_groups(state)])
+everything = ["orb", "files", "web", "clock", "power"]
+print("rail order:", s.rail_order(["web", "orb", "nonsense"], everything))
+print("rail switched:", s.rail_switched(["orb", "clock"], everything, "web", True), s.rail_switched(["orb", "web", "clock"], everything, "web", False),
+      s.rail_switched(["orb"], everything, "power", True), s.rail_switched([], everything, "files", True))
+print("rail moved:", s.rail_moved(["a", "b", "c"], "b", -1), s.rail_moved(["a", "b", "c"], "a", -1), s.rail_moved(["a", "b", "c"], "c", 1), s.rail_moved(["a", "b", "c"], "x", 1))
+print("colour:", s.rgba_hex(1, 0.5, 0), s.rgba_hex(-1, 2, 0.2))
+print("spin:", s.spin_text(10.4, "int"), s.spin_text(0.97, "float"), s.spin_text(1.0, "float"), s.spin_text(0.5, "float"))
 sheet = s.css_text()
-print("style sheet:", "@ACCENT@" in sheet, sheet.count("#5aa9ff") >= 4, "window#settings" in sheet)
+print("style sheet:", "window#settings" in sheet, "@" in sheet.replace("@define-color", ""), "#ffc23d" in sheet)
+sheet_again = s.css_text(original=True)
+print("original sheet:", sheet_again == "", "window#settings" in sheet_again)
+print("icons:", s.icons_folder().endswith("shell"))
 facts = dict(s.about_facts())
-print("about:", sorted(facts) == sorted(set(facts)), "Kernel" in facts, "Memory" in facts)
+print("about:", sorted(facts) == sorted(set(facts)), "System" in facts, "Kernel" in facts, "Built on" in facts, "Memory" in facts)
 EOF
 )
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
 sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
-layers: [('windows', 'off', 'light'), ('android', 'off', 'heavy'), ('mac', 'planned', 'light'), ('windows-pc', 'off', 'heavy'), ('iphone', 'impossible', 'light')]
-windows: Windows apps 490 ok {}
-light: ('Turn Windows apps on?', \"This downloads about 490 MB and takes about 2.2 GB of disk space. Wine and its programs come from Debian's package sources and are kept up to date with the rest of the system. One extra that Debian does not have, the .NET runtime (85 MB of the download), comes from Wine's makers and must match a fixed fingerprint. A person's Windows drive starts at about 1.4 GB; the first .NET program adds about 0.3 GB to it.\\n\\nEach person who uses them needs about 1.7 GB more, in a folder of their own.\", 'Turn on', False)
+layers: [('exe', 'off', 'light'), ('apk', 'off', 'heavy'), ('apple', 'planned', 'light'), ('vpc', 'off', 'heavy'), ('ipa', 'impossible', 'light')]
+windows: PC programs (.exe) 490 ok {}
+light: ('Turn PC programs (.exe) on?', \"This downloads about 490 MB and takes about 2.2 GB of disk space. Wine and its programs come from the system's package sources and are kept up to date with the rest of the system. One extra that the package sources do not have, the .NET runtime (85 MB of the download), comes from Wine's makers and must match a fixed fingerprint. A person's drive for these programs starts at about 1.4 GB; the first .NET program adds about 0.3 GB to it.\\n\\nEach person who uses them needs about 1.7 GB more, in a folder of their own.\", 'Turn on', False)
 again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)
 live: True ('Turn on', False)
-heavy: Turn Android apps on? | Turn on anyway True | True
-android: personal-os-add-android True False True True
+heavy: Turn phone apps on? | Turn on anyway True | True
+android: personal-os-add-phone-apps True False True True
 after: True True True True
 busy: 30 busy needs --text | --seconds needs a number
-refused: ('Android apps stay off on this computer', 'They stay off.', None, True)
+refused: ('phone apps stay off on this computer', 'They stay off.', None, True)
 terse: ['*', 'Home: upstairs', '82', 'WPA2'] ['a\\\\b', 'c']
 wifi: [('Home: up', 51, True), ('Cafe', 70, False), ('Open', 47, False), ('Weak', 0, False)]
 keys: ['open', 'open', 'wpa-psk', 'wpa-psk', 'sae', 'wpa-psk', 'wep', 'other', 'other']
@@ -523,9 +574,56 @@ bars: [1, 1, 2, 2, 3, 3, 4, 4]
 volume: (45, False) (100, True) (None, False)
 brightness: 50 None None
 arguments: apps network there is no page called 'nowhere' | /a b/x.exe | Go ask needs --text | unknown option: --sideways | --want needs a value
-accent: #5aa9ff #ffc23d #ffc23d #ffc23d
-style sheet: False True True
-about: True True True" "$got"
+look state: None None None True
+look groups: [('g1', ['a']), ('g2', ['b']), ('login', ['c'])] ['g2', 'login']
+no login screen: ['g1', 'g2']
+rail order: [('web', True), ('orb', True), ('files', False), ('clock', False), ('power', False)]
+rail switched: ['orb', 'web', 'clock'] ['orb', 'clock'] ['orb', 'power'] ['files']
+rail moved: ['b', 'a', 'c'] ['a', 'b', 'c'] ['a', 'b', 'c'] ['a', 'b', 'c']
+colour: #ff8000 #00ff33
+spin: 10 0.97 1 0.5
+style sheet: True False True
+original sheet: False True
+icons: True
+about: True True False False True" "$got"
+# what the Updates page works out from the status, the history and the clock
+got=$(TZ=UTC PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$T/no-config" python3 - "$BIN/personal-os-settings" <<'EOF'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("settings", sys.argv[1])
+spec = importlib.util.spec_from_loader("settings", loader)
+s = importlib.util.module_from_spec(spec)
+loader.exec_module(s)
+now = 1800010000
+print("when:", [s.when_words(v, now) for v in (1800010000, 1800009950, 1800009900, 1800009000, 1800006400, 1800000000, 1799900000, 1799500000, 1798000000, 1800020000, "", "x", 0, None)])
+print("history:", s.update_history("1800000000|installed|Personal OS 0.2.0 -> 0.2.1\n1800000500|failed|download of 0.2.2\njunk\n|x|y\n1800000900|setting|mode = auto\n1800001000|rolled back|Personal OS 0.2.1 -> 0.2.0\n1800001100|refused|an update would remove programs\n1800001200|odd|something\n", now))
+print("history-limit:", len(s.update_history("\n".join("%d|installed|v%d" % (1800000000 + i, i) for i in range(20)), now)), s.update_history("", now))
+f = s.fields
+print("view-none:", s.update_view({})["known"], s.update_view({})["os_chip"], s.update_view({})["can_install"])
+v = s.update_view(f("installed=0.2.0\ncandidate=0.2.1\nos_update=1\nbase_count=1\nsecurity_count=0\nremove_count=0\nok=1\nchecked=1800009000\ndownload_mb=12\nreboot=0\nkept=2\ncan_rollback=no\nmode=auto\nsecurity=no\n"), now)
+print("view-ready:", v["os_line"], "|", v["os_chip"], "|", v["others_line"], "|", v["checked_line"], "|", v["install_line"], v["can_install"], v["restart"], v["problem"] == "", v["kept"], v["mode"], v["security"], v["can_rollback"], repr(v["rollback_line"]))
+v = s.update_view(f("installed=0.2.1\ncandidate=0.2.1\nos_update=0\nbase_count=0\nok=1\nchecked=1799900000\nreboot=1\ncan_rollback=yes\nlast_from=0.2.0\nmode=sometimes\nsecurity=perhaps\n"), now)
+print("view-current:", v["os_line"], "|", v["os_chip"], "|", v["others_line"], "|", v["checked_line"], "|", v["can_install"], v["restart"], v["mode"], v["security"], "|", v["rollback_line"])
+v = s.update_view(f("installed=0.2.1\ncandidate=0.2.2\nos_update=0\nskipped=1\nbase_count=2\nsecurity_count=2\nremove_count=1\nok=0\nerror=Could not reach the update servers. Is the network on?\nchecked=1800000000\ndownload_mb=300\n"), now)
+print("view-skipped:", v["os_line"], "|", v["os_chip"], "|", v["others_line"], "|", v["can_install"], v["removal"], "|", v["problem"], "|", v["install_line"] == "")
+v = s.update_view(f("installed=0.2.1\ncandidate=0.2.1\nok=0\nbase_count=1\nsecurity_count=0\n"), now)
+print("view-broken-numbers:", v["others_line"], v["problem"], v["checked_line"], v["can_rollback"], repr(v["rollback_line"]))
+print("modes:", [m[0] for m in s.UPDATE_MODES], [p[0] for p in s.PAGES][-3:])
+print("arguments:", s.parse_arguments(["updates"])["page"])
+EOF
+)
+check settings-update-logic "when: ['just now', 'just now', '1 minute ago', '16 minutes ago', '1 hour ago', '2 hours ago', 'yesterday', '5 days ago', '23 December 2026', 'just now', '', '', '', '']
+history: [('2 hours ago', 'something'), ('2 hours ago', 'Not installed: an update would remove programs'), ('2 hours ago', 'Put back: Personal OS 0.2.1 → 0.2.0'), ('2 hours ago', 'Changed: mode = auto'), ('2 hours ago', 'Did not work: download of 0.2.2'), ('2 hours ago', 'Installed: Personal OS 0.2.0 → 0.2.1')]
+history-limit: 8 []
+view-none: False ('Not looked at', 'chip-off') False
+view-ready: Version 0.2.0. Version 0.2.1 is ready. | ('Ready to install', 'chip-ready') | 1 update for the programs of this computer. | 16 minutes ago. | About 12 MB to download. True False True 2 auto no False ''
+view-current: Version 0.2.1. This is the newest version. | ('Up to date', 'chip') | No other updates are waiting. | Yesterday. | False True notify yes | Puts Personal OS 0.2.0 back. Version 0.2.1 is not offered again until a newer one comes.
+view-skipped: Version 0.2.1. Version 0.2.2 was taken away on purpose, and is not offered again until a newer one comes. | ('Could not look', 'chip-off') | 2 updates for the programs of this computer, 2 of them security fixes. | False True | Could not reach the update servers. Is the network on? | True
+view-broken-numbers: 1 update for the programs of this computer. The last look did not work. Not yet. False ''
+modes: ['notify', 'auto', 'off'] ['look', 'updates', 'about']
+arguments: updates" "$got"
+check settings-update-pkexec-fixed-program 1 "$(grep -c '\[PKEXEC, shutil.which(UPDATE) or UPDATE\] + command' "$BIN/personal-os-settings")"
+check settings-update-pkexec-is-the-systems 1 "$(grep -c '^PKEXEC = os.environ.get("PERSONAL_OS_PKEXEC", "pkexec")$' "$BIN/personal-os-settings")"
 S=$BIN/personal-os-settings
 # a Wi-Fi password is written into a file for NetworkManager and nowhere else:
 # never into a command line, where other programs could read it
@@ -546,18 +644,18 @@ doc = xml.dom.minidom.parse(sys.argv[1])
 actions = doc.getElementsByTagName("action")
 paths = sorted(a.getElementsByTagName("annotate")[0].firstChild.data for a in actions)
 allows = {n.firstChild.data for a in actions for d in a.getElementsByTagName("defaults") for n in d.childNodes if n.nodeType == 1}
-print("ok" if paths == ["/usr/local/bin/personal-os-module", "/usr/local/sbin/personal-os-audit"] and allows == {"auth_admin"} else (paths, allows))' "$POL" 2>&1)"
+print("ok" if paths == ["/usr/local/bin/personal-os-look", "/usr/local/bin/personal-os-module", "/usr/local/bin/personal-os-update", "/usr/local/sbin/personal-os-audit"] and allows == {"auth_admin"} else (paths, allows))' "$POL" 2>&1)"
 D=$REPO/desktop/data/personal-os-settings.desktop
 check_has settings-entry-exec "$(cat "$D")" '^Exec=personal-os-settings$'
 check_has settings-entry-icon "$(cat "$D")" '^Icon=personal-os-settings$'
 check settings-entry-icon-exists yes "$([ -s "$INC/usr/share/icons/hicolor/64x64/apps/personal-os-settings.png" ] && echo yes || echo no)"
 missing=
-for i in apps net-wifi vol look about lock-small settings; do [ -s "$INC/usr/share/personal-os/shell/$i.png" ] || missing="$missing $i"; done
+for i in apps net-wifi vol look about lock-small settings updates update update-restart; do [ -s "$INC/usr/share/personal-os/shell/$i.png" ] || missing="$missing $i"; done
 check settings-page-icons "" "$missing"
 # the rail and the desktop menu lead to it
-RAIL=$INC/etc/skel/.config/waybar/config
-check_has rail-settings-button "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings"$'
-check_has rail-network-opens-settings "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings network"$'
+RAIL=$T/made/.config/waybar/config
+check_has rail-settings-button "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings",?$'
+check_has rail-network-opens-settings "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings network",?$'
 check rail-no-text-tool-left 0 "$(grep -c 'nmtui' "$RAIL" "$INC/etc/skel/.config/labwc/menu.xml" | awk -F: '{n += $2} END {print n}')"
 check_has menu-settings "$(cat "$INC/etc/skel/.config/labwc/menu.xml")" '<command>personal-os-run personal-os-settings</command>'
 
@@ -588,7 +686,7 @@ if [ -n "$GUIPY" ] && command -v xvfb-run >/dev/null 2>&1; then
   printf '#!/bin/sh\nexit 0\n' > "$G/hostbin/qemu-system-x86_64"
   chmod +x "$G/hostbin/qemu-system-x86_64"
   printf '#!/bin/sh\nPATH="%s/hostbin" PERSONAL_OS_ROOT="%s/root" exec sh "%s/personal-os-module" "$@"\n' "$G" "$G" "$BIN" > "$G/bin/the-module"
-  printf '#!/bin/sh\necho "wallpaper=/x.jpg"; echo "accent=#ffc23d"; echo "rail=left"\n' > "$G/bin/the-look"
+  cp "$T/bin/the-look" "$G/bin/the-look"       # the real look tool, in a home folder of its own
   cat > "$G/bin/personal-os-vm" <<'MADEUP'
 #!/bin/sh
 echo "$*" >> "$VM_GUI_LOG"
@@ -603,7 +701,7 @@ exit 0
 MADEUP
   chmod +x "$G/bin/the-module" "$G/bin/the-look" "$G/bin/personal-os-vm"
   gui=$(PERSONAL_OS_MODULE="$G/bin/the-module" PERSONAL_OS_LOOK="$G/bin/the-look" PERSONAL_OS_VM="$G/bin/personal-os-vm" \
-    PERSONAL_OS_SHARE="$REPO/desktop/data" XDG_CONFIG_HOME="$G/cfg" \
+    PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
     timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/settings-gui-test.py" "$BIN/personal-os-settings" "$G" 2>&1)
   PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
   gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
@@ -612,74 +710,92 @@ MADEUP
     printf 'FAIL settings-gui-virtual-pcs\n%s\n' "$gui_bad"
   fi
   check settings-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
+
+  # ---- 7c. Settings: the Updates page; a made-up personal-os-update and a made-up password window ----
+  mkdir -p "$G/upd"
+  cat > "$G/bin/the-update" <<'MADEUP'
+#!/bin/sh
+echo "$*" >> "$UPDATE_GUI_LOG"
+if [ -e "$UPDATE_GUI_LOG.slow" ]; then echo "Looking..."; sleep 2; fi
+if [ -e "$UPDATE_GUI_LOG.fail" ]; then echo "personal-os-update: made-up failure: $1 did not work" >&2; exit 1; fi
+echo "Done."
+exit 0
+MADEUP
+  cat > "$G/bin/the-pkexec" <<'MADEUP'
+#!/bin/sh
+if [ -e "$UPDATE_GUI_LOG.dismissed" ]; then
+  echo "Error executing command as another user: Not authorized" >&2
+  echo "This incident has been reported." >&2
+  exit 126
+fi
+exec "$@"
+MADEUP
+  cat > "$G/bin/the-restart" <<'MADEUP'
+#!/bin/sh
+echo restart >> "$UPDATE_GUI_LOG"
+MADEUP
+  chmod +x "$G/bin/the-update" "$G/bin/the-pkexec" "$G/bin/the-restart"
+  gui=$(PERSONAL_OS_MODULE="$G/bin/the-module" PERSONAL_OS_LOOK="$G/bin/the-look" PERSONAL_OS_VM="$G/bin/personal-os-vm" \
+    PERSONAL_OS_UPDATE="$G/bin/the-update" PERSONAL_OS_PKEXEC="$G/bin/the-pkexec" PERSONAL_OS_RESTART="$G/bin/the-restart" \
+    PERSONAL_OS_UPDATE_STATE="$G/upd/state" UPDATE_GUI_LOG="$G/upd/update.log" \
+    PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/updates-gui-test.py" "$BIN/personal-os-settings" "$G/upd" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-updates\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-updates-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 45 ] && echo yes || echo no)"
+
+  # ---- 7d. Settings: the Look page, with the real look tool working in a home folder of its own ----
+  mkdir -p "$G/look"
+  lookhome "$G/look/home"
+  lookrun "$G/look/home" apply >"$G/look/apply.log" 2>&1
+  printf '#!/bin/sh\nexec env -i HOME="%s" PATH="%s/lookbin:/usr/bin:/bin" LANG=C.UTF-8 PERSONAL_OS_LOOK_ALLOW_ROOT=1 PERSONAL_OS_LOOK_TEMPLATES="%s/desktop/data/look" PERSONAL_OS_LOOK_THEMES="%s/desktop/data/themes" PERSONAL_OS_DEFAULT_WALLPAPER="%s/default.jpg" PERSONAL_OS_CMDLINE="%s/cmdline" "%s" "%s" "$@"\n' \
+    "$G/look/home" "$T" "$REPO" "$REPO" "$T" "$T" "$PY" "$L" > "$G/bin/the-look-page"
+  printf '#!/bin/sh\necho "$*" >> "%s/look/pkexec.log"\nexit 0\n' "$G" > "$G/bin/the-pkexec-look"
+  chmod +x "$G/bin/the-look-page" "$G/bin/the-pkexec-look"
+  gui=$(PERSONAL_OS_LOOK="$G/bin/the-look-page" PERSONAL_OS_PKEXEC="$G/bin/the-pkexec-look" PERSONAL_OS_SHARE="$INC/usr/share/personal-os" \
+    XDG_CONFIG_HOME="$G/cfg" timeout 240 xvfb-run -a -s "-screen 0 1280x1000x24" "$GUIPY" "$HERE/look-gui-test.py" "$BIN/personal-os-settings" "$G/look" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-look\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-look-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 60 ] && echo yes || echo no)"
 else
-  printf 'skipped: the Virtual PCs page in a window (needs GTK for Python and xvfb-run)\n'
+  printf 'skipped: the Virtual PCs and Updates pages in a window (needs GTK for Python and xvfb-run)\n'
 fi
 
-# ---- 8. the look helper, on copies of the real settings files ---------------------
+# ---- 8. the look tool: every colour, typeface, size, corner, place and text -------------------------
+# The checks are in look-test.py, which counts its own: the list of settings and the values each may
+# have, the looks, what is made from them (the rail, the launcher, the windows, the terminal, the lock
+# screen, the programs' style, the login screen), undo, sharing a look, your own additions, and that
+# nothing a person types can break out of the file it lands in. It needs only Python and no screen.
 
-L=$BIN/personal-os-look
-lookhome() { # a fresh home folder with the desktop's settings files as a new account gets them
-  rm -rf "$T/lh"; mkdir -p "$T/lh"
-  cp -R "$INC/etc/skel/.config" "$T/lh/.config"
-  : > "$T/look-calls"
-}
-printf '#!/bin/sh\necho "swaybg $*" >> "%s/look-calls"\n' "$T" > "$T/bin/swaybg"
-printf '#!/bin/sh\necho "pkill $*" >> "%s/look-calls"\n' "$T" > "$T/bin/pkill"
-chmod +x "$T/bin/swaybg" "$T/bin/pkill"
-look() { OUT=$(env -u XDG_CONFIG_HOME -u WAYLAND_DISPLAY HOME="$T/lh" PATH="$T/bin:/usr/bin:/bin" PERSONAL_OS_DEFAULT_WALLPAPER="$T/default.jpg" sh "$L" "$@" 2>&1); RC=$?; }
-printf '\377\330\377\340 a jpeg' > "$T/default.jpg"; printf '\377\330\377\340 mine' > "$T/mine.jpg"; printf '\211PNG\r\n\032\n png' > "$T/mine.png"
-lookhome; look show
-check look-defaults "0|wallpaper=$T/default.jpg|accent=#ffc23d|rail=left" "$RC|$(printf '%s' "$OUT" | head -n 3 | tr '\n' '|' | sed 's/|$//')"
-old=$(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c -i 'ffc23d')
-look accent '#5AA9FF'
-check look-accent-exit 0 "$RC"
-check look-accent-everywhere "0 $old" "$(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c -i 'ffc23d') $(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c '5aa9ff')"
-check look-accent-desktop-menu "menu.items.active.bg.color: #5aa9ff" "$(cat "$T/lh/.config/labwc/themerc-override")"
-check_has look-accent-rail-reloaded "$(cat "$T/look-calls")" '^pkill -u [0-9]+ -USR2 -x waybar$'
-look show; check_has look-accent-kept "$OUT" '^accent=#5aa9ff$'
-look accent '#ff8fb3'      # a second change finds the first one, not the original
-check look-accent-twice "0 $old" "$(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c '5aa9ff') $(cat "$T/lh/.config/gtk-3.0/gtk.css" "$T/lh/.config/waybar/style.css" "$T/lh/.config/fuzzel/fuzzel.ini" | grep -c 'ff8fb3')"
-check look-accent-menu-one-line 1 "$(grep -c '^menu.items.active.bg.color:' "$T/lh/.config/labwc/themerc-override")"
-# the files stay well-formed: the rail's settings are still JSON, the style sheet's braces match
-check look-accent-keeps-files-sound ok "$(python3 -c '
-import json, sys
-json.load(open(sys.argv[1])); t = open(sys.argv[2]).read()
-print("ok" if t.count("{") == t.count("}") else "braces")' "$T/lh/.config/waybar/config" "$T/lh/.config/waybar/style.css" 2>&1)"
-for bad in nonsense '#12345' '#1234567' 'ffc23d; rm -rf x' '#gggggg' ''; do
-  look accent "$bad"; check "look-accent-refuses-$(printf '%s' "$bad" | tr -c 'a-z0-9' '_')" 2 "$RC"
-done
-lookhome; look rail right
-check look-rail-right "0|  \"position\": \"right\",|  \"margin-right\": 10,|1" "$RC|$(grep '"position"' "$T/lh/.config/waybar/config")|$(grep '"margin-' "$T/lh/.config/waybar/config")|$(grep -c 'box-shadow: inset -3px 0 0 ' "$T/lh/.config/waybar/style.css")"
-look rail left
-check look-rail-left-again "  \"position\": \"left\",|  \"margin-left\": 10,|0" "$(grep '"position"' "$T/lh/.config/waybar/config")|$(grep '"margin-' "$T/lh/.config/waybar/config")|$(grep -c 'box-shadow: inset -3px 0 0 ' "$T/lh/.config/waybar/style.css")"
-check look-rail-same-as-new "" "$(diff "$INC/etc/skel/.config/waybar/config" "$T/lh/.config/waybar/config"; diff "$INC/etc/skel/.config/waybar/style.css" "$T/lh/.config/waybar/style.css")"
-look rail top; check look-rail-refuses-top 2 "$RC"
-lookhome; look wallpaper "$T/mine.jpg"
-check look-wallpaper-jpeg 0 "$RC"
-look show; check_has look-wallpaper-kept "$OUT" "^wallpaper=$T/mine.jpg\$"
-check_has look-wallpaper-lock-screen "$(cat "$T/lh/.config/swaylock/config")" "^image=$T/mine.jpg\$"
-check_has look-wallpaper-lock-ring "$(cat "$T/lh/.config/swaylock/config")" '^indicator-idle-visible$'
-look wallpaper "$T/mine.png"; check look-wallpaper-png 0 "$RC"
-look wallpaper /etc/passwd; check look-wallpaper-not-a-picture 3 "$RC"
-look wallpaper "$T/not-there.jpg"; check look-wallpaper-missing 3 "$RC"
-look show; check_has look-wallpaper-unchanged-after-refusals "$OUT" "^wallpaper=$T/mine.png\$"
-look accent '#5fd38d'; look show
-check look-choices-kept-side-by-side "wallpaper=$T/mine.png|accent=#5fd38d|rail=left" "$(printf '%s' "$OUT" | head -n 3 | tr '\n' '|' | sed 's/|$//')"
-look wallpaper default; look show
-check_has look-wallpaper-default-again "$OUT" "^wallpaper=$T/default.jpg\$"
-# a chosen picture that has gone away: the Personal OS picture, not a black screen
-look wallpaper "$T/mine.jpg"; mv "$T/mine.jpg" "$T/gone.jpg"; look show
-check_has look-wallpaper-gone "$OUT" "^wallpaper=$T/default.jpg\$"
-mv "$T/gone.jpg" "$T/mine.jpg"
-# the desktop's start: the chosen picture is shown; without a desktop nothing is started
-: > "$T/look-calls"; look start
-check look-start-without-desktop "" "$(cat "$T/look-calls")"
-OUT=$(env -u XDG_CONFIG_HOME HOME="$T/lh" WAYLAND_DISPLAY=wayland-0 PATH="$T/bin:/usr/bin:/bin" PERSONAL_OS_DEFAULT_WALLPAPER="$T/default.jpg" sh "$L" start 2>&1); sleep 0.3
-check_has look-start-shows-wallpaper "$(cat "$T/look-calls")" "^swaybg -c #10131c -i $T/mine.jpg -m fill\$"
-look; check look-no-command 2 "$RC"
-look wallpaper; check look-missing-value 2 "$RC"
+look_out=$(PERSONAL_OS_TEST_TMP="$T" timeout 300 "$PY" "$HERE/look-test.py" "$REPO" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$look_out" | grep -c '^ok ')))
+look_bad=$(printf '%s\n' "$look_out" | grep -v '^ok \|^skipped\|^look-test: [0-9]* passed, 0 failed' | head -n 40)
+if [ -n "$look_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL look-tool\n%s\n' "$look_bad"
+fi
+check look-tool-ran-all-its-checks yes "$([ "$(printf '%s\n' "$look_out" | grep -c '^ok ')" -ge 700 ] && echo yes || echo no)"
+printf '%s\n' "$look_out" | grep '^skipped' || true
+# the desktop starts with it, before the programs that read what it makes
 check_has look-autostart-uses-it "$(cat "$INC/etc/skel/.config/labwc/autostart")" '^  personal-os-look start$'
+check look-autostart-first "personal-os-look start" "$(grep -v '^#' "$INC/etc/skel/.config/labwc/autostart" | grep -v '^$' | sed -n 2p | sed 's/^ *//')"
+# what a new account gets does not hold a copy of what the tool makes (it is made again at every start)
+for f in waybar/config waybar/style.css fuzzel/fuzzel.ini mako/config foot/foot.ini gtk-3.0/gtk.css; do
+  check "skel-has-no-made-file-${f##*/}" no "$([ -e "$INC/etc/skel/.config/$f" ] && echo yes || echo no)"
+done
+# the original look: the files that come with the system are exactly what the templates make
+out=$(env -i PATH="/usr/bin:/bin" PERSONAL_OS_LOOK_TEMPLATES="$REPO/desktop/data/look" PERSONAL_OS_LOOK_THEMES="$REPO/desktop/data/themes" \
+  "$PY" "$L" render --check "$INC" 2>&1); rc=$?
+check look-shipped-files-are-the-original-look 0 "$rc"
+check look-shipped-files-no-difference "" "$out"
 
 # ---- 8b. one app cannot take the whole computer: personal-os-run ------------------
 
@@ -775,8 +891,8 @@ check run-memory-no-number 2 "$(run_it "$R/with" --memory-mb >/dev/null 2>&1; ec
 check apps-conf-lines "" "$(grep -v '^#' "$REPO/desktop/data/apps.conf" | grep -v '^$' | grep -Ev '^(MEMORY_SLOW_AT|MEMORY_STOP_AT|SWAP_AT_MOST|CPU_SHARE)=[0-9]+$')"
 check apps-conf-values "55 65 15 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
 # the desktop starts its apps through it, and is not itself among them
-check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$INC/etc/skel/.config/fuzzel/fuzzel.ini")"
-check rail-uses-the-runner 7 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$INC/etc/skel/.config/waybar/config")"
+check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$T/made/.config/fuzzel/fuzzel.ini")"
+check rail-uses-the-runner 8 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$T/made/.config/waybar/config")"
 check menu-uses-the-runner 4 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
 check desktop-itself-not-an-app 0 "$(grep -c 'personal-os-run' "$INC/etc/skel/.config/labwc/autostart" "$BIN/personal-os-desktop" | awk -F: '{s += $2} END {print s}')"
 check session-manager-may-share-out-the-processor 1 "$(grep -c '^Delegate=pids memory cpu$' "$INC/etc/systemd/system/user@.service.d/10-personal-os-apps.conf")"
@@ -877,7 +993,7 @@ THE_WINDOWS='chromium-browser:New_Tab:front foot:Terminal:shown 7zFM.exe:7-Zip:s
 # the list: names people know, the biggest first, and what each is doing
 newapps
 check tasks-list "app-personalos-chromium-2101.scope|Web browser|1412|96|running
-app-personalos-personal_os_sandbox-2410.scope|7zFM.exe (Windows)|318|12|fast
+app-personalos-personal_os_sandbox-2410.scope|7zFM.exe (.exe)|318|12|fast
 app-personalos-gnome_calculator-2600.scope|Calculator|51|0|resting
 app-personalos-foot-2333.scope|Terminal|38|0|running
 app-personalos-pcmanfm-2502.scope|Files|22|61|sleeping" "$(tasks --list)"
@@ -885,7 +1001,7 @@ check tasks-no-apps "0|" "$(env -i PATH=/usr/bin:/bin PERSONAL_OS_CGROUP="$K/non
 check tasks-windows-need-a-desktop 3 "$(tasks --windows >/dev/null 2>&1; echo $?)"
 
 # whose the windows are: by the program's name, by the menu entry a window
-# names, by the Windows program inside a compartment; and one that is nobody's
+# names, by the .exe program inside a compartment; and one that is nobody's
 # shellcheck disable=SC2086
 desk $THE_WINDOWS 'xdg-desktop-portal-gtk:Open File:shown'
 check tasks-windows "chromium-browser|New_Tab|front|app-personalos-chromium-2101.scope
@@ -928,8 +1044,8 @@ print(tasks.title_of("foot", [["foot"], ["pgrep", "-f", "qemu-system-x86_64", "-
 EOF
 )"
 
-# ... also when it runs in its safety cage (the compartment is then the cage's), and the cage of a Windows program stays what it was
-check tasks-title-virtual-pc-in-the-cage "win11 (virtual PC)|My PC (virtual PC)|Virtual PC|notepad.exe (Windows)|Windows program" "$(python3 - "$TASKS" <<'EOF'
+# ... also when it runs in its safety cage (the compartment is then the cage's), and the cage of a .exe program stays what it was
+check tasks-title-virtual-pc-in-the-cage "win11 (virtual PC)|My PC (virtual PC)|Virtual PC|notepad.exe (.exe)|.exe program" "$(python3 - "$TASKS" <<'EOF'
 import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("tasks", sys.argv[1])
 tasks = importlib.util.module_from_spec(importlib.util.spec_from_loader("tasks", loader))
@@ -1074,25 +1190,25 @@ tasks --fast app-personalos-foot-2333.scope >/dev/null
 check tasks-fast-follows-the-settings "systemctl --user set-property --runtime app-personalos-foot-2333.scope CPUWeight=1600 MemoryHigh=infinity;" "$(tcalls)"
 echo "$R/root" > "$K/root"
 
-# while the Android system runs it has a line of its own, sorted in with the
+# while the phone system runs it has a line of its own, sorted in with the
 # apps; it can be stopped, and none of the other words touch it
 newapps
-mkdir -p "$K/android"
+mkdir -p "$K/phone"
 # (2659 MB counted by the kernel, 1500 of them copies of files, of which 65 are shared memory and no copies)
-echo $((2659 * 1048576)) > "$K/android/memory.current"; echo $((80 * 1048576)) > "$K/android/memory.swap.current"
-printf 'anon %s\nfile %s\nkernel 1000\nshmem %s\n' $((1100 * 1048576)) $((1500 * 1048576)) $((65 * 1048576)) > "$K/android/memory.stat"
-printf 'usage_usec 900\n' > "$K/android/cpu.stat"
-printf '#!/bin/sh\necho "android $*" >> "%s/current-calls"\n' "$K" > "$K/bin/android"; chmod +x "$K/bin/android"
-out=$(env PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_APPLICATIONS="$K/apps" PERSONAL_OS_ANDROID_CGROUP="$K/android" python3 "$TASKS" --list)
-check tasks-android-line "app-personalos-chromium-2101.scope|Web browser|1412|96|running
-android|Android (the system and all its apps)|1224|80|running
-app-personalos-personal_os_sandbox-2410.scope|7zFM.exe (Windows)|318|12|fast" "$(printf '%s\n' "$out" | head -n 3)"
-check tasks-no-android-line 0 "$(tasks --list | grep -c '^android|')"
-# Android's own helpers on this side (its session, the commands that open
-# its windows) are no apps of their own, and an Android app's window is no
+echo $((2659 * 1048576)) > "$K/phone/memory.current"; echo $((80 * 1048576)) > "$K/phone/memory.swap.current"
+printf 'anon %s\nfile %s\nkernel 1000\nshmem %s\n' $((1100 * 1048576)) $((1500 * 1048576)) $((65 * 1048576)) > "$K/phone/memory.stat"
+printf 'usage_usec 900\n' > "$K/phone/cpu.stat"
+printf '#!/bin/sh\necho "phone-system $*" >> "%s/current-calls"\n' "$K" > "$K/bin/phone-system"; chmod +x "$K/bin/phone-system"
+out=$(env PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_APPLICATIONS="$K/apps" PERSONAL_OS_PHONE_CGROUP="$K/phone" python3 "$TASKS" --list)
+check tasks-phone-line "app-personalos-chromium-2101.scope|Web browser|1412|96|running
+phone|Phone system (with all its apps)|1224|80|running
+app-personalos-personal_os_sandbox-2410.scope|7zFM.exe (.exe)|318|12|fast" "$(printf '%s\n' "$out" | head -n 3)"
+check tasks-no-phone-line 0 "$(tasks --list | grep -c '^phone|')"
+# The phone system's own helpers on this side (its session, the commands that open
+# its windows) are no apps of their own, and a phone app's window is no
 # stranger: a program without a window is still stopped while one is open
 mkapp waydroid 2700 30 0 0 100 'python3|/usr/bin/waydroid|session|start'
-check tasks-android-helpers-not-listed 0 "$(tasks --list | grep -c 'waydroid')"
+check tasks-phone-helpers-not-listed 0 "$(tasks --list | grep -c 'waydroid')"
 # the program that starts a virtual PC (and keeps its TPM) is no app of its own either; the virtual PC itself, QEMU in
 # its cage, is listed under the name it was given
 mkapp personal_os_vm 2800 9 0 0 100 'sh|/usr/bin/personal-os-vm|start|sectest'
@@ -1101,19 +1217,19 @@ check tasks-vm-starter-not-listed 0 "$(tasks --list | grep -c 'personal_os_vm')"
 check tasks-vm-itself-listed 1 "$(tasks --list | grep -c '^app-personalos-personal_os_sandbox-2810\.scope|sectest (virtual PC)|1100|')"
 desk 'chromium:New_Tab:front' 'waydroid.org.fdroid.fdroid:F-Droid:shown'
 out=$(tasks --sleep app-personalos-personal_os_sandbox-2410.scope)
-check tasks-android-window-is-no-stranger "asleep; about 0 MB of memory freed|1" "$out|$(frozen personal_os_sandbox-2410)"
+check tasks-phone-window-is-no-stranger "asleep; about 0 MB of memory freed|1" "$out|$(frozen personal_os_sandbox-2410)"
 nodesk
 # what an app takes: the kernel's count less the copies of files it keeps for speed
 newapps
 printf 'anon %s\nfile %s\nshmem %s\n' $((20 * 1048576)) $((30 * 1048576)) $((6 * 1048576)) > "$S/cg/app-personalos-foot-2333.scope/memory.stat"
 check_has tasks-file-copies-not-counted "$(tasks --list)" '^app-personalos-foot-2333\.scope\|Terminal\|14\|0\|running$'
-out=$(env PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_ANDROID_CGROUP="$K/android" python3 "$TASKS" --stop-android; echo "rc=$?")
-check tasks-stop-android "Android is stopped
-rc=0|android --stop" "$out|$(cat "$K/current-calls")"
+out=$(env PATH="$K/bin:/usr/bin:/bin" HOME="$R/home" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_MEMINFO="$R/meminfo" PERSONAL_OS_PHONE_CGROUP="$K/phone" python3 "$TASKS" --stop-phone; echo "rc=$?")
+check tasks-stop-phone "The phone system is stopped
+rc=0|phone-system --stop" "$out|$(cat "$K/current-calls")"
 for word in --sleep --close --fast; do
-  check "tasks-android-is-no-app$word" 1 "$(env PATH="$K/bin:/usr/bin:/bin" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_ANDROID_CGROUP="$K/android" python3 "$TASKS" "$word" android >/dev/null 2>&1; echo $?)"
+  check "tasks-phone-is-no-app$word" 1 "$(env PATH="$K/bin:/usr/bin:/bin" PERSONAL_OS_CGROUP="$S/cg" PERSONAL_OS_PROC="$S/proc" PERSONAL_OS_PHONE_CGROUP="$K/phone" python3 "$TASKS" "$word" phone >/dev/null 2>&1; echo $?)"
 done
-check tasks-android-untouched "" "$(tcalls)"
+check tasks-phone-untouched "" "$(tcalls)"
 
 # close: a sleeping app is woken first (asleep it could not end), or ended without asking
 newapps
@@ -1134,8 +1250,8 @@ check_has tasks-help "$(tasks --help)" 'only stopped when its windows could be p
 nodesk
 
 # it is reachable: the rail's dial, the dial on every window's title, the desktop's menu, the launcher
-check rail-has-the-dial 1 "$(grep -c '"on-click": "personal-os-run personal-os-tasks"' "$INC/etc/skel/.config/waybar/config")"
-check_has rail-dial-changes-colour "$(cat "$INC/etc/skel/.config/waybar/style.css")" '^#memory\.full \{ background-image: url\("/usr/share/personal-os/shell/dial-full\.png"\); \}$'
+check rail-has-the-dial 1 "$(grep -c '"on-click": "personal-os-run personal-os-tasks"' "$T/made/.config/waybar/config")"
+check_has rail-dial-changes-colour "$(cat "$T/made/.config/waybar/style.css")" '^#memory\.full \{ background-image: url\("/usr/share/personal-os/shell/dial-full\.png"\); \}$'
 check window-titles-have-the-dial 1 "$(grep -c '<layout>menu:iconify,max,close</layout>' "$INC/etc/skel/.config/labwc/rc.xml")"
 check_has window-dial-opens-it "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<context name="WindowMenu"> *<mousebind button="Left" action="Click"> *<action name="Focus" /> *<action name="Raise" /> *<action name="Execute"><command>personal-os-run personal-os-tasks</command>'
 missing=
@@ -1148,17 +1264,18 @@ fi
 
 # ---- 9. everything is well-formed ------------------------------------------------
 
-for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-look" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
+for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
   check "syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)"
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-look" "$BIN/personal-os-run" "$H" \
+  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-run" "$H" \
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$HERE/look-test.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
+  check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$HERE/look-test.py" 2>&1 | head -n 6)"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

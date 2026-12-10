@@ -1,0 +1,53 @@
+/* Personal OS: the look of the login screen ("Dawn"). Made by personal-os-look from the
+   look settings of the person who last used "Login screen, apply" in Settings, Look; the
+   login screen is for everyone, so it asks for the administrator's password. Your own
+   lines go in /etc/personal-os/greeter-custom.css, which is added at the end.
+   "@WALLPAPER@" stands for the picture named in /etc/personal-os/greeter.conf. */
+* { font-family: "Inter Variable", "Inter", "Noto Sans", sans-serif; }
+window#login {
+  background-color: #10131c;
+  background-image: linear-gradient(rgba(16, 19, 28, 0.3), rgba(16, 19, 28, 0.82)), url("@WALLPAPER@");
+  background-size: cover;
+  background-position: center;
+}
+/* A little above the middle: the pointer rests on the middle of the screen
+   at first, and should not sit on the words. */
+#card { padding: 0 24px; margin-bottom: 76px; }
+#avatar {
+  min-width: 104px; min-height: 104px; border-radius: 52px;
+  background-image: linear-gradient(135deg, #ff6f5e, #ffc23d);
+  color: #14161f; font-size: 44px; font-weight: 700;
+}
+#who { color: #edeff5; font-size: 24px; font-weight: 600; margin-top: 16px; }
+#prompt { color: #c9cede; font-size: 13px; margin-top: 22px; margin-bottom: 6px; }
+#secret {
+  min-width: 300px; min-height: 42px; border-radius: 14px;
+  background-image: none; background-color: rgba(16, 19, 28, 0.88);
+  color: #edeff5; caret-color: #ffc23d; font-size: 15px;
+  border: 1px solid #3a405c; box-shadow: none; padding: 0 14px;
+}
+#secret:focus { border-color: #ffc23d; }
+#secret:disabled { color: #9097ab; }
+#go {
+  min-height: 42px; margin-top: 10px; border-radius: 14px;
+  background-image: none; background-color: #ffc23d; border: 1px solid #ffc23d;
+  color: #14161f; font-size: 15px; font-weight: 700; box-shadow: none; text-shadow: none;
+}
+#go:hover { background-color: #ffd06a; }
+#go:disabled { background-color: #6b5f3c; border-color: #6b5f3c; }
+#go label { color: #14161f; }
+#message { color: #ff9c8f; font-size: 13px; min-height: 36px; margin-top: 14px; }
+#message.calm { color: #c9cede; }
+#people { margin-top: 10px; }
+#people button, #corner button {
+  background-image: none; background-color: rgba(23, 26, 36, 0.86);
+  color: #edeff5; border: 1px solid #2e3348; border-radius: 12px;
+  padding: 8px 16px; box-shadow: none; text-shadow: none; font-size: 13px;
+}
+#people button:hover, #corner button:hover { background-color: #262a3d; }
+#corner { margin: 0 28px 26px 0; }
+#brand { margin: 26px 0 0 28px; }
+#brand label { color: #edeff5; font-size: 16px; font-weight: 600; }
+#times { margin: 0 0 22px 30px; }
+#clock { color: #edeff5; font-size: 46px; font-weight: 700; }
+#date { color: #c9cede; font-size: 15px; }

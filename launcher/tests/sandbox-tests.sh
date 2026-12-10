@@ -88,7 +88,7 @@ check ro-readable "data" "$("$SB" --ro "$T/ro.txt" -- cat "$T/ro.txt")"
 check ro-not-writable "blocked" "$("$SB" --ro "$T/ro.txt" -- sh -c '{ echo x >> "$1"; } 2>/dev/null && echo wrote || echo blocked' sh "$T/ro.txt")"
 check ro-unchanged "data" "$(cat "$T/ro.txt")"
 
-# Windows drive
+# .exe drive
 check drive-env "$T/drive" "$("$SB" --wineprefix "$T/drive" -- sh -c 'printf "%s" "$WINEPREFIX"')"
 "$SB" --wineprefix "$T/drive" -- sh -c 'echo kept > "$WINEPREFIX/f"'
 check drive-writable "kept" "$(cat "$T/drive/f" 2>/dev/null)"
@@ -106,7 +106,7 @@ rm -f "$HOME/proj/sneaky" "$HOME/proj/shadowlink"
 check ro-in-home-readable "one" "$("$SB" --ro "$HOME/proj/file" -- cat "$HOME/proj/file")"
 check ro-in-home-neighbours-hidden "hidden" "$("$SB" --ro "$HOME/proj/file" -- sh -c '[ -e "$HOME/secret.txt" ] && echo visible || echo hidden')"
 
-# the Windows drive inside the home folder, as it will be in real use
+# the .exe drive inside the home folder, as it will be in real use
 WP=$HOME/.local/share/personal-os/wine/default
 "$SB" --wineprefix "$WP" -- sh -c 'echo drive > "$WINEPREFIX/c.txt"'
 check drive-in-home-kept "drive" "$(cat "$WP/c.txt" 2>/dev/null)"
@@ -293,7 +293,7 @@ for d in /proc/self /sys/kernel /dev/shm /run/lock; do
   check "refuse-system-$d" 2 "$(code "$SB" --share "$d" -- true)"
 done
 
-# ---- one sandbox per Windows drive ------------------------------------------
+# ---- one sandbox per .exe drive ------------------------------------------
 if command -v flock >/dev/null 2>&1; then
   D1=$T/drive-lock
   D2=$T/drive-other
@@ -305,7 +305,7 @@ if command -v flock >/dev/null 2>&1; then
   out=$("$SB" --wineprefix "$D1" -- true 2>&1); rc=$?
   check drive-busy-exit 5 "$rc"
   case $out in
-    *"already running in this Windows drive"*) check drive-busy-says-why yes yes ;;
+    *"already running in this .exe drive"*) check drive-busy-says-why yes yes ;;
     *) check drive-busy-says-why yes "no: $out" ;;
   esac
   check drive-other-drive-is-free 0 "$(code "$SB" --wineprefix "$D2" -- true)"
@@ -341,7 +341,7 @@ PERSONAL_OS_WINESERVER="$WSD/fake-wineserver" "$SB" --wineprefix "$T/drive-wait"
 check wait-keeps-exit-status 7 "$?"
 check wait-asked-wineserver "called with: -w (main program finished: yes)" "$(cat "$WSD/ws.log" 2>/dev/null)"
 check wait-helper-survived "late" "$(cat "$WSD/late" 2>/dev/null)"
-# without a Windows drive nothing waits, and no wrapper is put around the program
+# without a .exe drive nothing waits, and no wrapper is put around the program
 rm -f "$WSD/ws.log"
 PERSONAL_OS_WINESERVER="$WSD/fake-wineserver" "$SB" --share "$WSD" -- true
 check nowait-without-drive no "$([ -e "$WSD/ws.log" ] && echo yes || echo no)"

@@ -80,7 +80,11 @@ SHELL = {
     "dial": line(DIAL % TEXT),
     "dial-tight": line(DIAL % SUN_B, SUN_B),
     "dial-full": line(DIAL % BAD, BAD),
+    # updates: ready (a circle with an arrow down), a restart finishes the job (a turning arrow)
+    "update": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v7M8.8 11.8l3.2 3.2 3.2-3.2"/>', SUN_B),
+    "update-restart": line('<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19.2 4.8v3.6h-3.6"/>', SUN_A),
     # the pages of Settings
+    "updates": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v7M8.8 11.8l3.2 3.2 3.2-3.2"/>'),
     "apps": line('<rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/>'
                  '<rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/>'),
     "screen": line('<rect x="3.5" y="5" width="17" height="11.5" rx="2.5"/><path d="M9 20h6M12 16.5V20"/>'),

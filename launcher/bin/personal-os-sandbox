@@ -3,7 +3,7 @@
 #
 # Usage: personal-os-sandbox [options] -- COMMAND [ARGUMENTS...]
 #
-#   --wineprefix DIR   a Windows "C: drive" the program may change (created if
+#   --wineprefix DIR   a "C: drive" the .exe program may change (created if
 #                      it does not exist). Sets WINEPREFIX for the program.
 #   --share DIR        a folder the program may read and change (repeat for more)
 #   --ro PATH          a file or folder the program may read but not change
@@ -29,7 +29,7 @@
 #   -h, --help
 #
 # What the program can see: the system programs and libraries (read-only), a
-# private empty temporary folder, the Windows drive and the folders you share.
+# private empty temporary folder, the .exe drive and the folders you share.
 #
 # What it cannot see: the rest of your home folder, other users' files, the
 # system's settings and logs, other running programs, the session message bus,
@@ -40,7 +40,7 @@
 #     no system-call filter yet.
 #   - The screen. The program's windows are shown through X11, where any
 #     program can watch the keys typed into, and the windows of, other X11
-#     programs. On Personal OS those are other Windows programs (and the
+#     programs. On Personal OS those are other .exe programs (and the
 #     installer while it is open); the desktop's own programs and the web
 #     browser use Wayland, which keeps programs apart. The desktop's Wayland
 #     connection is not handed to the program, because on this desktop a
@@ -50,25 +50,25 @@
 #   - The network, unless you pass --no-network. The program can reach every
 #     address your computer can, including other machines on your network.
 #   - Reading hardware details (processor, graphics card, network card address).
-#   - Harm to the folders you share and to its own Windows drive.
+#   - Harm to the folders you share and to its own .exe drive.
 #
 # Without --keep-terminal, Ctrl-C in the terminal closes the whole sandbox.
 #
 # With --wineprefix, two more things happen:
-#   - Only one sandbox may use a Windows drive at a time. A second one would
+#   - Only one sandbox may use a .exe drive at a time. A second one would
 #     start a second copy of Wine's background service on the same drive, and
 #     the two would overwrite each other's settings. It is refused (exit 5).
-#   - The sandbox stays until every Windows program in it has ended, not just
-#     the first one. Many Windows programs start another program and then end
+#   - The sandbox stays until every .exe program in it has ended, not just
+#     the first one. Many .exe programs start another program and then end
 #     (installers, launchers, updaters); closing the sandbox at that moment
 #     would kill what they started and lose settings Wine had not saved yet.
 #
 # Exit codes: 2 bad usage or a folder that may not be shared, 3 bubblewrap is
-# not installed, 5 the Windows drive is in use; otherwise the program's own.
+# not installed, 5 the .exe drive is in use; otherwise the program's own.
 #
 # Status: the isolation is tested with the real bubblewrap in
 # tests/sandbox-tests.sh, and with Wine itself by the cloud build's install
-# test (a Windows program could not read a file it had not been given).
+# test (a .exe program could not read a file it had not been given).
 
 set -u
 
@@ -259,7 +259,7 @@ if [ "$KEEPTTY" -eq 1 ]; then
 fi
 [ "$NEWSESSION" -eq 0 ] || add --new-session
 
-# Programs and libraries, read-only. Debian keeps /bin, /lib and friends as
+# Programs and libraries, read-only. The base system keeps /bin, /lib and friends as
 # links into /usr; copy the links so that paths like /bin/sh keep working.
 add --ro-bind /usr /usr
 for d in bin sbin lib lib32 lib64 libx32; do
@@ -287,7 +287,7 @@ done
 add --tmpfs "$HOME"
 if [ -n "$PREFIX" ]; then
   mkdir -p "$PREFIX" && chmod 0700 "$PREFIX" 2>/dev/null
-  PREFIX=$(canon_dir "$PREFIX") || { say "cannot create the Windows drive folder"; exit 2; }
+  PREFIX=$(canon_dir "$PREFIX") || { say "cannot create the .exe drive folder"; exit 2; }
   refuse_wide "$PREFIX"
   add --bind "$PREFIX" "$PREFIX"
 fi
@@ -389,9 +389,9 @@ if [ -n "$INFO" ]; then
 fi
 
 if [ -n "$PREFIX" ]; then
-  # Wait for the whole Windows side, not only the first program (see the top
+  # Wait for the whole .exe side, not only the first program (see the top
   # of this file). "wineserver -w" returns when Wine's background service has
-  # ended, which it does a few seconds after the last Windows program.
+  # ended, which it does a few seconds after the last .exe program.
   # File descriptor 9 is the lock taken below: this small shell keeps it, the
   # programs it starts do not get it.
   WS=${PERSONAL_OS_WINESERVER:-wineserver}
@@ -412,12 +412,12 @@ if [ -n "$PREFIX" ] && command -v flock >/dev/null 2>&1; then
   # reach it. It is released when the shell started above ends.
   LOCK=$PREFIX.lock
   if ! ( : >> "$LOCK" ) 2>/dev/null; then
-    say "cannot write $LOCK, so the Windows drive cannot be reserved"
+    say "cannot write $LOCK, so the .exe drive cannot be reserved"
     exit 2
   fi
   exec 9>>"$LOCK"
   if ! flock -n 9; then
-    say "another program is already running in this Windows drive ($PREFIX). Wait until it has closed (that takes a few seconds after its last window), then try again. Two at once would overwrite each other's settings."
+    say "another program is already running in this .exe drive ($PREFIX). Wait until it has closed (that takes a few seconds after its last window), then try again. Two at once would overwrite each other's settings."
     exit 5
   fi
 fi

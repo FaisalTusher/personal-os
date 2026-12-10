@@ -1,0 +1,48 @@
+/* Personal OS: the look of the Settings window ("@_preset_title@"). Made by personal-os-look from
+   your look settings (Settings, Look). Your own additions go in
+   ~/.config/personal-os/custom/settings.css, which is added at the end. */
+window#settings { background-color: @color.ink2@; }
+#side { background-color: @color.ink1@; border-right: 1px solid @color.line@; }
+#brand { padding: 20px 18px 14px 20px; }
+#brand label { font-size: 17px; font-weight: 700; color: @color.text@; }
+#menu { background-color: transparent; padding: 4px 10px; }
+#menu row { border-radius: 12px; padding: 9px 10px; margin: 2px 0; color: @color.soft@; background-color: transparent; }
+#menu row:hover { background-color: @color.ink2@; }
+#menu row:selected { background-color: @color.ink3@; color: @color.text@; box-shadow: inset 3px 0 0 @color.accent@; }
+#menu row label { font-size: 14px; }
+#page { padding: 26px 30px 30px 30px; background-color: @color.ink2@; }
+scrolledwindow, viewport { background-color: @color.ink2@; border: none; }
+.title { font-size: 24px; font-weight: 700; color: @color.text@; }
+.muted { color: @color.muted@; font-size: 13px; }
+.small { color: @color.dim@; font-size: 12px; margin-top: 6px; }
+.name { font-size: 14px; font-weight: 600; color: @color.text@; }
+.card { background-color: @color.ink1@; border: 1px solid @color.line@; border-radius: 16px; }
+.row { padding: 14px 18px; border-bottom: 1px solid @color.ink3@; }
+.row:last-child { border-bottom: none; }
+.chip { background-color: @color.ink3@; color: @color.soft@; border-radius: 10px; padding: 4px 10px; font-size: 12px; }
+.chip-off { color: @color.dim@; border: 1px solid @color.line@; border-radius: 10px; padding: 4px 10px; font-size: 12px; }
+.chip-ready { background-color: @color.accent@; color: @color.on_accent@; border-radius: 10px; padding: 4px 10px; font-size: 12px; font-weight: 700; }
+.heavy { color: @color.accent@; font-size: 12px; }
+.progress { color: @color.accent@; font-size: 12px; }
+.notice { color: @color.danger.soft@; background-color: rgba(@color.danger:rgb@, 0.10); border: 1px solid rgba(@color.danger:rgb@, 0.35);
+          border-radius: 12px; padding: 10px 14px; font-size: 13px; }
+switch { border-radius: 14px; background-image: none; background-color: @color.line@; border: 1px solid @color.pressed@; min-width: 46px; min-height: 24px; }
+switch:checked { background-color: @color.accent@; border-color: @color.accent@; }
+switch slider { border-radius: 12px; background-image: none; background-color: @color.text@; border: none; min-width: 22px; min-height: 22px; box-shadow: none; }
+switch:disabled { opacity: 0.55; }
+button.colour { min-width: 26px; min-height: 26px; border-radius: 15px; padding: 0; border: 2px solid transparent; background-image: none; box-shadow: none; }
+button.colour.chosen { border-color: @color.text@; }
+button.colour-dawn { background-color: #ffc23d; }
+button.colour-coral { background-color: #ff6f5e; }
+button.colour-mint { background-color: #5fd38d; }
+button.colour-sky { background-color: #5aa9ff; }
+button.colour-violet { background-color: #b18cff; }
+button.colour-rose { background-color: #ff8fb3; }
+levelbar trough { background-color: transparent; border: none; padding: 0; box-shadow: none; }
+levelbar block { min-width: 8px; min-height: 8px; border-radius: 2px; border: none; margin: 0 1px; }
+levelbar block.filled { background-color: @color.soft@; }
+levelbar block.empty { background-color: @color.line@; }
+scale trough { background-color: @color.line@; border: none; border-radius: 4px; min-height: 6px; }
+scale highlight { background-color: @color.accent@; border: none; border-radius: 4px; }
+scale slider { background-image: none; background-color: @color.text@; border: none; border-radius: 9px; min-width: 18px; min-height: 18px; box-shadow: none; }
+messagedialog .titlebar, dialog .titlebar { background-color: @color.ink1@; }

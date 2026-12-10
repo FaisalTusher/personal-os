@@ -154,3 +154,7 @@ grub-efi-amd64-signed
 grub-pc-bin
 efibootmgr
 mokutil
+# Notifications: what programs say in a corner of the screen, and the notice that
+# updates are ready. mako is small; libnotify-bin has the command notify-send.
+mako-notifier
+libnotify-bin

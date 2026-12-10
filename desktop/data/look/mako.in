@@ -1,0 +1,27 @@
+# Personal OS: how notifications look and where they appear. Made by personal-os-look from
+# your look settings (Settings, Look). Your own lines go in
+# ~/.config/personal-os/custom/notices.conf, which is added at the end.
+font=@notices.font@ @notices.size@
+background-color=@notices.bg@@notices.opacity:alpha@
+text-color=@notices.text@
+border-color=@notices.border@
+border-size=@notices.border.width@
+border-radius=@notices.radius@
+padding=@notices.padding@
+margin=@notices.margin@
+width=@notices.width@
+anchor=@notices.anchor@
+layer=overlay
+icons=@_notices_icons@
+max-icon-size=@notices.icon.size@
+default-timeout=@_notices_timeout@
+ignore-timeout=0
+@_custom@
+[urgency=critical]
+border-color=@notices.urgent.border@
+default-timeout=0
+
+# Updates stay until they are looked at; a click opens Settings, under Updates.
+[app-name="personal-os-update"]
+default-timeout=0
+on-button-left=exec personal-os-run personal-os-settings updates

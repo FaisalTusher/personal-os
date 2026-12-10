@@ -10,7 +10,7 @@ Usage: personal-os-tasks                 the window "Apps and memory"
        personal-os-tasks --sleep-others APP   put every other app to sleep
        personal-os-tasks --all-for APP   make it fast and put every other app to sleep
        personal-os-tasks --close APP     close it (--close-now: without asking it)
-       personal-os-tasks --stop-android  stop the Android system and all its apps
+       personal-os-tasks --stop-phone  stop the phone system and all its apps
        personal-os-tasks --windows       the windows on the screen and whose they are
        personal-os-tasks --watch         wake a sleeping app when its window is called back
 
@@ -19,8 +19,8 @@ left of every window's title. It lists every app that was started from the
 launcher, the rail, the desktop's menu or by opening a file (each is a
 compartment of its own, see personal-os-run), with the memory and the share
 of the processor it takes. APP is the compartment's name as --list prints
-it first on each line. While the Android system runs it has a line of its
-own (all Android apps together): it can be stopped, not put to sleep.
+it first on each line. While the phone system runs it has a line of its
+own (all phone apps together): it can be stopped, not put to sleep.
 
 Sleep: the app's windows are put away, the app stops where it is, and its
 memory is squeezed into the compressed store, which gives most of it back
@@ -43,7 +43,7 @@ Everything here is done with your own rights, on your own apps.
 Exit codes: 0 done, 1 no such app or it did not work, 2 bad usage, 3 the
 window toolkit is missing or there is no screen.
 
-For the tests: PERSONAL_OS_CGROUP, PERSONAL_OS_ANDROID_CGROUP,
+For the tests: PERSONAL_OS_CGROUP, PERSONAL_OS_PHONE_CGROUP,
 PERSONAL_OS_MEMINFO and PERSONAL_OS_PROC point at made-up copies of the
 kernel's files, PERSONAL_OS_APPLICATIONS at folders of menu entries.
 """
@@ -64,21 +64,21 @@ SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
 MEMINFO = os.environ.get("PERSONAL_OS_MEMINFO", "/proc/meminfo")
 PROC = os.environ.get("PERSONAL_OS_PROC", "/proc")
 WATCHER = "personal-os-tasks-watch.service"
-# Where the kernel counts the Android system (Waydroid's container) while it runs.
-ANDROID = os.environ.get("PERSONAL_OS_ANDROID_CGROUP", "/sys/fs/cgroup/lxc.payload.waydroid")
+# Where the kernel counts the phone system (Waydroid's container) while it runs.
+PHONE = os.environ.get("PERSONAL_OS_PHONE_CGROUP", "/sys/fs/cgroup/lxc.payload.waydroid")
 
 # Names people know for the programs the desktop itself starts.
 TITLES = {"chromium": "Web browser", "google_chrome": "Google Chrome", "foot": "Terminal", "pcmanfm": "Files",
           "personal_os_settings": "Settings", "personal_os_tasks": "Apps and memory",
           "personal_os_install": "Install Personal OS"}
-# The Android system's own helpers on this side (its session, the commands
-# that open its windows): they belong to the one line Android has in the list.
-ANDROID_HELPERS = ("waydroid",)
+# The phone system's own helpers on this side (its session, the commands
+# that open its windows): they belong to the one line the phone system has in the list.
+PHONE_HELPERS = ("waydroid",)
 # The program that starts a virtual PC and keeps its TPM runs in a compartment that the menu gives it, beside the
 # compartment that the virtual PC itself is in (QEMU in its cage). It is no app of its own: ending it would take
-# the TPM from a running Windows. The virtual PC's own line is the one to sleep or to close.
+# the TPM from the system running inside. The virtual PC's own line is the one to sleep or to close.
 VM_HELPERS = ("personal_os_vm",)
-# Parts of Wine itself, which are not the Windows program a person started.
+# Parts of Wine itself, which are not the .exe program a person started.
 WINE_PARTS = ("wineserver.exe", "services.exe", "explorer.exe", "winedevice.exe", "plugplay.exe", "svchost.exe",
               "rpcss.exe", "start.exe", "conhost.exe", "wineboot.exe", "winemenubuilder.exe")
 # Programs that only run other programs: their names say nothing about whose a window is.
@@ -170,8 +170,8 @@ def command_lines(pids, most=60):
     return lines
 
 
-def windows_programs(lines):
-    """-> the Windows programs among these command lines ("notepad.exe"), Wine's own parts left out"""
+def exe_programs(lines):
+    """-> the .exe programs among these command lines ("notepad.exe"), Wine's own parts left out"""
     found = []
     for words in lines:
         for word in words:
@@ -269,8 +269,8 @@ def title_of(name, lines):
     if name == "qemu_system_x86_64":
         return "Virtual PC"
     if name in ("personal_os_sandbox", "open_app") or name.startswith("wine"):
-        programs = windows_programs(lines)
-        return "%s (Windows)" % programs[0] if programs else "Windows program"
+        programs = exe_programs(lines)
+        return "%s (.exe)" % programs[0] if programs else ".exe program"
     if name in TITLES:
         return TITLES[name]
     known = ENTRIES.title_of(name)
@@ -331,7 +331,7 @@ def apps():
         if not pids:
             continue                    # the app has ended; its folder is about to go
         name = match.group(1).lower()
-        if name in ANDROID_HELPERS or name in VM_HELPERS:
+        if name in PHONE_HELPERS or name in VM_HELPERS:
             continue
         weight = read_number(os.path.join(folder, "cpu.weight"))
         sleeping = stat_value(os.path.join(folder, "cgroup.events"), "frozen") == 1
@@ -352,25 +352,25 @@ def find(unit):
     return next((app for app in apps() if app["unit"] == unit), None)
 
 
-def android():
-    """-> what the Android system takes while it runs, as one more line for
-    the list ({"unit": "android", ...}, memory and stored in MB), or None"""
-    if not read_number(os.path.join(ANDROID, "memory.current")):
+def phone():
+    """-> what the phone system takes while it runs, as one more line for
+    the list ({"unit": "phone", ...}, memory and stored in MB), or None"""
+    if not read_number(os.path.join(PHONE, "memory.current")):
         return None
-    return {"unit": "android", "name": "android", "title": "Android (the system and all its apps)",
-            "memory": megabytes(taken(ANDROID)), "stored": megabytes(read_number(os.path.join(ANDROID, "memory.swap.current"))),
-            "cpu_usec": stat_value(os.path.join(ANDROID, "cpu.stat"), "usage_usec"),
+    return {"unit": "phone", "name": "phone", "title": "Phone system (with all its apps)",
+            "memory": megabytes(taken(PHONE)), "stored": megabytes(read_number(os.path.join(PHONE, "memory.swap.current"))),
+            "cpu_usec": stat_value(os.path.join(PHONE, "cpu.stat"), "usage_usec"),
             "sleeping": False, "resting": False, "fast": False, "own": False, "pids": []}
 
 
-def stop_android():
-    """Stop the Android system for this person: every Android app closes, and
-    its memory is free again. The next Android app starts it again."""
-    for command in (["android", "--stop"], ["waydroid", "session", "stop"]):
+def stop_phone():
+    """Stop the phone system for this person: every phone app closes, and
+    its memory is free again. The next phone app starts it again."""
+    for command in (["phone-system", "--stop"], ["waydroid", "session", "stop"]):
         if shutil.which(command[0]):
             status, text = run(command, timeout=90)
-            return status == 0, text.splitlines()[-1] if status != 0 and text else "Android is stopped"
-    return False, "Android apps are not on"
+            return status == 0, text.splitlines()[-1] if status != 0 and text else "The phone system is stopped"
+    return False, "phone apps are not on"
 
 
 def state_word(app):
@@ -594,7 +594,7 @@ def app_names(app):
         names.update(clean(word) for word in words[:2] if not word.startswith("-"))
     for pid in app["pids"][:60]:
         names.add(clean(read_text(os.path.join(PROC, str(pid), "comm")).strip()))
-    names.update(clean(program) for program in windows_programs(lines))
+    names.update(clean(program) for program in exe_programs(lines))
     return {name for name in names if len(name) >= 3 and name not in CARRIERS}
 
 
@@ -618,7 +618,7 @@ def windows_of(desk, app, names=None):
 
 def strangers(desk, everyone):
     """-> the windows that belong to none of these apps, as far as names can tell"""
-    names = set(ANDROID_HELPERS)        # an Android app's window ("waydroid.its.name") is Android's
+    names = set(PHONE_HELPERS)        # a phone app's window ("waydroid.its.name") is the phone system's
     for app in everyone:
         names |= app_names(app)
     return [window for window in desk.windows.values() if not is_of(window, names)]
@@ -806,9 +806,9 @@ def watch():
 
 
 def everything():
-    """-> the apps and, while it runs, the Android system: the biggest first"""
+    """-> the apps and, while it runs, the phone system: the biggest first"""
     lines = apps()
-    robot = android()
+    robot = phone()
     if robot:
         lines.append(robot)
         lines.sort(key=lambda app: (-app["memory"], app["unit"]))
@@ -835,22 +835,17 @@ def windows_text():
 
 # ---- the window ---------------------------------------------------------------
 
-EXTRA_STYLE = """
-.front { background-color: #262a3d; border-radius: 14px; padding: 12px 14px; }
-button.go { background-image: none; background-color: @ACCENT@; color: #171a24; border: none; font-weight: 600; }
-button.go:disabled { opacity: 0.5; }
-"""
-
-
 def css_text():
-    """-> the style sheet Settings uses, in the colour chosen on its Look page"""
-    colour = "#ffc23d"
+    """-> the style sheet of this window: the look in use (personal-os-look css tasks), or the original one"""
     look = shutil.which("personal-os-look")
     if look:
-        status, text = run([look, "show"], timeout=10)
-        found = re.search(r"^accent=(#[0-9a-f]{6})$", text, re.M) if status == 0 else None
-        colour = found.group(1) if found else colour
-    return (read_text(os.path.join(SHARE, "settings.css")) + EXTRA_STYLE).replace("@ACCENT@", colour)
+        try:
+            done = subprocess.run([look, "css", "tasks"], capture_output=True, text=True, timeout=10, check=False)
+            if done.returncode == 0 and done.stdout.strip():
+                return done.stdout
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return read_text(os.path.join(SHARE, "settings.css")) + read_text(os.path.join(SHARE, "tasks.css"))
 
 
 class Tasks:
@@ -975,7 +970,7 @@ class Tasks:
         box.pack_start(words, True, True, 0)
         sleeper = self.button("Sleep", self.on_sleep, app["unit"])
         faster = self.button("Make fast", self.on_fast, app["unit"])
-        closer = self.button("Stop", self.on_stop_android, app["unit"]) if app["unit"] == "android" else \
+        closer = self.button("Stop", self.on_stop_phone, app["unit"]) if app["unit"] == "phone" else \
             self.button("Close", self.on_close, app["unit"])
         for widget in (sleeper, faster, closer):
             widget.set_valign(Gtk.Align.CENTER)
@@ -1024,11 +1019,11 @@ class Tasks:
                     "Resting: " if app["resting"] else "", size_words(app["memory"]), share, ", fast" if app["fast"] else ""))
             sleeper.set_label("Wake" if asleep else "Sleep")
             faster.set_label("Ordinary speed" if app["fast"] else "Make fast")
-            if unit != "android":
+            if unit != "phone":
                 closer.set_label("Close now" if unit in self.asked and now - self.asked[unit] > 6 else "Close")
             for widget in (sleeper, faster, closer):
-                # this window itself: nothing to press; Android: it can only be stopped
-                widget.set_visible(not app["own"] and (unit != "android" or widget is closer))
+                # this window itself: nothing to press; the phone system: it can only be stopped
+                widget.set_visible(not app["own"] and (unit != "phone" or widget is closer))
                 widget.set_sensitive(not busy)
             if row.get_index() != place:
                 self.list.remove(row)
@@ -1112,10 +1107,10 @@ class Tasks:
         if self.front is not None:
             self.start(["--all-for", self.front["unit"]], "Giving everything to %s ..." % self.front["title"])
 
-    def on_stop_android(self, _button, _unit):
-        if self.ask("Stop Android?", "Every Android app closes, and what was not saved in them is lost. "
-                                     "The next Android app starts Android again.", "Stop"):
-            self.start(["--stop-android"], "Stopping Android ...")
+    def on_stop_phone(self, _button, _unit):
+        if self.ask("Stop the phone system?", "Every phone app closes, and what was not saved in them is lost. "
+                                              "The next phone app starts the phone system again.", "Stop"):
+            self.start(["--stop-phone"], "Stopping the phone system ...")
 
     def on_close(self, _button, unit):
         app = find(unit)
@@ -1165,11 +1160,11 @@ def main(arguments):
     if word in ("-h", "--help"):
         print(__doc__.strip())
         return 0
-    if len(arguments) == 1 and word in ("--list", "--windows", "--watch", "--wake-all", "--stop-android"):
+    if len(arguments) == 1 and word in ("--list", "--windows", "--watch", "--wake-all", "--stop-phone"):
         if word == "--watch":
             return watch()
-        if word == "--stop-android":
-            worked, words = stop_android()
+        if word == "--stop-phone":
+            worked, words = stop_phone()
             print(words)
             return 0 if worked else 1
         if word == "--wake-all":

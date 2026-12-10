@@ -4,10 +4,11 @@
 Usage: personal-os-settings [PAGE] [options]
        personal-os-settings ask --title TEXT --text TEXT [--ok TEXT] [--cancel TEXT] [--warning]
 
-Pages: apps (which kinds of apps the computer can run), pcs (virtual PCs: Windows
-or another system on a disc image), network (Wi-Fi),
-sound (volume, microphone, screen brightness), look (wallpaper, colour, the
-rail's side), about (this computer, and a check of its security settings).
+Pages: apps (which kinds of apps the computer can run), pcs (virtual PCs: another
+system on a disc image), network (Wi-Fi),
+sound (volume, microphone, screen brightness), look (every colour, typeface,
+size, corner, place and text of the desktop), updates (new versions: look, install, how they are handled, go
+back), about (this computer, and a check of its security settings).
 
   --want LAYER    with the apps page: say that a file needs this kind of app
   --file FILE     ... and which file it was
@@ -19,34 +20,47 @@ This window changes nothing by itself. Every page works through a small
 program that can also be used from a terminal, and says which:
   apps     personal-os-module     network  nmcli (NetworkManager)
   sound    wpctl, brightnessctl   look     personal-os-look
-  pcs      personal-os-vm
+  pcs      personal-os-vm         updates  personal-os-update
 What needs the administrator's rights asks for the password in the system's
 own password window (pkexec); this program never sees a password of yours,
 except a Wi-Fi password, which it hands to NetworkManager in a file only you
 can read and deletes at once.
 
-Colours and shapes: /usr/share/personal-os/settings.css; your own copy in
-~/.config/personal-os/settings.css is used instead if it is there.
+Colours and shapes: made by personal-os-look from the Look page's settings
+(personal-os-look css settings). Your own additions to this window's style go
+in ~/.config/personal-os/custom/settings.css (personal-os-look custom).
 
 Exit codes: 0 closed (or, for "ask", the first button), 1 "ask": the other
 button or the window was closed, 2 bad usage, 3 the window toolkit or the
 screen is missing.
 """
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 PROG = "personal-os-settings"
 SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
 MODULE = os.environ.get("PERSONAL_OS_MODULE", "personal-os-module")
 LOOK = os.environ.get("PERSONAL_OS_LOOK", "personal-os-look")
 VM = os.environ.get("PERSONAL_OS_VM", "personal-os-vm")
+UPDATE = os.environ.get("PERSONAL_OS_UPDATE", "personal-os-update")
+UPDATE_STATE = os.environ.get("PERSONAL_OS_UPDATE_STATE", "/var/lib/personal-os/update")
+PKEXEC = os.environ.get("PERSONAL_OS_PKEXEC", "pkexec")
+RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
 PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
-         ("look", "Look", "look"), ("about", "About", "about"))
+         ("look", "Look", "look"), ("updates", "Updates", "updates"), ("about", "About", "about"))
+UPDATE_MODES = (("notify", "Tell me", "Every day Personal OS looks for updates and tells you when something is ready. "
+                                       "You decide when to install."),
+                ("auto", "Install by themselves", "Every day Personal OS looks for updates and installs what it finds, "
+                                                  "unless the battery is nearly empty. It tells you afterwards."),
+                ("off", "Off", "Personal OS does not look for updates by itself. \"Check now\" still works."))
 ACCENTS = (("Dawn", "#ffc23d"), ("Coral", "#ff6f5e"), ("Mint", "#5fd38d"), ("Sky", "#5aa9ff"),
            ("Violet", "#b18cff"), ("Rose", "#ff8fb3"))
 
@@ -62,6 +76,17 @@ def run(command, timeout=20, text=None):
         return 127, "%s is not installed" % command[0]
     except (OSError, subprocess.SubprocessError) as problem:
         return 126, str(problem)
+
+
+def run_out(command, timeout=20):
+    """-> (exit status, what the program printed on its own output only)"""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+        return done.returncode, done.stdout
+    except FileNotFoundError:
+        return 127, ""
+    except (OSError, subprocess.SubprocessError):
+        return 126, ""
 
 
 def fields(text):
@@ -167,7 +192,7 @@ def on_question(info):
     else:
         download, disk = size_words(info.get("download_mb")), size_words(info.get("disk_mb"))
         if download and disk:
-            origin = info.get("comes_from") or ("Everything comes from Debian's package sources and is kept up to "
+            origin = info.get("comes_from") or ("Everything comes from the system's package sources and is kept up to "
                                                 "date with the rest of the system.")
             parts.append("This downloads about %s and takes about %s of disk space. %s" % (download, disk, origin))
         own = size_words(info.get("per_user_mb"))
@@ -261,10 +286,9 @@ def about_facts():
     try:
         with open("/etc/os-release", encoding="utf-8") as lines:
             release = fields(lines.read())
-        facts.append(("Built on", release.get("PRETTY_NAME", "").strip('"') or "Debian"))
+        facts.append(("System", release.get("PRETTY_NAME", "").strip('"') or "Personal OS"))
     except OSError:
         pass
-    facts.append(("Kernel", os.uname().release))
     try:
         with open("/proc/cpuinfo", encoding="utf-8") as lines:
             model = [line.split(":", 1)[1].strip() for line in lines if line.startswith("model name")]
@@ -291,6 +315,109 @@ def about_facts():
     except OSError:
         pass
     return facts
+
+
+def update_text(name, limit=6000):
+    """-> what is in a file of the update folder (the status, the notes, the history), or nothing"""
+    try:
+        with open(os.path.join(UPDATE_STATE, name), encoding="utf-8", errors="replace") as handle:
+            return handle.read(limit).strip()
+    except OSError:
+        return ""
+
+
+def update_facts():
+    """-> what personal-os-update knows, as a dict (empty until a first look has been made)"""
+    return fields(update_text("status"))
+
+
+def when_words(then, now=None):
+    """a time in seconds -> "just now", "12 minutes ago", "3 hours ago", "yesterday", "5 days ago", or the date"""
+    try:
+        then = int(then)
+    except (TypeError, ValueError):
+        return ""
+    if then <= 0:
+        return ""
+    gone = max(0, (int(time.time()) if now is None else int(now)) - then)
+    if gone < 90:
+        return "just now"
+    if gone < 3600:
+        minutes = gone // 60
+        return "%d minute%s ago" % (minutes, "" if minutes == 1 else "s")
+    if gone < 86400:
+        hours = gone // 3600
+        return "%d hour%s ago" % (hours, "" if hours == 1 else "s")
+    days = gone // 86400
+    if days == 1:
+        return "yesterday"
+    if days < 14:
+        return "%d days ago" % days
+    return time.strftime("%d %B %Y", time.localtime(then))
+
+
+def update_history(text, now=None, limit=8):
+    """the history file (TIME|WHAT|DETAIL on each line) -> [(when, what happened), ...], the newest first"""
+    found = []
+    for line in text.splitlines():
+        part = line.split("|", 2)
+        if len(part) != 3 or not part[0].isdigit():
+            continue
+        sentence = {"installed": "Installed: %s", "failed": "Did not work: %s", "refused": "Not installed: %s",
+                    "rolled back": "Put back: %s", "setting": "Changed: %s"}.get(part[1], "%s")
+        found.append((int(part[0]), when_words(part[0], now), sentence % part[2].replace("->", "\u2192")))
+    found.sort(key=lambda entry: -entry[0])
+    return [(when, what) for _time, when, what in found[:limit]]
+
+
+def update_view(facts, now=None):
+    """what the Updates page says, worked out from the status -> a dict:
+    known, os_line, os_chip (words, style), others_line, checked_line, can_install, install_line,
+    restart, problem, removal, kept, can_rollback, rollback_line, mode, security"""
+    if not facts:
+        return {"known": False, "os_line": "Nothing has been looked at yet.", "os_chip": ("Not looked at", "chip-off"),
+                "others_line": "Press \"Check now\" to find out.", "checked_line": "Not yet.", "can_install": False,
+                "install_line": "", "restart": False, "problem": "", "removal": False, "kept": 0, "can_rollback": False,
+                "rollback_line": "", "mode": "notify", "security": "yes"}
+    installed, candidate = facts.get("installed", ""), facts.get("candidate", "")
+    number = lambda name: int(facts[name]) if facts.get(name, "").isdigit() else 0   # noqa: E731
+    ready, skipped = facts.get("os_update") == "1", facts.get("skipped") == "1"
+    others, security, removing = number("base_count"), number("security_count"), number("remove_count")
+    failed = facts.get("ok") == "0"
+    if ready:
+        os_line, os_chip = "Version %s. Version %s is ready." % (installed, candidate), ("Ready to install", "chip-ready")
+    elif skipped:
+        os_line = ("Version %s. Version %s was taken away on purpose, and is not offered again until a newer one "
+                   "comes." % (installed, candidate))
+        os_chip = ("Up to date", "chip")
+    else:
+        os_line, os_chip = "Version %s. This is the newest version." % installed, ("Up to date", "chip")
+    if failed and not ready:
+        os_chip = ("Could not look", "chip-off")
+    if others:
+        others_line = "%d update%s for the programs of this computer" % (others, "" if others == 1 else "s")
+        if security:
+            others_line += ", %d of them security fixes" % security
+        others_line += "."
+    else:
+        others_line = "No other updates are waiting."
+    checked = when_words(facts.get("checked"), now)
+    megabytes = size_words(facts.get("download_mb"))
+    can_install = (ready or others > 0) and not removing
+    previous = facts.get("last_from", "")
+    rollback = facts.get("can_rollback") == "yes"
+    return {"known": True, "os_line": os_line, "os_chip": os_chip, "others_line": others_line,
+            "checked_line": (checked[:1].upper() + checked[1:] + ".") if checked else "Not yet.",
+            "can_install": can_install,
+            "install_line": ("About %s to download." % megabytes) if megabytes and can_install else "",
+            "restart": facts.get("reboot") == "1",
+            "problem": (facts.get("error") or "The last look did not work.") if failed else "",
+            "removal": removing > 0, "kept": number("kept"), "can_rollback": rollback,
+            "rollback_line": "" if not rollback else
+                             ("Puts Personal OS %s back. Version %s is not offered again until a newer one comes."
+                              % (previous, installed)) if previous else "Puts the earlier version of Personal OS back.",
+            "mode": facts.get("mode") if facts.get("mode") in ("off", "notify", "auto") else "notify",
+            "security": "no" if facts.get("security") == "no" else "yes"}
 
 
 def parse_arguments(arguments):
@@ -325,28 +452,85 @@ def parse_arguments(arguments):
     return wanted
 
 
-def accent_now(text=None):
-    """-> the accent colour chosen on the Look page ("#rrggbb"), or the system's own"""
-    if text is None:
-        status, text = run([LOOK, "show"], timeout=10)
-        if status != 0:
-            text = ""
-    colour = fields(text).get("accent", "")
-    return colour if re.fullmatch(r"#[0-9a-f]{6}", colour) else ACCENTS[0][1]
+def look_state(text):
+    """-> what "personal-os-look list --json" said, as a dict, or None when it said something else"""
+    try:
+        state = json.loads(text)
+    except ValueError:
+        return None
+    if not (isinstance(state, dict) and isinstance(state.get("keys"), list) and isinstance(state.get("groups"), list)
+            and all(isinstance(k, dict) and "name" in k and "kind" in k and "value" in k for k in state["keys"])):
+        return None
+    return state
 
 
-def css_text(accent=None):
-    """-> the style sheet (your own copy before the system's), with the accent colour filled in"""
-    text = ""
-    for path in (os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
-                              "personal-os", "settings.css"), os.path.join(SHARE, "settings.css")):
-        try:
-            with open(path, encoding="utf-8") as sheet:
-                text = sheet.read()
-            break
-        except OSError:
-            continue
-    return text.replace("@ACCENT@", accent or accent_now())
+def look_groups(state, leave_out=()):
+    """-> [(group, [its settings])] in the order the look tool lists them; a group with no settings is left out
+    (and so is the login screen's, on a system that was built without one)"""
+    by_group = {}
+    for key in state["keys"]:
+        by_group.setdefault(key.get("group"), []).append(key)
+    skip = set(leave_out) | ({"login"} if state.get("login_screen") is False else set())
+    return [(group, by_group[group["id"]]) for group in state["groups"]
+            if group["id"] not in skip and by_group.get(group["id"])]
+
+
+def rail_order(items, everything):
+    """-> [(name, on)]: what is on the rail in its order, then what could be"""
+    chosen = [name for name in items if name in everything]
+    return [(name, True) for name in chosen] + [(name, False) for name in everything if name not in chosen]
+
+
+def rail_switched(items, everything, name, on):
+    """-> the items with one switched on (at its usual place) or off"""
+    items = [i for i in items if i in everything and i != name]
+    if on:
+        later = [i for i in items if everything.index(i) > everything.index(name)]
+        at = items.index(later[0]) if later else len(items)
+        items.insert(at, name)
+    return items
+
+
+def rail_moved(items, name, step):
+    """-> the items with one moved one place earlier (-1) or later (1)"""
+    items = list(items)
+    if name in items:
+        at = items.index(name)
+        to = at + step
+        if 0 <= to < len(items):
+            items[at], items[to] = items[to], items[at]
+    return items
+
+
+def rgba_hex(red, green, blue):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(part * 255)))) for part in (red, green, blue))
+
+
+def spin_text(value, kind):
+    return str(int(round(value))) if kind == "int" else ("%.2f" % value).rstrip("0").rstrip(".")
+
+
+def css_text(original=False):
+    """-> the style sheet of the Settings window, in the colours of the look in use (original: the
+    one that came with the system, which is the one to fall back on)"""
+    if not original:
+        status, text = run_out([LOOK, "css", "settings"], timeout=10)
+        if status == 0 and text.strip():
+            return text
+    sheet = ""
+    try:
+        with open(os.path.join(SHARE, "settings.css"), encoding="utf-8") as handle:
+            sheet = handle.read()
+    except OSError:
+        pass
+    return sheet
+
+
+def icons_folder():
+    """-> the folder of the icon pictures (coloured for the look in use)"""
+    status, text = run_out([LOOK, "show"], timeout=10)
+    folder = fields(text).get("icons", "") if status == 0 else ""
+    return folder if folder and os.path.isdir(folder) else os.path.join(SHARE, "shell")
 
 
 # ---- the window ---------------------------------------------------------------
@@ -362,18 +546,27 @@ class Settings:
         self.pcs_shown = None
         self.pcs_layer_on = False
         self.settling = False           # a switch is being put where it belongs, not clicked
+        self.update_busy = None         # the words of what personal-os-update is doing now, or None
+        self.update_progress = None     # the label that shows its last line
+        self.updates_timer = None
+        self.updates_shown = None       # the status the page was drawn from
+        self.look_state = None          # what the look tool said last (see fill_look)
+        self.look_widgets = {}          # setting name -> its controls
+        self.look_loading = False       # controls are being put to a value, not used
+        self.look_pending = {}          # changes waiting for their moment
+        self.look_timer = None
+        self.look_working = False
+        self.look_presets = {}
+        self.icons = icons_folder()
+        self.side_icons = []            # (picture, file name) of the icons of the side list
 
-        provider = Gtk.CssProvider()
-        try:
-            provider.load_from_data(css_text().encode())
-            Gtk.StyleContext.add_provider_for_screen(self.Gdk.Screen.get_default(), provider,
-                                                     Gtk.STYLE_PROVIDER_PRIORITY_USER + 5)
-        except self.GLib.Error as problem:
-            print("%s: the style sheet was not used: %s" % (PROG, problem), file=sys.stderr)
+        self.provider = Gtk.CssProvider()
+        self.restyle()
 
         window = Gtk.Window(title="Settings")
         window.set_name("settings")
-        window.set_default_size(940, 640)
+        size = re.fullmatch(r"([0-9]{3,4})x([0-9]{3,4})", os.environ.get("PERSONAL_OS_SETTINGS_SIZE", ""))
+        window.set_default_size(int(size.group(1)) if size else 940, int(size.group(2)) if size else 640)
         window.set_icon_name("personal-os-settings")
         window.connect("destroy", lambda *_: Gtk.main_quit())
         self.window = window
@@ -404,7 +597,9 @@ class Settings:
             entry = Gtk.ListBoxRow()
             entry.page = name
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            line.pack_start(self.picture(icon + ".png", 22), False, False, 0)
+            image = self.picture(icon + ".png", 22)
+            self.side_icons.append((image, icon + ".png"))
+            line.pack_start(image, False, False, 0)
             words = Gtk.Label(label=title)
             words.set_xalign(0)
             line.pack_start(words, True, True, 0)
@@ -428,11 +623,23 @@ class Settings:
 
     def picture(self, name, size, folder=None):
         Gtk = self.Gtk
-        path = os.path.join(folder or os.path.join(SHARE, "shell"), name)
+        path = os.path.join(folder or self.icons, name)
         try:
             return Gtk.Image.new_from_pixbuf(self.Pixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True))
         except self.GLib.Error:
             return Gtk.Image()
+
+    def restyle(self):
+        """(Re)load the style sheet: the look in use decides its colours"""
+        for original in (False, True):
+            try:
+                self.provider.load_from_data(css_text(original).encode())
+                self.Gtk.StyleContext.add_provider_for_screen(self.Gdk.Screen.get_default(), self.provider,
+                                                              self.Gtk.STYLE_PROVIDER_PRIORITY_USER + 5)
+                return
+            except self.GLib.Error as problem:
+                # a line of your own in the style file can be wrong: then the original sheet is used
+                print("%s: the style sheet %swas not used: %s" % (PROG, "" if original else "of your look ", problem), file=sys.stderr)
 
     def label(self, text, style=None, wrap=True, selectable=False):
         words = self.Gtk.Label(label=text)
@@ -523,6 +730,9 @@ class Settings:
         if self.pcs_timer is not None and entry.page != "pcs":
             self.GLib.source_remove(self.pcs_timer)
             self.pcs_timer = None
+        if self.updates_timer is not None and entry.page != "updates":
+            self.GLib.source_remove(self.updates_timer)
+            self.updates_timer = None
         getattr(self, "fill_" + entry.page)(self.page_boxes[entry.page])
         self.page_boxes[entry.page].show_all()
 
@@ -540,7 +750,7 @@ class Settings:
                 note = self.label("To open %s, %s have to be on." % (file_name, info.get("title", want)), "notice")
                 box.pack_start(note, False, False, 0)
         card = self.card(box)
-        self.row(card, "Linux apps", "Programs made for Linux run directly. This is what the system itself is made of.",
+        self.row(card, "Personal OS apps", "Programs made for Personal OS run directly. This is what the system itself is made of.",
                  self.chip("Always on"))
         found = layers()
         if not found:
@@ -645,9 +855,9 @@ class Settings:
 
         def done(result):
             status, lines = result
-            if status == 0 and turning_on and name == "windows" and shutil.which("open-app"):
-                progress.set_text("Setting up your Windows drive (once, about a minute)...")
-                self.background(lambda: run(["open-app", "--prepare-windows"], timeout=600), finished)
+            if status == 0 and turning_on and name == "exe" and shutil.which("open-app"):
+                progress.set_text("Setting up your drive for these programs (once, about a minute)...")
+                self.background(lambda: run(["open-app", "--prepare-exe"], timeout=600), finished)
                 return
             finished((status, "\n".join(lines)))
 
@@ -671,9 +881,9 @@ class Settings:
     def fill_pcs(self, box):
         Gtk = self.Gtk
         self.clear(box)
-        self.heading(box, "Virtual PCs", "Another computer in a window: Windows from your own installation disc, or any "
-                                         "other system that comes on a disc image (.iso).")
-        info = layer("windows-pc")
+        self.heading(box, "Virtual PCs", "Another computer in a window: any system that comes on a disc image (.iso), "
+                                         "from your own installation disc.")
+        info = layer("vpc")
         self.pcs_layer_on = info.get("state") == "on"
         self.pcs_shown = None
         if not info:
@@ -681,7 +891,7 @@ class Settings:
             return
         if not self.pcs_layer_on:
             note = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            note.pack_start(self.label("%s is off. Turn it on under Apps first." % info.get("title", "Windows itself"), "notice"),
+            note.pack_start(self.label("%s is off. Turn it on under Apps first." % info.get("title", "Another system"), "notice"),
                             True, True, 0)
             go = Gtk.Button(label="Open Apps")
             go.connect("clicked", self.on_pcs_open_apps)
@@ -734,7 +944,7 @@ class Settings:
         card = self.card(box)
         if not found:
             self.row(card, "No virtual PC yet", "Choose a disc image (an .iso file), such as the installation disc of "
-                                                "your Windows, and a virtual PC is made and started from it.")
+                                                "the system you want, and a virtual PC is made and started from it.")
         for entry in found:
             right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             name = entry["name"]
@@ -795,7 +1005,7 @@ class Settings:
 
     def on_pc_stop(self, _button, name, force):
         if force and not self.ask("Switch %s off at once?" % name,
-                                  "This is like pulling the power plug: what Windows had not saved is lost, and it may "
+                                  "This is like pulling the power plug: what the system inside had not saved is lost, and it may "
                                   "complain at its next start. \"Shut down\" asks it to end properly instead.",
                                   ok="Switch off", warning=True):
             return
@@ -805,7 +1015,7 @@ class Settings:
     def on_pc_delete(self, _button, name, used):
         size = size_words(used)
         if not self.ask("Delete %s?" % name,
-                        "This deletes the virtual PC with everything in it%s. Windows, and whatever was saved in it, "
+                        "This deletes the virtual PC with everything in it%s. The system inside it, and whatever was saved in it, "
                         "cannot be got back." % ((" (%s)" % size) if size else ""), ok="Delete", warning=True):
             return
         self.background(lambda: run([VM, "delete", name, "--yes"], timeout=120), self.pc_done)
@@ -1064,65 +1274,359 @@ class Settings:
 
     # ---- Look -------------------------------------------------------------------
 
+    # ---- Look ----------------------------------------------------------------------
+
+    def look_load(self):
+        status, text = run_out([LOOK, "list", "--json"], timeout=15)
+        return look_state(text) if status == 0 else None
+
     def fill_look(self, box):
         self.clear(box)
         Gtk = self.Gtk
-        self.heading(box, "Look", "The picture behind your windows, the one bright colour of the desktop, and the side "
-                                  "the rail sits at.")
-        status, text = run([LOOK, "show"], timeout=10)
-        now = fields(text) if status == 0 else {}
-        if not now:
-            box.pack_start(self.label("The look could not be read (%s show)." % LOOK, "notice"), False, False, 0)
+        self.look_widgets, self.look_presets = {}, {}
+        self.heading(box, "Look", "Every colour, typeface, size, corner, place and text of the desktop and of this window. "
+                                  "A change shows at once; programs that are already open take it when they are started again.")
+        state = self.look_load()
+        if state is None:
+            box.pack_start(self.label("The look could not be read (%s list --json)." % LOOK, "notice"), False, False, 0)
             return
-        card = self.card(box)
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        choose = Gtk.Button(label="Choose a picture...")
-        choose.connect("clicked", self.on_wallpaper)
-        buttons.pack_start(choose, False, False, 0)
-        if now.get("wallpaper") != now.get("default_wallpaper"):
-            back = Gtk.Button(label="Personal OS picture")
-            back.connect("clicked", lambda *_: self.look(["wallpaper", "default"]))
-            buttons.pack_start(back, False, False, 0)
-        own = now.get("wallpaper") != now.get("default_wallpaper")
-        self.row(card, "Wallpaper", os.path.basename(now.get("wallpaper", "")) if own else "The Personal OS picture", buttons)
+        self.look_state = state
 
+        # the looks to choose from, and what to do with your changes
+        card = self.card(box)
+        flow = Gtk.FlowBox()
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_max_children_per_line(6)
+        flow.set_column_spacing(6)
+        flow.set_row_spacing(6)
+        for preset in state.get("presets", []):
+            button = Gtk.ToggleButton(label=preset["title"])
+            button.set_tooltip_text(preset.get("about") or preset["name"])
+            button.connect("clicked", self.on_look_preset, preset["name"])
+            self.look_presets[preset["name"]] = button
+            flow.add(button)
+        line, _under = self.row(card, "Looks", "Choosing one replaces the colours, typefaces and shapes you changed. "
+                                               "Undo takes it back.")
+        line.words.pack_start(flow, False, False, 4)
         colours = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         for name, colour in ACCENTS:
             button = Gtk.Button()
             button.set_tooltip_text(name)
             button.get_style_context().add_class("colour")
             button.get_style_context().add_class("colour-" + name.lower())
-            if colour == now.get("accent"):
-                button.get_style_context().add_class("chosen")
-            button.connect("clicked", lambda _button, value=colour: self.look(["accent", value]))
+            button.connect("clicked", lambda _button, value=colour: self.look_send({"color.accent": value}))
             colours.pack_start(button, False, False, 0)
-        chosen = dict((colour, name) for name, colour in ACCENTS).get(now.get("accent"), now.get("accent", ""))
-        self.row(card, "Colour", "%s. Programs that are open take a new colour when they are started again." % chosen, colours)
+        self.row(card, "Accent colour", "The one bright colour: marks, chosen entries, buttons that confirm. "
+                                        "The colour buttons further down can give any part a colour of its own.", colours)
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for label, handler in (("Undo", self.on_look_undo), ("Original look", self.on_look_original),
+                               ("Save as a file...", self.on_look_export), ("Use a file...", self.on_look_import)):
+            button = Gtk.Button(label=label)
+            button.connect("clicked", handler)
+            actions.pack_start(button, False, False, 0)
+        self.row(card, "Your changes", "Take back the last change, go back to the original look, or keep this "
+                                       "look in a file to share, or use one somebody shared.", actions)
 
-        sides = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        sides.get_style_context().add_class("linked")
-        first = None
-        for side in ("left", "right"):
-            button = Gtk.RadioButton.new_with_label_from_widget(first, side.capitalize())
-            button.set_mode(False)
-            first = first or button
-            button.set_active(now.get("rail") == side)
-            button.connect("toggled", lambda widget, value=side: widget.get_active() and self.look(["rail", value]))
-            sides.pack_start(button, False, False, 0)
-        self.row(card, "Rail", "The edge of the screen the rail sits at.", sides)
-        box.pack_start(self.label("From a terminal: personal-os-look wallpaper FILE, personal-os-look accent '#5aa9ff', "
-                                  "personal-os-look rail right. Everything else about the look is in the files in "
-                                  "~/.config, which are yours to edit.", "small"), False, False, 0)
+        # the wallpaper, then one fold-out for each part of the look
+        for group, keys in look_groups(state):
+            if group["id"] == "desktop":
+                self.heading_small(box, group["title"], group["about"])
+                self.look_card(box, keys)
+        for group, keys in look_groups(state, leave_out=("desktop",)):
+            fold = Gtk.Expander(label=group["title"])
+            fold.set_name("fold")
+            inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            inside.set_margin_top(8)
+            inside.pack_start(self.label(group["about"], "muted"), False, False, 0)
+            self.look_card(inside, keys)
+            more = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            back = Gtk.Button(label="Reset this part")
+            back.set_tooltip_text("Go back to the look's own values for everything in %s" % group["title"])
+            back.connect("clicked", lambda _b, gid=group["id"]: self.look_run(["reset", gid]))
+            more.pack_start(back, False, False, 0)
+            if group["id"] == "login":
+                use = Gtk.Button(label="Use this look on the login screen")
+                use.connect("clicked", self.on_login_apply)
+                more.pack_start(use, False, False, 0)
+                original = Gtk.Button(label="Original login screen")
+                original.connect("clicked", self.on_login_reset)
+                more.pack_start(original, False, False, 0)
+            inside.pack_start(more, False, False, 0)
+            box.pack_start(fold, False, False, 0)
+            fold.add(inside)
+        own = Gtk.Expander(label="Your own additions")
+        own.set_name("fold")
+        inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        inside.set_margin_top(8)
+        inside.pack_start(self.label("Anything this page has no control for can still be changed: a file for each "
+                                     "program (a style file for the rail, the windows, programs, this window; settings "
+                                     "for the launcher, the notifications, the terminal and the lock screen) is added "
+                                     "at the end of what is made from the settings above. Nothing here is lost when "
+                                     "the look changes.", "muted"), False, False, 0)
+        folder = Gtk.Button(label="Open the folder")
+        folder.connect("clicked", self.on_look_folder)
+        inside.pack_start(folder, False, False, 0)
+        inside.pack_start(self.label("From a terminal: personal-os-look list, set, reset, preset, undo, export, import, "
+                                     "custom, check.", "small"), False, False, 0)
+        box.pack_start(own, False, False, 0)
+        own.add(inside)
+        self.look_apply(state)
 
-    def look(self, command):
+    def heading_small(self, box, title, below):
+        box.pack_start(self.label(title, "name"), False, False, 0)
+        if below:
+            box.pack_start(self.label(below, "muted"), False, False, 0)
+
+    def look_card(self, box, keys):
+        card = self.card(box)
+        for key in keys:
+            self.look_row(card, key)
+
+    def look_row(self, card, key):
+        Gtk = self.Gtk
+        right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        widget, put = self.look_control(key)
+        reset = Gtk.Button(label="Reset")
+        reset.set_no_show_all(True)
+        reset.connect("clicked", lambda _b, name=key["name"]: self.look_run(["reset", name]))
+        right.pack_start(reset, False, False, 0)
+        right.pack_start(widget, False, False, 0)
+        follows = ""
+        if key.get("follows"):
+            for other in self.look_state["keys"]:
+                if other["name"] == key["follows"]:
+                    follows = "Follows: %s" % other["label"].split(" (")[0]
+        _line, under = self.row(card, key["label"], follows, right)
+        self.look_widgets[key["name"]] = {"put": put, "reset": reset, "hint": under, "follows": follows}
+
+    def look_control(self, key):
+        """-> (the control for one setting, the function that puts it to a value)"""
+        Gtk, Gdk = self.Gtk, self.Gdk
+        name, kind = key["name"], key["kind"]
+
+        def send(text, wait=False):
+            self.look_send({name: text}, wait)
+
+        if kind == "color":
+            widget = Gtk.ColorButton()
+            widget.set_use_alpha(False)
+
+            def put(value):
+                rgba = Gdk.RGBA()
+                rgba.parse(value)
+                widget.set_rgba(rgba)
+            widget.connect("color-set", lambda w: send(rgba_hex(w.get_rgba().red, w.get_rgba().green, w.get_rgba().blue)))
+        elif kind in ("int", "float"):
+            whole = kind == "int"
+            widget = Gtk.SpinButton(adjustment=Gtk.Adjustment(value=float(key["value"]), lower=float(key["lo"]),
+                                                              upper=float(key["hi"]), step_increment=1 if whole else 0.05,
+                                                              page_increment=10 if whole else 0.1), digits=0 if whole else 2)
+            widget.set_numeric(True)
+            put = lambda value: widget.set_value(float(value))
+            widget.connect("value-changed", lambda w: send(spin_text(w.get_value(), kind), True))
+        elif kind == "bool":
+            widget = Gtk.Switch()
+            put = lambda value: widget.set_active(value == "yes")
+            widget.connect("state-set", lambda w, on: (send("yes" if on else "no"), False)[1])
+        elif kind == "choice":
+            widget = Gtk.ComboBoxText()
+            for choice in key["choices"]:
+                widget.append(choice, choice)
+            put = lambda value: widget.set_active_id(value)
+            widget.connect("changed", lambda w: send(w.get_active_id()) if w.get_active_id() else None)
+        elif kind == "font":
+            widget = Gtk.FontButton()
+            widget.set_show_size(False)
+            put = lambda value: widget.set_font(value + " 12")
+
+            def chosen(w):
+                family = w.get_font_family()
+                if family is not None:
+                    send(family.get_name())
+            widget.connect("font-set", chosen)
+        elif kind == "file":
+            widget = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            shown = Gtk.Label()
+            choose = Gtk.Button(label="Choose a picture...")
+            choose.connect("clicked", self.on_wallpaper)
+            original = Gtk.Button(label="Personal OS picture")
+            original.set_no_show_all(True)
+            original.connect("clicked", lambda *_: self.look_run(["wallpaper", "default"]))
+            for part in (shown, choose, original):
+                widget.pack_start(part, False, False, 0)
+
+            def put(value):
+                shown.set_text(os.path.basename(value) if value else "The Personal OS picture")
+                original.set_visible(bool(value))
+        elif kind == "list":
+            widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            everything = [c for c in key["choices"]]
+
+            def put(value):
+                for child in widget.get_children():
+                    widget.remove(child)
+                items = [i for i in value.split(",") if i]
+                for item, on in rail_order(items, everything):
+                    line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    check = Gtk.CheckButton(label=item)
+                    check.set_active(on)
+                    check.connect("toggled", lambda c, i=item, now=items: not self.look_loading and
+                                  send(",".join(rail_switched(now, everything, i, c.get_active()))))
+                    line.pack_start(check, True, True, 0)
+                    for text, step in (("Up", -1), ("Down", 1)):
+                        move = Gtk.Button(label=text)
+                        move.set_sensitive(on)
+                        move.connect("clicked", lambda _b, i=item, now=items, st=step: send(",".join(rail_moved(now, i, st))))
+                        line.pack_start(move, False, False, 0)
+                    widget.pack_start(line, False, False, 0)
+                widget.show_all()
+        else:
+            widget = Gtk.Entry()
+            widget.set_width_chars(26)
+            put = widget.set_text
+            widget.connect("activate", lambda w: send(w.get_text()))
+            widget.connect("focus-out-event", lambda w, _e: (send(w.get_text()) if w.get_text() != self.look_value(name) else None, False)[1])
+        return widget, put
+
+    def look_value(self, name):
+        for key in (self.look_state or {}).get("keys", []):
+            if key["name"] == name:
+                return key["value"]
+        return None
+
+    def look_apply(self, state):
+        """put every control to the value the look tool says it has"""
+        self.look_state = state
+        self.look_loading = True
+        try:
+            for key in state["keys"]:
+                parts = self.look_widgets.get(key["name"])
+                if parts:
+                    parts["put"](key["value"])
+                    parts["reset"].set_visible(bool(key.get("changed")))
+                    parts["hint"].set_text("" if key.get("changed") else parts["follows"])
+            for name, button in self.look_presets.items():
+                button.set_active(name == state.get("preset"))
+        finally:
+            self.look_loading = False
+
+    def look_send(self, changes, wait=False):
+        """Changes made with the controls: sent together, a moment after the last one"""
+        if self.look_loading:
+            return
+        self.look_pending.update(changes)
+        if self.look_timer is not None:
+            self.GLib.source_remove(self.look_timer)
+        self.look_timer = self.GLib.timeout_add(600 if wait else 40, self.look_flush)
+
+    def look_flush(self):
+        self.look_timer = None
+        if not self.look_pending:
+            return False
+        if self.look_working:
+            self.look_timer = self.GLib.timeout_add(300, self.look_flush)
+            return False
+        changes, self.look_pending = self.look_pending, {}
+        self.look_run(["set"] + [word for pair in changes.items() for word in pair])
+        return False
+
+    def look_run(self, command, then=None):
+        """Run the look tool away from the window, say so if it refuses, then bring the controls up to date"""
+        self.look_working = True
+
         def done(result):
+            self.look_working = False
             status, text = result
             if status != 0:
-                self.tell("That did not work", text[-400:], True)
-            self.fill_look(self.page_boxes["look"])
-            self.page_boxes["look"].show_all()
-        self.background(lambda: run([LOOK] + command, timeout=20), done)
+                self.tell("That did not work", text.strip()[-500:] or "The look tool did not say why.", True)
+            self.look_refresh()
+            if then:
+                then(result)
+        self.background(lambda: run([LOOK] + command, timeout=30), done)
         return True
+
+    def look_refresh(self):
+        def done(result):
+            status, text = result
+            state = look_state(text) if status == 0 else None
+            if state:
+                self.look_apply(state)
+                self.restyle()
+                self.icons = icons_folder()
+                for image, name in self.side_icons:
+                    fresh = self.picture(name, 22)
+                    if fresh.get_pixbuf() is not None:
+                        image.set_from_pixbuf(fresh.get_pixbuf())
+            if self.look_pending and self.look_timer is None:
+                self.look_timer = self.GLib.timeout_add(40, self.look_flush)
+        self.background(lambda: run_out([LOOK, "list", "--json"], timeout=15), done)
+
+    def on_look_preset(self, button, name):
+        if not self.look_loading:
+            self.look_run(["preset", name])
+
+    def on_look_undo(self, *_):
+        self.look_run(["undo"])
+
+    def on_look_original(self, *_):
+        if self.ask("Go back to the original look?", "Every colour, typeface, size, corner, place and text goes back "
+                    "to what Personal OS came with, and the wallpaper to the Personal OS picture. Undo takes it back.",
+                    ok="Go back", warning=True):
+            self.look_run(["reset", "all"])
+
+    def on_look_export(self, *_):
+        Gtk = self.Gtk
+        chooser = Gtk.FileChooserDialog(title="Save this look", transient_for=self.window, action=Gtk.FileChooserAction.SAVE)
+        chooser.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        chooser.add_button("Save", Gtk.ResponseType.OK)
+        chooser.set_do_overwrite_confirmation(True)
+        chooser.set_current_name("my-look.theme")
+        answer = chooser.run()
+        path = chooser.get_filename()
+        chooser.destroy()
+        if answer == Gtk.ResponseType.OK and path:
+            title = re.sub(r"[^A-Za-z0-9 ._-]", "", os.path.splitext(os.path.basename(path))[0]).strip() or "My look"
+            self.look_run(["export", path, title])
+
+    def on_look_import(self, *_):
+        Gtk = self.Gtk
+        chooser = Gtk.FileChooserDialog(title="Use a look from a file", transient_for=self.window,
+                                        action=Gtk.FileChooserAction.OPEN)
+        chooser.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        chooser.add_button("Use this look", Gtk.ResponseType.OK)
+        answer = chooser.run()
+        path = chooser.get_filename()
+        chooser.destroy()
+        if answer == Gtk.ResponseType.OK and path:
+            self.look_run(["import", path], then=lambda _r: self.fill_look(self.page_boxes["look"]) or self.page_boxes["look"].show_all())
+
+    def on_look_folder(self, *_):
+        status, text = run_out([LOOK, "custom"], timeout=10)
+        folder = text.splitlines()[0] if status == 0 and text.strip() else ""
+        if not folder or not os.path.isdir(folder):
+            self.tell("That did not work", "The folder for your own additions could not be made.", True)
+            return
+        for opener in (["personal-os-run", "pcmanfm"], ["xdg-open"]):
+            if shutil.which(opener[0]):
+                try:
+                    subprocess.Popen(opener + [folder], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                    return
+                except OSError:
+                    continue
+        self.tell("Your own additions", "The folder is %s" % folder)
+
+    def on_login_apply(self, *_):
+        self.login_run("apply")
+
+    def on_login_reset(self, *_):
+        self.login_run("reset")
+
+    def login_run(self, what):
+        def done(result):
+            status, text = result
+            self.tell("Login screen" if status == 0 else "That did not work", text.strip()[-500:] or "Done.", status != 0)
+        self.background(lambda: run([PKEXEC, shutil.which(LOOK) or LOOK, "login", what], timeout=180), done)
 
     def on_wallpaper(self, *_):
         Gtk = self.Gtk
@@ -1142,7 +1646,185 @@ class Settings:
         path = chooser.get_filename()
         chooser.destroy()
         if answer == Gtk.ResponseType.OK and path:
-            self.look(["wallpaper", path])
+            self.look_run(["wallpaper", path])
+
+    # ---- Updates -------------------------------------------------------------------
+
+    def fill_updates(self, box):
+        self.clear(box)
+        Gtk = self.Gtk
+        facts = update_facts()
+        self.updates_shown = facts
+        view = update_view(facts)
+        busy = self.update_busy is not None
+        self.heading(box, "Updates", "New versions of Personal OS and of the programs it is made of. Security fixes come "
+                                     "by themselves; the rest you can have told, or installed, as you like.")
+        if busy:
+            self.update_progress = self.label(self.update_busy, "progress")
+            box.pack_start(self.update_progress, False, False, 0)
+        else:
+            self.update_progress = None
+        if view["problem"] and not busy:
+            box.pack_start(self.label(view["problem"], "notice"), False, False, 0)
+        if view["removal"] and not busy:
+            box.pack_start(self.label("Some updates would take programs away from this computer, so they are not installed "
+                                      "by themselves. To see which: apt-get -s dist-upgrade, in a terminal.", "notice"),
+                           False, False, 0)
+
+        card = self.card(box)
+        self.row(card, "Personal OS", view["os_line"], self.chip(*view["os_chip"]))
+        self.row(card, "Other programs", view["others_line"])
+        check = Gtk.Button(label="Check now")
+        check.connect("clicked", lambda *_: self.update_do(["check"], "Looking for updates..."))
+        check.set_sensitive(not busy)
+        self.row(card, "Last looked", view["checked_line"], check)
+        if view["can_install"]:
+            install = Gtk.Button(label="Install updates")
+            install.get_style_context().add_class("suggested-action")
+            install.connect("clicked", lambda *_: self.update_do(["apply"], "Installing updates. This can take a few minutes..."))
+            install.set_sensitive(not busy)
+            self.row(card, "Install what is ready", ((view["install_line"] + " ") if view["install_line"] else "")
+                     + "The administrator's password is asked for.", install)
+        if view["restart"]:
+            again = Gtk.Button(label="Restart now")
+            again.get_style_context().add_class("suggested-action")
+            again.connect("clicked", self.on_restart)
+            again.set_sensitive(not busy)
+            self.row(card, "Restart to finish", "Updates were installed. Some of them only work after the computer has "
+                                                "started again.", again)
+
+        # how updates are handled
+        card = self.card(box)
+        modes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        modes.get_style_context().add_class("linked")
+        first = None
+        for value, title, _words in UPDATE_MODES:
+            button = Gtk.RadioButton.new_with_label_from_widget(first, title)
+            button.set_mode(False)
+            first = first or button
+            button.set_active(view["mode"] == value)
+            button.set_sensitive(not busy)
+            button.connect("toggled", lambda widget, new=value: widget.get_active() and self.update_set("mode", new))
+            modes.pack_start(button, False, False, 0)
+        words = dict((value, text) for value, _title, text in UPDATE_MODES)[view["mode"]]
+        self.row(card, "When updates are found", words, modes)
+        fixes = Gtk.Switch()
+        fixes.set_active(view["security"] == "yes")
+        fixes.set_sensitive(not busy)
+        fixes.connect("state-set", self.on_security_switch)
+        self.row(card, "Security fixes by themselves",
+                 "Fixes for security problems in the programs of this computer are installed every day, whatever is chosen "
+                 "above. Turn this off only if you want to install even those yourself.", fixes)
+
+        # what is new
+        if view["known"]:
+            ready = facts.get("os_update") == "1"
+            notes = update_text("notes-ready" if ready else "notes", 1500)
+            if notes:
+                card = self.card(box)
+                title = ("What is new in Personal OS %s" % facts.get("candidate", "")) if ready else \
+                    ("What is in Personal OS %s" % facts.get("installed", ""))
+                notes_line, _under = self.row(card, title)
+                text = self.label(notes, "muted", selectable=True)
+                notes_line.words.pack_start(text, False, False, 0)
+        if view["kept"]:
+            box.pack_start(self.label("Personal OS kept %d of the files you had changed, and put its own new version of "
+                                      "each one beside it (the name ends in .personal-os-new). The list is in "
+                                      "/var/lib/personal-os/update/kept-files." % view["kept"], "small"), False, False, 0)
+        if view["can_rollback"]:
+            card = self.card(box)
+            back = Gtk.Button(label="Put the earlier version back")
+            back.connect("clicked", self.on_put_back)
+            back.set_sensitive(not busy)
+            self.row(card, "Go back one version", view["rollback_line"], back)
+
+        # what happened
+        found = update_history(update_text("history", 4000))
+        if found:
+            card = self.card(box)
+            line, _under = self.row(card, "What happened")
+            for when, what in found:
+                line.words.pack_start(self.label("%s  \u2022  %s" % (what, when), "muted"), False, False, 0)
+        box.pack_start(self.label("From a terminal: personal-os-update status, and sudo personal-os-update check, apply or "
+                                  "rollback. The choices are kept in /etc/personal-os/update.conf.", "small"),
+                       False, False, 0)
+        if self.updates_timer is None:
+            self.updates_timer = self.GLib.timeout_add_seconds(15, self.updates_tick)
+
+    def updates_tick(self):
+        """The status changes by itself (the daily look, another window): draw the page again when it has."""
+        if self.update_busy is None and update_facts() != self.updates_shown:
+            self.fill_updates(self.page_boxes["updates"])
+            self.page_boxes["updates"].show_all()
+        return True
+
+    def update_do(self, command, working):
+        """Run personal-os-update with the administrator's rights while the page says what is going on; then draw it again."""
+        if self.update_busy is not None:
+            return
+        self.update_busy = working
+        page = self.page_boxes["updates"]
+        self.fill_updates(page)
+        page.show_all()
+        last = []
+
+        def work():
+            try:
+                process = subprocess.Popen([PKEXEC, shutil.which(UPDATE) or UPDATE] + command,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            except OSError as problem:
+                return 127, [str(problem)]
+            for line in process.stdout:
+                line = line.rstrip()
+                if line:
+                    last.append(line)
+                    del last[:-8]
+                    self.GLib.idle_add(self.update_say, line)
+            return process.wait(), last
+
+        def done(result):
+            status, lines = result
+            self.update_busy = None
+            text = "\n".join(lines)
+            self.fill_updates(page)
+            page.show_all()
+            if status in (126, 127) and ("dismissed" in text.lower() or "not authorized" in text.lower()):
+                return                  # the password window was closed: nothing happened, nothing to say
+            if status != 0:
+                self.tell("That did not work", text[-900:] or "The program ended with status %d." % status, True)
+
+        self.background(work, done)
+
+    def update_say(self, line):
+        if self.update_progress is not None and self.update_busy is not None:
+            self.update_progress.set_text(line)
+        return False
+
+    def update_set(self, name, value):
+        """Change a choice (mode or security): asks for the password, then draws the page from the truth."""
+        if self.update_busy is not None:
+            return
+        # not inside the click that came here: the page is drawn again, and the button that was clicked goes with it
+        self.GLib.idle_add(lambda: (self.update_do(["set", name, value], "Saving the choice..."), False)[1])
+
+    def on_security_switch(self, switch, state):
+        if self.update_busy is not None or self.updates_shown is None:
+            return True
+        self.update_set("security", "yes" if state else "no")
+        return True                     # the switch moves when the page is drawn again
+
+    def on_put_back(self, *_):
+        facts = update_facts()
+        question = ("Version %s of Personal OS is on this computer now. The version before it is kept, and this puts it back. "
+                    "Version %s is not offered again until a newer one comes. Your own files and settings stay as they are."
+                    % (facts.get("installed", ""), facts.get("installed", "")))
+        if self.ask("Go back one version?", question, ok="Put it back", warning=True):
+            self.update_do(["rollback"], "Putting the earlier version back...")
+
+    def on_restart(self, *_):
+        if self.ask("Restart now?", "Save what you are working on first. The computer starts again in a few seconds.",
+                    ok="Restart", warning=True):
+            self.background(lambda: run(RESTART, timeout=30), lambda _result: None)
 
     # ---- About ------------------------------------------------------------------
 

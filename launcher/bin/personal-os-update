@@ -1,0 +1,681 @@
+#!/bin/sh
+# personal-os-update - look for updates, tell about them, and install them.
+#
+# What an update is: a new version of Personal OS itself (its desktop, its
+# settings, its look; one signed package, "personal-os") and the updates of
+# everything else on the computer (security fixes and other new versions of the
+# programs the system is made of). Both come through the package system; the
+# Personal OS ones from a source that is signed with the key in
+# /usr/share/keyrings/personal-os-archive.asc, and nothing else may come from it.
+#
+# Usage: personal-os-update COMMAND
+#
+#   status [--raw]      what is known: the version, what is ready, what is waiting
+#   check               look for updates now (administrator)
+#   apply               install what is ready (administrator)
+#   rollback            put the Personal OS version from before the last update back
+#                       (administrator)
+#   set KEY VALUE       change a setting (administrator): mode off|notify|auto,
+#                       security yes|no
+#   run                 what the daily timer does: check, and install too when the
+#                       mode is "auto" and the time is right (administrator)
+#   notify              tell the person who is logged in, once, what is new
+#   badge               one line for the panel (the little mark that says "updates")
+#   after-install       what the package does when it has been installed
+#
+# The settings are in /etc/personal-os/update.conf:
+#   MODE=notify       off: never look; notify: look and tell; auto: look and install
+#   SECURITY=yes      security fixes of the base system install by themselves (yes/no)
+#   SOURCE_URL=...    where Personal OS's own updates come from (empty: nowhere)
+#
+# Exit codes: 0 done, 1 failed, 2 bad usage, 3 needs the administrator,
+#             4 nothing configured to look at, 75 another update is running.
+#
+# Everything this program reads or writes can be moved for a test with the
+# PERSONAL_OS_UPDATE_* variables below (see the top of the code).
+
+# shellcheck disable=SC2012,SC2016  # ls is used for names made by this program; ${Version} is dpkg-query's own field
+set -u
+
+PROG=personal-os-update
+CONF=${PERSONAL_OS_UPDATE_CONF:-/etc/personal-os/update.conf}
+STATE=${PERSONAL_OS_UPDATE_STATE:-/var/lib/personal-os/update}
+KEYRING=${PERSONAL_OS_UPDATE_KEY:-/usr/share/keyrings/personal-os-archive.asc}
+SOURCES=${PERSONAL_OS_UPDATE_SOURCES:-/etc/apt/sources.list.d/personal-os.sources}
+APT_CONF_DIR=${PERSONAL_OS_UPDATE_APT_CONF:-/etc/apt/apt.conf.d}
+NOTES_FILE=${PERSONAL_OS_UPDATE_NOTES:-/usr/share/personal-os/release-notes.txt}
+BOOT_DIR=${PERSONAL_OS_UPDATE_BOOT:-/boot}
+RUN_DIR=${PERSONAL_OS_UPDATE_RUN:-/run}
+POWER_DIR=${PERSONAL_OS_UPDATE_POWER:-/sys/class/power_supply}
+LOG=${PERSONAL_OS_UPDATE_LOG:-/var/log/personal-os-update.log}
+APT_GET=${PERSONAL_OS_UPDATE_APT_GET:-apt-get}
+APT_CACHE=${PERSONAL_OS_UPDATE_APT_CACHE:-apt-cache}
+# More options for every package-system command (a test uses them to work in a
+# folder of its own); the words are split on purpose.
+APT_OPTS=${PERSONAL_OS_UPDATE_APT_OPTS:-}
+DPKG=${PERSONAL_OS_UPDATE_DPKG:-dpkg}
+DPKG_QUERY=${PERSONAL_OS_UPDATE_DPKG_QUERY:-dpkg-query}
+LOCKFILE=$STATE/lock
+SIGNAL=8
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { _c=$1; shift; say "$*"; exit "$_c"; }
+
+now() {
+  if [ -n "${PERSONAL_OS_UPDATE_NOW:-}" ]; then printf '%s\n' "$PERSONAL_OS_UPDATE_NOW"; else date +%s; fi
+}
+
+is_root() {
+  if [ -n "${PERSONAL_OS_UPDATE_AS_ROOT:-}" ]; then return 0; fi
+  [ "$(id -u)" = 0 ]
+}
+need_root() {
+  is_root || die 3 "this needs the administrator (Settings, under Updates, asks for the password)"
+}
+
+# ---- settings -------------------------------------------------------------------------------
+
+# conf_get KEY -> the value in the settings file (the last line wins), or nothing
+conf_get() {
+  [ -f "$CONF" ] || return 0
+  sed -n "s/^$1=\\(.*\\)\$/\\1/p" "$CONF" | tail -n 1 | sed 's/[[:space:]]*$//'
+}
+
+mode() {
+  case $(conf_get MODE) in
+    off) echo off ;;
+    auto) echo auto ;;
+    *) echo notify ;;
+  esac
+}
+security_auto() {
+  case $(conf_get SECURITY) in
+    no) echo no ;;
+    *) echo yes ;;
+  esac
+}
+# source_url -> the address, if it is acceptable, else nothing
+source_url() {
+  _u=$(conf_get SOURCE_URL)
+  [ -n "$_u" ] || return 0
+  case $_u in
+    *[!A-Za-z0-9._~:/%+@=,-]*) return 0 ;;
+    https://*) ;;
+    http://*|file:/*)
+      [ -n "${PERSONAL_OS_UPDATE_ALLOW_ANY_URL:-}" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  case $_u in */) ;; *) _u=$_u/ ;; esac
+  printf '%s\n' "$_u"
+}
+
+# ---- state ------------------------------------------------------------------------------------
+
+# status_get KEY -> the value in the status file
+status_get() {
+  [ -f "$STATE/status" ] || return 0
+  sed -n "s/^$1=\\(.*\\)\$/\\1/p" "$STATE/status" | tail -n 1
+}
+
+# status_write: the lines on standard input replace the status file, all at once
+status_write() {
+  mkdir -p "$STATE" || return 1
+  _t=$STATE/status.new.$$
+  cat > "$_t" || { rm -f "$_t"; return 1; }
+  chmod 0644 "$_t"
+  mv -f "$_t" "$STATE/status"
+}
+
+history_add() { # WHAT DETAIL
+  mkdir -p "$STATE" || return 0
+  printf '%s|%s|%s\n' "$(now)" "$1" "$2" >> "$STATE/history"
+  if [ "$(wc -l < "$STATE/history" | tr -d ' ')" -gt 40 ]; then
+    tail -n 30 "$STATE/history" > "$STATE/history.new.$$" && mv -f "$STATE/history.new.$$" "$STATE/history"
+  fi
+}
+
+log_line() { # to the log file, never to the screen
+  mkdir -p "$(dirname "$LOG")" 2>/dev/null || return 0
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+take_lock() {
+  mkdir -p "$STATE" || die 1 "cannot make $STATE"
+  exec 9>"$LOCKFILE" || die 1 "cannot open $LOCKFILE"
+  command -v flock >/dev/null 2>&1 || return 0
+  flock -n 9 || die 75 "another update is running; try again in a few minutes"
+}
+
+# ---- the package system -------------------------------------------------------------------------
+
+# pkg COMMAND ARGS...: a package-system command that never asks anything
+pkg() {
+  _cmd=$1; shift
+  # shellcheck disable=SC2086  # APT_OPTS holds words on purpose
+  LC_ALL=C DEBIAN_FRONTEND=noninteractive "$_cmd" $APT_OPTS "$@"
+}
+
+# dpkg_run ARGS...: dpkg itself (it is not a package-system command and takes none of its options)
+dpkg_run() {
+  LC_ALL=C DEBIAN_FRONTEND=noninteractive "$DPKG" "$@"
+}
+
+installed_version() {
+  "$DPKG_QUERY" -W -f '${Version}\n' personal-os 2>/dev/null | head -n 1
+}
+
+# policy_field Installed|Candidate -> the version
+policy_field() {
+  pkg "$APT_CACHE" policy personal-os 2>/dev/null | sed -n "s/^  $1: //p" | head -n 1
+}
+
+# clean_version VERSION -> VERSION if it is a plain package version, else nothing
+clean_version() {
+  case $1 in
+    ''|'(none)'|*[!A-Za-z0-9.+~:-]*) return 0 ;;
+  esac
+  printf '%s\n' "$1"
+}
+
+# ensure_source: the file that tells the package system about the Personal OS
+# source: made when there is an address and a key, taken away when not.
+ensure_source() {
+  _url=$(source_url)
+  if [ -z "$_url" ] || [ ! -f "$KEYRING" ]; then
+    rm -f "$SOURCES"
+    return 1
+  fi
+  mkdir -p "$(dirname "$SOURCES")" || return 1
+  _want="# Made by personal-os-update from /etc/personal-os/update.conf; changes here are overwritten.
+Types: deb
+URIs: $_url
+Suites: ./
+Signed-By: $KEYRING
+"
+  if [ "$(cat "$SOURCES" 2>/dev/null)" != "$(printf '%s' "$_want")" ]; then
+    printf '%s' "$_want" > "$SOURCES.new.$$" && mv -f "$SOURCES.new.$$" "$SOURCES"
+  fi
+  return 0
+}
+
+# kernel_newer -> yes if a newer kernel is installed than the one that runs
+kernel_newer() {
+  _running=${PERSONAL_OS_UPDATE_UNAME:-$(uname -r)}
+  _newest=$(ls "$BOOT_DIR" 2>/dev/null | sed -n 's/^vmlinuz-//p' | LC_ALL=C sort -V | tail -n 1)
+  [ -n "$_newest" ] || return 1
+  [ "$_newest" != "$_running" ] || return 1
+  [ "$(printf '%s\n%s\n' "$_running" "$_newest" | LC_ALL=C sort -V | tail -n 1)" = "$_newest" ]
+}
+
+reboot_needed() {
+  if [ -e "$RUN_DIR/reboot-required" ]; then echo 1; return; fi
+  if kernel_newer; then echo 1; return; fi
+  echo 0
+}
+
+kept_count() {
+  if [ -s "$STATE/kept-files" ]; then wc -l < "$STATE/kept-files" | tr -d ' '; else echo 0; fi
+}
+
+# ---- what is ready ------------------------------------------------------------------------------
+
+# evaluate NETWORK_OK ERROR: work out what is ready from the package system's
+# lists as they are now, and write the status file.
+evaluate() {
+  _ok=$1
+  _err=${2:-}
+  _inst=$(clean_version "$(installed_version)")
+  _cand=$(clean_version "$(policy_field Candidate)")
+  [ -n "$_cand" ] || _cand=$_inst
+  _skip=$(cat "$STATE/skip-version" 2>/dev/null | head -n 1)
+  _os=0
+  _skipped=0
+  if [ -n "$_inst" ] && [ -n "$_cand" ] && [ "$_cand" != "$_inst" ] && "$DPKG" --compare-versions "$_cand" gt "$_inst" 2>/dev/null; then
+    if [ -n "$_skip" ] && [ "$_skip" = "$_cand" ]; then _skipped=1; else _os=1; fi
+  fi
+  _sim=$(pkg "$APT_GET" -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null || true)
+  _base=$(printf '%s\n' "$_sim" | awk '$1 == "Inst" && $2 != "personal-os" { n++ } END { print n + 0 }')
+  _sec=$(printf '%s\n' "$_sim" | awk '$1 == "Inst" && $2 != "personal-os" && tolower($0) ~ /security/ { n++ } END { print n + 0 }')
+  _rem=$(printf '%s\n' "$_sim" | awk '$1 == "Remv" { n++ } END { print n + 0 }')
+  _mb=0
+  if [ "$_os" = 1 ] || [ "$_base" -gt 0 ]; then
+    _mb=$(pkg "$APT_GET" -y --print-uris -o Debug::NoLocking=1 dist-upgrade 2>/dev/null |
+      awk "\$1 ~ /^'/ { s += \$3 } END { printf \"%d\", (s + 1048575) / 1048576 }" 2>/dev/null || echo 0)
+  fi
+  _now=$(now)
+  _checked=$_now
+  if [ "$_ok" = 0 ]; then _checked=$(status_get checked); [ -n "$_checked" ] || _checked=0; fi
+  {
+    printf 'updated=%s\n' "$_now"
+    printf 'checked=%s\n' "$_checked"
+    printf 'ok=%s\n' "$_ok"
+    printf 'error=%s\n' "$_err"
+    printf 'mode=%s\n' "$(mode)"
+    printf 'security=%s\n' "$(security_auto)"
+    printf 'source=%s\n' "$([ -f "$SOURCES" ] && echo yes || echo no)"
+    printf 'installed=%s\n' "$_inst"
+    printf 'candidate=%s\n' "$_cand"
+    printf 'os_update=%s\n' "$_os"
+    printf 'skipped=%s\n' "$_skipped"
+    printf 'base_count=%s\n' "$_base"
+    printf 'security_count=%s\n' "$_sec"
+    printf 'remove_count=%s\n' "$_rem"
+    printf 'download_mb=%s\n' "$_mb"
+    printf 'reboot=%s\n' "$(reboot_needed)"
+    printf 'kept=%s\n' "$(kept_count)"
+    printf 'last_applied=%s\n' "$(status_get last_applied)"
+    printf 'last_result=%s\n' "$(status_get last_result)"
+    printf 'last_from=%s\n' "$(status_get last_from)"
+    printf 'last_to=%s\n' "$(status_get last_to)"
+    printf 'can_rollback=%s\n' "$([ -n "$(ls "$STATE"/previous/personal-os_*.deb 2>/dev/null | head -n 1)" ] && echo yes || echo no)"
+  } | status_write
+  # What is new, as text: the description of the version that is ready.
+  if [ "$_os" = 1 ]; then
+    pkg "$APT_CACHE" show "personal-os=$_cand" 2>/dev/null |
+      awk '/^Description/ { on = 1; next } on && /^ / { sub(/^ /, ""); print; next } on { exit }' |
+      sed -e '/^\.$/s/.*//' | head -n 40 > "$STATE/notes-ready" 2>/dev/null || true
+  else
+    rm -f "$STATE/notes-ready"
+  fi
+  chmod 0644 "$STATE/notes-ready" 2>/dev/null || true
+}
+
+signal_panel() {
+  # the little mark on the panel looks again (the panel listens for this signal)
+  if command -v pkill >/dev/null 2>&1; then pkill "-RTMIN+$SIGNAL" -x waybar 2>/dev/null || true; fi
+}
+
+# ---- check ----------------------------------------------------------------------------------------
+
+do_check() {
+  ensure_source || log_line "no Personal OS source (no address or no key)"
+  _out=$(pkg "$APT_GET" update -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 2>&1); _rc=$?
+  log_line "apt-get update: exit $_rc"
+  if [ "$_rc" -ne 0 ]; then
+    printf '%s\n' "$_out" | tail -n 20 >> "$LOG" 2>/dev/null || true
+    case $_out in
+      *"Could not get lock"*|*"Unable to acquire the dpkg"*)
+        evaluate 0 "Another program is installing updates right now."; return 75 ;;
+    esac
+    case $_out in
+      *"not valid yet"*)
+        evaluate 0 "The date or the time of this computer is not right, so the update source cannot be checked."; return 1 ;;
+    esac
+    case $_out in
+      *"NO_PUBKEY"*|*"not signed"*|*"BADSIG"*|*"signatures were invalid"*|*"EXPKEYSIG"*|*"Release file"*"expired"*)
+        evaluate 0 "The update source could not be checked (its signature was not accepted)."; return 1 ;;
+    esac
+    evaluate 0 "Could not reach the update servers. Is the network on?"
+    return 1
+  fi
+  evaluate 1 ""
+  return 0
+}
+
+cmd_check() {
+  need_root
+  take_lock
+  do_check; _rc=$?
+  signal_panel
+  summary
+  return "$_rc"
+}
+
+# summary: the status in words, for the screen
+summary() {
+  [ -f "$STATE/status" ] || { echo "No check has been made yet."; return 0; }
+  if [ "$(status_get ok)" = 0 ]; then
+    status_get error
+  fi
+  _inst=$(status_get installed)
+  if [ "$(status_get os_update)" = 1 ]; then
+    echo "Personal OS $(status_get candidate) is ready (this computer has $_inst)."
+  elif [ "$(status_get skipped)" = 1 ]; then
+    echo "Personal OS $_inst (version $(status_get candidate) was put back on purpose and is skipped)."
+  else
+    echo "Personal OS $_inst is the newest version."
+  fi
+  _b=$(status_get base_count)
+  if [ "${_b:-0}" -gt 0 ]; then
+    echo "$_b other update(s) are ready ($(status_get security_count) of them security fixes)."
+  fi
+  if [ "$(status_get reboot)" = 1 ]; then echo "Restart the computer to finish updating."; fi
+}
+
+cmd_status() {
+  case ${1-} in
+    --raw) [ -f "$STATE/status" ] && cat "$STATE/status"; return 0 ;;
+    '') summary
+        printf 'Mode: %s. Security fixes by themselves: %s.\n' "$(mode)" "$(security_auto)" ;;
+    *) die 2 "status: unknown option $1" ;;
+  esac
+}
+
+# ---- apply ----------------------------------------------------------------------------------------
+
+# quiet_time: yes unless the computer runs on a nearly empty battery
+quiet_time() {
+  for _s in "$POWER_DIR"/BAT*; do
+    [ -r "$_s/status" ] || continue
+    _st=$(cat "$_s/status" 2>/dev/null)
+    _cap=$(cat "$_s/capacity" 2>/dev/null)
+    case $_cap in ''|*[!0-9]*) _cap=100 ;; esac
+    if [ "$_st" = Discharging ] && [ "$_cap" -lt 40 ]; then return 1; fi
+  done
+  return 0
+}
+
+repair_interrupted() {
+  # a power cut in the middle of an update leaves packages half installed
+  if [ -n "$("$DPKG" --audit 2>/dev/null | head -n 1)" ]; then
+    log_line "repairing an interrupted installation"
+    dpkg_run --configure -a >> "$LOG" 2>&1 || return 1
+  fi
+  return 0
+}
+
+# the options that keep the person's own changes to settings files
+KEEP_OPTS='-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold'
+
+do_apply() { # AUTO(0|1)
+  _auto=$1
+  repair_interrupted || { evaluate 0 "An earlier installation was interrupted and could not be finished."; return 1; }
+  do_check || return $?
+  _before=$(clean_version "$(installed_version)")
+  _os=$(status_get os_update)
+  _base=$(status_get base_count)
+  if [ "$_os" != 1 ] && [ "${_base:-0}" -eq 0 ]; then
+    echo "Everything is up to date."
+    return 0
+  fi
+  if [ "$(status_get remove_count)" -gt 0 ]; then
+    history_add "refused" "an update would remove programs"
+    echo "These updates would remove programs from this computer, so they are not installed by themselves."
+    echo "Look at them in a terminal with: apt-get -s dist-upgrade"
+    return 1
+  fi
+  # 1. Personal OS itself first: the programs that do the rest are then the new ones.
+  if [ "$_os" = 1 ]; then
+    _cand=$(status_get candidate)
+    echo "Downloading Personal OS $_cand ..."
+    mkdir -p "$STATE/next" "$STATE/current" "$STATE/previous"
+    rm -f "$STATE"/next/*.deb
+    # The package system fetches the file and checks it against the signed list;
+    # what is installed below is exactly that file.
+    # shellcheck disable=SC2086
+    if ! (cd "$STATE/next" && pkg "$APT_GET" -y download "personal-os=$_cand") >> "$LOG" 2>&1 ||
+       [ -z "$(ls "$STATE"/next/personal-os_*.deb 2>/dev/null | head -n 1)" ]; then
+      history_add "failed" "download of $_cand"
+      evaluate 0 "Personal OS $_cand could not be downloaded."
+      return 1
+    fi
+    _new=$(ls "$STATE"/next/personal-os_*.deb | head -n 1)
+    # keep the version that is installed now, so that it can be put back
+    if ls "$STATE"/current/personal-os_*.deb >/dev/null 2>&1; then
+      rm -f "$STATE"/previous/personal-os_*.deb
+      mv -f "$STATE"/current/personal-os_*.deb "$STATE/previous/"
+    fi
+    echo "Installing Personal OS $_cand ..."
+    # shellcheck disable=SC2086
+    if ! pkg "$APT_GET" -y $KEEP_OPTS install "$_new" >> "$LOG" 2>&1; then
+      # put the saved copy back where it was
+      if ls "$STATE"/previous/personal-os_*.deb >/dev/null 2>&1; then mv -f "$STATE"/previous/personal-os_*.deb "$STATE/current/"; fi
+      rm -f "$_new"
+      repair_interrupted || true
+      history_add "failed" "installing $_cand"
+      status_set_result failed "$_before" "$_cand"
+      evaluate 0 "Personal OS $_cand could not be installed. This computer still has $_before."
+      return 1
+    fi
+    mv -f "$_new" "$STATE/current/"
+    history_add "installed" "Personal OS $_before -> $_cand"
+    status_set_result ok "$_before" "$_cand"
+  fi
+  # 2. everything else
+  if [ "${_base:-0}" -gt 0 ]; then
+    echo "Installing $_base other update(s) ..."
+    # shellcheck disable=SC2086
+    if ! pkg "$APT_GET" -y $KEEP_OPTS dist-upgrade >> "$LOG" 2>&1; then
+      repair_interrupted || true
+      history_add "failed" "the other updates"
+      evaluate 0 "The other updates could not be installed."
+      return 1
+    fi
+    history_add "installed" "$_base other update(s)"
+    [ "$_os" = 1 ] || status_set_result ok "$(status_get installed)" "$(status_get installed)"
+  fi
+  # a version that was put back on purpose is forgotten once a newer one is installed
+  rm -f "$STATE/skip-version"
+  evaluate 1 ""
+  return 0
+}
+
+# status_set_result RESULT FROM TO: remember the last installation
+status_set_result() {
+  mkdir -p "$STATE"
+  {
+    grep -v '^last_' "$STATE/status" 2>/dev/null || true
+    printf 'last_applied=%s\nlast_result=%s\nlast_from=%s\nlast_to=%s\n' "$(now)" "$1" "$2" "$3"
+  } | status_write
+}
+
+cmd_apply() {
+  need_root
+  take_lock
+  do_apply 0; _rc=$?
+  signal_panel
+  summary
+  return "$_rc"
+}
+
+# ---- rollback -------------------------------------------------------------------------------------
+
+cmd_rollback() {
+  need_root
+  take_lock
+  _prev=$(ls "$STATE"/previous/personal-os_*.deb 2>/dev/null | head -n 1)
+  [ -n "$_prev" ] || die 1 "there is no earlier version of Personal OS to put back"
+  _from=$(clean_version "$(installed_version)")
+  _to=$("$DPKG" --info "$_prev" 2>/dev/null | sed -n 's/^ Version: //p' | head -n 1)
+  _to=$(clean_version "$_to")
+  [ -n "$_to" ] || die 1 "the saved copy is not a package"
+  echo "Putting Personal OS $_to back (this computer has $_from) ..."
+  if ! dpkg_run -i --force-confold "$_prev" >> "$LOG" 2>&1; then
+    history_add "failed" "putting back $_to"
+    die 1 "Personal OS $_to could not be put back"
+  fi
+  # the version that was taken away is not offered again until a newer one comes
+  printf '%s\n' "$_from" > "$STATE/skip-version"
+  mkdir -p "$STATE/current"
+  rm -f "$STATE"/current/personal-os_*.deb
+  mv -f "$_prev" "$STATE/current/"
+  history_add "rolled back" "Personal OS $_from -> $_to"
+  status_set_result rolled-back "$_from" "$_to"
+  evaluate 1 ""
+  signal_panel
+  echo "Done. Personal OS $_to is back; $_from will not be offered again."
+}
+
+# ---- set ------------------------------------------------------------------------------------------
+
+cmd_set() {
+  need_root
+  [ $# -eq 2 ] || die 2 "set: needs a name and a value"
+  _k=$1; _v=$2
+  case $_k in
+    mode) case $_v in off|notify|auto) ;; *) die 2 "set mode: off, notify or auto" ;; esac; _key=MODE ;;
+    security) case $_v in yes|no) ;; *) die 2 "set security: yes or no" ;; esac; _key=SECURITY ;;
+    *) die 2 "set: unknown setting '$_k' (mode, security)" ;;
+  esac
+  mkdir -p "$(dirname "$CONF")" || die 1 "cannot make the settings folder"
+  _t=$CONF.new.$$
+  if [ -f "$CONF" ]; then
+    grep -v "^$_key=" "$CONF" > "$_t" || true
+  else
+    : > "$_t"
+  fi
+  printf '%s=%s\n' "$_key" "$_v" >> "$_t"
+  chmod 0644 "$_t"
+  mv -f "$_t" "$CONF"
+  if [ "$_key" = SECURITY ]; then apply_security_setting; fi
+  history_add "setting" "$_k = $_v"
+  # the status file says the new setting at once, without another look at the servers
+  if [ -f "$STATE/status" ]; then
+    {
+      grep -v '^mode=\|^security=' "$STATE/status" 2>/dev/null || true
+      printf 'mode=%s\nsecurity=%s\n' "$(mode)" "$(security_auto)"
+    } | status_write
+  fi
+  signal_panel
+  echo "Done: $_k is now $_v."
+}
+
+# apply_security_setting: the daily security installation is the package
+# system's own; this file only says whether it runs
+apply_security_setting() {
+  _f=$APT_CONF_DIR/99personal-os-security
+  if [ "$(security_auto)" = no ]; then
+    mkdir -p "$APT_CONF_DIR" || return 0
+    printf '// Made by personal-os-update (Settings, Updates): security fixes are not installed by themselves.\nAPT::Periodic::Unattended-Upgrade "0";\n' > "$_f"
+  else
+    rm -f "$_f"
+  fi
+}
+
+# ---- run (the daily timer) ---------------------------------------------------------------------------
+
+cmd_run() {
+  need_root
+  _m=$(mode)
+  if [ "$_m" = off ]; then
+    log_line "updates are off"
+    echo "Updates are switched off."
+    return 0
+  fi
+  take_lock
+  if [ "$_m" = auto ] && quiet_time; then
+    do_apply 1; _rc=$?
+  else
+    do_check; _rc=$?
+    if [ "$_m" = auto ]; then log_line "not installing now: the battery is nearly empty"; fi
+  fi
+  signal_panel
+  summary
+  return "$_rc"
+}
+
+# ---- after the package is installed ----------------------------------------------------------------------
+
+cmd_after_install() {
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  _now_v=$(clean_version "$(installed_version)")
+  _was=$(cat "$STATE/installed-version" 2>/dev/null | head -n 1)
+  if [ -f "$NOTES_FILE" ]; then cp -f "$NOTES_FILE" "$STATE/notes" 2>/dev/null || true; chmod 0644 "$STATE/notes" 2>/dev/null || true; fi
+  if [ -n "$_now_v" ] && [ "$_was" != "$_now_v" ]; then
+    printf '%s\n' "$_now_v" > "$STATE/installed-version"
+    if [ -n "$_was" ]; then history_add "installed" "Personal OS $_was -> $_now_v"; fi
+  fi
+  # the image's own copy is the one to go back to after the first update
+  if [ -z "$_was" ] && [ -n "$_now_v" ]; then :; fi
+  ensure_source || true
+  if [ -f "$STATE/status" ]; then
+    _i=$_now_v
+    {
+      grep -v '^installed=\|^candidate=\|^os_update=\|^kept=' "$STATE/status" 2>/dev/null || true
+      printf 'installed=%s\ncandidate=%s\nos_update=0\nkept=%s\n' "$_i" "$_i" "$(kept_count)"
+    } | status_write || true
+  fi
+  signal_panel
+  return 0
+}
+
+# ---- telling the person (runs as the person) -----------------------------------------------------------
+
+state_home() { printf '%s\n' "${PERSONAL_OS_UPDATE_USER_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/personal-os}"; }
+
+send() { # TITLE TEXT
+  if command -v "${PERSONAL_OS_UPDATE_NOTIFY_SEND:-notify-send}" >/dev/null 2>&1; then
+    "${PERSONAL_OS_UPDATE_NOTIFY_SEND:-notify-send}" --app-name=personal-os-update --icon=personal-os-settings \
+      --urgency=normal --expire-time=0 "$1" "$2" >/dev/null 2>&1 || true
+  fi
+}
+
+cmd_notify() {
+  [ -f "$STATE/status" ] || return 0
+  [ "$(mode)" != off ] || return 0
+  _dir=$(state_home)
+  mkdir -p "$_dir" 2>/dev/null || return 0
+  _seen=$(cat "$_dir/update-notified" 2>/dev/null)
+  _key=
+  _title=
+  _text=
+  _reboot=$(status_get reboot)
+  _la=$(status_get last_applied)
+  _os=$(status_get os_update)
+  _base=$(status_get base_count)
+  _inst=$(status_get installed)
+  if [ "$_reboot" = 1 ]; then
+    _key="restart-${_la:-0}"
+    _title="Restart to finish updating"
+    _text="Updates were installed. Restart the computer when it suits you."
+  elif [ "$(status_get last_result)" = failed ] && [ -n "$_la" ]; then
+    _key="failed-$_la"
+    _title="An update could not be installed"
+    _text="Open Settings, Updates, to see what happened."
+  elif [ "$(status_get last_result)" = ok ] && [ "$(mode)" = auto ] && [ -n "$_la" ]; then
+    _key="done-$_la"
+    _title="Your computer was updated"
+    _text="Personal OS is at version $_inst."
+  elif [ "$_os" = 1 ] || [ "${_base:-0}" -gt 0 ]; then
+    _key="ready-$(status_get candidate)-${_base:-0}"
+    _title="Updates are ready"
+    if [ "$_os" = 1 ]; then _text="Personal OS $(status_get candidate)"; else _text=""; fi
+    if [ "${_base:-0}" -gt 0 ]; then
+      if [ -n "$_text" ]; then _text="$_text and $_base other update(s)."; else _text="$_base update(s) for the programs of this computer."; fi
+    else
+      _text="$_text is ready."
+    fi
+    _text="$_text Open Settings, Updates, to install."
+    [ "$(mode)" != auto ] || _key=
+  fi
+  if [ -n "$_key" ] && [ "$_key" != "$_seen" ]; then
+    send "$_title" "$_text"
+    printf '%s\n' "$_key" > "$_dir/update-notified"
+  fi
+  signal_panel
+  return 0
+}
+
+cmd_badge() {
+  [ -f "$STATE/status" ] || { echo '{"text":"","class":"none","tooltip":""}'; return 0; }
+  _os=$(status_get os_update)
+  _base=$(status_get base_count)
+  _reboot=$(status_get reboot)
+  if [ "$_reboot" = 1 ]; then
+    echo '{"text":"R","class":"restart","tooltip":"Restart to finish updating"}'
+  elif [ "$_os" = 1 ] || [ "${_base:-0}" -gt 0 ]; then
+    _tip="Updates are ready"
+    if [ "$_os" = 1 ]; then _tip="$_tip: Personal OS $(status_get candidate)"; fi
+    if [ "${_base:-0}" -gt 0 ]; then _tip="$_tip, $_base other"; fi
+    printf '{"text":"U","class":"ready","tooltip":"%s"}\n' "$_tip"
+  else
+    echo '{"text":"","class":"none","tooltip":""}'
+  fi
+}
+
+# ---- main -----------------------------------------------------------------------------------------------
+
+case ${1-} in
+  status) shift; cmd_status "$@" ;;
+  check) cmd_check ;;
+  apply) cmd_apply ;;
+  rollback) cmd_rollback ;;
+  set) shift; cmd_set "$@" ;;
+  run) cmd_run ;;
+  notify) cmd_notify ;;
+  badge) cmd_badge ;;
+  after-install) cmd_after_install ;;
+  -h|--help|help) sed -n '2,/^set -u/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' ;;
+  '') sed -n '2,/^set -u/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) die 2 "unknown command: $1 (try --help)" ;;
+esac

@@ -1,17 +1,17 @@
 #!/bin/sh
-# Personal OS: Debian's plymouth hook for the start-up files, with a longer
+# Personal OS: the base system's plymouth hook for the start-up files, with a longer
 # list of graphics drivers to leave out.
 #
 # Whenever the start-up files (the initramfs) are made, the hook of the
 # plymouth package copies every graphics driver there is into them, so that
 # the start-up picture can appear early. For the newer AMD chips alone that
 # is some 80 MB of firmware, which every start would have to read from the
-# disk or the USB stick first. With this file in the place of Debian's hook,
-# Debian's hook still does all its work, but is told to leave the folders of
+# disk or the USB stick first. With this file in the place of the base system's hook,
+# The base system's hook still does all its work, but is told to leave the folders of
 # the large drivers out. The small drivers (virtual machines, simple chips)
 # stay in.
 #
-# Three of the large drivers come in all the same, and are meant to: Debian's
+# Three of the large drivers come in all the same, and are meant to: the base system's
 # own "kms" hook adds the ones for Intel graphics (i915), older AMD cards
 # (radeon) and Nvidia cards (nouveau) by name, with only the firmware they
 # ask for. That is some 30 MB, and on most laptops it is what lets the
@@ -19,20 +19,20 @@
 # AMD chips (amdgpu) and Intel's newest (xe): on those the picture appears a
 # few seconds later, when the driver has loaded from the system itself.
 #
-# How it is put in place: when the image is built, Debian's hook is moved
+# How it is put in place: when the image is built, the base system's hook is moved
 # aside with dpkg-divert (so updates of the plymouth package keep going to
 # the moved file) and this file takes its name:
 #     /usr/share/initramfs-tools/hooks/plymouth          this file
-#     /usr/share/personal-os/initramfs/plymouth.debian   Debian's hook
-# To go back to Debian's behaviour:
+#     /usr/share/personal-os/initramfs/plymouth.orig   the base system's hook
+# To go back to the base system's behaviour:
 #     sudo rm /usr/share/initramfs-tools/hooks/plymouth
 #     sudo dpkg-divert --rename --remove /usr/share/initramfs-tools/hooks/plymouth
 #     sudo update-initramfs -u
 #
-# If Debian's hook ever changes so that the list cannot be lengthened, it is
+# If the base system's hook ever changes so that the list cannot be lengthened, it is
 # run unchanged, and the start-up files are simply larger.
 
-ORIG=${PERSONAL_OS_PLYMOUTH_HOOK:-/usr/share/personal-os/initramfs/plymouth.debian}
+ORIG=${PERSONAL_OS_PLYMOUTH_HOOK:-/usr/share/personal-os/initramfs/plymouth.orig}
 # Folder names under the kernel's graphics drivers, and the drivers' own names.
 LEAVE_OUT="amd amdgpu i915 xe nouveau radeon"
 

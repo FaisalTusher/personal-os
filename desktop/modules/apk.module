@@ -1,0 +1,27 @@
+# Personal OS app layer: phone apps.
+# phone apps run in a container that holds a whole phone system
+# (Waydroid, with its open-source phone-system image). That system takes
+# memory whether one app runs or ten, and only while one of them is open.
+# The system's own package archive does not have Waydroid, so personal-os-add-phone-apps fetches it from
+# the Waydroid project's own package source (with a pinned key) and the
+# phone system from the project's servers.
+ORDER="20"
+TITLE="Phone apps (.apk)"
+SUMMARY="Runs phone apps (.apk files) in a phone system of their own. Apps made only for phone processors, and apps that check for a certified phone (many banking apps), do not work. There is no Google Play; apps come from .apk files or from a store such as F-Droid."
+STATE="ready"
+HELPER="personal-os-add-phone-apps"
+AFTER_ON="Open an .apk file from the file manager: the phone system starts (the first time takes about half a minute) and the app is installed and opened in a window. Apps made only for phone processors (ARM) do not run, and there is no Google Play. From a terminal: open-app FILE.apk"
+COMES_FROM="Waydroid and the phone system come from the Waydroid project's servers, not from the system's own package sources, and are not updated by themselves: sudo personal-os-add-phone-apps --update fetches newer ones."
+PACKAGES=""
+PROBE="waydroid"
+WEIGHT="heavy"
+# Measured in a virtual PC, 9 December 2026: about 900 MB more in use with
+# the phone system started and 1150 MB with one small app open. Real apps want more.
+RAM_NEED_MB="2000"
+RAM_FLOOR_MB="3000"
+# Measured the same day: 1037 MB to download, 2280 MB on the disk. Each
+# person's own phone-system data starts at about 60 MB and grows with the apps
+# they install.
+DOWNLOAD_MB="1040"
+DISK_MB="2300"
+PER_USER_MB="250"

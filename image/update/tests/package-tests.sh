@@ -1,0 +1,275 @@
+#!/bin/sh
+# Tests of the Personal OS package: how it is built (build-package.sh) and what
+# it does to a computer that has other packages (package-overrides), in a
+# fake root folder, with fake "other packages" that own some of the same files.
+#
+#   sh image/update/tests/package-tests.sh
+#
+# Needs dpkg-deb and a dpkg that knows --root and --force-script-chrootless
+# (1.21.x or newer). Changes nothing outside a temporary folder.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+UPD=$(cd "$HERE/.." && pwd)
+T=$(mktemp -d "${TMPDIR:-/tmp}/personal-os-package-tests.XXXXXX")
+trap 'rm -rf "$T"' EXIT INT TERM
+
+pass=0
+fail=0
+check() { # NAME EXPECTED ACTUAL
+  if [ "$2" = "$3" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL %s\n  expected: %s\n  actual:   %s\n' "$1" "$2" "$3"; fi
+}
+check_has() { # NAME TEXT PATTERN
+  if printf '%s\n' "$2" | grep -Eq -- "$3"; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL %s\n  wanted a match for: %s\n  in: %s\n' "$1" "$3" "$(printf '%s' "$2" | head -c 600)"; fi
+}
+check_lacks() { # NAME TEXT PATTERN
+  if printf '%s\n' "$2" | grep -Eq -- "$3"; then fail=$((fail + 1)); printf 'FAIL %s\n  did not want a match for: %s\n  in: %s\n' "$1" "$3" "$(printf '%s' "$2" | head -c 600)"; else pass=$((pass + 1)); fi
+}
+
+command -v dpkg-deb >/dev/null 2>&1 || { echo "dpkg-deb is needed"; exit 2; }
+
+BUILD="sh $UPD/build-package.sh"
+R=$T/root
+D="dpkg --root=$R --force-not-root --force-script-chrootless --force-depends"
+dpkg_q() { DPKG_ROOT=$R "$@"; }
+
+# ---- fake packages of other makers -------------------------------------------
+# fakeowner owns /etc/issue and /etc/nftables.conf (settings files) and
+# /usr/lib/os-release (a plain file); version 2 changes the contents.
+make_owner() { # VERSION
+  _d=$T/owner$1
+  rm -rf "$_d"
+  mkdir -p "$_d/DEBIAN" "$_d/etc" "$_d/usr/lib"
+  printf 'owner-issue-%s\n' "$1" > "$_d/etc/issue"
+  printf 'owner-nft-%s\n' "$1" > "$_d/etc/nftables.conf"
+  printf 'owner-osrelease-%s\n' "$1" > "$_d/usr/lib/os-release"
+  printf '/etc/issue\n/etc/nftables.conf\n' > "$_d/DEBIAN/conffiles"
+  printf 'Package: fakeowner\nVersion: %s\nArchitecture: all\nMaintainer: t <t@example.invalid>\nDescription: fake\n' "$1" > "$_d/DEBIAN/control"
+  dpkg-deb --root-owner-group --build "$_d" "$T/fakeowner_$1_all.deb" >/dev/null 2>&1
+}
+make_owner 1
+make_owner 2
+
+# ---- the tree of Personal OS --------------------------------------------------
+tree() { # VERSION  -> $T/tree with the contents of that version
+  rm -rf "$T/tree"
+  mkdir -p "$T/tree/usr/local/bin" "$T/tree/etc/personal-os/modules" "$T/tree/etc/sudoers.d" \
+    "$T/tree/usr/lib" "$T/tree/usr/share/foo" "$T/tree/usr/share/personal-os" "$T/tree/etc/skel/.config/x"
+  printf '#!/bin/sh\necho hello %s\n' "$1" > "$T/tree/usr/local/bin/hello"
+  chmod 0755 "$T/tree/usr/local/bin/hello"
+  printf 'ours-issue-%s\n' "$1" > "$T/tree/etc/issue"
+  printf 'ours-nft-%s\n' "$1" > "$T/tree/etc/nftables.conf"
+  printf 'ours-osrelease-%s\n' "$1" > "$T/tree/usr/lib/os-release"
+  printf 'steady\n' > "$T/tree/usr/share/foo/steady"
+  printf 'rules\n' > "$T/tree/etc/sudoers.d/10-personal-os"
+  chmod 0440 "$T/tree/etc/sudoers.d/10-personal-os"
+  printf 'start\n' > "$T/tree/etc/skel/.config/x/autostart"
+  chmod 0755 "$T/tree/etc/skel/.config/x/autostart"
+  printf 'plain-%s\n' "$1" > "$T/tree/usr/share/personal-os/plain.txt"
+  case $1 in
+    1) printf 'only-in-1\n' > "$T/tree/etc/only-in-1.conf" ;;
+    2) printf 'new-in-2\n' > "$T/tree/etc/new-in-2.conf" ;;
+  esac
+}
+
+# ---- 1. building ---------------------------------------------------------------
+tree 1
+mkdir -p "$T/out"
+out=$($BUILD --root "$T/tree" --version 1.0.0 --out "$T/out" 2>&1); rc=$?
+check build-exit 0 "$rc"
+check_has build-says-file "$out" 'personal-os_1\.0\.0_all\.deb'
+DEB1=$T/out/personal-os_1.0.0_all.deb
+check build-file-exists yes "$([ -f "$DEB1" ] && echo yes || echo no)"
+listing=$(dpkg-deb -c "$DEB1" | awk '{ print $6 }')
+check_has build-plain-file-is-plain "$listing" '^\./usr/local/bin/hello$'
+check_has build-plain-share-file "$listing" '^\./usr/share/personal-os/plain\.txt$'
+check_lacks build-no-etc-file "$listing" '^\./etc/[^/]+'
+check_lacks build-no-os-release-file "$listing" '^\./usr/lib/os-release$'
+check_has build-override-etc "$listing" '^\./usr/share/personal-os/overrides/etc/issue$'
+check_has build-override-lib "$listing" '^\./usr/share/personal-os/overrides/usr/lib/os-release$'
+check_has build-override-share "$listing" '^\./usr/share/personal-os/overrides/usr/share/foo/steady$'
+check_has build-ships-the-program "$listing" '^\./usr/share/personal-os/package-overrides$'
+mkdir -p "$T/x1"; dpkg-deb -x "$DEB1" "$T/x1"
+lst=$(cat "$T/x1/usr/share/personal-os/overrides.list")
+check_has build-list-file-mode "$lst" '^f 0644 /etc/issue$'
+check_has build-list-script-mode "$lst" '^f 0755 /etc/skel/\.config/x/autostart$'
+check_has build-list-sudoers-mode "$lst" '^f 0440 /etc/sudoers\.d/10-personal-os$'
+check_has build-list-empty-dir "$lst" '^d 0755 /etc/personal-os/modules$'
+check_lacks build-list-no-plain-file "$lst" '/usr/local/bin/hello'
+check build-list-complete 8 "$(printf '%s\n' "$lst" | wc -l | tr -d ' ')"
+ctl=$(dpkg-deb -f "$DEB1")
+check_has build-control-name "$ctl" '^Package: personal-os$'
+check_has build-control-version "$ctl" '^Version: 1\.0\.0$'
+check_has build-control-arch "$ctl" '^Architecture: all$'
+check_lacks build-control-no-conffiles "$(dpkg-deb -e "$DEB1" "$T/ctl1" 2>&1; ls "$T/ctl1")" 'conffiles'
+check_has build-postinst-there "$(ls "$T/ctl1")" 'postinst'
+mode_postinst=$(stat -c %a "$T/ctl1/postinst")
+check build-postinst-mode 755 "$mode_postinst"
+md5=$(cat "$T/ctl1/md5sums")
+check_has build-md5sums-has-override "$md5" 'usr/share/personal-os/overrides/etc/issue$'
+
+# notes show in the description
+printf 'First line.\n\nSecond paragraph.\n' > "$T/notes.txt"
+$BUILD --root "$T/tree" --version 1.0.1 --out "$T/out" --notes "$T/notes.txt" >/dev/null 2>&1
+desc=$(dpkg-deb -f "$T/out/personal-os_1.0.1_all.deb" Description)
+check_has build-notes-in-description "$desc" 'What is new in 1\.0\.1'
+check_has build-notes-text "$desc" 'First line\.'
+check_has build-notes-blank-is-dot "$desc" '^ \.$'
+
+# refusals
+refuse() { # NAME EXPECTED-TEXT ARGS...
+  _n=$1; _t=$2; shift 2
+  _o=$($BUILD "$@" 2>&1); _rc=$?
+  check "build-refuses-$_n-exit" 1 "$_rc"
+  check_has "build-refuses-$_n-text" "$_o" "$_t"
+}
+refuse no-root 'is not a folder' --root "$T/none" --version 1.0.0 --out "$T/out"
+refuse no-out '--out is needed' --root "$T/tree" --version 1.0.0
+refuse bad-version-space 'not a package version' --root "$T/tree" --version '1.0 x' --out "$T/out"
+refuse bad-version-letter 'must start with a digit' --root "$T/tree" --version 'x1' --out "$T/out"
+refuse bad-version-slash 'not a package version' --root "$T/tree" --version '../1' --out "$T/out"
+refuse unknown-option 'unknown option' --root "$T/tree" --version 1.0.0 --out "$T/out" --frob
+refuse missing-value 'needs a value' --root "$T/tree" --version
+refuse plain-needs-slash 'must end in a slash' --root "$T/tree" --version 1.0.0 --out "$T/out" --plain usr/foo
+refuse plain-absolute 'without the first slash' --root "$T/tree" --version 1.0.0 --out "$T/out" --plain /usr/foo/
+refuse notes-missing 'is not a file' --root "$T/tree" --version 1.0.0 --out "$T/out" --notes "$T/none.txt"
+mkdir -p "$T/t-empty"
+refuse empty-tree 'the tree is empty' --root "$T/t-empty" --version 1.0.0 --out "$T/out"
+mkdir -p "$T/t-deb/DEBIAN" "$T/t-deb/usr/local/bin"; : > "$T/t-deb/usr/local/bin/a"
+refuse debian-folder 'DEBIAN folder of its own' --root "$T/t-deb" --version 1.0.0 --out "$T/out"
+mkdir -p "$T/t-link/etc"; ln -s /etc/passwd "$T/t-link/etc/evil"
+refuse link-outside-plain 'a link outside the plain places' --root "$T/t-link" --version 1.0.0 --out "$T/out"
+mkdir -p "$T/t-name/usr/local/bin"; : > "$T/t-name/usr/local/bin/a b"
+refuse odd-name 'unusual character' --root "$T/t-name" --version 1.0.0 --out "$T/out"
+mkdir -p "$T/t-name2/usr/local/bin"; : > "$T/t-name2/usr/local/bin/a;b"
+refuse odd-name-semicolon 'unusual character' --root "$T/t-name2" --version 1.0.0 --out "$T/out"
+# a link inside a plain place is allowed and stays a link
+mkdir -p "$T/t-plainlink/usr/local/bin"; : > "$T/t-plainlink/usr/local/bin/real"; ln -s real "$T/t-plainlink/usr/local/bin/alias"
+$BUILD --root "$T/t-plainlink" --version 1.0.0 --out "$T/out2" >/dev/null 2>&1
+check build-plain-link-ok yes "$(dpkg-deb -c "$T/out2/personal-os_1.0.0_all.deb" 2>/dev/null | grep -q '\-> real' && echo yes || echo no)"
+# loose modes in the work folder do not leak into the package
+tree 1; chmod 0666 "$T/tree/usr/local/bin/hello"; chmod 0777 "$T/tree/usr/share/personal-os"
+$BUILD --root "$T/tree" --version 1.0.2 --out "$T/out" >/dev/null 2>&1
+check build-no-group-write "" "$(dpkg-deb -c "$T/out/personal-os_1.0.2_all.deb" | awk '{ print $1 }' | grep '^.....w' | head -1)"
+# the source tree is left alone
+check build-source-untouched yes "$([ -f "$T/tree/etc/issue" ] && [ -f "$T/tree/usr/local/bin/hello" ] && echo yes || echo no)"
+
+# ---- 2. installing into a computer that has the other package ----------------------------
+rm -rf "$R"; mkdir -p "$R/var/lib/dpkg/info" "$R/var/lib/dpkg/updates"; : > "$R/var/lib/dpkg/status"; : > "$R/var/lib/dpkg/available"
+mkdir -p "$R/etc" "$R/usr/lib"
+$D -i "$T/fakeowner_1_all.deb" >/dev/null 2>&1
+check owner-installed "owner-issue-1" "$(cat "$R/etc/issue")"
+printf 'made-by-the-build\n' > "$R/etc/only-in-1.conf"       # nobody's file: exists before the first install
+out=$($D -i "$DEB1" 2>&1); rc=$?
+check install-exit 0 "$rc"
+check install-issue "ours-issue-1" "$(cat "$R/etc/issue")"
+check install-nft "ours-nft-1" "$(cat "$R/etc/nftables.conf")"
+check install-osrelease "ours-osrelease-1" "$(cat "$R/usr/lib/os-release")"
+check install-steady "steady" "$(cat "$R/usr/share/foo/steady")"
+check install-plain-file "plain-1" "$(cat "$R/usr/share/personal-os/plain.txt")"
+check install-hello-mode 755 "$(stat -c %a "$R/usr/local/bin/hello")"
+check install-sudoers-mode 440 "$(stat -c %a "$R/etc/sudoers.d/10-personal-os")"
+check install-issue-mode 644 "$(stat -c %a "$R/etc/issue")"
+check install-skel-mode 755 "$(stat -c %a "$R/etc/skel/.config/x/autostart")"
+check install-empty-dir yes "$([ -d "$R/etc/personal-os/modules" ] && echo yes || echo no)"
+check install-first-replaces-unowned "only-in-1" "$(cat "$R/etc/only-in-1.conf")"
+check install-nothing-kept-beside "" "$(ls "$R"/etc/*.personal-os-new 2>/dev/null)"
+check install-owner-issue-aside "owner-issue-1" "$(cat "$R/usr/share/personal-os/diverted/etc/issue")"
+check install-owner-nft-aside "owner-nft-1" "$(cat "$R/usr/share/personal-os/diverted/etc/nftables.conf")"
+check install-owner-osrelease-aside "owner-osrelease-1" "$(cat "$R/usr/share/personal-os/diverted/usr/lib/os-release")"
+divs=$(dpkg_q dpkg-divert --list | sort)
+check_has install-diverts-issue "$divs" 'diversion of /etc/issue to .*/diverted/etc/issue by personal-os'
+check_has install-diverts-osrelease "$divs" 'diversion of /usr/lib/os-release to .*diverted/usr/lib/os-release by personal-os'
+check install-three-diversions 3 "$(printf '%s\n' "$divs" | wc -l | tr -d ' ')"
+check install-steady-not-diverted "" "$(printf '%s\n' "$divs" | grep 'foo/steady')"
+check install-record-lines 7 "$(wc -l < "$R/var/lib/personal-os/overrides.md5" | tr -d ' ')"
+check install-complete-marker yes "$([ -f "$R/var/lib/personal-os/overrides.complete" ] && echo yes || echo no)"
+check install-no-kept-list "" "$(cat "$R/var/lib/personal-os/update/kept-files" 2>/dev/null)"
+# shellcheck disable=SC2016  # ${Version} is dpkg-query's own field name
+status=$(dpkg_q dpkg-query -W -f '${Version}' personal-os 2>/dev/null)
+check install-package-version 1.0.0 "$status"
+check install-owner-still-owns-names yes "$(dpkg_q dpkg-query -L fakeowner | grep -q '^/etc/issue$' && echo yes || echo no)"
+
+# the same version again changes nothing
+before=$(cd "$R" && find etc usr/lib var/lib/personal-os -type f ! -name 'overrides.complete' -exec md5sum {} + | sort -k2)
+$D -i "$DEB1" >/dev/null 2>&1; rc=$?
+after=$(cd "$R" && find etc usr/lib var/lib/personal-os -type f ! -name 'overrides.complete' -exec md5sum {} + | sort -k2)
+check reinstall-exit 0 "$rc"
+check reinstall-changes-nothing "$before" "$after"
+
+# ---- 3. an update: a person's changed file stays ------------------------------------------
+printf 'edited by a person\n' > "$R/etc/nftables.conf"
+tree 2
+$BUILD --root "$T/tree" --version 2.0.0 --out "$T/out" >/dev/null 2>&1
+DEB2=$T/out/personal-os_2.0.0_all.deb
+out=$($D -i "$DEB2" 2>&1); rc=$?
+check update-exit 0 "$rc"
+check update-person-keeps-file "edited by a person" "$(cat "$R/etc/nftables.conf")"
+check update-new-beside "ours-nft-2" "$(cat "$R/etc/nftables.conf.personal-os-new")"
+check update-kept-listed "/etc/nftables.conf" "$(cat "$R/var/lib/personal-os/update/kept-files")"
+check update-untouched-file-replaced "ours-issue-2" "$(cat "$R/etc/issue")"
+check update-osrelease-replaced "ours-osrelease-2" "$(cat "$R/usr/lib/os-release")"
+check update-plain-file-replaced "plain-2" "$(cat "$R/usr/share/personal-os/plain.txt")"
+check update-removed-file-gone no "$([ -e "$R/etc/only-in-1.conf" ] && echo yes || echo no)"
+check update-new-file-there "new-in-2" "$(cat "$R/etc/new-in-2.conf")"
+# shellcheck disable=SC2016  # ${Version} is dpkg-query's own field name
+check update-version 2.0.0 "$(dpkg_q dpkg-query -W -f '${Version}' personal-os)"
+check update-still-three-diversions 3 "$(dpkg_q dpkg-divert --list | wc -l | tr -d ' ')"
+
+# when the person puts the file back as ours, it is no longer "kept"
+cp "$R/etc/nftables.conf.personal-os-new" "$R/etc/nftables.conf"
+$D -i "$DEB2" >/dev/null 2>&1
+check update-resolved-not-kept "" "$(cat "$R/var/lib/personal-os/update/kept-files")"
+
+# a file nobody knows, appearing after the first install, is not replaced
+printf 'someone made this\n' > "$R/etc/new-in-3.conf"
+tree 2; printf 'ours-3\n' > "$T/tree/etc/new-in-3.conf"
+$BUILD --root "$T/tree" --version 3.0.0 --out "$T/out" >/dev/null 2>&1
+$D -i "$T/out/personal-os_3.0.0_all.deb" >/dev/null 2>&1
+check later-unknown-file-kept "someone made this" "$(cat "$R/etc/new-in-3.conf")"
+check later-unknown-file-new-beside "ours-3" "$(cat "$R/etc/new-in-3.conf.personal-os-new")"
+check later-unknown-file-listed "/etc/new-in-3.conf" "$(cat "$R/var/lib/personal-os/update/kept-files")"
+
+# ---- 4. the other package is updated ----------------------------------------------------
+$D -i "$T/fakeowner_2_all.deb" >/dev/null 2>&1; rc=$?
+check owner-update-exit 0 "$rc"
+check owner-update-ours-stays "ours-nft-2" "$(cat "$R/etc/nftables.conf")"
+check owner-update-ours-issue-stays "ours-issue-2" "$(cat "$R/etc/issue")"
+check owner-update-ours-osrelease-stays "ours-osrelease-2" "$(cat "$R/usr/lib/os-release")"
+check owner-update-goes-aside "owner-osrelease-2" "$(cat "$R/usr/share/personal-os/diverted/usr/lib/os-release")"
+check owner-update-issue-aside "owner-issue-2" "$(cat "$R/usr/share/personal-os/diverted/etc/issue")"
+
+# ---- 5. a broken installation changes nothing --------------------------------------------
+cp -a "$R" "$T/R-broken"
+rm -f "$T/R-broken/usr/share/personal-os/overrides/etc/issue"
+before=$(cd "$T/R-broken" && find etc usr/lib -type f -exec md5sum {} + | sort -k2)
+out=$(DPKG_ROOT=$T/R-broken sh "$T/R-broken/usr/share/personal-os/package-overrides" install 2>&1); rc=$?
+after=$(cd "$T/R-broken" && find etc usr/lib -type f -exec md5sum {} + | sort -k2)
+check broken-exit 1 "$rc"
+check_has broken-says-what "$out" 'overrides/etc/issue is missing'
+check broken-changes-nothing "$before" "$after"
+out=$(sh "$R/usr/share/personal-os/package-overrides" frob 2>&1); rc=$?
+check usage-exit 2 "$rc"
+check_has usage-text "$out" 'usage: package-overrides install\|remove'
+
+# ---- 6. taking it away ---------------------------------------------------------------------
+printf 'edited again\n' > "$R/etc/issue"
+out=$($D -r personal-os 2>&1); rc=$?
+check remove-exit 0 "$rc"
+check remove-nft-back-to-owner "owner-nft-2" "$(cat "$R/etc/nftables.conf")"
+check remove-osrelease-back "owner-osrelease-2" "$(cat "$R/usr/lib/os-release")"
+check remove-edited-file-stays "edited again" "$(cat "$R/etc/issue")"
+check_has remove-says-edited "$out" '/etc/issue was changed by a person; left where it is'
+check remove-new-file-gone no "$([ -e "$R/etc/new-in-2.conf" ] && echo yes || echo no)"
+check remove-skel-gone no "$([ -e "$R/etc/skel/.config/x/autostart" ] && echo yes || echo no)"
+check remove-beside-copies-gone "" "$(ls "$R"/etc/*.personal-os-new 2>/dev/null)"
+check remove-empty-dir-gone no "$([ -d "$R/etc/personal-os/modules" ] && echo yes || echo no)"
+check remove-plain-gone no "$([ -e "$R/usr/local/bin/hello" ] && echo yes || echo no)"
+check remove-diversions "1" "$(dpkg_q dpkg-divert --list | wc -l | tr -d ' ')"
+check remove-record-empty 0 "$(wc -l < "$R/var/lib/personal-os/overrides.md5" | tr -d ' ')"
+check remove-marker-gone no "$([ -f "$R/var/lib/personal-os/overrides.complete" ] && echo yes || echo no)"
+check remove-unknown-file-stays "someone made this" "$(cat "$R/etc/new-in-3.conf")"
+check remove-kept-list-gone no "$([ -f "$R/var/lib/personal-os/update/kept-files" ] && echo yes || echo no)"
+
+echo "package tests: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

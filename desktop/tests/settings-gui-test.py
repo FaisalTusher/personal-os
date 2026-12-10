@@ -173,7 +173,7 @@ pump(0.5)
 check("leaving-ends-the-timer", True, app.pcs_timer is None)
 
 # ---- the layer is off -----------------------------------------------------------------------------------------------------
-open(os.path.join(work, "root/var/lib/personal-os/modules/windows-pc"), "w").write("off\n")
+open(os.path.join(work, "root/var/lib/personal-os/modules/vpc"), "w").write("off\n")
 for entry in app.menu.get_children():
     if entry.page == "pcs":
         app.menu.select_row(entry)

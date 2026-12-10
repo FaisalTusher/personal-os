@@ -2,8 +2,11 @@
 # Personal OS desktop start-up: runs once when the desktop starts.
 # This is your own copy: add or remove lines freely.
 
-# Wallpaper: the picture chosen in Settings, under Look (or with
-# "personal-os-look wallpaper FILE"); the Personal OS picture otherwise.
+# The look: personal-os-look makes the settings files of the desktop from your
+# choices (Settings, Look), shows the wallpaper, and starts the screen lock
+# timer (not in the live session: its password is the publicly known "live",
+# nothing of yours is on it yet, and a long installation must not end behind a
+# locked screen). It must come first: the programs below read what it makes.
 if command -v personal-os-look >/dev/null 2>&1; then
   personal-os-look start
 else
@@ -14,16 +17,16 @@ fi
 # folder, made once.
 if command -v xdg-user-dirs-update >/dev/null 2>&1; then xdg-user-dirs-update >/dev/null 2>&1; fi
 
-# The rail at the left edge: launcher, open windows, network, sound, clock, power
+# The rail: launcher, open windows, network, sound, clock, power (at the edge of
+# the screen you chose, in Settings, under Look)
 waybar >/dev/null 2>&1 &
+
+# Notifications (what programs say in a corner of the screen), and a look at
+# whether the system has something new to tell (updates).
+mako >/dev/null 2>&1 &
+if command -v personal-os-update >/dev/null 2>&1; then
+  ( sleep 20; personal-os-update notify ) >/dev/null 2>&1 &
+fi
 
 # Asks for your password when a program needs administrator rights
 lxpolkit >/dev/null 2>&1 &
-
-# Lock the screen after 5 minutes without input, and before sleeping.
-# Not while running from the USB stick or DVD (the live session): its password
-# is the publicly known "live", nothing of yours is on it yet, and a long
-# installation must not end behind a locked screen.
-if ! grep -qw 'boot=live' /proc/cmdline 2>/dev/null; then
-  swayidle -w timeout 300 'swaylock -f -c 10131c' before-sleep 'swaylock -f -c 10131c' >/dev/null 2>&1 &
-fi

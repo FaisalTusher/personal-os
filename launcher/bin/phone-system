@@ -1,0 +1,37 @@
+#!/bin/sh
+# phone-system - the phone system that runs phone apps, through Waydroid.
+#
+#   phone-system --show     show the phone system itself, with all its apps (starts it if
+#                      it is not running)
+#   phone-system --apps     list the phone apps that are installed
+#   phone-system --stop     stop the phone system: its memory is free again, and
+#                      the next phone app starts it again
+#   phone-system --status   say whether it is running
+#   phone-system [COMMAND]  a shell inside the phone system, or one command
+#                      there. Waydroid opens this for the administrator only,
+#                      so sudo asks for your password first.
+#
+# Exit codes: 3 phone apps are not on; otherwise Waydroid's own.
+if ! command -v waydroid >/dev/null 2>&1; then
+  echo "phone-system: phone apps are not on. Turn them on in Settings, under Apps (or: sudo personal-os-module on apk)." >&2
+  exit 3
+fi
+if [ "$(cat "${PERSONAL_OS_ROOT:-}/var/lib/personal-os/modules/apk" 2>/dev/null)" = off ]; then
+  echo "phone-system: phone apps are switched off. Turn them on in Settings, under Apps (or: sudo personal-os-module on apk)." >&2
+  exit 3
+fi
+case ${1-} in
+  --show)   exec waydroid show-full-ui ;;
+  --apps)   exec waydroid app list ;;
+  --stop)   exec waydroid session stop ;;
+  --status) exec waydroid status ;;
+  -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+  exec waydroid shell "$@"
+fi
+if ! command -v sudo >/dev/null 2>&1; then
+  echo "phone-system: the phone-system shell needs administrator rights, and sudo is not installed." >&2
+  exit 3
+fi
+exec sudo waydroid shell "$@"

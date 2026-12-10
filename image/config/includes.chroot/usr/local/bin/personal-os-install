@@ -4,7 +4,7 @@
 # The installer (Calamares) must run as administrator, and on this desktop it
 # is an X11 program. Another account, even the administrator, may not open a
 # window on your desktop unless you allow it. So this program does what
-# Debian's own installer launcher does:
+# the installer's own launcher in the base system does:
 #   1. moves the live session's /etc/fstab out of the way (it holds lines of
 #      the live session that confuse the partitioning step),
 #   2. lets the administrator account open a window on your desktop (xhost),

@@ -1,0 +1,47 @@
+# Personal OS window theme ("@_preset_title@"). Made by personal-os-look from your look
+# settings (Settings, Look), together with the pictures next to it. Do not edit this
+# file: it is made again whenever the look changes. Your own lines go in
+# ~/.config/personal-os/custom/windows.themerc, which is added at the end (or in
+# ~/.config/labwc/themerc-override, which the desktop reads after everything else).
+# The three window buttons are pictures: a bar puts a window away, a ring makes it fill
+# the screen, the dot closes it.
+
+border.width: @window.border.width@
+window.titlebar.padding.width: @window.title.padding.x@
+window.titlebar.padding.height: @window.title.padding.y@
+window.active.border.color: @window.border.active@
+window.inactive.border.color: @window.border.inactive@
+window.active.title.bg.color: @window.title.bg.active@
+window.inactive.title.bg.color: @window.title.bg.inactive@
+window.active.label.text.color: @window.title.text.active@
+window.inactive.label.text.color: @window.title.text.inactive@
+window.label.text.justify: @window.title.align@
+window.button.width: @window.button.size@
+window.button.height: @window.button.size@
+window.button.spacing: @window.button.spacing@
+window.button.hover.bg.corner-radius: @_button_hover_radius@
+window.active.button.unpressed.image.color: @window.button.color@
+window.inactive.button.unpressed.image.color: @window.button.color.inactive@
+window.active.shadow.size: @window.shadow.size@
+window.inactive.shadow.size: @window.shadow.size.inactive@
+window.active.shadow.color: #@window.shadow.color:hex@@window.shadow.opacity:alpha@
+window.inactive.shadow.color: #@window.shadow.color:hex@@window.shadow.opacity.inactive:alpha@
+
+menu.border.width: @menu.border.width@
+menu.border.color: @menu.border@
+menu.items.padding.x: @menu.padding.x@
+menu.items.padding.y: @menu.padding.y@
+menu.items.bg.color: @menu.bg@
+menu.items.text.color: @menu.text@
+menu.items.active.bg.color: @menu.active.bg@
+menu.items.active.text.color: @menu.active.text@
+menu.separator.color: @menu.border@
+menu.separator.padding.width: 10
+menu.separator.padding.height: 5
+menu.width.min: @menu.width.min@
+menu.width.max: @menu.width.max@
+
+osd.bg.color: @menu.bg@
+osd.border.color: @osd.border@
+osd.border.width: @osd.border.width@
+osd.label.text.color: @menu.text@

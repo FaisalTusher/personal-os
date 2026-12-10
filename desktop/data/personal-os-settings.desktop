@@ -6,5 +6,5 @@ Exec=personal-os-settings
 Icon=personal-os-settings
 Terminal=false
 Categories=Settings;
-Keywords=apps;windows;android;wifi;network;sound;volume;brightness;wallpaper;colour;color;
+Keywords=apps;exe;apk;wifi;network;sound;volume;brightness;wallpaper;colour;color;
 StartupWMClass=personal-os-settings

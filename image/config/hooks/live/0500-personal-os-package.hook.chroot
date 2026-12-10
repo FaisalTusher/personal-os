@@ -1,0 +1,64 @@
+#!/bin/sh
+# Personal OS build hook: install the package personal-os.
+#
+# The package holds all of Personal OS's own files (programs, settings, look,
+# services) and is what later updates replace (see image/update/). It is
+# installed here, after every other package of the image, so that a file of
+# another package that one of ours replaces is already there to be put aside
+# (see image/update/package-overrides) and cannot come back over ours.
+set -eu
+
+DEB=/var/tmp/personal-os-package/personal-os.deb
+if [ ! -f "$DEB" ]; then
+  echo "personal-os: $DEB is missing; the build did not put the package in the image" >&2
+  exit 1
+fi
+
+dpkg -i "$DEB"
+# The first update keeps this version, so that it can be put back (Settings, Updates).
+VERSION=$(dpkg-deb -f "$DEB" Version)
+mkdir -p /var/lib/personal-os/update/current
+cp "$DEB" "/var/lib/personal-os/update/current/personal-os_${VERSION}_all.deb"
+rm -rf /var/tmp/personal-os-package
+
+# Everything the package put in place must be there.
+for f in /usr/local/bin/open-app /usr/lib/os-release /etc/issue /usr/share/personal-os/package-overrides; do
+  if [ ! -e "$f" ]; then
+    echo "personal-os: $f is not there after installing the package" >&2
+    exit 1
+  fi
+done
+if ! grep -q '^ID=personal-os$' /usr/lib/os-release; then
+  echo "personal-os: /usr/lib/os-release is not the Personal OS one" >&2
+  exit 1
+fi
+if [ -s /var/lib/personal-os/update/kept-files ]; then
+  echo "personal-os: files that were kept instead of replaced during the build:" >&2
+  cat /var/lib/personal-os/update/kept-files >&2
+  exit 1
+fi
+
+# The updates: a timer for the checks and a path unit for the notice. The
+# package also tries this; here the result is checked, because a system that
+# silently never looks for updates is worse than a build that stops.
+systemctl enable personal-os-update.timer >/dev/null 2>&1 || true
+systemctl --global enable personal-os-update-notify.path >/dev/null 2>&1 || true
+if [ ! -e /etc/systemd/system/timers.target.wants/personal-os-update.timer ]; then
+  echo "personal-os: the update timer is not switched on" >&2
+  exit 1
+fi
+if [ ! -e /etc/systemd/user/default.target.wants/personal-os-update-notify.path ]; then
+  echo "personal-os: the update notice is not switched on" >&2
+  exit 1
+fi
+for f in /etc/personal-os/update.conf /etc/apt/preferences.d/personal-os; do
+  if [ ! -f "$f" ]; then echo "personal-os: $f is not there" >&2; exit 1; fi
+done
+# With an address and a key, the source file must be made (the first look at the servers does it).
+if [ -f /usr/share/keyrings/personal-os-archive.asc ] && grep -q '^SOURCE_URL=https://' /etc/personal-os/update.conf; then
+  /usr/local/bin/personal-os-update after-install || true
+  if [ ! -f /etc/apt/sources.list.d/personal-os.sources ]; then
+    echo "personal-os: the update source file was not made" >&2
+    exit 1
+  fi
+fi

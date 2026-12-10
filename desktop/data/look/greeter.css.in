@@ -1,0 +1,53 @@
+/* Personal OS: the look of the login screen ("@_preset_title@"). Made by personal-os-look from the
+   look settings of the person who last used "Login screen, apply" in Settings, Look; the
+   login screen is for everyone, so it asks for the administrator's password. Your own
+   lines go in /etc/personal-os/greeter-custom.css, which is added at the end.
+   "@WALLPAPER@" stands for the picture named in /etc/personal-os/greeter.conf. */
+* { font-family: "@login.font@", "Inter", "Noto Sans", sans-serif; }
+window#login {
+  background-color: @login.bg@;
+  background-image: linear-gradient(rgba(@login.bg:rgb@, @login.dim.top@), rgba(@login.bg:rgb@, @login.dim.bottom@)), url("@WALLPAPER@");
+  background-size: cover;
+  background-position: center;
+}
+/* A little above the middle: the pointer rests on the middle of the screen
+   at first, and should not sit on the words. */
+#card { padding: 0 24px; margin-bottom: 76px; }
+#avatar {
+  min-width: 104px; min-height: 104px; border-radius: 52px;
+  background-image: linear-gradient(135deg, @login.avatar.from@, @login.avatar.to@);
+  color: @login.avatar.text@; font-size: 44px; font-weight: 700;
+}
+#who { color: @login.text@; font-size: @login.name.size:px@; font-weight: 600; margin-top: 16px; }
+#prompt { color: @login.text.soft@; font-size: 13px; margin-top: 22px; margin-bottom: 6px; }
+#secret {
+  min-width: 300px; min-height: 42px; border-radius: 14px;
+  background-image: none; background-color: rgba(@login.bg:rgb@, 0.88);
+  color: @login.text@; caret-color: @login.accent@; font-size: 15px;
+  border: 1px solid @login.line@; box-shadow: none; padding: 0 14px;
+}
+#secret:focus { border-color: @login.accent@; }
+#secret:disabled { color: @login.muted@; }
+#go {
+  min-height: 42px; margin-top: 10px; border-radius: 14px;
+  background-image: none; background-color: @login.accent@; border: 1px solid @login.accent@;
+  color: @login.on_accent@; font-size: 15px; font-weight: 700; box-shadow: none; text-shadow: none;
+}
+#go:hover { background-color: @login.accent.hover@; }
+#go:disabled { background-color: @login.accent.off@; border-color: @login.accent.off@; }
+#go label { color: @login.on_accent@; }
+#message { color: @login.danger.soft@; font-size: 13px; min-height: 36px; margin-top: 14px; }
+#message.calm { color: @login.text.soft@; }
+#people { margin-top: 10px; }
+#people button, #corner button {
+  background-image: none; background-color: rgba(@login.panel:rgb@, 0.86);
+  color: @login.text@; border: 1px solid @login.border@; border-radius: 12px;
+  padding: 8px 16px; box-shadow: none; text-shadow: none; font-size: 13px;
+}
+#people button:hover, #corner button:hover { background-color: @login.hover@; }
+#corner { margin: 0 28px 26px 0; }
+#brand { margin: 26px 0 0 28px; }
+#brand label { color: @login.text@; font-size: 16px; font-weight: 600; }
+#times { margin: 0 0 22px 30px; }
+#clock { color: @login.clock.color@; font-size: @login.clock.size:px@; font-weight: 700; }
+#date { color: @login.text.soft@; font-size: 15px; }

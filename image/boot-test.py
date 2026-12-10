@@ -41,6 +41,7 @@ where it runs after the image is made; it works on any Linux PC that has those.
 """
 
 import base64
+import glob
 import hashlib
 import itertools
 import json
@@ -116,7 +117,7 @@ while :; do
 done
 echo "apt-get update: exit status $rc after $n tries"
 grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
-echo "--- browser"
+@UPDATE_STATIC@echo "--- browser"
 echo "chromium: $(asuser chromium --version 2>&1 | head -n 1)"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
 echo "--- app sandbox"
@@ -320,6 +321,10 @@ echo "services running: $(systemctl list-units --type=service --state=running --
 echo "timers: $(systemctl list-timers --no-legend --plain 2>/dev/null | awk '{print $(NF-1)}' | tr '\n' ' ')"
 echo "processes: $(ps -e --no-headers | wc -l); biggest by memory of their own (MB, PSS): $(for p in /proc/[0-9]*; do [ -r "$p/smaps_rollup" ] || continue; printf '%s %s\n' "$(awk '/^Pss:/ {print $2}' "$p/smaps_rollup" 2>/dev/null)" "$(cat "$p/comm" 2>/dev/null)"; done | sort -rn | head -n 30 | awk '{printf "%d %s; ", $1 / 1024, $2}')"
 echo "all processes together by name (MB, PSS): $(for p in /proc/[0-9]*; do [ -r "$p/smaps_rollup" ] || continue; printf '%s %s\n' "$(awk '/^Pss:/ {print $2}' "$p/smaps_rollup" 2>/dev/null)" "$(cat "$p/comm" 2>/dev/null)"; done | awk '{m[$2] += $1} END {for (k in m) printf "%d %s\n", m[k] / 1024, k}' | sort -rn | head -n 20 | tr '\n' ';')"
+echo "why the compiler's parts are here (the installed packages that need them): $(apt-cache rdepends --installed cpp-14-x86-64-linux-gnu 2>&1 | tr '\n' ' ' | cut -c1-300)"
+echo "what holds the space in /var (MB): $(du -smx /var/cache/* /var/lib/apt/* /var/lib/dpkg/* /var/log/* 2>/dev/null | sort -rn | head -n 8 | awk '{printf "%s %d; ", $2, $1}')"
+echo "translations by language (MB, the biggest): $(du -smx /usr/share/locale/* 2>/dev/null | sort -rn | head -n 6 | awk '{printf "%s %d; ", $2, $1}') number of languages: $(find /usr/share/locale -mindepth 1 -maxdepth 1 | wc -l)"
+echo "what holds the space in /usr/lib/chromium (MB): $(du -smx /usr/lib/chromium/* 2>/dev/null | sort -rn | head -n 5 | awk '{printf "%s %d; ", $2, $1}')"
 echo "kernel and start-up files (MB): $(du -smx /boot 2>/dev/null | cut -f1); $(find /boot -maxdepth 1 -type f -printf '%f %s\n' 2>/dev/null | awk '{printf "%s %d; ", $1, $2 / 1048576}')"
 echo "--- errors in the system journal (at most 12)"
 journalctl -b -p 3 --no-pager -o cat 2>&1 | head -n 12 | cut -c 1-220
@@ -336,7 +341,7 @@ while :; do
 done
 echo "apt-get update: exit status $rc after $n tries"
 grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
-echo "--- browser"
+@UPDATE_STATIC@@UPDATE_END_TO_END@echo "--- browser"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
 echo "--- app sandbox"
 # shellcheck disable=SC2016  # $HOME is for the shell inside the sandbox
@@ -367,8 +372,8 @@ if pgrep -x swaylock >/dev/null; then
 else
   echo PERSONAL-OS-LOCK-NEVER
 fi
-# The kinds of apps. Windows apps are turned on with the program Settings
-# uses (here without the password window), and Windows programs are opened
+# The kinds of apps. PC programs are turned on with the program Settings
+# uses (here without the password window), and .exe programs are opened
 # the way the file manager opens them. A line "PERSONAL-OS-PICTURE name" asks
 # the test for a picture of the screen; the test also presses a key that does
 # nothing now and then, so that the screen does not lock meanwhile.
@@ -376,13 +381,13 @@ echo PERSONAL-OS-APPS-BEGIN
 abegan=$(date +%s)
 D="/home/$U/.local/share/personal-os/wine/default"
 shot() { echo "PERSONAL-OS-PICTURE $1"; sleep 8; }
-# calm: wait until no Windows program is left in the drive (one sandbox at a time may use it)
+# calm: wait until no .exe program is left in the drive (one sandbox at a time may use it)
 calm() {
   i=0
   while [ "$i" -lt 90 ] && pgrep -x wineserver >/dev/null; do sleep 1; i=$((i + 1)); done
   sleep 1
 }
-# inwin COMMAND...: a Windows program inside the sandbox, the way open-app starts one
+# inwin COMMAND...: a .exe program inside the sandbox, the way open-app starts one
 inwin() { asuser env WINEDEBUG=-all timeout 240 personal-os-sandbox --wineprefix "$D" -- "$@"; }
 echo "kinds of apps: $(personal-os-module list 2>&1 | tr '\n' ';')"
 asuser personal-os-settings apps >/tmp/settings.log 2>&1 &
@@ -394,8 +399,8 @@ head -n 4 /tmp/settings.log | cut -c 1-200 | sed 's/^/settings says: /'
 free -m | sed -n 2p | sed 's/^/memory (MB) before: /'
 df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
 t0=$(date +%s)
-timeout 1800 personal-os-module on windows --yes >/tmp/module.log 2>&1
-echo "turning Windows apps on: exit status $? after $(($(date +%s) - t0)) seconds"
+timeout 1800 personal-os-module on exe --yes >/tmp/module.log 2>&1
+echo "turning PC programs on: exit status $? after $(($(date +%s) - t0)) seconds"
 grep -E '^STEP: |^personal-os-module: |^E: |^note: |^Not installed' /tmp/module.log | cut -c 1-220 | head -n 22 | sed 's/^/module says: /'
 grep -E 'newly installed|Need to get|After this operation' /tmp/module.log | head -n 3 | sed 's/^/apt says: /'
 echo "kinds of apps now: $(personal-os-module list 2>&1 | head -n 1)"
@@ -403,29 +408,29 @@ echo "wine: $(asuser env WINEDEBUG=-all wine --version 2>&1 | tail -n 1); 32-bit
 df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
 echo "packages now: $(dpkg-query -W 2>/dev/null | wc -l)"
 t0=$(date +%s)
-asuser timeout 900 open-app --prepare-windows >/tmp/prepare.log 2>&1
-echo "the Windows drive: exit status $? after $(($(date +%s) - t0)) seconds; $(tail -n 1 /tmp/prepare.log | cut -c 1-160); $(du -sm "$D" 2>/dev/null | cut -f1) MB"
+asuser timeout 900 open-app --prepare-exe >/tmp/prepare.log 2>&1
+echo "the .exe drive: exit status $? after $(($(date +%s) - t0)) seconds; $(tail -n 1 /tmp/prepare.log | cut -c 1-160); $(du -sm "$D" 2>/dev/null | cut -f1) MB"
 calm
-echo "a 64-bit Windows program says: $(inwin wine cmd /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
+echo "a 64-bit .exe program says: $(inwin wine cmd /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
 calm
-echo "a 32-bit Windows program says: $(inwin wine 'C:\windows\syswow64\cmd.exe' /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
+echo "a 32-bit .exe program says: $(inwin wine 'C:\windows\syswow64\cmd.exe' /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
 calm
 # the sandbox: a file in the home folder that the program was not given
 # shellcheck disable=SC2016  # $HOME is for the shell that runs as the user
 asuser sh -c 'mkdir -p "$HOME/Documents" && echo personal-secret > "$HOME/Documents/private.txt"'
 seen=$(inwin wine cmd /c type "Z:\\home\\$U\\Documents\\private.txt" 2>&1 | tr -d '\r')
 case $seen in
-  *personal-secret*) echo "a Windows program and a private file: IT READ THE FILE" ;;
-  *) echo "a Windows program and a private file: could not read it" ;;
+  *personal-secret*) echo "a .exe program and a private file: IT READ THE FILE" ;;
+  *) echo "a .exe program and a private file: could not read it" ;;
 esac
 calm
-# a Windows program with a window, opened like a double-click (there is a terminal here, so say so)
+# a .exe program with a window, opened like a double-click (there is a terminal here, so say so)
 asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" >/tmp/notepad.log 2>&1 &
 i=0
 while [ "$i" -lt 60 ] && ! pgrep -x notepad.exe >/dev/null; do sleep 1; i=$((i + 1)); done
 sleep 6
 echo "Notepad running: $(pgrep -c -x notepad.exe)"
-free -m | sed -n 2p | sed 's/^/memory (MB) with a Windows program open: /'
+free -m | sed -n 2p | sed 's/^/memory (MB) with a .exe program open: /'
 echo "memory of the Windows side (MB): $(for p in $(pgrep -f 'wine|[.]exe'); do awk '/^VmRSS:/ {print $2}' "/proc/$p/status" 2>/dev/null; done | awk '{s += $1} END {print int(s / 1024)}')"
 shot apps-2-notepad
 tail -n 3 /tmp/notepad.log | cut -c 1-200 | sed 's/^/open-app says: /'
@@ -457,11 +462,11 @@ if asuser timeout 180 wget -q -O "$Z" https://www.7-zip.org/a/7z2409-x64.exe && 
 else
   echo "7-Zip installer: could not be downloaded, so this part was not tried"
 fi
-# The extra of the Windows layer (the .NET runtime, which the layer fetches from
-# Wine's makers) and what Windows programs need it and the sound system for. The
+# The extra of the .exe layer (the .NET runtime, which the layer fetches from
+# Wine's makers) and what .exe programs need it and the sound system for. The
 # test program (built by the test from image/windows-probe.cs) is opened with
 # open-app, the way a double-click opens it: the first .NET program makes the
-# launcher put the .NET runtime into the person's Windows drive.
+# launcher put the .NET runtime into the person's .exe drive.
 echo "--- the Windows extra: .NET, and sound"
 echo "extras on the disk: $(find /usr/share/wine -name '*.msi' -printf '%f ' 2>/dev/null)"
 echo "the layer said: $(grep -E 'could not be fetched|^Not installed' /tmp/module.log | head -n 3 | tr '\n' ';')"
@@ -475,14 +480,14 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   # the same program under other names: the name chooses what it does (see windows-probe.cs)
   for m in net tone window; do cp "$P" "${P%.exe}-$m.exe"; done
   chown "$U": "${P%.exe}"*.exe
-  # a Windows program that crashes should not leave a question open
+  # a .exe program that crashes should not leave a question open
   inwin wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f >/dev/null 2>&1
-  # opened FILE SECONDS: a double-click on a Windows program; what it prints, and what the launcher says
+  # opened FILE SECONDS: a double-click on a .exe program; what it prints, and what the launcher says
   opened() { asuser env PERSONAL_OS_NO_WINDOW=1 timeout "$2" open-app "$1" 2>&1 | tr -d '\r'; }
-  echo "the Windows drive before the first .NET program: $(du -sm "$D" | cut -f1) MB; the runtime in it: $(find "$D/drive_c/windows/mono" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
+  echo "the .exe drive before the first .NET program: $(du -sm "$D" | cut -f1) MB; the runtime in it: $(find "$D/drive_c/windows/mono" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
   t0=$(date +%s)
   opened "$P" 600 >/tmp/net1.txt
-  echo "the first .NET program took $(($(date +%s) - t0)) seconds; the Windows drive is now $(du -sm "$D" | cut -f1) MB; the runtime in the drive: $(find "$D/drive_c/windows/mono" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
+  echo "the first .NET program took $(($(date +%s) - t0)) seconds; the .exe drive is now $(du -sm "$D" | cut -f1) MB; the runtime in the drive: $(find "$D/drive_c/windows/mono" -maxdepth 1 -mindepth 1 -printf '%f ' 2>/dev/null)"
   echo "the launcher said: $(grep '^open-app:' /tmp/net1.txt | cut -c 1-200 | head -n 4 | tr '\n' ';')"
   grep -E '^PROBE-|[Ee]xception|rror' /tmp/net1.txt | cut -c 1-240 | head -n 12 | sed 's/^/the .NET program says: /'
   calm
@@ -491,7 +496,7 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   echo "a second .NET program, runs: $(grep -c '^PROBE-NET ok' /tmp/net2.txt)"
   echo "a second .NET program took $(($(date +%s) - t0)) seconds; the launcher said: $(grep '^open-app:' /tmp/net2.txt | cut -c 1-200 | head -n 3 | tr '\n' ';')"
   calm
-  # sound: the kernel's card, the sound service, a tone played by a Windows program
+  # sound: the kernel's card, the sound service, a tone played by a .exe program
   echo "sound cards in the kernel: $(grep -c '^ *[0-9]' /proc/asound/cards 2>/dev/null)"
   echo "the sound service lists: $(asuser wpctl status 2>/dev/null | LC_ALL=C tr -cd '[:print:]\n' | sed -n '/^Audio/,/^Video/p' | sed 's/  */ /g' | grep -E 'Sinks|Sources|[0-9]+[.] ' | cut -c 1-70 | head -n 10 | tr '\n' ';')"
   opened "${P%.exe}-tone.exe" 120 >/tmp/tone.txt &
@@ -504,8 +509,8 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
     [ "${n:-0}" -gt "$streams" ] && streams=$n
     grep -q '^PROBE-SOUND' /tmp/tone.txt 2>/dev/null && break
   done
-  echo "streams of Windows programs in the sound service while a tone played: $streams"
-  echo "a Windows program plays a tone: $(grep '^PROBE-SOUND' /tmp/tone.txt | cut -c 1-200)"
+  echo "streams of .exe programs in the sound service while a tone played: $streams"
+  echo "a .exe program plays a tone: $(grep '^PROBE-SOUND' /tmp/tone.txt | cut -c 1-200)"
   calm
   # a window of .NET's own windowing library, the way a double-click would show it
   # (not through "opened": its pipe keeps the words until the program has ended, by when the window is gone)
@@ -530,11 +535,11 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
 else
   echo "the .NET test program: was not built on the test computer, so this part was not tried"
 fi
-# Facts for later work, printed and not judged: what a Windows program has
+# Facts for later work, printed and not judged: what a .exe program has
 # for sound and 3D, what the sandbox hands it of the desktop, and which
 # programs of the desktop still show their windows through X11 (those are the
-# ones a Windows program could watch).
-echo "--- facts: sound, 3D and the screen for Windows programs"
+# ones a .exe program could watch).
+echo "--- facts: sound, 3D and the screen for .exe programs"
 for a in x86_64 i386; do
   d=/usr/lib/$a-linux-gnu/wine/$a-unix
   missing=
@@ -553,7 +558,7 @@ echo "OpenGL libraries: 64-bit $(find /usr/lib/x86_64-linux-gnu -maxdepth 1 -nam
 # shellcheck disable=SC2016  # the variables are for the shell that runs as the user
 echo "sound service of this user: $(asuser sh -c 'for s in pulse/native pipewire-0; do [ -S "$XDG_RUNTIME_DIR/$s" ] && printf "%s " "$s"; done')"
 # shellcheck disable=SC2016
-echo "what a Windows program is handed: $(inwin sh -c 'for s in pulse/native pipewire-0 wayland-0 bus; do [ -S "$XDG_RUNTIME_DIR/$s" ] && printf "%s " "$s"; done; printf "display %s" "$DISPLAY"')"
+echo "what a .exe program is handed: $(inwin sh -c 'for s in pulse/native pipewire-0 wayland-0 bus; do [ -S "$XDG_RUNTIME_DIR/$s" ] && printf "%s " "$s"; done; printf "display %s" "$DISPLAY"')"
 calm
 apt-get install -y --no-install-recommends x11-utils wayland-utils >/dev/null 2>&1
 echo "what a program in the sandbox may ask of the desktop: $(asuser timeout 30 personal-os-sandbox -- wayland-info 2>/dev/null | sed -n "s/.*interface: '\([a-z0-9_]*\)'.*/\1/p" | grep -E 'screencopy|virtual_keyboard|virtual_pointer|data_control|foreign_toplevel|layer_shell|security_context|input_inhibit|export_dmabuf|gamma_control|output_power|session_lock' | tr '\n' ' ')"
@@ -573,9 +578,9 @@ pkill -f bin/personal-os-settings
 sleep 3
 echo "password window gone with the request: $(pgrep -c -x pkexec) request(s) left"
 echo "--- off and on again"
-personal-os-module off windows --yes >/dev/null 2>&1
+personal-os-module off exe --yes >/dev/null 2>&1
 echo "switched off: exit status $?; $(personal-os-module list 2>&1 | head -n 1); open-app then says: $(asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" 2>&1 | tail -n 1 | cut -c 1-110)"
-personal-os-module on windows --yes >/dev/null 2>&1
+personal-os-module on exe --yes >/dev/null 2>&1
 echo "switched on again: exit status $?; $(personal-os-module list 2>&1 | head -n 1)"
 asuser personal-os-settings apps >/dev/null 2>&1 &
 sleep 7
@@ -590,17 +595,39 @@ sleep 7
 shot apps-7-look
 pkill -f bin/personal-os-settings
 echo "the look helper: $(asuser personal-os-look show 2>&1 | tr '\n' ' ' | cut -c 1-200)"
+# The look, changed the way a person (or a script) changes it: the settings are checked, a clock colour
+# reaches the rail that is running, a whole other look is taken and given back. The pictures show it.
+echo "--- the look: a change reaches the running desktop"
+echo "look check: $(asuser personal-os-look check 2>&1 | tr '\n' ' ' | cut -c 1-160)"
+echo "look settings count: $(asuser personal-os-look list 2>&1 | wc -l); changed to begin with: $(asuser personal-os-look list --changed 2>&1 | wc -l)"
+t0=$(date +%s%N); asuser personal-os-look apply >/dev/null 2>&1; t1=$(date +%s%N)
+echo "making the look's files again takes (ms): $(( (t1 - t0) / 1000000 ))"
+asuser personal-os-look set clock.hour.color '#22dd66' clock.minute.color '#ff4d6d' clock.seconds yes >/tmp/look-set.log 2>&1
+echo "look set the clock: exit status $?; $(tr '\n' ' ' < /tmp/look-set.log | cut -c 1-160)"
+sleep 4
+echo "after the change: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the hour's colour in the rail's style: $(grep -c '#22dd66' /home/user/.config/waybar/style.css); the minutes': $(grep -c '#ff4d6d' /home/user/.config/waybar/style.css); seconds on the rail: $(grep -c 'clock#second' /home/user/.config/waybar/config)"
+shot look-1-clock-colours
+asuser personal-os-look preset daylight >/tmp/look-preset.log 2>&1
+echo "look preset daylight: exit status $?; $(tr '\n' ' ' < /tmp/look-preset.log | cut -c 1-160)"
+sleep 4
+if command -v notify-send >/dev/null 2>&1; then asuser notify-send "A notice" "In the light look" >/dev/null 2>&1; fi
+echo "after the light look: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the notices program has the light look: $(grep -c 'background-color=#f' /home/user/.config/mako/config)"
+shot look-2-daylight
+asuser personal-os-look reset all >/tmp/look-reset.log 2>&1
+echo "look back to the original: exit status $?; changed settings left: $(asuser personal-os-look list --changed 2>&1 | wc -l)"
+sleep 4
+echo "after going back: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the hour's colour is gone from the rail's style: $(grep -c '#22dd66' /home/user/.config/waybar/style.css)"
 # The switch in Settings, the way a person uses it: with the pointer, the
 # question, and the window that asks for the administrator's password. The
 # programs are on the disk already, so this takes a moment.
 echo "--- the switch in Settings, clicked"
-personal-os-module off windows --yes >/dev/null 2>&1
+personal-os-module off exe --yes >/dev/null 2>&1
 asuser personal-os-settings apps >/dev/null 2>&1 &
 sleep 10
 echo "before the click: $(personal-os-module list 2>&1 | head -n 1)"
-echo "PERSONAL-OS-SWITCH Windows apps"
+echo "PERSONAL-OS-SWITCH PC programs"
 i=0
-while [ "$i" -lt 100 ] && ! personal-os-module list 2>/dev/null | grep -q '^windows|on|'; do sleep 2; i=$((i + 2)); done
+while [ "$i" -lt 100 ] && ! personal-os-module list 2>/dev/null | grep -q '^exe|on|'; do sleep 2; i=$((i + 2)); done
 echo "after a click on the switch, the question and the password: $(personal-os-module list 2>&1 | head -n 1)"
 sleep 10
 shot apps-8-switch-clicked
@@ -660,9 +687,9 @@ else
 fi
 echo "the apps part took $(($(date +%s) - abegan)) seconds"
 echo PERSONAL-OS-APPS-END
-# Android apps, the way a person gets them: the switch program that Settings
+# phone apps, the way a person gets them: the switch program that Settings
 # runs sets Waydroid up from its makers' package source (key pinned) and
-# fetches the Android system; an app file from outside is then opened with
+# fetches the phone system; an app file from outside is then opened with
 # open-app, like a double-click, which starts Android, installs the app and
 # opens it.
 echo PERSONAL-OS-ANDROID-BEGIN
@@ -670,7 +697,7 @@ nbegan=$(date +%s)
 pkill -x wineserver 2>/dev/null
 ash() { printf '%s\n' "$*" | timeout 40 waydroid shell 2>/dev/null | tr -d '\r'; }
 echo "kinds of apps: $(personal-os-module list 2>&1 | tr '\n' ';')"
-echo "what the switch says about this computer: $(personal-os-module show android 2>&1 | grep -E '^(verdict|ram_total_mb|ram_free_mb|memory_words)=' | tr '\n' ';' | cut -c 1-500)"
+echo "what the switch says about this computer: $(personal-os-module show apk 2>&1 | grep -E '^(verdict|ram_total_mb|ram_free_mb|memory_words)=' | tr '\n' ';' | cut -c 1-500)"
 free -m | sed -n 2p | sed 's/^/memory (MB) before: /'
 df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
 # Turned on the way a person does it: the switch in Settings, the warning
@@ -680,17 +707,17 @@ df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
 asuser personal-os-settings apps >/dev/null 2>&1 &
 sleep 9
 t0=$(date +%s)
-echo "PERSONAL-OS-SWITCH Android apps|warning"
+echo "PERSONAL-OS-SWITCH phone apps|warning"
 i=0
 # (the switch program itself, not the password window that waits before it)
-while [ "$i" -lt 80 ] && ! pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on android' >/dev/null; do sleep 2; i=$((i + 2)); done
-if pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on android' >/dev/null; then
+while [ "$i" -lt 80 ] && ! pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on apk' >/dev/null; do sleep 2; i=$((i + 2)); done
+if pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on apk' >/dev/null; then
   echo "the switch in Settings started the set-up: 1"
   sleep 20
   shot android-1-working
   i=0
-  while [ "$i" -lt 2400 ] && pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on android' >/dev/null; do sleep 5; i=$((i + 5)); done
-  echo "turning Android apps on: finished $(($(date +%s) - t0)) seconds after the click"
+  while [ "$i" -lt 2400 ] && pgrep -f '^/bin/sh /usr/local/bin/personal-os-module on apk' >/dev/null; do sleep 5; i=$((i + 5)); done
+  echo "turning phone apps on: finished $(($(date +%s) - t0)) seconds after the click"
   sleep 8
   shot android-1-turned-on
   echo "PERSONAL-OS-KEY ret"
@@ -702,18 +729,18 @@ else
   sleep 2
   pkill -x pkexec
   pkill -f bin/personal-os-settings
-  timeout 2400 personal-os-module on android --yes >/tmp/android-on.log 2>&1
-  echo "turning Android apps on by hand instead: exit status $? after $(($(date +%s) - t0)) seconds"
+  timeout 2400 personal-os-module on apk --yes >/tmp/android-on.log 2>&1
+  echo "turning phone apps on by hand instead: exit status $? after $(($(date +%s) - t0)) seconds"
   grep -E '^STEP: |^personal-os-(module|add-android): |^E: ' /tmp/android-on.log | cut -c 1-240 | head -n 16 | sed 's/^/switch says: /'
 fi
 pkill -f bin/personal-os-settings
-tr '\r' '\n' </var/log/personal-os-android.log 2>/dev/null | grep -v -E '^[[:space:]]*$|Downloading' | tail -n 4 | cut -c 1-200 | sed 's/^/fetching the Android system: /'
+tr '\r' '\n' </var/log/personal-os-phone.log 2>/dev/null | grep -v -E '^[[:space:]]*$|Downloading' | tail -n 4 | cut -c 1-200 | sed 's/^/fetching the phone system: /'
 echo "kinds of apps now: $(personal-os-module list 2>&1 | sed -n 2p)"
 echo "waydroid: $(waydroid --version 2>&1 | head -n 1); packages now: $(dpkg-query -W 2>/dev/null | wc -l)"
 df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
-echo "the Android system on the disk: $(du -sm /var/lib/waydroid 2>/dev/null | cut -f1) MB; downloads: $(tr '\r' '\n' </var/log/personal-os-android.log 2>/dev/null | grep -o 'MB/[0-9.]* MB' | sort -u | tr '\n' ' ')"
-echo "its own check: $(personal-os-add-android --check 2>&1 | tail -n 1)"
-personal-os-add-android --check 2>&1 | grep -v '^PASS' | grep -v '^summary' | cut -c 1-200 | sed 's/^/its own check: /'
+echo "the phone system on the disk: $(du -sm /var/lib/waydroid 2>/dev/null | cut -f1) MB; downloads: $(tr '\r' '\n' </var/log/personal-os-phone.log 2>/dev/null | grep -o 'MB/[0-9.]* MB' | sort -u | tr '\n' ' ')"
+echo "its own check: $(personal-os-add-phone-apps --check 2>&1 | tail -n 1)"
+personal-os-add-phone-apps --check 2>&1 | grep -v '^PASS' | grep -v '^summary' | cut -c 1-200 | sed 's/^/its own check: /'
 echo "where apt would take things from: waydroid $(apt-cache policy waydroid 2>/dev/null | grep -c 'repo[.]waydro[.]id') line(s) from Waydroid's source; lxc: $(apt-cache policy lxc 2>/dev/null | sed -n 's/^ *Candidate: //p')"
 other=$(cat /var/lib/apt/lists/repo.waydro.id_*Packages 2>/dev/null | sed -n 's/^Package: //p' | sort -u | grep -v -x -e waydroid -e python3-gbinder -e libgbinder -e libglibutil | head -n 1)
 echo "packages that source offers: $(cat /var/lib/apt/lists/repo.waydro.id_*Packages 2>/dev/null | sed -n 's/^Package: //p' | sort -u | tr '\n' ' ' | cut -c 1-400)"
@@ -738,15 +765,15 @@ if command -v waydroid >/dev/null 2>&1 && asuser timeout 240 wget -q -O "$A" htt
   shot android-3-app
   tail -n 4 /tmp/android-open.log | cut -c 1-200 | sed 's/^/open-app says: /'
   echo "Android says: release $(ash getprop ro.build.version.release), system $(ash getprop ro.lineage.version | tail -n 1), programs for $(ash getprop ro.product.cpu.abilist), graphics by $(ash getprop ro.hardware.egl)"
-  free -m | sed -n 2p | sed 's/^/memory (MB) with an Android app open: /'
+  free -m | sed -n 2p | sed 's/^/memory (MB) with a phone app open: /'
   echo "each person's Android data: $(du -sm "/home/$U/.local/share/waydroid" 2>/dev/null | cut -f1) MB"
   echo "address translation for Android: $(nft list table ip personal_os_nat 2>/dev/null | grep -o 'packets [0-9]*' | head -n 1)"
   grep -n -i -E 'iptables|nft|dnsmasq|net[.]sh' /var/lib/waydroid/waydroid.log 2>/dev/null | tail -n 6 | cut -c 1-220 | sed 's/^/waydroid log, network: /'
-  echo "audit with Android apps on: $(personal-os-audit 2>&1 | tail -n 1)"
+  echo "audit with phone apps on: $(personal-os-audit 2>&1 | tail -n 1)"
   personal-os-audit 2>&1 | grep -E '^(FAIL|WARN)' | cut -c 1-220 | sed 's/^/audit: /'
-  # not judged: each Android app in a window of its own (open-app chose that the
+  # not judged: each phone app in a window of its own (open-app chose that the
   # first time), and where the kernel counts what Android takes
-  echo "a window for each Android app: this person's setting is '$(asuser timeout 20 waydroid prop get persist.waydroid.multi_windows 2>/dev/null | tail -n 1)'"
+  echo "a window for each phone app: this person's setting is '$(asuser timeout 20 waydroid prop get persist.waydroid.multi_windows 2>/dev/null | tail -n 1)'"
   echo "windows now: $(asuser personal-os-tasks --windows 2>&1 | cut -c 1-110 | tr '\n' ';')"
   echo "apps now: $(asuser personal-os-tasks --list 2>&1 | cut -c 1-110 | tr '\n' ';')"
   for d in $(find /sys/fs/cgroup -maxdepth 4 -type d -name '*waydroid*' 2>/dev/null | head -n 6); do
@@ -756,18 +783,18 @@ if command -v waydroid >/dev/null 2>&1 && asuser timeout 240 wget -q -O "$A" htt
   asuser env XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots personal-os-run personal-os-tasks >/dev/null 2>&1 &
   sleep 9
   shot android-4-apps-and-memory
-  echo "the Android line in Apps and memory: $(asuser personal-os-tasks --list 2>&1 | grep '^android|' | cut -c 1-100)"
+  echo "the phone-system line in Apps and memory: $(asuser personal-os-tasks --list 2>&1 | grep '^phone|' | cut -c 1-100)"
   PANEL=$(asuser personal-os-tasks --list 2>/dev/null | grep '|Apps and memory|' | head -n 1 | cut -d'|' -f1)
   [ -z "$PANEL" ] || asuser personal-os-tasks --close "$PANEL" >/dev/null 2>&1
-  echo "stopped from there: $(asuser personal-os-tasks --stop-android 2>&1 | tail -n 1); Android running afterwards: $(asuser timeout 30 waydroid status 2>/dev/null | grep -c -E '^Session:[[:space:]]*RUNNING')"
+  echo "stopped from there: $(asuser personal-os-tasks --stop-phone 2>&1 | tail -n 1); Android running afterwards: $(asuser timeout 30 waydroid status 2>/dev/null | grep -c -E '^Session:[[:space:]]*RUNNING')"
 else
-  echo "an app from outside, F-Droid: not tried (Android apps are not on, or the file could not be downloaded)"
+  echo "an app from outside, F-Droid: not tried (phone apps are not on, or the file could not be downloaded)"
 fi
 asuser personal-os-settings apps >/dev/null 2>&1 &
 sleep 8
 shot android-5-settings-on
 pkill -f bin/personal-os-settings
-personal-os-module off android --yes >/tmp/android-off.log 2>&1
+personal-os-module off apk --yes >/tmp/android-off.log 2>&1
 echo "switched off: exit status $?; $(personal-os-module list 2>&1 | sed -n 2p); open-app then says: $(asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$A" 2>&1 | tail -n 1 | cut -c 1-110)"
 sleep 6
 echo "after switching off: Android running $(pgrep -c -f 'lxc-start.*waydroid'), its service $(systemctl is-active waydroid-container.service 2>&1)"
@@ -995,8 +1022,8 @@ pkill -u "$U" -f 'date [+]%s%N' 2>/dev/null
 sleep 2
 echo "the smoothness part took $(($(date +%s) - sbegan)) seconds"
 echo PERSONAL-OS-SMOOTH-END
-# The virtual PC: Windows itself, or any system on a disc, in a window of its own. A Windows
-# disc and a Windows licence are not to be had here, so this tests what does not need them,
+# The virtual PC: the other system itself, or any system on a disc, in a window of its own. A Windows
+# disc and a licence are not to be had here, so this tests what does not need them,
 # with the real QEMU of this system: that the layer is refused on a small computer and
 # installs on a bigger one, that a virtual PC with all its parts (firmware with Secure Boot,
 # TPM, disk, disc, network, screen, sound) starts in an app compartment of its own, has a
@@ -1172,7 +1199,7 @@ pcend() {
 echo "memory: $(free -m | sed -n 2p | tr -s ' ')"
 echo "this computer: processors with hardware help for virtual PCs: $(grep -c -w -E 'vmx|svm' /proc/cpuinfo); /dev/kvm: $(stat -c '%A %U:%G' /dev/kvm 2>&1 | cut -c 1-80); this user may use it: $(asuser sh -c 'if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo yes; else echo no; fi')"
 # the layer on a computer that is too small for it (this one has 4 GB)
-timeout 300 personal-os-module on windows-pc --yes >/tmp/pc-small.log 2>&1
+timeout 300 personal-os-module on vpc --yes >/tmp/pc-small.log 2>&1
 echo "turned on at 4 GB: exit status $?; it said: $(grep -v '^$' /tmp/pc-small.log | tail -n 2 | tr '\n' ' ' | cut -c 1-300)"
 echo "QEMU there after that: $(command -v qemu-system-x86_64 || echo no)"
 # and on one with more memory (only the install is told so: this test computer has no more)
@@ -1180,13 +1207,13 @@ awk '/^MemTotal:/ { print "MemTotal: 8388608 kB"; next } /^MemAvailable:/ { prin
 df -m / | tail -n 1 | awk '{print "disk used before (MB): " $3}'
 echo "packages before: $(dpkg-query -W 2>/dev/null | wc -l)"
 t0=$(date +%s)
-PERSONAL_OS_MEMINFO=/tmp/meminfo-8gb timeout 1800 personal-os-module on windows-pc --yes >/tmp/pc-on.log 2>&1
+PERSONAL_OS_MEMINFO=/tmp/meminfo-8gb timeout 1800 personal-os-module on vpc --yes >/tmp/pc-on.log 2>&1
 echo "turned on, told that the computer has 8 GB: exit status $? after $(($(date +%s) - t0)) seconds"
 grep -E '^STEP: |^personal-os-module: |^E: |^note: |^Not installed' /tmp/pc-on.log | cut -c 1-220 | head -n 16 | sed 's/^/module says: /'
 grep -E 'newly installed|Need to get|After this operation' /tmp/pc-on.log | head -n 3 | sed 's/^/apt says: /'
 df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
 echo "packages after: $(dpkg-query -W 2>/dev/null | wc -l)"
-echo "the layer now: $(personal-os-module list 2>&1 | grep '^windows-pc|')"
+echo "the layer now: $(personal-os-module list 2>&1 | grep '^vpc|')"
 echo "QEMU: $(qemu-system-x86_64 --version 2>&1 | head -n 1); swtpm: $(swtpm --version 2>&1 | head -n 1)"
 echo "firmware files: $(find /usr/share/OVMF -maxdepth 1 -type f -printf '%f ' 2>&1)"
 echo "sound systems QEMU has: $(qemu-system-x86_64 -audiodev help 2>&1 | tr '\n' ' ' | cut -c 1-200)"
@@ -1262,7 +1289,7 @@ if [ "$UP" != none ]; then
   # (what it says goes into a file, and the window list is looked at early and late: if its window is not
   # there, this says why)
   _t0=$(date +%s%N)
-  asuser personal-os-module show windows-pc >/dev/null 2>&1
+  asuser personal-os-module show vpc >/dev/null 2>&1
   _t1=$(date +%s%N)
   vm list >/dev/null 2>&1
   _t2=$(date +%s%N)
@@ -1320,7 +1347,7 @@ pkill -u "$U" -f 'qemu-system-x86_64 -name' 2>/dev/null
 pkill -u "$U" -x swtpm 2>/dev/null
 sleep 2
 t0=$(date +%s)
-timeout 900 personal-os-module off windows-pc --remove --yes >/tmp/pc-remove.log 2>&1
+timeout 900 personal-os-module off vpc --remove --yes >/tmp/pc-remove.log 2>&1
 echo "taking the layer away: exit status $? after $(($(date +%s) - t0)) seconds; QEMU there afterwards: $(command -v qemu-system-x86_64 || echo no)"
 df -m / | tail -n 1 | awk '{print "disk used after taking it away (MB): " $3}'
 out=$(vm create gone --disk 8 2>&1); rc=$?
@@ -1328,7 +1355,7 @@ echo "a virtual PC cannot be made without the layer: exit status $rc; $(printf '
 echo "the virtual PC part took $(($(date +%s) - pbegan)) seconds"
 find "/home/$U" -name 'canary-*' -type f -delete 2>/dev/null
 echo PERSONAL-OS-VMPC-END
-# Facts for the Mac layer. An experiment: nothing here is judged. Darling, which
+# Facts for the .app layer. An experiment: nothing here is judged. Darling, which
 # runs programs made for Intel Macs, is not in Debian; its makers publish
 # package files with their releases. This looks at what there is, whether
 # those packages fit Debian 13, and whether a Mac command then runs.
@@ -1481,18 +1508,84 @@ exit 0
 """
 
 # The disk the checks script comes on. It holds the script, which has the test
-# program of the Windows layer inside it (as text), so it has room to spare.
+# program of the .exe layer inside it (as text), so it has room to spare.
+UPDATE_STATIC = r"""echo "--- Personal OS updates"
+echo "update timer: $(systemctl is-enabled personal-os-update.timer 2>&1) $(systemctl is-active personal-os-update.timer 2>&1)"
+echo "update notice unit: $(systemctl --global is-enabled personal-os-update-notify.path 2>&1)"
+echo "notices program running: $(pgrep -c -x mako)"
+echo "update package: $(dpkg-query -W -f='${db:Status-Status} ${Version}' personal-os 2>&1)"
+echo "update client says: $(personal-os-update status 2>&1 | head -n 1 | cut -c 1-120)"
+echo "update client badge: $(personal-os-update badge 2>&1 | cut -c 1-120)"
+echo "update version kept for going back: $(find /var/lib/personal-os/update/current -name 'personal-os_*.deb' -printf '%f ' 2>/dev/null)"
+"""
+
+# The whole way of an update inside the installed system, with the made-up update source that the test
+# serves on this computer's address: a source signed by a key that is not trusted, the right source, the
+# notice, the installation, going back, and putting everything as it was. Needs the PERSONAL_OS_UPDATE_*
+# switch that lets the client read an http address, which a real computer never does.
+UPDATE_END_TO_END = r"""E2E=@UPDATE_E2E@
+if [ "$E2E" = yes ]; then
+  UD=/var/tmp/update-e2e
+  STATE=/var/lib/personal-os/update
+  MARK=/usr/share/personal-os/update-test-marker
+  mkdir -p "$UD"
+  chmod 755 "$UD"
+  cat >"$UD/key.asc" <<'UPDATE_TEST_KEY'
+@UPDATE_KEY@
+UPDATE_TEST_KEY
+  chmod 644 "$UD/key.asc"
+  # the test's own settings file and key: the system's own are not touched
+  export PERSONAL_OS_UPDATE_CONF="$UD/update.conf" PERSONAL_OS_UPDATE_KEY="$UD/key.asc" PERSONAL_OS_UPDATE_ALLOW_ANY_URL=1
+  st() { personal-os-update status --raw | sed -n "s/^$1=//p"; }
+  setconf() { printf 'MODE=notify\nSECURITY=yes\nSOURCE_URL=http://10.0.2.2:@UPDATE_PORT@/%s/\n' "$1" >"$UD/update.conf"; chmod 644 "$UD/update.conf"; }
+  here() { if [ -e "$1" ]; then echo present; else echo absent; fi; }
+  kept() { _n=$(grep -sc '' "$STATE/kept-files"); echo "${_n:-0}"; }
+  count_in() { _c=0; for _f in "$@"; do [ -f "$_f" ] || continue; _k=$(grep -c '10\.0\.2\.2' "$_f"); _c=$((_c + _k)); done; echo "$_c"; }
+  was=$(dpkg-query -W -f='${Version}' personal-os 2>/dev/null)
+  setconf bad
+  out=$(timeout 300 personal-os-update check 2>&1); rc=$?
+  echo "update test, an unknown key: exit status $rc; accepted: $(st ok); update offered: $(st os_update); it said: $(printf '%s' "$out" | head -n 1 | cut -c 1-110)"
+  setconf good
+  out=$(timeout 300 personal-os-update check 2>&1); rc=$?
+  echo "update test, the right source: exit status $rc; accepted: $(st ok); installed: $(st installed); offered: $(st candidate); update offered: $(st os_update)"
+  echo "update test, the mark on the rail: $(personal-os-update badge | cut -c 1-110)"
+  asuser env PERSONAL_OS_UPDATE_CONF="$UD/update.conf" personal-os-update notify
+  sleep 3
+  echo "update test, notices shown by the notices program: $(asuser makoctl list 2>&1 | grep -c 'Updates are ready')"
+  out=$(timeout 900 personal-os-update apply 2>&1); rc=$?
+  echo "update test, install: exit status $rc; now installed: $(dpkg-query -W -f='${Version}' personal-os 2>&1); marker of the new version: $(here "$MARK"); last result: $(st last_result); can go back: $(st can_rollback); restart needed: $(st reboot)"
+  echo "update test, install said: $(printf '%s' "$out" | head -n 3 | tr '\n' ';' | cut -c 1-200)"
+  echo "update test, after the install: labwc $(pgrep -c -x labwc), waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako); settings program $(here /usr/local/bin/personal-os-settings); files kept instead of replaced: $(kept); version kept for going back: $(find "$STATE/previous" -name 'personal-os_*.deb' -printf '%f ' 2>/dev/null)"
+  out=$(timeout 300 personal-os-update apply 2>&1)
+  echo "update test, the same again: $(printf '%s' "$out" | head -n 1 | cut -c 1-100)"
+  out=$(timeout 600 personal-os-update rollback 2>&1); rc=$?
+  echo "update test, going back: exit status $rc; now installed: $(dpkg-query -W -f='${Version}' personal-os 2>&1); marker: $(here "$MARK"); skipped: $(cat "$STATE/skip-version" 2>/dev/null)"
+  timeout 300 personal-os-update check >/dev/null 2>&1
+  echo "update test, after going back: update offered: $(st os_update); skipped: $(st skipped); was installed before: $was; files kept instead of replaced: $(kept)"
+  # put everything as it was: the system's own settings file and key were never touched
+  rm -f "$STATE/skip-version"
+  unset PERSONAL_OS_UPDATE_CONF PERSONAL_OS_UPDATE_KEY PERSONAL_OS_UPDATE_ALLOW_ANY_URL
+  # a check with the system's own settings puts the package source of the system back, or takes the test's away
+  timeout 300 personal-os-update check >/dev/null 2>&1
+  if grep -qs '10\.0\.2\.2' /etc/apt/sources.list.d/personal-os.sources; then rm -f /etc/apt/sources.list.d/personal-os.sources; fi
+  rm -rf "$UD"
+  echo "update test, left as it was: the test's address in the package sources: $(count_in /etc/apt/sources.list /etc/apt/sources.list.d/*); in the settings: $(count_in /etc/personal-os/update.conf); folder of the test: $(here "$UD")"
+else
+  echo "update test: not run (@UPDATE_WHY@)"
+fi
+"""
+
 SCRIPT_DISK = 131072
 
 KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "tab"}
 
 
 def guest_script(with_chrome):
-    return GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no")
+    return GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no").replace("@UPDATE_STATIC@", UPDATE_STATIC)
 
 
 def build_probe(out):
-    """Build the test program of the Windows layer (image/windows-probe.cs) with the
+    """Build the test program of the .exe layer (image/windows-probe.cs) with the
     C# compiler of this computer; it is not part of the image. -> (the program as
     text in base64, or "" if it could not be built; a line that says what happened)"""
     source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows-probe.cs")
@@ -1511,11 +1604,105 @@ def build_probe(out):
         len(data), hashlib.sha256(data).hexdigest())
 
 
-def install_script(out):
-    """The checks script for the install test, with the test program of the Windows layer in it"""
+def update_test_source(out):
+    """What the update test needs, made on this computer: a signed update source that holds a NEWER
+    Personal OS (the files of this image's own package, plus one marker file), and a second source signed
+    with a key that nobody trusts. The virtual PC reads them through the address of this computer, 10.0.2.2.
+    -> (folder to serve, the public key as text, version in the image, newer version, a line that says
+    what happened); the folder is "" when the test cannot be made"""
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    staged = os.environ.get("PERSONAL_OS_STAGED") or os.path.join(repo, "build")
+    tree = os.path.join(staged, "pkgroot")
+    debs = sorted(glob.glob(os.path.join(staged, "pkgroot.deb", "personal-os_*_all.deb")))
+    if not os.path.isdir(tree) or len(debs) != 1:
+        return "", "", "", "", "no staged package in %s (the update test needs the build folder of this image)" % staged
+    for tool in ("gpg", "dpkg-deb", "dpkg", "xz", "sha256sum", "md5sum"):
+        if not shutil.which(tool):
+            return "", "", "", "", "%s is not installed on this computer" % tool
+    try:
+        old = subprocess.run(["dpkg-deb", "-f", debs[0], "Version"], capture_output=True, text=True, timeout=60,
+                             check=True).stdout.strip()
+        found = re.fullmatch(r"(.*?)([0-9]+)", old)
+        new = "%s%d" % (found.group(1), int(found.group(2)) + 1) if found else old + "1"
+        if subprocess.run(["dpkg", "--compare-versions", new, "gt", old], timeout=30).returncode != 0:
+            return "", "", "", "", "no newer version than %s could be made" % old
+        work = os.path.join(out, "update-source")
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work)
+        copy = os.path.join(work, "tree")
+        shutil.copytree(tree, copy, symlinks=True)
+        marker = os.path.join(copy, "usr/share/personal-os/update-test-marker")
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        with open(marker, "w", encoding="utf-8") as fh:
+            fh.write("the update of the boot test\n")
+        notes = os.path.join(work, "notes.txt")
+        with open(notes, "w", encoding="utf-8") as fh:
+            fh.write("The update of the boot test.\n\nIt is the same as the version before, with one marker file.\n")
+        update = os.path.join(repo, "image", "update")
+        steps = [["sh", os.path.join(update, "build-package.sh"), "--root", copy, "--version", new,
+                  "--out", os.path.join(work, "debs"), "--notes", notes],
+                 ["sh", os.path.join(update, "make-signing-key.sh"), os.path.join(work, "keyA")],
+                 ["sh", os.path.join(update, "make-signing-key.sh"), os.path.join(work, "keyB")]]
+        for step in steps:
+            done = subprocess.run(step, capture_output=True, text=True, timeout=600)
+            if done.returncode != 0:
+                return "", "", "", "", "%s failed: %s" % (os.path.basename(step[1]), (done.stdout + done.stderr).strip()[-300:])
+        new_deb = os.path.join(work, "debs", "personal-os_%s_all.deb" % new)
+        serve = os.path.join(work, "serve")
+        for name, key in (("good", "keyA"), ("bad", "keyB")):
+            home = os.path.join(work, key, "home")
+            listing = subprocess.run(["gpg", "--homedir", home, "--list-secret-keys", "--with-colons"], capture_output=True,
+                                     text=True, timeout=60).stdout
+            fingerprint = next((line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:")), "")
+            done = subprocess.run(["sh", os.path.join(update, "make-repo.sh"), "--deb", new_deb, "--out",
+                                   os.path.join(serve, name), "--sign", fingerprint, "--gnupghome", home],
+                                  capture_output=True, text=True, timeout=300)
+            if done.returncode != 0 or not fingerprint:
+                return "", "", "", "", "the %s update source could not be made: %s" % (name, (done.stdout + done.stderr).strip()[-300:])
+        with open(os.path.join(work, "keyA", "personal-os-archive.asc"), encoding="utf-8") as fh:
+            public = fh.read().strip()
+    except (OSError, subprocess.SubprocessError) as err:
+        return "", "", "", "", "the update source could not be made: %s" % err
+    return serve, public, old, new, "update source made: %s -> %s, signed with a key of its own" % (old, new)
+
+
+def serve_folder(folder):
+    """Serve a folder on this computer's loopback address (the virtual PC reaches it as 10.0.2.2). -> (process, port)"""
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    process = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", folder],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+            return process, port
+        except OSError:
+            time.sleep(0.1)
+    process.kill()
+    return None, 0
+
+
+def update_parts(update=None, why=""):
+    """-> (the static part, the end-to-end part) of the update test for a guest script, ready to be used. update
+    is (the public key as text, the port the made-up update source is served on), or None when there is none"""
+    public, port = update if update else ("none", 0)
+    whole = (UPDATE_END_TO_END.replace("@UPDATE_E2E@", "yes" if update else "no")
+             .replace("@UPDATE_PORT@", str(port))
+             .replace("@UPDATE_WHY@", re.sub(r"[^A-Za-z0-9 ._,:()/-]", "", why)[:200])
+             .replace("@UPDATE_KEY@", public))
+    return UPDATE_STATIC, whole
+
+
+def install_script(out, update=None, why=""):
+    """The checks script for the install test, with the test program of the .exe layer in it and, when there is
+    a made-up update source (update = (the public key as text, the port it is served on)), the update test"""
     text, said = build_probe(out)
     print(said, flush=True)
-    return INSTALL_SCRIPT.replace("@PROBE_EXE@", text.strip())
+    static, whole = update_parts(update, why)
+    script = INSTALL_SCRIPT.replace("@UPDATE_STATIC@", static).replace("@UPDATE_END_TO_END@", whole)
+    return script.replace("@PROBE_EXE@", text.strip())
 
 
 def keyname(ch):
@@ -1946,6 +2133,71 @@ def show(title, shot):
     print(sketch(*shot), flush=True)
 
 
+def judge_updates(report, whole=False):
+    """-> the things about the update system in a report that are not as expected: its timer and notice are on,
+    the notices program runs, the client answers, and, when the update test ran, every step of it went the way
+    it should. whole is True for a report of an installed system, which holds the update test (or says why
+    it was not run); the report of the live session holds only the first part"""
+    problems = []
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    for wanted in ("update timer: enabled active", "update notice unit: enabled", "notices program running: 1"):
+        if wanted not in report:
+            problems.append("not seen: " + wanted)
+    if not re.search(r"^update package: installed \d", report, re.M):
+        problems.append("the package personal-os is not installed")
+    if not line_of("update client badge: ").startswith('update client badge: {"text":'):
+        problems.append("the update client does not answer for the rail's mark: " + line_of("update client badge: "))
+    if not re.search(r"update version kept for going back: personal-os_\S+_all\.deb", report):
+        problems.append("the version of Personal OS that came with the image is not kept for going back")
+    skipped = line_of("update test: not run")
+    if skipped:
+        if os.environ.get("GITHUB_ACTIONS"):
+            problems.append("the update test did not run: " + skipped[len("update test: not run"):].strip(" ()"))
+        return problems
+    if "update test, " not in report:
+        if whole:
+            problems.append("the update test did not print anything")
+        return problems                         # the live session: only the first part is there
+    unknown = line_of("update test, an unknown key:")
+    if "exit status 1; accepted: 0; update offered: 0;" not in unknown or "signature was not accepted" not in unknown:
+        problems.append("update: a source signed by an unknown key was not refused as it should be: " + unknown)
+    found = re.search(r"exit status 0; accepted: 1; installed: (\S+); offered: (\S+); update offered: 1$",
+                      line_of("update test, the right source:"))
+    if not found:
+        problems.append("update: the signed source was not accepted, or no newer version was seen: "
+                        + line_of("update test, the right source:"))
+        return problems
+    old, new = found.groups()
+    if '"class":"ready"' not in line_of("update test, the mark on the rail:"):
+        problems.append("update: the rail's mark did not say that an update is ready")
+    if not re.search(r"notices shown by the notices program: [1-9]", line_of("update test, notices shown")):
+        problems.append("update: the notice \"Updates are ready\" was not shown by the notices program")
+    wanted = ("exit status 0; now installed: %s; marker of the new version: present; last result: ok; can go back: yes; "
+              "restart needed: 0" % new)
+    if wanted not in line_of("update test, install:"):
+        problems.append("update: the installation did not go as it should: " + line_of("update test, install:"))
+    after = line_of("update test, after the install:")
+    if not re.search(r"labwc 1, waybar 1, mako 1; settings program present; files kept instead of replaced: 0; "
+                     r"version kept for going back: personal-os_%s_all\.deb" % re.escape(old), after):
+        problems.append("update: after the installation the desktop, or what it keeps, is not as it should be: " + after)
+    if "Everything is up to date" not in line_of("update test, the same again:"):
+        problems.append("update: a second installation did not say that everything is up to date")
+    back = line_of("update test, going back:")
+    if "exit status 0; now installed: %s; marker: absent; skipped: %s" % (old, new) not in back:
+        problems.append("update: going back to the earlier version did not work: " + back)
+    again = line_of("update test, after going back:")
+    if "update offered: 0; skipped: 1; was installed before: %s; files kept instead of replaced: 0" % old not in again:
+        problems.append("update: after going back the skipped version is offered again, or files were kept: " + again)
+    left = line_of("update test, left as it was:")
+    if "the test's address in the package sources: 0; in the settings: 0; folder of the test: absent" not in left:
+        problems.append("update: the test did not leave the system as it was: " + left)
+    return problems
+
+
 def judge(report, uefi, with_chrome, finished):
     """-> the list of things in a report from inside the system that are not as expected"""
     problems = []
@@ -1986,11 +2238,47 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("the rail cannot show its part \"%s\"" % failed.group(1))
     if "screen locked: 0" not in report:
         problems.append("the live session locked its screen, and its password is public")
+    problems += judge_look(report)
     if with_chrome:
         if "add-chrome: exit status 0" not in report:
             problems.append("not seen: add-chrome: exit status 0")
         if not page_shown("chrome"):
             problems.append("Google Chrome did not show a test page")
+    return problems + judge_updates(report)
+
+
+def judge_look(report):
+    """-> what is wrong in the part of a report that changes the look of the running desktop"""
+    problems = []
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    if "look check: Nothing wrong with the look." not in report:
+        problems.append("the look tool found something wrong with the look of a new system: " + line_of("look check:"))
+    count = re.match(r"look settings count: (\d+); changed to begin with: (\d+)$", line_of("look settings count:"))
+    if not count or int(count.group(1)) < 200 or count.group(2) != "0":
+        problems.append("the list of settings is not as expected: " + line_of("look settings count:"))
+    took = re.match(r"making the look's files again takes \(ms\): (\d+)$", line_of("making the look's files again takes"))
+    if not took or int(took.group(1)) > 4000:
+        problems.append("making the look's files takes too long or did not run: " + line_of("making the look's files again takes"))
+    if not line_of("look set the clock: exit status 0;"):
+        problems.append("the look tool could not change the clock's colours: " + line_of("look set the clock:"))
+    changed = line_of("after the change:")
+    if not re.search(r"waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: [1-9]\d*; the minutes': [1-9]\d*; "
+                     r"seconds on the rail: [1-9]\d*$", changed):
+        problems.append("a change of the clock's colours did not reach the rail, or something stopped: " + changed)
+    if not line_of("look preset daylight: exit status 0;"):
+        problems.append("the look tool could not take the light look: " + line_of("look preset daylight:"))
+    light = line_of("after the light look:")
+    if not re.search(r"waybar 1, mako 1, labwc 1; the notices program has the light look: [1-9]\d*$", light):
+        problems.append("the light look did not reach the running desktop, or something stopped: " + light)
+    if not line_of("look back to the original: exit status 0; changed settings left: 0"):
+        problems.append("the look did not go back to the original: " + line_of("look back to the original:"))
+    after = line_of("after going back:")
+    if not re.search(r"waybar 1, mako 1, labwc 1; the hour's colour is gone from the rail's style: 0$", after):
+        problems.append("going back to the original look did not reach the rail, or something stopped: " + after)
     return problems
 
 
@@ -2164,7 +2452,7 @@ def connect_wifi(machine, name, password, slow):
     return "pressed Connect next to '%s' and typed the password" % name
 
 
-ROW_TITLES = ("Linux apps", "Windows apps", "Android apps", "Mac apps", "Windows itself", "iPhone apps")
+ROW_TITLES = ("Linux apps", "PC programs", "phone apps", ".app programs", "the other system itself", "iPhone apps")
 
 
 def switch_spot(machine, title):
@@ -2333,22 +2621,22 @@ def judge_apps(report, finished):
     def line_of(start):
         return next((line for line in lines if line.startswith(start)), "")
 
-    for wanted in ("Settings window open: 1", "turning Windows apps on: exit status 0",
-                   "kinds of apps now: windows|on|light|Windows apps",
-                   "a Windows program and a private file: could not read it"):
+    for wanted in ("Settings window open: 1", "turning PC programs on: exit status 0",
+                   "kinds of apps now: exe|on|light|PC programs (.exe)",
+                   "a .exe program and a private file: could not read it"):
         if wanted not in report:
             problems.append("not seen: " + wanted)
-    if "kinds of apps: windows|off|" not in report:
-        problems.append("Windows apps were not off (or not listed) before they were turned on")
+    if "kinds of apps: exe|off|" not in report:
+        problems.append("PC programs were not off (or not listed) before they were turned on")
     if "i386" not in line_of("wine:") or not re.search(r"wine: wine-\d+", line_of("wine:")):
-        problems.append("Wine, or its 32-bit side, is not there after turning Windows apps on")
-    if "exit status 0" not in line_of("the Windows drive:"):
-        problems.append("the Windows drive could not be set up")
+        problems.append("Wine, or its 32-bit side, is not there after turning PC programs on")
+    if "exit status 0" not in line_of("the .exe drive:"):
+        problems.append("the .exe drive could not be set up")
     for bits in ("64-bit", "32-bit"):
-        if not re.search(r"Microsoft Windows \d+\.\d+", line_of("a %s Windows program says:" % bits)):
-            problems.append("a %s Windows program did not run" % bits)
+        if not re.search(r"Microsoft Windows \d+\.\d+", line_of("a %s .exe program says:" % bits)):
+            problems.append("a %s .exe program did not run" % bits)
     if not re.match(r"Notepad running: [1-9]", line_of("Notepad running:")):
-        problems.append("a Windows program with a window (Notepad) did not start")
+        problems.append("a .exe program with a window (Notepad) did not start")
     if "could not be downloaded" not in line_of("7-Zip installer:"):
         # it was there, so it has to work: installer window, quiet install, the program itself
         if not re.match(r"7-Zip installer window running: [1-9]", line_of("7-Zip installer window running:")):
@@ -2364,40 +2652,40 @@ def judge_apps(report, finished):
         # the layer fetched the .NET runtime from its makers; the test program then used it,
         # and sound, for real
         if "wine-mono-9.4.0-x86.msi" not in line_of("extras on the disk:"):
-            problems.append("the .NET runtime was not put on the disk when Windows apps were turned on (%s)"
+            problems.append("the .NET runtime was not put on the disk when PC programs were turned on (%s)"
                             % (line_of("the layer said:") or line_of("extras on the disk:")))
         # the first .NET program, opened like a double-click: the launcher puts the .NET runtime
-        # into the person's Windows drive, and the program runs
-        if "setting up .NET in your Windows drive" not in line_of("the launcher said:"):
-            problems.append("opening the first .NET program did not put the .NET runtime into the Windows drive (%s)"
+        # into the person's .exe drive, and the program runs
+        if "setting up .NET in your .exe drive" not in line_of("the launcher said:"):
+            problems.append("opening the first .NET program did not put the .NET runtime into the .exe drive (%s)"
                             % (line_of("the launcher said:") or "no line"))
         if "mono-2.0" not in line_of("the first .NET program took"):
-            problems.append("the .NET runtime is not in the Windows drive after the first .NET program")
+            problems.append("the .NET runtime is not in the .exe drive after the first .NET program")
         if not re.search(r"^the \.NET program says: PROBE-NET ok version=\S+ bits=\d+ sum=338350 file=ok",
                          report, re.M):
-            problems.append("a .NET program did not run in the Windows drive")
+            problems.append("a .NET program did not run in the .exe drive")
         if not re.match(r"a second \.NET program, runs: 1$", line_of("a second .NET program, runs:")) or \
                 "setting up .NET" in line_of("a second .NET program took"):
             problems.append("a second .NET program did not run at once, or the .NET runtime was put in a second time")
         if not re.search(r"sound cards in the kernel: [1-9]", report):
             problems.append("the virtual PC's sound card was not seen by the system")
-        if not re.search(r"a Windows program plays a tone: PROBE-SOUND devices=[1-9]\d* open=0 prepare=0 write=0 played=yes",
+        if not re.search(r"a .exe program plays a tone: PROBE-SOUND devices=[1-9]\d* open=0 prepare=0 write=0 played=yes",
                          report):
-            problems.append("a Windows program could not play a sound")
+            problems.append("a .exe program could not play a sound")
         window = line_of("a .NET program with a window says:")
         if "PROBE-WINDOW shown" not in window or "PROBE-WINDOW closed" not in window:
             problems.append("a .NET program could not show a window and close it")
         elif not re.search(r"in the desktop's list of windows: [1-9]\d* of \d+ looks", line_of("a .NET program with a window, in the desktop's list")):
             problems.append("the window of a .NET program was never in the desktop's list of windows")
     off = line_of("switched off:")
-    if "exit status 0; windows|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
-        problems.append("switching Windows apps off did not stop them from being used")
-    if "exit status 0; windows|on|" not in line_of("switched on again:"):
-        problems.append("Windows apps could not be switched on again")
-    if "windows|off|" not in line_of("before the click:") or \
-            "windows|on|" not in line_of("after a click on the switch, the question and the password:"):
+    if "exit status 0; exe|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
+        problems.append("switching PC programs off did not stop them from being used")
+    if "exit status 0; exe|on|" not in line_of("switched on again:"):
+        problems.append("PC programs could not be switched on again")
+    if "exe|off|" not in line_of("before the click:") or \
+            "exe|on|" not in line_of("after a click on the switch, the question and the password:"):
         problems.append("the switch in Settings, clicked, with its question and the password window, "
-                        "did not turn Windows apps on")
+                        "did not turn PC programs on")
     wifi = line_of("Wi-Fi after connecting through Settings:")
     if "this part was not tried" in report:
         pass                            # no made-up radios on this computer: said in the report, not a fault
@@ -2410,7 +2698,7 @@ def judge_apps(report, finished):
 
 def apps_test(machine, slow):
     """The kinds of apps, on the installed system: Settings, turning Windows
-    apps on for real, Windows programs in the sandbox. -> problems"""
+    apps on for real, .exe programs in the sandbox. -> problems"""
     report, finished = follow(machine, "PERSONAL-OS-APPS-BEGIN", "PERSONAL-OS-APPS-END", 2700 * slow, slow)
     print("--- the kinds of apps (report from inside the installed system)")
     print(report, flush=True)
@@ -2418,27 +2706,27 @@ def apps_test(machine, slow):
 
 
 def judge_android(report, finished):
-    """-> the list of things in the report about Android apps that are not as expected"""
+    """-> the list of things in the report about phone apps that are not as expected"""
     problems = []
     if not finished:
-        problems.append("the part about Android apps did not finish")
+        problems.append("the part about phone apps did not finish")
     lines = report.splitlines()
 
     def line_of(start):
         return next((line for line in lines if line.startswith(start)), "")
 
-    if "android|off|heavy|" not in line_of("kinds of apps:"):
-        problems.append("Android apps were not listed as off before they were turned on")
+    if "apk|off|heavy|" not in line_of("kinds of apps:"):
+        problems.append("phone apps were not listed as off before they were turned on")
     if "the switch in Settings started the set-up: 1" not in report:
         problems.append("the switch in Settings, clicked, with its warning about memory and the password window, "
-                        "did not start turning Android apps on")
-    if "android|on|heavy|Android apps" not in line_of("kinds of apps now:"):
+                        "did not start turning phone apps on")
+    if "apk|on|heavy|Phone apps (.apk)" not in line_of("kinds of apps now:"):
         if "could not be fetched" in report or "could not download" in report or "could not read" in report or \
                 "Failed to" in report:
             # the servers of another project did not answer: said, and not held against the image
-            print("Android apps: a download did not work this time, so the rest of this part was not tried", flush=True)
+            print("phone apps: a download did not work this time, so the rest of this part was not tried", flush=True)
             return problems
-        problems.append("turning Android apps on did not work")
+        problems.append("turning phone apps on did not work")
         return problems
     if not re.search(r"summary: \d+ passed, 0 failed", line_of("its own check:")):
         problems.append("the Android set-up's own check found something wrong")
@@ -2448,25 +2736,25 @@ def judge_android(report, finished):
     app = line_of("an app from outside, F-Droid:")
     if "not tried" not in app:
         if not re.match(r"Android's list of apps has it: [1-9]", line_of("Android's list of apps has it:")):
-            problems.append("an Android app file, opened like a double-click, was not installed")
+            problems.append("a phone app file, opened like a double-click, was not installed")
         if "Android started for the app: 1" not in report:
-            problems.append("opening an Android app file did not start Android")
-        if not re.search(r"summary: \d+ passed, 0 failed", line_of("audit with Android apps on:")):
-            problems.append("the audit reports a failure while Android apps are on")
+            problems.append("opening a phone app file did not start Android")
+        if not re.search(r"summary: \d+ passed, 0 failed", line_of("audit with phone apps on:")):
+            problems.append("the audit reports a failure while phone apps are on")
     off = line_of("switched off:")
-    if "exit status 0; android|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
-        problems.append("switching Android apps off did not stop them from being used")
+    if "exit status 0; apk|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
+        problems.append("switching phone apps off did not stop them from being used")
     if "Android running 0" not in line_of("after switching off:"):
         problems.append("Android was still running after its kind of app was switched off")
     return problems
 
 
 def mac_facts(machine, slow):
-    """An experiment on the installed system, to learn what a Mac layer would
+    """An experiment on the installed system, to learn what a .app layer would
     take: Darling's own package files, whether they fit Debian 13, whether a
     Mac command runs. Printed, not judged."""
     report, finished = follow(machine, "PERSONAL-OS-MAC-BEGIN", "PERSONAL-OS-MAC-END", 1800 * slow, slow)
-    print("--- facts for the Mac layer (an experiment on the installed system; nothing here is judged)")
+    print("--- facts for the .app layer (an experiment on the installed system; nothing here is judged)")
     print(report, flush=True)
     if not finished:
         print("(the Mac part did not finish in its time)", flush=True)
@@ -2525,7 +2813,7 @@ def judge_vmpc(report, finished):
         problems.append("the virtual PC layer was not refused on a computer with 4 GB of memory")
     if "exit status 0" not in line_of("turned on, told that the computer has 8 GB:"):
         problems.append("the virtual PC layer could not be turned on")
-    if not line_of("the layer now:").startswith("the layer now: windows-pc|on|"):
+    if not line_of("the layer now:").startswith("the layer now: vpc|on|"):
         problems.append("the virtual PC layer is not on after it was turned on")
     versions = line_of("QEMU:")
     if "QEMU emulator version" not in versions or "TPM emulator version" not in versions:
@@ -2638,7 +2926,7 @@ def judge_vmpc(report, finished):
 
 
 def vmpc_test(machine, slow):
-    """Windows itself in a virtual PC, on the installed system: the layer, and virtual PCs with
+    """the other system itself in a virtual PC, on the installed system: the layer, and virtual PCs with
     all their parts started for real (with and without Secure Boot) on a small test disc, their
     window, their name in Apps and memory, their end. -> problems"""
     report, finished = follow(machine, "PERSONAL-OS-VMPC-BEGIN", "PERSONAL-OS-VMPC-END", 1800 * slow, slow)
@@ -2661,11 +2949,11 @@ def smoothness_test(machine, slow):
 
 
 def android_test(machine, slow):
-    """Android apps on the installed system: the switch program sets Waydroid
+    """phone apps on the installed system: the switch program sets Waydroid
     up for real, an app file from outside is opened like a double-click.
     -> problems"""
     report, finished = follow(machine, "PERSONAL-OS-ANDROID-BEGIN", "PERSONAL-OS-ANDROID-END", 3600 * slow, slow)
-    print("--- Android apps (report from inside the installed system)")
+    print("--- phone apps (report from inside the installed system)")
     print(report, flush=True)
     return judge_android(report, finished)
 
@@ -3012,7 +3300,7 @@ def judge_installed(report, finished):
                        "cryptsetup", "cryptsetup-initramfs", "labwc", "systemd-sysv", "udev", "kmod"}
     if needed:
         problems.append("an automatic clean-up would remove needed packages: " + " ".join(sorted(needed)))
-    return problems
+    return problems + judge_updates(report, True)
 
 
 def install(iso, out):
@@ -3025,7 +3313,15 @@ def install(iso, out):
     disk = os.path.join(out, "install-disk.img")
     with open(disk, "wb") as fh:
         fh.truncate(24 * 1024 ** 3)
-    machine = Machine("install", iso, out, "uefi", install_script(out), target=disk)
+    serve, public, old_version, new_version, said = update_test_source(out)
+    print(said, flush=True)
+    server, port = None, 0
+    if serve:
+        server, port = serve_folder(serve)
+        if server is None:
+            said = "the made-up update source could not be served"
+    machine = Machine("install", iso, out, "uefi", install_script(out, (public, port) if server else None, said),
+                      target=disk)
     try:
         slow = 1 if machine.kvm else 4
         print("hardware help for the virtual PC (KVM): %s" % ("yes" if machine.kvm else "NO, so this is slow"))
@@ -3149,6 +3445,8 @@ def install(iso, out):
         return problems
     finally:
         machine.stop()
+        if server is not None:
+            server.kill()
         try:
             os.remove(disk)
         except OSError:

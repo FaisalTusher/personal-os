@@ -8,7 +8,9 @@
 #      login) and the "Install Personal OS" entries, which only work there
 #   2. locks the root password, if at least one regular user can use sudo
 #   3. runs the security audit and keeps the report in /var/log/personal-os-audit.log
-#   4. remembers that it has run
+#   4. gives the computer's own start-up list (UEFI) the entry name "Personal
+#      OS" instead of the name the installer wrote there
+#   5. remembers that it has run
 #
 # Usage: personal-os-firstboot-harden [--root DIR]     (--root is for tests)
 #
@@ -135,7 +137,75 @@ else
   log "the audit tool was not found at $AUDIT"
 fi
 
-# 4. done
+# 4. the name of the entry in the computer's own start-up list (what its
+# start-up menu, usually F12 or Esc at power-on, shows). The installer writes it
+# with the name of the boot loader package. The program that starts the system
+# looks for its files in the folder of that name, so only the label can change:
+# a new entry with the new label and the same loader file is made first, and the
+# old one is removed only when the new one is there and points to the same place.
+# Anything unexpected leaves the list as it is.
+EFIBOOTMGR=${PERSONAL_OS_EFIBOOTMGR:-efibootmgr}
+EFI_DIR=${PERSONAL_OS_EFI_DIR:-/sys/firmware/efi}
+SYS_BLOCK=${PERSONAL_OS_SYS_BLOCK:-/sys/class/block}
+EFI_LABEL="Personal OS"
+efi_entries() { # -> "ID<TAB>LABEL<TAB>WHERE" for each entry
+  "$EFIBOOTMGR" -v 2>/dev/null | awk '
+    /^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/ {
+      id = substr($1, 5, 4)
+      rest = $0
+      sub(/^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]\*? +/, "", rest)
+      label = rest; sub(/\t.*$/, "", label)
+      where = ""; if (index(rest, "\t") > 0) { where = substr(rest, index(rest, "\t") + 1) }
+      printf "%s\t%s\t%s\n", id, label, where
+    }'
+}
+efi_rename() {
+  if [ "$ROOT" != / ] && [ -z "${PERSONAL_OS_EFIBOOTMGR:-}" ]; then return 0; fi
+  [ -d "$EFI_DIR" ] || return 0
+  command -v "$EFIBOOTMGR" >/dev/null 2>&1 || return 0
+  all=$(efi_entries)
+  old_ids=$(printf '%s\n' "$all" | awk -F'\t' 'tolower($2) == "debian" { print $1 }')
+  # Keep the grub package from making the old entry again when it is updated.
+  if command -v debconf-set-selections >/dev/null 2>&1 && [ "$ROOT" = / ]; then
+    printf 'grub-efi-amd64 grub2/update_nvram boolean false\n' | debconf-set-selections 2>/dev/null || true
+  fi
+  [ -n "$old_ids" ] || return 0
+  first=$(printf '%s\n' "$old_ids" | head -n 1)
+  where=$(printf '%s\n' "$all" | awk -F'\t' -v i="$first" '$1 == i { print $3; exit }')
+  loader=$(printf '%s\n' "$where" | sed -n 's/.*File(\([^)]*\)).*/\1/p')
+  part=$(printf '%s\n' "$where" | sed -n 's/^HD(\([0-9][0-9]*\),.*/\1/p')
+  if [ -z "$loader" ] || [ -z "$part" ]; then
+    log "start-up list: the entry does not name a loader file and a partition; left as it is"
+    return 0
+  fi
+  # Is there already an entry with the new name that points to the same place?
+  made=$(printf '%s\n' "$all" | awk -F'\t' -v l="$EFI_LABEL" -v w="$where" '$2 == l && $3 == w { print $1; exit }')
+  if [ -z "$made" ]; then
+    src=$(findmnt -no SOURCE /boot/efi 2>/dev/null | head -n 1)
+    [ -n "$src" ] || { log "start-up list: /boot/efi is not mounted; left as it is"; return 0; }
+    base=${src#/dev/}
+    num=$(cat "$SYS_BLOCK/$base/partition" 2>/dev/null)
+    disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -n 1)
+    if [ -z "$disk" ] || [ "$num" != "$part" ]; then
+      log "start-up list: the partition of /boot/efi is not the one the entry names; left as it is"
+      return 0
+    fi
+    "$EFIBOOTMGR" -c -d "/dev/$disk" -p "$part" -L "$EFI_LABEL" -l "$loader" >/dev/null 2>&1 ||
+      { log "start-up list: the new entry could not be made; left as it is"; return 0; }
+    all=$(efi_entries)
+    made=$(printf '%s\n' "$all" | awk -F'\t' -v l="$EFI_LABEL" -v w="$where" '$2 == l && $3 == w { print $1; exit }')
+    if [ -z "$made" ]; then
+      log "start-up list: the new entry is not what was meant; the old one is kept"
+      return 0
+    fi
+  fi
+  for id in $old_ids; do
+    "$EFIBOOTMGR" -B -b "$id" >/dev/null 2>&1 && log "start-up list: entry $id renamed to $EFI_LABEL (new entry $made)"
+  done
+}
+efi_rename
+
+# 5. done
 mkdir -p "$(p /var/lib/personal-os)"
 date -u +%Y-%m-%dT%H:%M:%SZ > "$(p /var/lib/personal-os/firstboot-done)"
 exit 0

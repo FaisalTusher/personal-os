@@ -61,9 +61,9 @@ fresh() { # start over: an empty system with the layers Personal OS comes with
   rm -rf "${T:?}/root" "${T:?}/bin" "${T:?}/calls" "${T:?}/foreign" "${T:?}/fail" "${T:?}/web" "${T:?}/tools"
   mkdir -p "$T/root/usr/share/personal-os/modules" "$T/root/etc/personal-os/modules" "$T/bin" "$T/fail" "$T/web"
   cp "$REPO"/desktop/modules/*.module "$T/root/usr/share/personal-os/modules/"
-  # The Windows layer's extra files have tests of their own (section 3b); the
+  # The .exe layer's extra files have tests of their own (section 3b); the
   # tests around them are about its packages.
-  sed -i -e '/^ADDON/d' -e '/^COMES_FROM=/d' "$T/root/usr/share/personal-os/modules/windows.module"
+  sed -i -e '/^ADDON/d' -e '/^COMES_FROM=/d' "$T/root/usr/share/personal-os/modules/exe.module"
   mkdir -p "$T/root/etc/ssl/certs"
   echo "certificates" > "$T/root/etc/ssl/certs/ca-certificates.crt"
   : > "$T/calls"
@@ -174,149 +174,149 @@ state_of() { cat "$T/root/var/lib/personal-os/modules/$1" 2>/dev/null || echo no
 fresh
 run as-user list
 check list-exit 0 "$RC"
-check list "windows|off|light|Windows apps
-android|off|heavy|Android apps
-mac|planned|light|Mac apps
-windows-pc|off|heavy|Windows itself, in a virtual PC
-iphone|impossible|light|iPhone apps" "$OUT"
-run as-user show windows
+check list "exe|off|light|PC programs (.exe)
+apk|off|heavy|Phone apps (.apk)
+apple|planned|light|Apple-computer programs (.app)
+vpc|off|heavy|Another system, in a virtual PC (.iso)
+ipa|impossible|light|Apple phone apps (.ipa)" "$OUT"
+run as-user show exe
 check show-exit 0 "$RC"
-check show-fields "windows|Windows apps|off|no|light|wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1:i386 libvulkan1 libvulkan1:i386|i386|ok|no" \
+check show-fields "exe|PC programs (.exe)|off|no|light|wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1:i386 libvulkan1 libvulkan1:i386|i386|ok|no" \
   "$(field name)|$(field title)|$(field state)|$(field installed)|$(field weight)|$(field packages)|$(field architectures)|$(field verdict)|$(field live)"
 check show-memory "8000 6000" "$(field ram_total_mb) $(field ram_free_mb)"
-run as-user show iphone
+run as-user show ipa
 check show-impossible "impossible" "$(field state)"
 check_has show-impossible-says-why "$(field note)" 'No PC can run them'
 run as-user show nothing-like-this; check show-unknown 1 "$RC"
 run as-user show ../../etc/passwd; check show-path-is-not-a-name 1 "$RC"
 run as-user; check no-command 2 "$RC"
-run as-user frobnicate windows; check unknown-command 2 "$RC"
+run as-user frobnicate exe; check unknown-command 2 "$RC"
 run as-user on; check on-needs-a-name 2 "$RC"
-run as-user on windows android; check one-at-a-time 2 "$RC"
-run as-user on windows --sideways; check unknown-option 2 "$RC"
+run as-user on exe apk; check one-at-a-time 2 "$RC"
+run as-user on exe --sideways; check unknown-option 2 "$RC"
 run as-user --help; check help-option 0 "$RC"
 run as-user help; check_has help-text "$OUT" '^Usage: personal-os-module list'
 check nothing-called-so-far "" "$(calls)"
 
-# ---- 2. turning the Windows layer on ---------------------------------------------
+# ---- 2. turning the .exe layer on ---------------------------------------------
 
 fresh
-run as-user on windows -y
+run as-user on exe -y
 check on-not-root 6 "$RC"
-check on-not-root-changes-nothing "|none" "$(calls)|$(state_of windows)"
-run on windows -y
+check on-not-root-changes-nothing "|none" "$(calls)|$(state_of exe)"
+run on exe -y
 check on-exit 0 "$RC"
 check on-calls "dpkg --add-architecture i386;apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1:i386 libvulkan1 libvulkan1:i386;apt-get clean" "$(calls)"
-check on-state on "$(state_of windows)"
-check_has on-says-plan "$OUT" "Install from Debian.s archive: wine wine64 wine32:i386 fonts-wine"
+check on-state on "$(state_of exe)"
+check_has on-says-plan "$OUT" "Install from the system's package archive: wine wine64 wine32:i386 fonts-wine"
 check_has on-says-sizes "$OUT" 'about 490 MB to download, about 2240 MB on the disk'
 check_has on-says-own-folder "$OUT" 'Each person who uses them needs about 1750 MB more'
-check_has on-says-undo "$OUT" 'sudo personal-os-module off windows --remove'
+check_has on-says-undo "$OUT" 'sudo personal-os-module off exe --remove'
 check on-steps "Allowing i386 programs|Reading the package lists|Downloading and installing (this takes a few minutes)|done" \
   "$(printf '%s\n' "$OUT" | sed -n 's/^STEP: //p' | tr '\n' '|' | sed 's/|$//')"
 check_lacks on-light-no-memory-talk "$OUT" 'memory'
 run as-user list
-check_has on-then-listed "$OUT" '^windows\|on\|light\|Windows apps$'
-run as-user show windows
+check_has on-then-listed "$OUT" '^exe\|on\|light\|PC programs \(\.exe\)$'
+run as-user show exe
 check on-then-shown "on yes" "$(field state) $(field installed)"
 
 # 32-bit programs were allowed before: that is left alone, now and when removing
 fresh; echo i386 > "$T/foreign"
-run on windows -y
+run on exe -y
 check on-arch-already-there "apt-get update;apt-get install -y --no-install-recommends wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1:i386 libvulkan1 libvulkan1:i386;apt-get clean" "$(calls)"
-: > "$T/calls"; run off windows -y --remove
+: > "$T/calls"; run off exe -y --remove
 check_lacks off-keeps-an-arch-it-did-not-add "$(calls)" 'remove-architecture'
 
 # asking first
-fresh; ANSWER=n run on windows; ANSWER=
+fresh; ANSWER=n run on exe; ANSWER=
 check on-answer-no 7 "$RC"
-check on-answer-no-changes-nothing "|none" "$(calls)|$(state_of windows)"
-fresh; ANSWER=y run on windows; ANSWER=
-check on-answer-yes "0 on" "$RC $(state_of windows)"
-fresh; run on windows </dev/null
+check on-answer-no-changes-nothing "|none" "$(calls)|$(state_of exe)"
+fresh; ANSWER=y run on exe; ANSWER=
+check on-answer-yes "0 on" "$RC $(state_of exe)"
+fresh; run on exe </dev/null
 check on-no-answer-is-no 7 "$RC"
 
 # things that go wrong
-fresh; : > "$T/fail/update"; run on windows -y
+fresh; : > "$T/fail/update"; run on exe -y
 check on-update-fails 5 "$RC"
 check on-update-fails-undoes-arch "dpkg --add-architecture i386;apt-get update;dpkg --remove-architecture i386;apt-get update" "$(calls)"
-check on-update-fails-state "none|" "$(state_of windows)|$(cat "$T/foreign")"
-check_has on-update-fails-says "$OUT" 'could not read Debian.s package lists'
-fresh; : > "$T/fail/install"; run on windows -y
+check on-update-fails-state "none|" "$(state_of exe)|$(cat "$T/foreign")"
+check_has on-update-fails-says "$OUT" 'could not read the package lists'
+fresh; : > "$T/fail/install"; run on exe -y
 check on-install-fails 5 "$RC"
-check on-install-fails-state none "$(state_of windows)"
+check on-install-fails-state none "$(state_of exe)"
 check_has on-install-fails-undoes-arch "$(calls)" 'dpkg --remove-architecture i386'
-fresh; echo 1500000 > "$T/freekb"; run on windows -y
+fresh; echo 1500000 > "$T/freekb"; run on exe -y
 check on-disk-full 5 "$RC"
 check_has on-disk-full-says "$OUT" 'not enough free space: about 3990 MB is needed on the system drive and 1464 MB is free'
 check on-disk-full-changes-nothing "" "$(calls)"
-# room for the programs, but not for one person's Windows drive as well: still no
-fresh; echo 3200000 > "$T/freekb"; run on windows -y
+# room for the programs, but not for one person's .exe drive as well: still no
+fresh; echo 3200000 > "$T/freekb"; run on exe -y
 check on-disk-no-room-for-the-drive 5 "$RC"
-fresh; echo 5000000 > "$T/freekb"; run on windows -y
+fresh; echo 5000000 > "$T/freekb"; run on exe -y
 check on-disk-room-for-both 0 "$RC"
-run as-user show windows
+run as-user show exe
 check show-own-folder 1750 "$(field per_user_mb)"
-fresh; echo arm64 > "$T/arch"; run on windows -y
+fresh; echo arm64 > "$T/arch"; run on exe -y
 check on-other-machine 3 "$RC"
 # a system without apt: the everyday tools are there, apt-get is not
 fresh; rm -f "$T/bin/apt-get"; mkdir -p "$T/tools"
 for c in sed head grep awk sort cut cat tr mkdir mv rm id; do ln -sf "$(realtool "$c")" "$T/tools/$c"; done
-OUT=$(PATH="$T/bin:$T/tools" PERSONAL_OS_ROOT="$T/root" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_MEMINFO="$T/meminfo" PERSONAL_OS_CMDLINE="$T/cmdline" /bin/sh "$MOD" on windows -y 2>&1); RC=$?
+OUT=$(PATH="$T/bin:$T/tools" PERSONAL_OS_ROOT="$T/root" PERSONAL_OS_TEST_UID=0 PERSONAL_OS_MEMINFO="$T/meminfo" PERSONAL_OS_CMDLINE="$T/cmdline" /bin/sh "$MOD" on exe -y 2>&1); RC=$?
 check on-not-debian 3 "$RC"
 check_has on-not-debian-says "$OUT" 'apt-get is not available'
 # packages installed but the program is not there: not called "on"
-fresh; sed -i 's/^PROBE="wine"$/PROBE="wine-that-is-not-there"/' "$T/root/usr/share/personal-os/modules/windows.module"; run on windows -y
-check on-program-missing "5 none" "$RC $(state_of windows)"
+fresh; sed -i 's/^PROBE="wine"$/PROBE="wine-that-is-not-there"/' "$T/root/usr/share/personal-os/modules/exe.module"; run on exe -y
+check on-program-missing "5 none" "$RC $(state_of exe)"
 # the live session: said plainly
-fresh; echo "boot=live components quiet" > "$T/cmdline"; run on windows -y
+fresh; echo "boot=live components quiet" > "$T/cmdline"; run on exe -y
 check_has on-live-says "$OUT" 'This is the live session: what is installed now is kept in memory'
-run as-user show windows; check show-live yes "$(field live)"
+run as-user show exe; check show-live yes "$(field live)"
 
 # layers that are not ready, or never will be
 fresh
-run on mac -y; check on-planned 4 "$RC"
-check_has on-planned-says "$OUT" 'Mac apps are not ready in this version of Personal OS\. Darling'
-run on iphone -y; check on-impossible 4 "$RC"
-check_has on-impossible-says "$OUT" 'iPhone apps cannot be turned on\. They need Apple'
+run on apple -y; check on-planned 4 "$RC"
+check_has on-planned-says "$OUT" 'Apple-computer programs \(\.app\) are not ready in this version of Personal OS\. Darling'
+run on ipa -y; check on-impossible 4 "$RC"
+check_has on-impossible-says "$OUT" 'Apple phone apps \(\.ipa\) cannot be turned on\. They need Apple'
 check on-not-ready-changes-nothing "" "$(calls)"
 run on no-such-layer -y; check on-unknown 2 "$RC"
 
 # ---- 3. turning it off, and on again ----------------------------------------------
 
-fresh; run on windows -y; : > "$T/calls"
-run as-user off windows -y; check off-not-root 6 "$RC"
-run off windows -y
+fresh; run on exe -y; : > "$T/calls"
+run as-user off exe -y; check off-not-root 6 "$RC"
+run off exe -y
 check off-exit 0 "$RC"
 check off-calls "pkill -x wineserver;pkill -x wineserver64" "$(calls)"
-check off-state off "$(state_of windows)"
+check off-state off "$(state_of exe)"
 check_has off-says-files-stay "$OUT" 'Their programs stay on'
-run as-user show windows
+run as-user show exe
 check off-then-shown "off yes" "$(field state) $(field installed)"
 # on again: only the switch, nothing is downloaded
-: > "$T/calls"; run on windows -y
-check on-again "0 on|" "$RC $(state_of windows)|$(calls)"
-check_has on-again-says "$OUT" 'Windows apps are on again'
+: > "$T/calls"; run on exe -y
+check on-again "0 on|" "$RC $(state_of exe)|$(calls)"
+check_has on-again-says "$OUT" 'PC programs \(\.exe\) are on again'
 # off and away
-: > "$T/calls"; run off windows -y --remove
+: > "$T/calls"; run off exe -y --remove
 check remove-exit 0 "$RC"
 check remove-calls "pkill -x wineserver;pkill -x wineserver64;apt-get purge -y wine wine64 wine32:i386 fonts-wine libgl1-mesa-dri:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1:i386 libvulkan1 libvulkan1:i386;apt-get autoremove -y --purge;dpkg --remove-architecture i386" "$(calls)"
-check remove-state "off|" "$(state_of windows)|$(cat "$T/foreign")"
+check remove-state "off|" "$(state_of exe)|$(cat "$T/foreign")"
 check_has remove-says-own-files-stay "$OUT" 'Your own files stay where they are'
-run as-user show windows
+run as-user show exe
 check remove-then-shown "off no" "$(field state) $(field installed)"
 # other 32-bit programs are still there: that kind stays allowed, and that is said
-fresh; run on windows -y; : > "$T/fail/remove-arch"; run off windows -y --remove
+fresh; run on exe -y; : > "$T/fail/remove-arch"; run off exe -y --remove
 check remove-arch-in-use 0 "$RC"
 check_has remove-arch-in-use-says "$OUT" 'other i386 programs are still installed'
-fresh; run on windows -y; : > "$T/fail/purge"; run off windows -y --remove
-check remove-purge-fails "5 off" "$RC $(state_of windows)"
-fresh; run on windows -y; : > "$T/calls"; ANSWER=n run off windows; ANSWER=
-check off-answer-no "7 on|" "$RC $(state_of windows)|$(calls)"
+fresh; run on exe -y; : > "$T/fail/purge"; run off exe -y --remove
+check remove-purge-fails "5 off" "$RC $(state_of exe)"
+fresh; run on exe -y; : > "$T/calls"; ANSWER=n run off exe; ANSWER=
+check off-answer-no "7 on|" "$RC $(state_of exe)|$(calls)"
 # a program installed by hand, without this switch, counts as on; off still switches it off
 fresh; printf '#!/bin/sh\nexit 0\n' > "$T/bin/wine"; chmod +x "$T/bin/wine"
-run as-user show windows; check by-hand-counts-as-on on "$(field state)"
-run off windows -y; run as-user show windows; check by-hand-can-be-switched-off off "$(field state)"
+run as-user show exe; check by-hand-counts-as-on on "$(field state)"
+run off exe -y; run as-user show exe; check by-hand-can-be-switched-off off "$(field state)"
 
 # ---- 3b. extra files: fetched, checked against their fingerprint, put in place -------
 
@@ -354,7 +354,7 @@ check addons-installed "ALPHA-CONTENT|BETA-CONTENT" "$(cat "$T/root/usr/share/wi
 check addons-mode "644 644" "$(stat -c %a "$T/root/usr/share/wine/mono/alpha.msi") $(stat -c %a "$T/root/usr/share/wine/gecko/beta-x86.msi")"
 check addons-calls "apt-get update;apt-get install -y --no-install-recommends bigthing;apt-get clean;wget $ALPHA_URL;wget $BETA_URL" "$(calls)"
 check addons-state on "$(state_of addtest)"
-check_has addons-plan-says "$OUT" 'Fetch these extra files, which Debian.s archive does not have'
+check_has addons-plan-says "$OUT" 'Fetch these extra files, which the package archive does not have'
 check_has addons-plan-names "$OUT" '^       alpha\.msi$'
 check_has addons-plan-only-winehq "$OUT" 'only from dl\.winehq\.org'
 check_has addons-plan-fingerprint "$OUT" 'must match a fingerprint'
@@ -477,19 +477,19 @@ for names in 'ALPHA BETA GAMMA' 'ALPHA beta' 'ALPHA ../x' 'ALPHA B-ETA'; do
   check "addons-names-refused-$names" "2 none|" "$RC $(state_of addtest)|$(calls)"
 done
 
-# the Windows layer that comes with Personal OS: its line passes these rules, and
+# the .exe layer that comes with Personal OS: its line passes these rules, and
 # the program goes to the right addresses (nothing real is fetched here)
 fresh
-cp "$REPO/desktop/modules/windows.module" "$T/root/etc/personal-os/modules/windows.module"
-run as-user show windows
+cp "$REPO/desktop/modules/exe.module" "$T/root/etc/personal-os/modules/exe.module"
+run as-user show exe
 check windows-file-addons "MONO" "$(field addons)"
-check_has windows-file-says-origin "$(field comes_from)" "One extra that Debian does not have"
-check_has windows-show-after-on "$(field after_on)" '^Open a Windows program \(an \.exe or \.msi file\) from the file manager'
-run on windows -y
-check windows-file-accepted "0 on" "$RC $(state_of windows)"
+check_has windows-file-says-origin "$(field comes_from)" "One extra that the package sources do not have"
+check_has windows-show-after-on "$(field after_on)" '^Open an \.exe or \.msi file from the file manager'
+run on exe -y
+check windows-file-accepted "0 on" "$RC $(state_of exe)"
 check windows-file-fetches "wget https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi" "$(fetches)"
 check_has windows-file-no-fakes-pass "$OUT" '^Not installed: wine-mono-9\.4\.0-x86\.msi$'
-f=$REPO/desktop/modules/windows.module
+f=$REPO/desktop/modules/exe.module
 check windows-file-one-fingerprint 1 "$(grep -c -E '^ADDON_[A-Z0-9]+="https://dl\.winehq\.org/[^ ]+\.msi [0-9a-f]{64} wine/(mono|gecko)/[^ /]+\.msi"$' "$f")"
 check windows-file-versions-agree-with-the-addresses "" "$(sed -n 's|^ADDON_[A-Z0-9]*="https://dl\.winehq\.org/wine/wine-\(mono\|gecko\)/\([0-9.]*\)/\([^ ]*\) .* wine/\(mono\|gecko\)/\([^ ]*\)"$|\1 \2 \3 \4 \5|p' "$f" | awk '{ if ($3 != $5 || index($3, $2) == 0 || $1 != "wine-" && 0) print "wrong:", $0 }' | head -n 3)"
 
@@ -551,8 +551,8 @@ fresh; heavy; mem 16000 12000; run on big -y; run off big -y; mem 3800 900
 ANSWER=n run on big; ANSWER=
 check on-again-tight-asks "7 off" "$RC $(state_of big)"
 # a light layer never talks about memory, even on a small computer
-fresh; mem 1900 300; run on windows -y
-check light-on-small-computer "0 on" "$RC $(state_of windows)"
+fresh; mem 1900 300; run on exe -y
+check light-on-small-computer "0 on" "$RC $(state_of exe)"
 check_lacks light-small-no-memory-talk "$OUT" 'become slow|or hang|of memory'
 
 # ---- 5. the files are read as text, and only plain things get through ----------------
@@ -571,10 +571,10 @@ run as-user list; run as-user show big; run on big -y
 check file-is-not-run no "$([ -e "$T/ran-as-code" ] && echo yes || echo no)"
 # your file replaces the one Personal OS comes with
 fresh
-sed 's/^TITLE=.*/TITLE="Windows programs, my way"/' "$T/root/usr/share/personal-os/modules/windows.module" > "$T/root/etc/personal-os/modules/windows.module"
-run as-user show windows
-check yours-replaces-ours "Windows programs, my way" "$(field title)"
-check_has yours-is-the-file "$(field file)" '/etc/personal-os/modules/windows\.module$'
+sed 's/^TITLE=.*/TITLE=".exe programs, my way"/' "$T/root/usr/share/personal-os/modules/exe.module" > "$T/root/etc/personal-os/modules/exe.module"
+run as-user show exe
+check yours-replaces-ours ".exe programs, my way" "$(field title)"
+check_has yours-is-the-file "$(field file)" '/etc/personal-os/modules/exe\.module$'
 # odd numbers fall back to nothing rather than to a shell error
 fresh; heavy
 sed -i 's/^RAM_NEED_MB=.*/RAM_NEED_MB="lots"/; s/^RAM_FLOOR_MB=.*/RAM_FLOOR_MB="-5"/' "$T/root/etc/personal-os/modules/big.module"
@@ -590,14 +590,14 @@ for f in "$REPO"/desktop/modules/*.module; do
   check "module-state-$n" 1 "$(grep -c -E '^STATE="(ready|planned|impossible)"$' "$f")"
 done
 # what is not ready says why, and installs nothing
-for n in mac iphone; do
+for n in apple ipa; do
   f=$REPO/desktop/modules/$n.module
   check "module-not-ready-says-why-$n" 1 "$(grep -c '^NOTE="..*"$' "$f")"
   check "module-not-ready-no-packages-$n" 1 "$(grep -c '^PACKAGES=""$' "$f")"
 done
 
-# the virtual PC layer: ready, Debian's packages, a heavy kind of app that asks for its memory
-f=$REPO/desktop/modules/windows-pc.module
+# the virtual PC layer: ready, the system's packages, a heavy kind of app that asks for its memory
+f=$REPO/desktop/modules/vpc.module
 check pc-file-ready 1 "$(grep -c '^STATE="ready"$' "$f")"
 check pc-file-packages 1 "$(grep -c '^PACKAGES="qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools"$' "$f")"
 check pc-file-probe 1 "$(grep -c '^PROBE="qemu-system-x86_64"$' "$f")"
@@ -608,58 +608,58 @@ check pc-file-memory "4800 5500" "$(sed -n 's/^RAM_NEED_MB="\(.*\)"$/\1/p' "$f")
 check pc-file-sizes "40 190 0" "$(sed -n 's/^DOWNLOAD_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^DISK_MB="\(.*\)"$/\1/p' "$f") $(sed -n 's/^PER_USER_MB="\(.*\)"$/\1/p' "$f")"
 check pc-file-says-own-licence 1 "$(grep -c 'you bring your own installation disc and licence' "$f")"
 fresh
-run as-user show windows-pc
-check pc-show-fields "windows-pc|Windows itself, in a virtual PC|off|no|heavy|qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools||ok|no" \
+run as-user show vpc
+check pc-show-fields "vpc|Another system, in a virtual PC (.iso)|off|no|heavy|qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools||ok|no" \
   "$(field name)|$(field title)|$(field state)|$(field installed)|$(field weight)|$(field packages)|$(field architectures)|$(field verdict)|$(field live)"
 check pc-show-memory "4800 5500" "$(field ram_need_mb) $(field ram_floor_mb)"
 check_has pc-show-after-on "$(field after_on)" 'bring your own installation disc .an \.iso file. and licence'
 check_has pc-show-after-on-says-how "$(field after_on)" 'Open the disc image from the file manager.*personal-os-vm open FILE\.iso'
-run on windows-pc -y
+run on vpc -y
 check pc-on-exit 0 "$RC"
 check pc-on-calls "apt-get update;apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools;apt-get clean" "$(calls)"
-check pc-on-state on "$(state_of windows-pc)"
+check pc-on-state on "$(state_of vpc)"
 check_has pc-on-says-sizes "$OUT" 'about 40 MB to download, about 190 MB on the disk'
 check_lacks pc-on-says-no-own-folder "$OUT" 'Each person who uses them needs'
-check_has pc-on-says-undo "$OUT" 'sudo personal-os-module off windows-pc --remove'
+check_has pc-on-says-undo "$OUT" 'sudo personal-os-module off vpc --remove'
 check_lacks pc-on-no-32-bit "$(calls)" 'add-architecture'
 run as-user list
-check_has pc-on-then-listed "$OUT" '^windows-pc\|on\|heavy\|Windows itself, in a virtual PC$'
+check_has pc-on-then-listed "$OUT" '^vpc\|on\|heavy\|Another system, in a virtual PC \(\.iso\)$'
 # off keeps the programs; the virtual PC program is told by the state file
-: > "$T/calls"; run off windows-pc -y
+: > "$T/calls"; run off vpc -y
 check pc-off-exit 0 "$RC"
 check pc-off-keeps-the-packages "" "$(calls)"
-check pc-off-state off "$(state_of windows-pc)"
+check pc-off-state off "$(state_of vpc)"
 run as-user list
-check_has pc-off-then-listed "$OUT" '^windows-pc\|off\|heavy\|'
+check_has pc-off-then-listed "$OUT" '^vpc\|off\|heavy\|'
 check pc-off-programs-still-there yes "$([ -x "$T/bin/qemu-system-x86_64" ] && echo yes || echo no)"
-run on windows-pc -y
-check pc-on-again-no-download "0 on" "$RC $(state_of windows-pc)"
+run on vpc -y
+check pc-on-again-no-download "0 on" "$RC $(state_of vpc)"
 check pc-on-again-calls "" "$(calls)"
 # a computer that is too small: it stays off, and says why; a small one is warned
 fresh; mem 4000 3000
-run on windows-pc -y
+run on vpc -y
 check pc-small-refuses 5 "$RC"
-check pc-small-refuses-changes-nothing "|none" "$(calls)|$(state_of windows-pc)"
+check pc-small-refuses-changes-nothing "|none" "$(calls)|$(state_of vpc)"
 check_has pc-small-refuses-says "$OUT" 'need at least 5\.4 GB of memory in the computer\. This one has 3\.9 GB, so they stay off'
 fresh; mem 6000 5000
-run on windows-pc -y
-check pc-tight-warns-and-goes-on "0 on" "$RC $(state_of windows-pc)"
+run on vpc -y
+check pc-tight-warns-and-goes-on "0 on" "$RC $(state_of vpc)"
 check_has pc-tight-says "$OUT" 'take about 4\.7 GB of memory while they run\. This computer has 5\.9 GB in all'
 check_has pc-tight-says-little-left "$OUT" 'That leaves little for everything else'
 fresh; mem 8000 3000
-run on windows-pc -y
+run on vpc -y
 check_has pc-busy-says "$OUT" 'Right now too little is free'
 # remove: packages purged
 fresh
-run on windows-pc -y
-: > "$T/calls"; run off windows-pc -y --remove
+run on vpc -y
+: > "$T/calls"; run off vpc -y --remove
 check pc-remove-calls "apt-get purge -y qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools;apt-get autoremove -y --purge" "$(calls)"
 
-# ---- 7. a layer that a helper program sets up (Android apps) -----------------------
+# ---- 7. a layer that a helper program sets up (phone apps) -----------------------
 
 helper() { # a made-up helper where the real one would be: it says what it was asked
   mkdir -p "$T/root/usr/local/bin"
-  cat > "$T/root/usr/local/bin/personal-os-add-android" <<EOF
+  cat > "$T/root/usr/local/bin/personal-os-add-phone-apps" <<EOF
 #!/bin/sh
 echo "helper \$*" >> "$T/calls"
 case " \$* " in
@@ -672,13 +672,13 @@ echo "STEP: Installing Waydroid"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/waydroid"
 chmod +x "$T/bin/waydroid"
 EOF
-  chmod +x "$T/root/usr/local/bin/personal-os-add-android"
+  chmod +x "$T/root/usr/local/bin/personal-os-add-phone-apps"
 }
 
 fresh; helper
-run as-user show android
-check helper-shown "personal-os-add-android|off|no|heavy" "$(field helper)|$(field state)|$(field installed)|$(field weight)"
-check_has helper-shown-origin "$(field comes_from)" 'come from the Waydroid project.s servers, not from Debian'
+run as-user show apk
+check helper-shown "personal-os-add-phone-apps|off|no|heavy" "$(field helper)|$(field state)|$(field installed)|$(field weight)"
+check_has helper-shown-origin "$(field comes_from)" 'come from the Waydroid project.s servers, not from the system.s own package sources'
 check_has helper-shown-after-on "$(field after_on)" '^Open an \.apk file from the file manager'
 # every layer that can be turned on says what to do next
 for f in "$REPO"/desktop/modules/*.module; do
@@ -686,61 +686,61 @@ for f in "$REPO"/desktop/modules/*.module; do
     check "after-on-in-$(basename "$f" .module)" 1 "$(grep -c '^AFTER_ON="[^"]\{20,\}"$' "$f")"
   fi
 done
-run on android -y
+run on apk -y
 check helper-on-exit 0 "$RC"
 check helper-on-calls "helper --plan;helper --yes" "$(calls)"
-check helper-on-state on "$(state_of android)"
+check helper-on-state on "$(state_of apk)"
 check_has helper-on-shows-the-helpers-plan "$OUT" '^the helper would do this and that$'
-check_has helper-on-says "$OUT" '^Android apps are on\.$'
+check_has helper-on-says "$OUT" '^Phone apps \(\.apk\) are on\.$'
 check helper-on-steps "Installing Waydroid|done" "$(printf '%s\n' "$OUT" | sed -n 's/^STEP: //p' | tr '\n' '|' | sed 's/|$//')"
 check_lacks helper-on-enough-memory-no-warning "$OUT" 'memory'
 # switched off: the helper stops things; on again: it starts them, nothing is asked twice
-: > "$T/calls"; run off android -y
-check helper-off "0 off|helper --stop" "$RC $(state_of android)|$(calls)"
-: > "$T/calls"; run on android -y
-check helper-on-again "0 on|helper --yes" "$RC $(state_of android)|$(calls)"
-check_has helper-on-again-says "$OUT" 'Android apps are on again'
+: > "$T/calls"; run off apk -y
+check helper-off "0 off|helper --stop" "$RC $(state_of apk)|$(calls)"
+: > "$T/calls"; run on apk -y
+check helper-on-again "0 on|helper --yes" "$RC $(state_of apk)|$(calls)"
+check_has helper-on-again-says "$OUT" 'Phone apps \(\.apk\) are on again'
 # off and away
-: > "$T/calls"; run off android -y --remove
-check helper-remove "0 off|helper --stop;helper --remove --yes" "$RC $(state_of android)|$(calls)"
-run as-user show android; check helper-remove-then-shown "off no" "$(field state) $(field installed)"
+: > "$T/calls"; run off apk -y --remove
+check helper-remove "0 off|helper --stop;helper --remove --yes" "$RC $(state_of apk)|$(calls)"
+run as-user show apk; check helper-remove-then-shown "off no" "$(field state) $(field installed)"
 # a 4 GB computer: the warning the layer file asks for, then the question
 fresh; helper; mem 3800 3000
-ANSWER=n run on android; ANSWER=
-check helper-tight-answer-no "7 none|helper --plan" "$RC $(state_of android)|$(calls)"
-check_has helper-tight-warns "$OUT" 'Android apps take about 2\.0 GB of memory while they run\. This computer has 3\.7 GB in all'
+ANSWER=n run on apk; ANSWER=
+check helper-tight-answer-no "7 none|helper --plan" "$RC $(state_of apk)|$(calls)"
+check_has helper-tight-warns "$OUT" 'Phone apps \(\.apk\) take about 2\.0 GB of memory while they run\. This computer has 3\.7 GB in all'
 check_has helper-tight-warns-hang "$OUT" 'the PC can become slow, or hang'
-fresh; helper; mem 3800 1200; run as-user show android
+fresh; helper; mem 3800 1200; run as-user show apk
 check helper-tight-and-busy "tight+busy" "$(field verdict)"
 # too little memory for it at all: it stays off, and the helper is not even asked
-fresh; helper; mem 2800 2000; run on android -y
-check helper-refused "5 none|" "$RC $(state_of android)|$(calls)"
+fresh; helper; mem 2800 2000; run on apk -y
+check helper-refused "5 none|" "$RC $(state_of apk)|$(calls)"
 check_has helper-refused-says "$OUT" 'need at least 2\.9 GB of memory in the computer\. This one has 2\.7 GB, so they stay off'
 # no room on the disk: said before anything is set up
-fresh; helper; echo 2000000 > "$T/freekb"; run on android -y
-check helper-disk-full "5 none|helper --plan" "$RC $(state_of android)|$(calls)"
+fresh; helper; echo 2000000 > "$T/freekb"; run on apk -y
+check helper-disk-full "5 none|helper --plan" "$RC $(state_of apk)|$(calls)"
 # the helper is not there, or breaks
-fresh; run on android -y
-check helper-missing "3 none|" "$RC $(state_of android)|$(calls)"
-check_has helper-missing-says "$OUT" 'personal-os-add-android\) is not on this computer'
-fresh; helper; : > "$T/fail/helper"; run on android -y
-check helper-fails "5 none" "$RC $(state_of android)"
-check_has helper-fails-says "$OUT" 'Android apps were not turned on'
+fresh; run on apk -y
+check helper-missing "3 none|" "$RC $(state_of apk)|$(calls)"
+check_has helper-missing-says "$OUT" 'personal-os-add-phone-apps\) is not on this computer'
+fresh; helper; : > "$T/fail/helper"; run on apk -y
+check helper-fails "5 none" "$RC $(state_of apk)"
+check_has helper-fails-says "$OUT" 'Phone apps \(\.apk\) were not turned on'
 check_has helper-fails-shows-its-words "$OUT" 'it broke \(made up\)'
 # a layer file cannot name any program it likes as its helper
 for bad in 'rm' '/bin/sh' '../../../bin/sh' 'personal-os-add-' 'personal-os-add-x y' 'personal-os-add-../../x' 'personal-os-add-X'; do
   fresh; helper
-  sed "s|^HELPER=.*|HELPER=\"$bad\"|" "$REPO/desktop/modules/android.module" > "$T/root/etc/personal-os/modules/android.module"
-  run on android -y
-  check "helper-name-refused-$bad" "2 none|" "$RC $(state_of android)|$(calls)"
+  sed "s|^HELPER=.*|HELPER=\"$bad\"|" "$REPO/desktop/modules/apk.module" > "$T/root/etc/personal-os/modules/apk.module"
+  run on apk -y
+  check "helper-name-refused-$bad" "2 none|" "$RC $(state_of apk)|$(calls)"
 done
 check_has helper-name-refused-says "$OUT" 'names things this program does not accept: helper:'
 # the layer file that comes with Personal OS
-f=$REPO/desktop/modules/android.module
-check android-file-helper 1 "$(grep -c '^HELPER="personal-os-add-android"$' "$f")"
+f=$REPO/desktop/modules/apk.module
+check android-file-helper 1 "$(grep -c '^HELPER="personal-os-add-phone-apps"$' "$f")"
 check android-file-heavy 1 "$(grep -c '^WEIGHT="heavy"$' "$f")"
 check android-file-no-debian-packages 1 "$(grep -c '^PACKAGES=""$' "$f")"
-check android-file-says-origin 1 "$(grep -c '^COMES_FROM="..*not from Debian' "$f")"
+check android-file-says-origin 1 "$(grep -c '^COMES_FROM="..*not from the system.s own package sources' "$f")"
 
 check syntax "" "$(sh -n "$MOD" 2>&1 | head -n 2)"
 if command -v shellcheck >/dev/null 2>&1; then

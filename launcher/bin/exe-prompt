@@ -1,0 +1,53 @@
+#!/bin/sh
+# exe-prompt - a command prompt for .exe programs, through Wine, inside the Personal OS sandbox.
+#
+# The prompt can use the folder you start it from and nothing else of yours.
+# Set PERSONAL_OS_NO_SANDBOX=1 to run it without the sandbox (risky).
+#
+# Exit codes: 3 PC programs are not on, or the sandbox is not installed,
+#             5 the .exe drive could not be set up, 6 refused to run as
+#             root; otherwise the prompt's own.
+
+if ! command -v wine >/dev/null 2>&1; then
+  echo "exe-prompt: PC programs are not on. Turn them on in Settings, under Apps (or: sudo personal-os-module on exe)." >&2
+  exit 3
+fi
+if [ "$(cat "${PERSONAL_OS_ROOT:-}/var/lib/personal-os/modules/exe" 2>/dev/null)" = off ]; then
+  echo "exe-prompt: PC programs are switched off. Turn them on in Settings, under Apps (or: sudo personal-os-module on exe)." >&2
+  exit 3
+fi
+# Wine's own notes about what it has not implemented would fill the prompt.
+: "${WINEDEBUG:=-all}"
+export WINEDEBUG
+
+if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+  echo "exe-prompt: refusing to run as root: a .exe program must not get full control of the computer." >&2
+  exit 6
+fi
+
+if [ "${PERSONAL_OS_NO_SANDBOX:-0}" = 1 ]; then
+  echo "exe-prompt: warning: running without the sandbox. The prompt can read and change everything your user account can." >&2
+  exec wine cmd "$@"
+fi
+
+if ! command -v personal-os-sandbox >/dev/null 2>&1; then
+  echo "exe-prompt: the sandbox (personal-os-sandbox) is not installed, so nothing was started. Set PERSONAL_OS_NO_SANDBOX=1 to run without it (risky)." >&2
+  exit 3
+fi
+
+drive=${XDG_DATA_HOME:-${HOME:-}/.local/share}/personal-os/wine/default
+# The first .exe program ever: the drive is set up first (about a minute).
+if [ ! -f "$drive/system.reg" ] && command -v open-app >/dev/null 2>&1; then
+  open-app --prepare-exe >&2 || exit 5
+fi
+
+# An app of its own, like everything open-app starts (see personal-os-run).
+run=
+if command -v personal-os-run >/dev/null 2>&1; then run=personal-os-run; fi
+
+if [ "$PWD" = "${HOME:-}" ] || [ "$PWD" = / ]; then
+  echo "exe-prompt: this folder is too wide to share, so the prompt starts without access to your files. Change into a folder first to use its files." >&2
+  exec $run personal-os-sandbox --wineprefix "$drive" --keep-terminal -- wine cmd "$@"
+fi
+
+exec $run personal-os-sandbox --wineprefix "$drive" --keep-terminal --share "$PWD" -- wine cmd "$@"

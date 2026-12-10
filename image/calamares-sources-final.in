@@ -3,13 +3,13 @@
 # image/calamares-sources-final.in. Edit those instead.
 #
 # Personal OS: the installer's last step for the package sources. It replaces
-# the helper of the same name from Debian's calamares-settings-debian, which
+# the helper of the same name from the base system's calamares-settings-debian, which
 # would rewrite the list with plain-http addresses and add the backports and
 # source-code archives. The installed system keeps the list the image was built
 # with (https; the release, its updates and its security fixes). Only when no
 # list is there at all is a fresh one written.
 
-# Where the installer has mounted the new system (the same way Debian's helpers
+# Where the installer has mounted the new system (the same way the base system's helpers
 # find it). Nothing is ever written when that cannot be found.
 CHROOT=$(mount | grep proc | grep calamares | awk '{print $3}' | sed -e "s#/proc##g" | head -n 1)
 [ -n "$CHROOT" ] && [ -d "$CHROOT/etc/apt" ] || exit 0

@@ -29,7 +29,7 @@ for so in /usr/lib/*/plymouth/two-step.so; do
 done
 [ "$found" = yes ] || stop "the drawing method the theme uses (two-step, package plymouth-themes) is missing."
 debians=/usr/share/initramfs-tools/hooks/plymouth
-kept=/usr/share/personal-os/initramfs/plymouth.debian
+kept=/usr/share/personal-os/initramfs/plymouth.orig
 ours=/usr/share/personal-os/initramfs/plymouth-hook
 [ -x "$ours" ] || stop "the hook that keeps the start-up files small ($ours) is missing or cannot run."
 if [ ! -e "$kept" ]; then

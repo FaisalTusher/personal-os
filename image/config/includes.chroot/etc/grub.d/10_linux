@@ -1,0 +1,13 @@
+#!/bin/sh
+# Personal OS: the entries of the start-up menu say "Personal OS", without the
+# base system's long name behind it. The menu's own program is
+# /usr/share/personal-os/diverted/etc/grub.d/10_linux (put aside there by the
+# package personal-os); this wrapper runs it and tidies its words.
+set -u
+orig=/usr/share/personal-os/diverted/etc/grub.d/10_linux
+if [ ! -x "$orig" ]; then
+  echo "personal-os: $orig is missing" >&2
+  exit 1
+fi
+out=$("$orig" "$@") || exit $?
+printf '%s\n' "$out" | sed -e 's| GNU/Linux||g' -e 's|with Linux |with kernel |g'

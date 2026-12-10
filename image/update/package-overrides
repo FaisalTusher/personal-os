@@ -1,0 +1,226 @@
+#!/bin/sh
+# package-overrides - put the files of Personal OS that replace or sit among
+# the files of other packages in place, or take them out again. The package
+# personal-os runs it from its maintainer scripts:
+#
+#   package-overrides install   put the files in place (after unpacking)
+#   package-overrides remove    take them out again (before removing)
+#
+# Why the package does not simply own these files: many of them replace a file
+# that another package ships (the firewall's settings, the terminal's, the
+# login screen's, the name of the system ...). A file that two packages own
+# makes the installation stop, whichever of them comes second. So the files
+# travel in the package under /usr/share/personal-os/overrides/ and are put in
+# place here, following /usr/share/personal-os/overrides.list ("f MODE PATH" for
+# a file, "d MODE PATH" for a folder that is to exist):
+#
+#   - A file that is not there yet is made.
+#   - A file that another package ships is first put aside with dpkg-divert,
+#     in /usr/share/personal-os/diverted/..., so that the other package's later
+#     versions of it go to that place and nothing is lost.
+#   - A file that is the same as the new one is left alone.
+#   - A file that is not the one this program put there last time (a person
+#     changed it, or another program) is kept as it is; the new version is put
+#     beside it as NAME.personal-os-new and its name is added to
+#     /var/lib/personal-os/update/kept-files, which Settings shows.
+#   - A file that this program put there earlier and that nobody changed is
+#     replaced by the new version, or taken away if the new version of the
+#     package has no such file any more.
+#   - The very first time (while no installation has been completed), a file
+#     that exists and that no package owns is replaced: it was made by the
+#     building of the system, and the new one is what was meant.
+#
+# What the last installation put where is written down in
+# /var/lib/personal-os/overrides.md5 (a checksum and the name, per line).
+set -eu
+
+PROG=package-overrides
+ROOT=${DPKG_ROOT:-}
+SRC=$ROOT/usr/share/personal-os/overrides
+LIST=$ROOT/usr/share/personal-os/overrides.list
+STATE=$ROOT/var/lib/personal-os
+RECORD=$STATE/overrides.md5
+DONE=$STATE/overrides.complete
+KEPT=$STATE/update/kept-files
+ASIDE=/usr/share/personal-os/diverted
+FIRST=0
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+
+sum_of() { md5sum < "$1" 2>/dev/null | cut -c1-32; }
+
+# recorded PATH -> the checksum written down for PATH, or nothing
+recorded() {
+  [ -f "$RECORD" ] || return 0
+  awk -v p="$1" '{ sum = substr($0, 1, 32); name = substr($0, 35) } name == p { print sum; exit }' "$RECORD"
+}
+
+# set_record PATH SUM  (SUM empty: forget PATH)
+set_record() {
+  mkdir -p "$STATE"
+  _tmp=$RECORD.new.$$
+  if [ -f "$RECORD" ]; then
+    awk -v p="$1" '{ name = substr($0, 35) } name != p { print }' "$RECORD" > "$_tmp"
+  else
+    : > "$_tmp"
+  fi
+  if [ -n "$2" ]; then printf '%s  %s\n' "$2" "$1" >> "$_tmp"; fi
+  mv -f "$_tmp" "$RECORD"
+}
+
+note_kept() {
+  mkdir -p "$(dirname "$KEPT")"
+  if ! grep -qxF "$1" "$KEPT" 2>/dev/null; then printf '%s\n' "$1" >> "$KEPT"; fi
+}
+forget_kept() {
+  [ -f "$KEPT" ] || return 0
+  grep -vxF "$1" "$KEPT" > "$KEPT.new.$$" || true
+  mv -f "$KEPT.new.$$" "$KEPT"
+}
+
+diverted_by_us() { dpkg-divert --list "$1" 2>/dev/null | grep -q ' by personal-os$'; }
+
+# other_owner PATH -> the name of another package that owns PATH, or nothing.
+# "dpkg-query --search" answers "name[, name]: PATH", and adds lines that
+# start with "diversion" when PATH is already put aside.
+other_owner() {
+  dpkg-query --search "$1" 2>/dev/null | awk -v p="$1" '
+    index($0, "diversion") == 1 { next }
+    {
+      suffix = ": " p
+      if (length($0) > length(suffix) && substr($0, length($0) - length(suffix) + 1) == suffix) {
+        n = split(substr($0, 1, length($0) - length(suffix)), names, ", ")
+        for (i = 1; i <= n; i++) if (names[i] != "personal-os") { print names[i]; exit }
+      }
+    }' || true
+}
+
+put_aside() {
+  diverted_by_us "$1" && return 0
+  [ -n "$(other_owner "$1")" ] || return 0
+  mkdir -p "$ROOT$(dirname "$ASIDE$1")"
+  dpkg-divert --package personal-os --quiet --rename --add --divert "$ASIDE$1" "$1"
+}
+
+put_in_place() { # MODE PATH
+  _dst=$ROOT$2
+  _new=$(sum_of "$SRC$2")
+  mkdir -p "$(dirname "$_dst")"
+  if [ -d "$_dst" ] && [ ! -L "$_dst" ]; then say "$2 is a folder; left alone"; return 0; fi
+  if [ -e "$_dst" ] || [ -L "$_dst" ]; then
+    _cur=$(sum_of "$_dst" || true)
+    _rec=$(recorded "$2")
+    if [ "$_cur" = "$_new" ]; then
+      chmod "$1" "$_dst"
+      set_record "$2" "$_new"
+      forget_kept "$2"
+      return 0
+    fi
+    if [ -n "$_rec" ] && [ "$_cur" = "$_rec" ]; then
+      : # ours from the last time, nobody changed it: replaced below
+    elif [ -n "$_rec" ]; then
+      # changed since: theirs stays, ours goes beside it
+      cp "$SRC$2" "$_dst.personal-os-new"
+      note_kept "$2"
+      return 0
+    elif [ -n "$(other_owner "$2")" ] && ! diverted_by_us "$2"; then
+      put_aside "$2"
+    elif [ "$FIRST" = 1 ]; then
+      : # made by the building of the system, no package's: replaced below
+    else
+      # a file we know nothing about, and no package's: not ours to replace
+      cp "$SRC$2" "$_dst.personal-os-new"
+      note_kept "$2"
+      return 0
+    fi
+  fi
+  _tmp=$_dst.personal-os-tmp.$$
+  cp "$SRC$2" "$_tmp"
+  chmod "$1" "$_tmp"
+  mv -f "$_tmp" "$_dst"
+  set_record "$2" "$_new"
+  forget_kept "$2"
+}
+
+take_out() { # PATH
+  _dst=$ROOT$1
+  _rec=$(recorded "$1")
+  if [ -e "$_dst" ]; then
+    if [ -n "$_rec" ] && [ "$(sum_of "$_dst" || true)" = "$_rec" ]; then
+      rm -f "$_dst"
+    else
+      say "$1 was changed by a person; left where it is"
+      set_record "$1" ""
+      return 0
+    fi
+  fi
+  set_record "$1" ""
+  forget_kept "$1"
+  rm -f "$_dst.personal-os-new"
+  if diverted_by_us "$1"; then
+    dpkg-divert --package personal-os --quiet --rename --remove "$1" || say "could not put the other package's file back at $1"
+  fi
+}
+
+case "${1-}" in
+  install)
+    [ -f "$LIST" ] || { say "$LIST is missing"; exit 1; }
+    mkdir -p "$STATE"
+    if [ ! -f "$DONE" ]; then FIRST=1; fi
+    # check the whole list first: a half-made installation helps nobody
+    while read -r kind mode path; do
+      [ -n "$path" ] || continue
+      case $kind in
+        f) [ -f "$SRC$path" ] || { say "$SRC$path is missing"; exit 1; } ;;
+        d) ;;
+        *) say "$LIST: unknown line: $kind $mode $path"; exit 1 ;;
+      esac
+    done < "$LIST"
+    while read -r kind mode path; do
+      [ -n "$path" ] || continue
+      case $kind in
+        f) put_in_place "$mode" "$path" ;;
+        d) mkdir -p "$ROOT$path"; chmod "$mode" "$ROOT$path" ;;
+      esac
+    done < "$LIST"
+    # files that an older version put there and this one does not have
+    if [ -f "$RECORD" ]; then
+      awk '{ print substr($0, 35) }' "$RECORD" | while read -r path; do
+        [ -n "$path" ] || continue
+        if ! awk -v p="$path" '$1 == "f" && $3 == p { found = 1 } END { exit found ? 0 : 1 }' "$LIST"; then take_out "$path"; fi
+      done
+    fi
+    # a copy kept beside a file that this version no longer has is not needed
+    if [ -f "$KEPT" ]; then
+      while read -r path; do
+        [ -n "$path" ] || continue
+        if ! awk -v p="$path" '$1 == "f" && $3 == p { found = 1 } END { exit found ? 0 : 1 }' "$LIST"; then
+          rm -f "$ROOT$path.personal-os-new"
+          forget_kept "$path"
+        fi
+      done < "$KEPT"
+    fi
+    : > "$DONE" ;;
+  remove)
+    if [ -f "$RECORD" ]; then
+      awk '{ print substr($0, 35) }' "$RECORD" | while read -r path; do
+        [ -n "$path" ] || continue
+        take_out "$path"
+      done
+    fi
+    if [ -f "$KEPT" ]; then
+      while read -r path; do
+        [ -n "$path" ] || continue
+        rm -f "$ROOT$path.personal-os-new"
+      done < "$KEPT"
+      rm -f "$KEPT"
+    fi
+    if [ -f "$LIST" ]; then
+      awk '$1 == "d" { print $3 }' "$LIST" | while read -r path; do
+        rmdir "$ROOT$path" 2>/dev/null || true
+      done
+    fi
+    rm -f "$DONE" ;;
+  *) say "usage: $PROG install|remove"; exit 2 ;;
+esac
+exit 0

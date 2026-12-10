@@ -1,0 +1,33 @@
+# Personal OS: the look of the launcher (the list of programs that opens from the sun
+# button, or with the logo key and D). Made by personal-os-look from your look settings
+# (Settings, Look). Your own lines go in ~/.config/personal-os/custom/launcher.ini, which
+# is added at the end.
+[main]
+font=@launcher.font@:size=@launcher.size@
+prompt="@launcher.prompt@"
+icon-theme=@launcher.icons@
+width=@launcher.width@
+lines=@launcher.lines@
+horizontal-pad=@launcher.pad.x@
+vertical-pad=@launcher.pad.y@
+inner-pad=@launcher.pad.inner@
+line-height=@launcher.line@
+terminal=@app.terminal@ -e
+# every program started from here gets a compartment of its own, so that one
+# greedy app cannot take the whole computer (see personal-os-run)
+launch-prefix=personal-os-run
+layer=overlay
+anchor=@launcher.anchor@
+
+[colors]
+background=@launcher.bg:hex@@launcher.opacity:alpha@
+text=@launcher.text:hex@ff
+match=@launcher.match:hex@ff
+selection=@launcher.selection:hex@ff
+selection-text=@launcher.selection.text:hex@ff
+selection-match=@launcher.match:hex@ff
+border=@launcher.border:hex@ff
+
+[border]
+width=@launcher.border.width@
+radius=@launcher.radius@
