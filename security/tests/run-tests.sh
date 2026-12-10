@@ -2047,6 +2047,8 @@ if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null
   ubreak other-secret-name 's#secrets.UPDATE_SIGNING_KEY#secrets.SOMETHING_ELSE#' 'named exactly once'
   ubreak no-archive-check 's#^          \[ -s image/update/personal-os-archive.asc \] ||#          true ||#' 'public key is missing'
   ubreak no-url-check 's#UPDATE_URL#SOMETHING#g' 'address that the images look at'
+  ubreak sudo-in-the-tests 's#^          sh image/update/tests/package-tests.sh$#          sudo sh image/update/tests/package-tests.sh#' 'uses sudo'
+  ubreak sudo-in-the-signing-step 's#^          set -- "$RUNNER_TEMP"/stage/pkgroot.deb/personal-os_\*_all.deb$#          sudo true\n          set -- "$RUNNER_TEMP"/stage/pkgroot.deb/personal-os_*_all.deb#' 'uses sudo'
 
   # the step that guards the build: its text is taken out of the recipe and run with a stand-in for image/build.sh
   python3 -I - "$UWF" "$T/upd-build-step.sh" <<'EOF'

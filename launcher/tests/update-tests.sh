@@ -95,7 +95,7 @@ esac
 case "\$1" in
   --audit) [ -e "$W/dirty" ] && echo "The following packages are only half configured:"; exit 0 ;;
 esac
-exec dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends "\$@"
+exec dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends --force-unsafe-io "\$@"
 STANDIN
 cat > "$W/bin/dpkg-query-fake" <<STANDIN
 #!/bin/sh
@@ -117,8 +117,8 @@ new_world() {
   done
   cp "$REPO/image/config/includes.chroot/etc/apt/preferences.d/personal-os" "$A/etc/apt/preferences.d/personal-os"
   cp "$T/key/personal-os-archive.asc" "$W/key.asc"
-  dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends -i "$T/debs/personal-os_0.2.0_all.deb" >/dev/null 2>&1
-  dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends -i "$T/debs/utility_1.0_all.deb" >/dev/null 2>&1
+  dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends --force-unsafe-io -i "$T/debs/personal-os_0.2.0_all.deb" >/dev/null 2>&1
+  dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends --force-unsafe-io -i "$T/debs/utility_1.0_all.deb" >/dev/null 2>&1
   cp "$T/debs/personal-os_0.2.0_all.deb" "$W/state/current/"
   printf 'MODE=notify\nSECURITY=yes\nSOURCE_URL=file://%s/\n' "$T/repo" > "$W/update.conf"
   rm -f "$A/etc/apt/sources.list.d/base.sources"
@@ -430,7 +430,7 @@ check both-os "0.2.1" "$(installed)"
 check both-base yes "$([ "$(cat "$A/usr/share/utility/version" 2>/dev/null)" = 1.1 ] && echo yes || echo no)"
 # an update that would take programs away is not installed
 new_world
-dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends -i "$T/debs/oldthing_1.0_all.deb" >/dev/null 2>&1
+dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends --force-unsafe-io -i "$T/debs/oldthing_1.0_all.deb" >/dev/null 2>&1
 make_base_repo "$T/repo-base2" utility_2.0_all.deb
 base_source "$T/repo-base2"
 printf 'MODE=notify\nSOURCE_URL=\n' > "$W/update.conf"
@@ -622,13 +622,13 @@ check after-install-version 0.2.0 "$(cat "$W/state/installed-version")"
 check after-install-notes yes "$(grep -q 'everything' "$W/state/notes" && echo yes || echo no)"
 check after-install-first-no-history no "$([ -s "$W/state/history" ] && echo yes || echo no)"
 check after-install-source-made yes "$([ -f "$A/etc/apt/sources.list.d/personal-os.sources" ] && echo yes || echo no)"
-dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends -i "$T/debs/personal-os_0.2.1_all.deb" >/dev/null 2>&1
+dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends --force-unsafe-io -i "$T/debs/personal-os_0.2.1_all.deb" >/dev/null 2>&1
 up after-install
 check after-install-new-version 0.2.1 "$(cat "$W/state/installed-version")"
 check_has after-install-history "$(cat "$W/state/history")" '\|installed\|Personal OS 0\.2\.0 -> 0\.2\.1$'
 up check >/dev/null 2>&1
 printf 'x=1\n' >> "$W/state/status"
-dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends -i "$T/debs/personal-os_0.2.0_all.deb" >/dev/null 2>&1
+dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends --force-unsafe-io -i "$T/debs/personal-os_0.2.0_all.deb" >/dev/null 2>&1
 up after-install
 check after-install-patches-status 0.2.0 "$(st installed)"
 check after-install-kept-count 0 "$(st kept)"

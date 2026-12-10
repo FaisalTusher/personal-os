@@ -30,7 +30,12 @@ command -v dpkg-deb >/dev/null 2>&1 || { echo "dpkg-deb is needed"; exit 2; }
 
 BUILD="sh $UPD/build-package.sh"
 R=$T/root
-D="dpkg --root=$R --force-not-root --force-script-chrootless --force-depends"
+# --force-unsafe-io: without it dpkg reopens every file it has unpacked, for writing, to sync it,
+# and an ordinary user may not open for writing a file whose mode is read-only (the sudoers rules
+# in the package are 0440). A root user may, so this only shows when the tests run as an ordinary
+# user on a computer that does not already set unsafe-io. Nothing is lost: the files are in a
+# temporary folder.
+D="dpkg --root=$R --force-not-root --force-script-chrootless --force-depends --force-unsafe-io"
 dpkg_q() { DPKG_ROOT=$R "$@"; }
 
 # ---- fake packages of other makers -------------------------------------------

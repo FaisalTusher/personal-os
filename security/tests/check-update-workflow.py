@@ -12,7 +12,8 @@ it is kept small and strict: only a person with write access can start it, by th
 button and by nothing else, and only from the branch main; it uses one secret,
 the signing key, in one step only, through an environment variable and never
 through the text of a script; it uses only actions published by GitHub and
-downloads nothing else; it runs the tests of the programs that update a computer
+downloads nothing else; it runs as an ordinary user and never uses sudo; it runs
+the tests of the programs that update a computer
 before it publishes; and it signs and publishes by image/update/publish.sh, which
 checks the key against the public key the images carry.
 """
@@ -88,6 +89,10 @@ for step in steps:
             not re.search(r"\bset\s+-[A-Za-z]*x|\b(sh|bash)\s+-[A-Za-z]*x", script),
             f"step '{name}' prints every command, which could print a secret",
         )
+        for line in script.splitlines():
+            code = line.strip()
+            if not code.startswith("#") and re.search(r"\bsudo\b", code):
+                need(False, f"step '{name}' uses sudo; the recipe runs as an ordinary user and needs no more rights")
     env = step.get("env") or {}
     for value in env.values():
         if "${{" in str(value):

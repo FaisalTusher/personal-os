@@ -66,7 +66,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-[ -n "$REPO" ] && [ -n "$DEB" ] && [ -n "$PUB" ] && [ -n "$WORK" ] || usage "--repo, --deb, --public-key and --work are needed"
+if [ -z "$REPO" ] || [ -z "$DEB" ] || [ -z "$PUB" ] || [ -z "$WORK" ]; then usage "--repo, --deb, --public-key and --work are needed"; fi
 case $REPO in
   */*/*|*/|/*|'') usage "--repo: '$REPO' is not OWNER/REPO" ;;
   *[!A-Za-z0-9_./-]*) usage "--repo: '$REPO' has an unusual character" ;;
@@ -174,7 +174,7 @@ verify_source() { # FOLDER: signatures against the public key alone, then the su
   for f in Packages Packages.xz; do
     _want=$(awk -v n="$f" '$3 == n && length($1) == 64 { print $1; exit }' "$_d/Release")
     _got=$(sha256sum < "$_d/$f" | cut -c1-64)
-    [ -n "$_want" ] && [ "$_want" = "$_got" ] || { say "$f does not match the sum in Release"; return 1; }
+    if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then say "$f does not match the sum in Release"; return 1; fi
   done
   _file=$(awk '/^Package: / { on = ($2 == "personal-os") } on && /^Filename: / { sub(/^\.\//, "", $2); print $2; exit }' "$_d/Packages")
   _want=$(awk '/^Package: / { on = ($2 == "personal-os") } on && /^SHA256: / { print $2; exit }' "$_d/Packages")
