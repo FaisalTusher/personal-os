@@ -1533,6 +1533,8 @@ if [ "$E2E" = yes ]; then
   MARK=/usr/share/personal-os/update-test-marker
   mkdir -p "$UD"
   chmod 755 "$UD"
+  # the daily look must not start in the middle of the test (it takes the same lock)
+  systemctl stop personal-os-update.timer personal-os-update.service >/dev/null 2>&1 || true
   cat >"$UD/key.asc" <<'UPDATE_TEST_KEY'
 @UPDATE_KEY@
 UPDATE_TEST_KEY
@@ -1581,9 +1583,19 @@ UPDATE_TEST_KEY
   # put everything as it was: the system's own settings file and key were never touched
   rm -f "$STATE/skip-version"
   unset PERSONAL_OS_UPDATE_CONF PERSONAL_OS_UPDATE_KEY PERSONAL_OS_UPDATE_ALLOW_ANY_URL
-  # a check with the system's own settings puts the package source of the system back, or takes the test's away
-  timeout 300 personal-os-update check >/dev/null 2>&1
+  # the system's own settings give the package source of the system back, or take the test's away
+  personal-os-update after-install >/dev/null 2>&1
   if grep -qs '10\.0\.2\.2' /etc/apt/sources.list.d/personal-os.sources; then rm -f /etc/apt/sources.list.d/personal-os.sources; fi
+  # an image that has an update source: one look at the real one, with a folder of its own for what it
+  # remembers. What it says is printed, not judged: the virtual PC may have no way out, and the source may
+  # not be published yet.
+  if grep -qs '^SOURCE_URL=https://' /etc/personal-os/update.conf; then
+    out=$(PERSONAL_OS_UPDATE_STATE="$UD/real-look" timeout 300 personal-os-update check 2>&1); rc=$?
+    echo "update test, a look at the real source: exit status $rc; it said: $(printf '%s' "$out" | head -n 1 | cut -c 1-140)"
+  else
+    echo "update test, a look at the real source: this image has none"
+  fi
+  systemctl start personal-os-update.timer >/dev/null 2>&1 || true
   rm -rf "$UD"
   echo "update test, left as it was: the test's address in the package sources: $(count_in /etc/apt/sources.list /etc/apt/sources.list.d/*); in the settings: $(count_in /etc/personal-os/update.conf); folder of the test: $(here "$UD")"
 else
