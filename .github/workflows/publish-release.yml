@@ -41,6 +41,8 @@ jobs:
       - name: Check the build and publish its image
         env:
           GH_TOKEN: ${{ github.token }}
+          # gh must be told which repository is meant: this step holds no copy of the files to read it from
+          GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ inputs.run_id }}
           TAG: ${{ inputs.tag }}
         run: |

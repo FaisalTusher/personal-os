@@ -1878,6 +1878,7 @@ if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null
   pbreak unversioned 's#^    steps:$#    steps:\n      - uses: actions/checkout#' 'without a version'
   pbreak injection 's#^          set -eu$#          echo ${{ inputs.tag }}#' 'expression inside a script'
   pbreak tag-typed-in-text 's#TAG: ${{ inputs.tag }}#TAG: v1#' 'TAG must come from'
+  pbreak no-repository '/^          GH_REPO:/d' 'GH_REPO must be the repository'
   pbreak no-prerelease 's/ --prerelease//' 'pre-release'
   pbreak no-checksum 's#^          sha256sum -c SHA256SUMS$#          true#' 'SHA256SUMS before'
   pbreak any-workflow 's#build-iso.yml#other.yml#g' 'build recipe may be published'
@@ -1886,16 +1887,25 @@ if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null
   pbreak third-box 's#^      tag:$#      sneaky:\n        required: false\n        type: string\n      tag:#' 'exactly run_id and tag'
 
   # what the script does: its text is taken out of the recipe and run with a stand-in for gh
-  python3 -I - "$PWF" "$T/pub-step.sh" <<'EOF'
+  python3 -I - "$PWF" "$T/pub-step.sh" "$T/pub-repo" <<'EOF'
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
-open(sys.argv[2], "w", encoding="utf-8").write(doc["jobs"]["publish"]["steps"][0]["run"])
+step = doc["jobs"]["publish"]["steps"][0]
+open(sys.argv[2], "w", encoding="utf-8").write(step["run"])
+# what the recipe gives gh to read the repository from (the test's repository is x/y)
+open(sys.argv[3], "w", encoding="utf-8").write("x/y" if "github.repository" in str(step["env"].get("GH_REPO", "")) else "")
 EOF
+  PGHREPO=$(cat "$T/pub-repo")
+  check publish-recipe-gives-gh-its-repository "x/y" "$PGHREPO"
   PB=$T/pubbin
   mkdir -p "$PB"
   cat > "$PB/gh" <<'EOF'
 #!/bin/sh
 echo "gh $*" >> "$FAKE_LOG"
+# like the real gh: outside a copy of the repository it must be told which repository is meant
+case "$1" in release|run)
+  [ -n "${GH_REPO:-}" ] || { echo "failed to run git: fatal: not a git repository (or any of the parent directories): .git" >&2; exit 1; } ;;
+esac
 case "$1 $2" in
   "api repos/x/y/actions/runs/123") printf 'completed\tsuccess\t.github/workflows/build-iso.yml\tabc123\n' ;;
   "api repos/x/y/actions/runs/124") printf 'completed\tfailure\t.github/workflows/build-iso.yml\tabc123\n' ;;
@@ -1920,7 +1930,7 @@ EOF
     PDIR=$(mktemp -d "$T/pubrun.XXXXXX")
     PLOG=$PDIR/gh.log
     : > "$PLOG"
-    OUT=$(cd "$PDIR" && env PATH="$PB:$PATH" GH_TOKEN=x GITHUB_REPOSITORY=x/y RUN_ID="$1" TAG="$2" \
+    OUT=$(cd "$PDIR" && env PATH="$PB:$PATH" GH_TOKEN=x GH_REPO="$PGHREPO" GITHUB_REPOSITORY=x/y RUN_ID="$1" TAG="$2" \
       FAKE_DOWNLOAD="${3:-good}" FAKE_LOG="$PLOG" bash -e "$T/pub-step.sh" 2>&1); RC=$?
   }
   made() { grep -c '^gh release create' "$PLOG"; }
@@ -1933,6 +1943,12 @@ EOF
     '^gh release create v0\.1\.0 personal-os-1-amd64\.iso SHA256SUMS --target abc123 --prerelease --title Personal OS v0\.1\.0 --notes-file notes\.md$'
   check_has publish-notes-say-what-was-not-tried "$(cat "$PDIR/image/notes.md")" 'Not tested:\*\* real computers'
   check_has publish-notes-give-the-sum "$(cat "$PDIR/image/notes.md")" 'SHA-256 of the image file: `[0-9a-f]{64}`'
+  _repo=$PGHREPO; PGHREPO=
+  pubrun 123 v0.1.0
+  PGHREPO=$_repo
+  check publish-without-repository-exit 1 "$RC"
+  check_has publish-without-repository-says "$OUT" 'not a git repository'
+  check publish-without-repository-nothing-made 0 "$(made)"
   pubrun 124 v0.1.0
   check publish-failed-build-exit 1 "$RC"
   check_has publish-failed-build-says "$OUT" 'did not go green'

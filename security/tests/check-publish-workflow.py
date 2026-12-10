@@ -70,6 +70,8 @@ for step in steps:
         need("${{" not in script, f"step '{name}' puts an expression inside a script")
     env = step.get("env") or {}
     need("github.token" in str(env.get("GH_TOKEN", "")), "GH_TOKEN must be the token of the run")
+    need("github.repository" in str(env.get("GH_REPO", "")),
+         "GH_REPO must be the repository of the run: gh cannot tell which repository is meant, because the step holds no copy of the files")
     need("inputs.run_id" in str(env.get("RUN_ID", "")), "RUN_ID must come from the run_id input through env:")
     need("inputs.tag" in str(env.get("TAG", "")), "TAG must come from the tag input through env:")
     script = script or ""
