@@ -164,6 +164,23 @@ if [ "$WITH_CHROME" = yes ]; then
   personal-os-add-chrome --check 2>&1 | tail -n 4 | cut -c 1-220 | sed 's/^/add-chrome check: /'
   free -m | sed -n 2p | sed 's/^/memory (MB) afterwards /'
 fi
+echo "--- small desktop programs: the screen's size, a picture of the screen, a song or a video playing"
+asuser personal-os-screen list >/tmp/screen-list.json 2>/tmp/screen-list.err
+rc=$?
+echo "screen size program: exit status $rc; $(python3 -c 'import json, sys
+try:
+    shown = [o for o in json.load(open("/tmp/screen-list.json"))["outputs"] if o["enabled"]]
+    print("%d screen(s), the first now at %s, offers %d size(s)" % (len(shown), shown[0]["current"], len(shown[0]["sizes"])))
+except Exception as error:
+    print("unreadable: %s" % error)' 2>&1 | head -n 1 | cut -c 1-160)"
+head -n 3 /tmp/screen-list.err | cut -c 1-160 | sed 's/^/screen size program says: /'
+asuser sh -c 'rm -rf /tmp/shots; PERSONAL_OS_SHOT_FOLDER=/tmp/shots personal-os-shot screen' >/tmp/shot.out 2>&1
+rc=$?
+shot=$(head -n 1 /tmp/shot.out)
+echo "picture of the screen: exit status $rc; $(head -c 8 "$shot" 2>/dev/null | od -An -tx1 | tr -d ' \n'); $(stat -c %s "$shot" 2>/dev/null) bytes"
+head -n 3 /tmp/shot.out | cut -c 1-160 | sed 's/^/picture program says: /'
+asuser personal-os-idle playing
+echo "locking while something plays, with nothing playing: exit status $? (1 means that nothing plays)"
 echo "screen locked: $(pgrep -c -x swaylock)"
 echo PERSONAL-OS-TEST-END
 exit 0
@@ -302,6 +319,7 @@ echo "host name: $(hostname)  machine id set: $([ -s /etc/machine-id ] && echo y
 for p in labwc waybar swaybg swayidle Xwayland foot pipewire wireplumber; do
   echo "running $p: $(pgrep -c -x "$p")"
 done
+echo "idle watcher: $(tr '\0' ' ' 2>/dev/null < "/proc/$(pgrep -x swayidle | head -n 1)/cmdline" | cut -c 1-200)"
 echo "running the password prompt program: $(pgrep -c -x lxpolkit)"
 echo "desktop belongs to: $(ps -o user= -o tty= -C labwc | tr -s ' ' | head -n 1)  display: ${X:-none}"
 echo "system state: $(systemctl is-system-running 2>&1)"
@@ -2323,6 +2341,13 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("the rail cannot show its part \"%s\"" % failed.group(1))
     if "screen locked: 0" not in report:
         problems.append("the live session locked its screen, and its password is public")
+    if not re.search(r"^screen size program: exit status 0; [1-9]\d* screen\(s\), the first now at \d+x\d+, offers [1-9]\d* size\(s\)$",
+                     report, re.M):
+        problems.append("the program for the screen's size gave no list of sizes")
+    if "picture of the screen: exit status 0; 89504e470d0a1a0a;" not in report:
+        problems.append("the program for a picture of the screen made no picture")
+    if "locking while something plays, with nothing playing: exit status 1" not in report:
+        problems.append("the lock thinks that something plays when nothing does")
     if with_chrome:
         if "add-chrome: exit status 0" not in report:
             problems.append("not seen: add-chrome: exit status 0")
@@ -3384,6 +3409,11 @@ def judge_installed(report, finished):
         problems.append("not seen: screen locked")
     elif locked.group(1) != "0" and int(locked.group(2)) < 270:
         problems.append("the screen locked itself after %s seconds, long before its 5 minutes" % locked.group(2))
+    # the screen is locked by a program that waits while a song or a video plays (personal-os-idle), and
+    # before sleep at once
+    if "timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f" not in line_of("idle watcher:"):
+        problems.append("the screen is not locked by the program that waits for a song or a video: "
+                        + (" ".join(line_of("idle watcher:").split()) or "idle watcher: not reported"))
     if "no such user" not in line_of("live user:"):
         problems.append("the live session's user is still there")
     if "password is required" not in line_of("sudo without a password:"):

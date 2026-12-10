@@ -1,7 +1,8 @@
 # Look at the desktop and the web browser with Debian 13's own programs, on GitHub's computers, in minutes
 # instead of the long image build: where windows go beside the rail (desktop/tests/layout-check.sh), and
 # what the web browser says about itself (desktop/tests/chromium-check.sh); with the real wlr-randr, the program that
-# changes the size of the screen; and whether the browser draws the window buttons that the look asks for. It prints
+# changes the size of the screen; whether the browser draws the window buttons that the look asks for; and what
+# Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh). It prints
 # what it finds and keeps the pictures; the image is not built here.
 #
 # Safety: only someone who may change the repository can start it (with the button, or by pushing to the branch
@@ -87,6 +88,36 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: chromium
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  wine:
+    name: Wine and the hook for .exe files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Look at what Debian 13's Wine does about the kernel's hook
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              sh desktop/tests/wine-hook-check.sh
+            ' 2>&1 | tee out/wine.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: wine
           path: out/*.txt
           if-no-files-found: ignore
           retention-days: 14

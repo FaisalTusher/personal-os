@@ -180,6 +180,73 @@ check names-bad-option-exit 2 "$rc"
 out=$(sh "$NAMES" 2>&1); rc=$?
 check names-needs-root-exit 2 "$rc"
 
+# The web browser is told to say that it is a PC that runs .exe programs, so that download pages offer those first.
+# That needs the word of the other system in exactly two kinds of place, and the check for names lets only those
+# through: the one line of the start file (the words of the User-Agent line) and the word in quotes in the add-on's
+# files. Anything else in the same files, and the same words anywhere else, is still found.
+BR=$T/names-browser
+UA_LINE='set -- "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" "$@"'
+rm -rf "$BR"; mkdir -p "$BR/etc/chromium.d" "$BR/usr/share/chromium/extensions/personal-os-platform" "$BR/usr/bin"
+printf '# a start file\n%s\n' "$UA_LINE" > "$BR/etc/chromium.d/personal-os-windows"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-allows-the-user-agent-line-in-the-start-file 0 "$?"
+printf '# a start file about Windows\n%s\n' "$UA_LINE" > "$BR/etc/chromium.d/personal-os-windows"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-start-file-allows-only-the-line 1 "$?"
+printf '# a start file\n%s\nexport X="Windows"\n' "$UA_LINE" > "$BR/etc/chromium.d/personal-os-windows"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-start-file-does-not-allow-the-quoted-word 1 "$?"
+rm -f "$BR/etc/chromium.d/personal-os-windows"
+printf '%s\n' "$UA_LINE" > "$BR/usr/bin/x"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-user-agent-line-is-allowed-nowhere-else 1 "$?"
+printf '%s\n' "$UA_LINE" > "$BR/etc/chromium.d/other-file"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-user-agent-line-is-allowed-in-no-other-start-file 1 "$?"
+rm -f "$BR/usr/bin/x" "$BR/etc/chromium.d/other-file"
+AD=$BR/usr/share/chromium/extensions/personal-os-platform
+printf 'var NAME = "Windows";\nvar json = "[\\"Windows\\"]";\n' > "$AD/platform.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-allows-the-quoted-word-in-the-add-on 0 "$?"
+printf 'var NAME = "Windows";\n// a comment about Windows\n' > "$AD/platform.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-add-on-allows-only-the-quoted-word 1 "$?"
+printf '{ "value": "\\"Windows\\"" }\n' > "$AD/rules.json"; printf 'var NAME = "Windows";\n' > "$AD/platform.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-allows-the-quoted-word-in-the-add-on-rules 0 "$?"
+printf '{ "description": "for a Windows PC" }\n' > "$AD/manifest.json"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-add-on-manifest-allows-no-bare-word 1 "$?"
+rm -f "$AD/manifest.json" "$AD/rules.json" "$AD/platform.js"
+printf 'var NAME = "Windows";\n' > "$BR/usr/bin/x"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-quoted-word-is-allowed-nowhere-else 1 "$?"
+mkdir -p "$BR/usr/share/chromium/extensions/other"
+rm -f "$BR/usr/bin/x"; printf 'var NAME = "Windows";\n' > "$BR/usr/share/chromium/extensions/other/a.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-quoted-word-is-allowed-in-no-other-add-on 1 "$?"
+rm -rf "$BR"
+
+# What is shipped for the web browser (the files themselves; the browser's behaviour was seen in the cloud, see desktop/tests/chromium-check.sh)
+CHD=$OV/etc/chromium.d
+CHX=$OV/usr/share/chromium/extensions/personal-os-platform
+check chromium-start-file-shipped yes "$([ -f "$CHD/personal-os-windows" ] && echo yes || echo no)"
+check chromium-start-file-syntax "" "$(sh -n "$CHD/personal-os-windows" 2>&1)"
+check chromium-start-file-puts-the-line-first-in-the-words 1 "$(grep -c '^  set -- "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) .*" "\$@"$' "$CHD/personal-os-windows")"
+check chromium-start-file-leaves-nothing-behind 1 "$(grep -c '^unset _pos_version$' "$CHD/personal-os-windows")"
+check chromium-start-file-makes-no-network-call 0 "$(grep -cE 'curl|wget|nc |/dev/tcp' "$CHD/personal-os-windows")"
+check chromium-start-file-does-not-run-as-a-program yes "$([ ! -x "$CHD/personal-os-windows" ] && echo yes || echo no)"
+check chromium-wayland-file-still-there yes "$([ -f "$CHD/personal-os-wayland" ] && echo yes || echo no)"
+PREF=$OV/etc/chromium/master_preferences
+check chromium-preferences-shipped yes "$([ -f "$PREF" ] && echo yes || echo no)"
+check chromium-preferences-are-json "" "$(python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$PREF" 2>&1 | tail -n 1)"
+check chromium-preferences-import-no-bookmarks False "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["distribution"].get("import_bookmarks"))' "$PREF" 2>&1)"
+check chromium-preferences-name-no-bookmark-file 0 "$(grep -c 'import_bookmarks_from_file' "$PREF")"
+check chromium-preferences-name-no-home-page 0 "$(grep -cE '"homepage"[[:space:]]*:' "$PREF")"
+check chromium-preferences-opens-the-new-tab-page True "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["homepage_is_newtabpage"])' "$PREF" 2>&1)"
+check chromium-preferences-name-no-web-address 0 "$(grep -cE 'https?://' "$PREF")"
+check chromium-add-on-manifest-is-json "" "$(python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$CHX/manifest.json" 2>&1 | tail -n 1)"
+check chromium-add-on-manifest-version 3 "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifest_version"])' "$CHX/manifest.json" 2>&1)"
+check chromium-add-on-asks-for-one-permission "['declarativeNetRequest']" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["permissions"])' "$CHX/manifest.json" 2>&1)"
+check chromium-add-on-reaches-every-page "['<all_urls>']" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["host_permissions"])' "$CHX/manifest.json" 2>&1)"
+check chromium-add-on-has-no-background-program 0 "$(grep -c '"background"' "$CHX/manifest.json")"
+check chromium-add-on-needs-no-storage-or-tabs-or-cookies 0 "$(grep -cE '"(storage|tabs|cookies|history|webRequest|downloads|nativeMessaging|scripting)"' "$CHX/manifest.json")"
+check chromium-add-on-script-runs-in-the-page-before-the-page "main document_start" "$(python3 -c 'import json, sys; c = json.load(open(sys.argv[1]))["content_scripts"][0]; print(c["world"].lower(), c["run_at"])' "$CHX/manifest.json" 2>&1)"
+check chromium-add-on-rules-are-json "" "$(python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$CHX/rules.json" 2>&1 | tail -n 1)"
+check chromium-add-on-one-rule-one-header "1 ['sec-ch-ua-platform'] ['set']" "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); h = r[0]["action"]["requestHeaders"]; print(len(r), [x["header"] for x in h], [x["operation"] for x in h])' "$CHX/rules.json" 2>&1)"
+check chromium-add-on-script-sends-nothing 0 "$(grep -cE 'fetch|XMLHttpRequest|WebSocket|sendBeacon|eval\(|new Function|importScripts|document\.write|localStorage|cookie' "$CHX/platform.js")"
+check chromium-add-on-script-compiles-as-plain-code "" "$(command -v node >/dev/null 2>&1 && node --check "$CHX/platform.js" 2>&1 | head -n 2 || true)"
+check chromium-add-on-only-these-files "manifest.json platform.js rules.json" "$(find "$CHX" -type f -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+
 # ---- 2. breaking the overlay -------------------------------------------------
 # mutated NAME ID REGEX FUNCTION [PROFILE]: copy the tree, break it with
 # FUNCTION (which sees the copy as $M), and expect exit status 1 and a FAIL
@@ -2783,6 +2850,9 @@ login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0
+screen size program: exit status 0; 1 screen(s), the first now at 1280x800, offers 14 size(s)
+picture of the screen: exit status 0; 89504e470d0a1a0a; 51234 bytes
+locking while something plays, with nothing playing: exit status 1 (1 means that nothing plays)
 update timer: enabled active
 update notice unit: enabled
 notices program running: 1
@@ -2814,6 +2884,12 @@ for what, report, uefi, with_chrome, finished in (
         ("rail part not made", good + "\nrail problem: [warning] module wlr/taskbar: no protocol", True, False, True),
         ("rail other words", good + "\nrail problem: [error] Can't open RFKILL control device\nrail: Task (1) setting app_id to foot", True, False, True),
         ("locked", good.replace("screen locked: 0", "screen locked: 1"), True, False, True),
+        ("no list of screen sizes", good.replace("exit status 0; 1 screen(s), the first now at 1280x800, offers 14 size(s)", "exit status 3; unreadable: Expecting value: line 1 column 1"), True, False, True),
+        ("screen size list without a size", good.replace("offers 14 size(s)", "offers 0 size(s)"), True, False, True),
+        ("no picture of the screen", good.replace("exit status 0; 89504e470d0a1a0a;", "exit status 1; ;"), True, False, True),
+        ("a picture that is not a PNG", good.replace("89504e470d0a1a0a", "ffd8ffe000104a46"), True, False, True),
+        ("the lock thinks that something plays", good.replace("with nothing playing: exit status 1", "with nothing playing: exit status 0"), True, False, True),
+        ("no word about what plays", good.replace("locking while something plays, with nothing playing: exit status 1 (1 means that nothing plays)\n", ""), True, False, True),
         ("login screen in the live session", good.replace("login manager: inactive", "login manager: active"), True, False, True),
         ("no text login in the live session", good.replace("console: active", "console: inactive"), True, False, True),
         ("picture not in the start-up files", good.replace("our picture 1", "our picture 0"), True, False, True),
@@ -2869,6 +2945,12 @@ rail part fails: the rail cannot show its part \"clock#hour\"
 rail part not made: the rail cannot show its part \"wlr/taskbar\"
 rail other words: 
 locked: the live session locked its screen, and its password is public
+no list of screen sizes: the program for the screen's size gave no list of sizes
+screen size list without a size: the program for the screen's size gave no list of sizes
+no picture of the screen: the program for a picture of the screen made no picture
+a picture that is not a PNG: the program for a picture of the screen made no picture
+the lock thinks that something plays: the lock thinks that something plays when nothing does
+no word about what plays: the lock thinks that something plays when nothing does
 login screen in the live session: not seen: login manager: inactive
 no text login in the live session: not seen: text login on the first console: active
 picture not in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
@@ -3043,6 +3125,7 @@ deb https://deb.debian.org/debian/ trixie main non-free-firmware
 running labwc: 1
 running waybar: 1
 running swayidle: 1
+idle watcher: swayidle -w timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f
 running the password prompt program: 1
 desktop belongs to: tester tty1  display: :0
 services: firewall=active apparmor=active updates=enabled timers=active active 
@@ -3082,6 +3165,9 @@ for what, old, new in (
         ("installer in menu", "installer in the menus: 0", "installer in the menus: 2"),
         ("plain http", "deb https://deb.debian.org", "deb http://deb.debian.org"),
         ("no lock watcher", "running swayidle: 1", "running swayidle: 0"),
+        ("lock watcher without the idle program", "timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep", "timeout 300 swaylock -f before-sleep"),
+        ("lock watcher with another time", "timeout 300 personal-os-idle", "timeout 900 personal-os-idle"),
+        ("lock watcher not seen", "idle watcher: swayidle -w timeout 300 personal-os-idle lock resume personal-os-idle resume before-sleep swaylock -f\n", ""),
         ("locked early", "screen locked: 0 after 85", "screen locked: 1 after 85"),
         ("locked after its time", "screen locked: 0 after 85", "screen locked: 1 after 312"),
         ("lock line missing", "screen locked: 0 after 85 seconds of checks", ""),
@@ -3196,6 +3282,9 @@ installer files: left over from the live session: files of the installer
 installer in menu: not seen: installer in the menus: 0
 plain http: a package source that is not https: deb http://deb.debian.org/debian/ trixie main non-free-firmware
 no lock watcher: not seen: running swayidle: 1
+lock watcher without the idle program: the screen is not locked by the program that waits for a song or a video: idle watcher: swayidle -w timeout 30
+lock watcher with another time: the screen is not locked by the program that waits for a song or a video: idle watcher: swayidle -w timeout 90
+lock watcher not seen: the screen is not locked by the program that waits for a song or a video: idle watcher: not reported
 locked early: the screen locked itself after 85 seconds, long before its 5 minutes
 locked after its time: 
 lock line missing: not seen: screen locked
