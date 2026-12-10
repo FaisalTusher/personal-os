@@ -2168,17 +2168,17 @@ keys = sorted(k for op in ops for k in op)
 names = [n for op in ops for v in op.values() for n in v]
 print(d["backend"], ",".join(keys), " ".join(names))' "$PKGCONF" 2>&1)
   check installer-removal-list \
-    "apt try_remove live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares-settings-debian calamares qml6-module-qtquick-window qml6-module-qtquick" \
+    "apt try_remove live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares-settings-debian calamares qml6-module-qtquick-window qml6-module-qtquick x11-xserver-utils cpp cpp-14 cpp-x86-64-linux-gnu cpp-14-x86-64-linux-gnu" \
     "$got"
   # Qt parts the package list names for the installer alone leave with it:
   # named packages are not cleaned up by themselves.
   missing=
-  grep -E '^qml6?-' "$REPO"/image/config/package-lists/personal-os.list.chroot > "$T/qt-parts"
+  grep -E '^(qml6?-|x11-xserver-utils$)' "$REPO"/image/config/package-lists/personal-os.list.chroot > "$T/qt-parts"
   while read -r p; do
     case " $got " in *" $p "*) ;; *) missing="$missing $p" ;; esac
   done < "$T/qt-parts"
   check installer-takes-its-qt-parts-along "" "$missing"
-  check installer-qt-parts-listed 2 "$(wc -l < "$T/qt-parts" | tr -d ' ')"
+  check installer-qt-parts-listed 3 "$(wc -l < "$T/qt-parts" | tr -d ' ')"
 else
   echo "SKIP installer removal list: python3 with PyYAML is not available"
 fi
@@ -2976,16 +2976,6 @@ for name, options in (("plain", {}), ("button word not read", {"read_button": Fa
         "seen" if getattr(installer, "slide_seen", False) else "not seen",
         " ".join("%s x%d" % (c, installer.clicks.count(c)) for c in dict.fromkeys(installer.clicks))))
 
-LOOK = """look check: Nothing wrong with the look.
-look settings count: 234; changed to begin with: 0
-making the look's files again takes (ms): 120
-look set the clock: exit status 0; 
-after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 1; the minutes': 1; seconds on the rail: 2
-look preset daylight: exit status 0; 
-after the light look: waybar 1, mako 1, labwc 1; the notices program has the light look: 1
-look back to the original: exit status 0; changed settings left: 0
-after going back: waybar 1, mako 1, labwc 1; the hour's colour is gone from the rail's style: 0
-"""
 good = """started from: /dev/vda2 ext4  live words on the command line: 0
 secure boot: on  lockdown: none [integrity] confidentiality
 user: uid=1000(tester) gid=1000(tester) groups=1000(tester),27(sudo)
@@ -3027,7 +3017,7 @@ update package: installed 0.2.0
 update client says: No check has been made yet.
 update client badge: {"text":"","class":"none","tooltip":""}
 update version kept for going back: personal-os_0.2.0_all.deb
-""" + LOOK + STEPS
+""" + STEPS
 print("installed, good:", bt.judge_installed(good, True))
 for what, old, new in (
         ("still live", "command line: 0", "command line: 1"),
@@ -3063,12 +3053,6 @@ for what, old, new in (
         ("update timer off", "update timer: enabled active", "update timer: disabled inactive"),
         ("no notices program", "notices program running: 1", "notices program running: 0"),
         ("no version kept for going back", "personal-os_0.2.0_all.deb\n", "\n"),
-        ("look has a problem", "look check: Nothing wrong with the look.", "look check: look.conf line 1: bad"),
-        ("look is slow", "takes (ms): 120", "takes (ms): 9000"),
-        ("clock colour not on the rail", "rail's style: 1; the minutes", "rail's style: 0; the minutes"),
-        ("rail stops after the light look", "after the light look: waybar 1", "after the light look: waybar 0"),
-        ("look does not go back", "changed settings left: 0", "changed settings left: 3"),
-        ("no look lines at all", LOOK, ""),
         ("installer back after an update", "the installer after the install: files back: 0", "the installer after the install: files back: 3"),
         ("update test silent", STEPS, ""),
         ("update test not run", STEPS, "update test: not run (no staged package in build)\n"),
@@ -3105,6 +3089,28 @@ class LockPC:
     def screen(self, label):
         return (0, 0, b"")
 
+class PicPC:
+    """a made-up installed PC whose checks ask for two pictures while they run"""
+    def __init__(self):
+        self.calls, self.names = 0, []
+    def serial_text(self):
+        self.calls += 1
+        text = "PERSONAL-OS-PICTURE before-the-report\nPERSONAL-OS-TEST-BEGIN\nx\nPERSONAL-OS-PICTURE one\n"
+        if self.calls > 2:
+            text += "y\nPERSONAL-OS-PICTURE two\nPERSONAL-OS-PICTURE half-a-li"
+        if self.calls > 4:
+            text += "ne\nPERSONAL-OS-TEST-END\n"
+        return text
+    def screen(self, label):
+        self.names.append(label)
+        return (0, 0, b"")
+
+pic = PicPC()
+shown = []
+bt.print_picture = lambda label, *a, **k: shown.append(label)
+clock[0] = 0.0
+text = bt.wait_for_serial_with_pictures(pic, "PERSONAL-OS-TEST-END", 600, 1)
+print("pictures on the way:", shown, "| asked for the screen:", pic.names, "| it ended:", "PERSONAL-OS-TEST-END" in text)
 for name, options in (("works", {}), ("checks did not get there", {"ready": False}), ("never locks", {"locks": False}),
                       ("opens for anything", {"opens_for_wrong": True}), ("stays shut", {"opens_for_right": False})):
     pc = LockPC(**options)
@@ -3161,17 +3167,12 @@ audit: audit: FAIL DISK the system disk is not encrypted
 update timer off: not seen: update timer: enabled active
 no notices program: not seen: notices program running: 1
 no version kept for going back: the version of Personal OS that came with the image is not kept for going back
-look has a problem: the look tool found something wrong with the look of a new system: look check: look.conf line 1: bad
-look is slow: making the look's files takes too long or did not run: making the look's files again takes (ms): 9000
-clock colour not on the rail: a change of the clock's colours did not reach the rail, or something stopped: after the change: waybar 1, mako
-rail stops after the light look: the light look did not reach the running desktop, or something stopped: after the light look: waybar 0, mako 1
-look does not go back: the look did not go back to the original: look back to the original: exit status 0; changed settings left: 3
-no look lines at all: the look tool found something wrong with the look of a new system: ; the list of settings is not as expected: 
 installer back after an update: update: after the installation the installer's files, or its entry in the menu, are back: update test, the ins
 update test silent: the update test did not print anything
 update test not run: 
 update install fails: update: the installation did not go as it should: update test, install: exit status 0; now installed: 0.2.0; m
 unfinished: the checks inside the installed system did not finish
+pictures on the way: ['one', 'two', 'half-a-line'] | asked for the screen: ['one', 'two', 'half-a-line'] | it ended: True
 lock, works: ok | passwords tried: [False, True]
 lock, checks did not get there: the screen lock could not be tried (the checks inside did not get that far) | passwords tried: []
 lock, never locks: the screen did not lock with the Windows key + L shortcut | passwords tried: []
@@ -3322,6 +3323,15 @@ a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: p
 a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003
 switched off: exit status 0; exe|off|light|PC programs (.exe); open-app then says: open-app: the .exe layer is switched off. Turn it on in Settings, under
 switched on again: exit status 0; exe|on|light|PC programs (.exe)
+look check: Nothing wrong with the look.
+look settings count: 234; changed to begin with: 0
+making the look's files again takes (ms): 120
+look set the clock: exit status 0; 
+after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 1; the minutes': 1; seconds on the rail: 2
+look preset daylight: exit status 0; 
+after the light look: waybar 1, mako 1, labwc 1; the notices program has the light look: 1
+look back to the original: exit status 0; changed settings left: 0
+after going back: waybar 1, mako 1, labwc 1; the hour's colour is gone from the rail's style: 0
 before the click: exe|off|light|PC programs (.exe)
 after a click on the switch, the question and the password: exe|on|light|PC programs (.exe)
 Wi-Fi after connecting through Settings: wlan0:wifi:connected:Dawn Test wlan1:wifi:unmanaged: 
@@ -3348,6 +3358,11 @@ for what, old, new in (
         ("click did nothing", "the password: exe|on|", "the password: exe|off|"),
         ("on before the click", "before the click: exe|off|", "before the click: exe|on|"),
         ("Wi-Fi not connected", "wlan0:wifi:connected:Dawn Test", "wlan0:wifi:disconnected:"),
+        ("look has a problem", "look check: Nothing wrong with the look.", "look check: look.conf line 1: bad"),
+        ("look is slow", "takes (ms): 120", "takes (ms): 9000"),
+        ("clock colour not on the rail", "rail's style: 1; the minutes", "rail's style: 0; the minutes"),
+        ("rail stops after the light look", "after the light look: waybar 1", "after the light look: waybar 0"),
+        ("look does not go back", "changed settings left: 0", "changed settings left: 3"),
         ("extras not there", "extras on the disk: wine-mono-9.4.0-x86.msi", "extras on the disk: "),
         (".NET does not run", "PROBE-NET ok", "PROBE-NET failed"),
         (".NET gives a wrong sum", "sum=338350", "sum=1"),
@@ -3369,6 +3384,8 @@ for what, old, new in (
          "Wi-Fi: the kernel's test driver (mac80211_hwsim) could not be loaded, so this part was not tried")):
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_apps(good.replace(old, new), True))[:105])
+no_look = "\n".join(l for l in good.splitlines() if not l.startswith(("look ", "after the ", "after going back", "making the look")))
+print("no look lines at all:", "; ".join(bt.judge_apps(no_look, True))[:105])
 # telling the screens apart by the words read from them
 def words(*texts):
     return [(text, 10 * i, 5, 8 * len(text), 12, (2, "1", "1", str(i // 2))) for i, text in enumerate(texts)]
@@ -3405,6 +3422,11 @@ on again fails: PC programs could not be switched on again
 click did nothing: the switch in Settings, clicked, with its question and the password window, did not turn PC programs on
 on before the click: the switch in Settings, clicked, with its question and the password window, did not turn PC programs on
 Wi-Fi not connected: connecting to a Wi-Fi network in Settings (name, password) did not work
+look has a problem: the look tool found something wrong with the look of a new system: look check: look.conf line 1: bad
+look is slow: making the look's files takes too long or did not run: making the look's files again takes (ms): 9000
+clock colour not on the rail: a change of the clock's colours did not reach the rail, or something stopped: after the change: waybar 1,
+rail stops after the light look: the light look did not reach the running desktop, or something stopped: after the light look: waybar 0, m
+look does not go back: the look did not go back to the original: look back to the original: exit status 0; changed settings left
 extras not there: the .NET runtime was not put on the disk when PC programs were turned on (the layer said: )
 .NET does not run: a .NET program did not run in the .exe drive
 .NET gives a wrong sum: a .NET program did not run in the .exe drive
@@ -3421,11 +3443,12 @@ the Windows extras: the .NET test program was not built on the test computer, so
 test program not built: 
 Wi-Fi password left: the Wi-Fi password was left behind in a file
 no radios to try: 
+no look lines at all: the look tool found something wrong with the look of a new system: ; the list of settings is not as expec
 login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 26" "$got"
+nothing: 35" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 

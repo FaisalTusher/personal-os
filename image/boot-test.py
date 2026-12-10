@@ -258,7 +258,7 @@ echo "user: $(id "$U" 2>&1)"
 echo "live user: $(id user 2>&1 | head -c 100)"
 echo "administrator account: $(passwd -S root 2>&1 | cut -d' ' -f1-2)"
 echo "sudo without a password: $(asuser sudo -n true 2>&1 | head -n 1)"
-for p in live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares calamares-settings-debian; do
+for p in live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares calamares-settings-debian x11-xserver-utils cpp-14-x86-64-linux-gnu; do
   echo "package $p: $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || echo not-installed)"
 done
 echo "tools kept: $(for c in mkfs.ext4 e2fsck fsck.ext4 update-initramfs grub-install sfdisk; do command -v "$c" >/dev/null || printf 'MISSING:%s ' "$c"; done)."
@@ -2423,6 +2423,28 @@ def wait_for_serial(machine, word, limit):
     return text
 
 
+def wait_for_serial_with_pictures(machine, word, limit, slow, begin="PERSONAL-OS-TEST-BEGIN"):
+    """Like wait_for_serial, and the screen is photographed whenever the checks print a line
+    PERSONAL-OS-PICTURE name (after the line `begin`, once for each such line). The checks wait a few seconds
+    after the line, so that what they showed is still on screen. -> everything the system has sent so far"""
+    text = ""
+    waited = 0
+    taken = 0
+    while waited < limit:
+        time.sleep(5)
+        waited += 5
+        text = machine.serial_text()
+        part = text.split(begin, 1)[1] if begin in text else ""
+        whole = part[:part.rfind("\n") + 1]          # a line still arriving waits for its end
+        for name in re.findall(r"^PERSONAL-OS-PICTURE ([^\r\n]+)", whole, re.M)[taken:]:
+            taken += 1
+            time.sleep(2 * slow)
+            print_picture(name.strip(), *machine.screen(name.strip()), colour=True)
+        if word in text:
+            break
+    return text
+
+
 def wait_for_any(machine, words, limit):
     """-> everything the system has sent so far, once it holds one of the words or the time is up"""
     text = ""
@@ -2717,7 +2739,8 @@ def judge_apps(report, finished):
         problems.append("connecting to a Wi-Fi network in Settings (name, password) did not work")
     elif line_of("password files left behind:").split(":")[-1].strip() != "0":
         problems.append("the Wi-Fi password was left behind in a file")
-    return problems
+    # the look is changed, taken in another form and given back in this part of the checks (on the installed system)
+    return problems + judge_look(report)
 
 
 def apps_test(machine, slow):
@@ -3324,7 +3347,7 @@ def judge_installed(report, finished):
                        "cryptsetup", "cryptsetup-initramfs", "labwc", "systemd-sysv", "udev", "kmod"}
     if needed:
         problems.append("an automatic clean-up would remove needed packages: " + " ".join(sorted(needed)))
-    return problems + judge_look(report) + judge_updates(report, True)
+    return problems + judge_updates(report, True)
 
 
 def install(iso, out):
@@ -3437,7 +3460,7 @@ def install(iso, out):
         print("wallpaper shown: %s" % ("yes" if wallpaper else "NO"), flush=True)
         if problem:
             return [problem]
-        text = wait_for_serial(machine, "PERSONAL-OS-TEST-END", 600 * slow)
+        text = wait_for_serial_with_pictures(machine, "PERSONAL-OS-TEST-END", 600 * slow, slow)
         time.sleep(3)
         shot = machine.screen("installed-end")
         show("the screen at the end", shot)
