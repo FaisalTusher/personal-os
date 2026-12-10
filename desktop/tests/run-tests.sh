@@ -427,6 +427,36 @@ check bootmenu-no-debian-word 0 "$(cat "$B"/*.cfg "$B"/*.in "$B"/*.txt | grep -c
 check_has bootmenu-bios-entry "$(cat "$B/live.cfg.in")" '^	menu label \^Personal OS$'
 check bootmenu-bios-words 2 "$(grep -c '^	append @APPEND_LIVE@' "$B/live.cfg.in")"
 check_has bootmenu-bios-keeps-installer-line "$(cat "$B/menu.cfg")" '^@OPTIONAL_INSTALLER_INCLUDE@$'
+# The BIOS menu is drawn 80 columns wide on 29 text rows. These rules come from pictures of the menu
+# (isolinux in a virtual computer): the bar is the width less 22 columns and the text has a column of
+# room on each side, so "Personal OS (safe graphics)" was cut after 20 characters when the width was
+# 44; the bar is in the middle when 2 * hshift + width + 2 is 80 (one off is fine); the hint and the
+# command line (Tab) must be on the screen; and the help row must not be, or it wipes the hint.
+menu_number() { # file name -> the number in the line "menu NAME number", or "none"
+  awk -v k="$2" '$1 == "menu" && $2 == k && $3 ~ /^[0-9]+$/ { print $3; f = 1; exit } END { if (!f) print "none" }' "$1"
+}
+BW=$(menu_number "$B/menu.cfg" width)
+BH=$(menu_number "$B/menu.cfg" hshift)
+BV=$(menu_number "$B/stdmenu.cfg" vshift)
+BT=$(menu_number "$B/stdmenu.cfg" tabmsgrow)
+BC=$(menu_number "$B/stdmenu.cfg" cmdlinerow)
+BM=$(menu_number "$B/stdmenu.cfg" helpmsgrow)
+BL=$(sed -n 's/^[[:space:]]*menu label //p' "$B/live.cfg.in" | tr -d '^' | awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }')
+bootmenu_rule() { # name, a condition in awk (w h v t c m n), what it means when the condition is false
+  case "$BW $BH $BV $BT $BC $BM" in
+    *none*) check "$1" ok "a number of the menu is missing"; return ;;
+  esac
+  if [ "$(awk -v w="$BW" -v h="$BH" -v v="$BV" -v t="$BT" -v c="$BC" -v m="$BM" -v n="$BL" "BEGIN { print (($2) ? 1 : 0) }")" = 1 ]; then
+    check "$1" ok ok
+  else
+    check "$1" ok "$3 (width $BW, hshift $BH, vshift $BV, tabmsgrow $BT, cmdlinerow $BC, helpmsgrow $BM, longest entry $BL)"
+  fi
+}
+bootmenu_rule bootmenu-bios-longest-entry-fits 'n <= w - 24' 'the longest entry does not fit in the bar'
+bootmenu_rule bootmenu-bios-menu-in-the-middle '2 * h + w + 2 >= 79 && 2 * h + w + 2 <= 81' 'the menu is not in the middle'
+bootmenu_rule bootmenu-bios-hint-on-screen 'v + t <= 28' 'the hint (tabmsgrow) is off the screen'
+bootmenu_rule bootmenu-bios-command-line-on-screen 'v + c <= 27' 'the command line (cmdlinerow) is too low to run on to the last row'
+bootmenu_rule bootmenu-bios-help-row-off-screen 'v + m >= 30' 'the help row is on the screen and wipes the hint'
 # the picture is turned into a PNG where the system's font may be missing
 check bootmenu-picture-needs-no-font 0 "$(grep -c '<text' "$B/splash.svg")"
 check_has bootmenu-picture-size "$(head -c 300 "$B/splash.svg")" 'width="640" height="480"'
