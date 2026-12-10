@@ -525,14 +525,38 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   while [ "$looks" -lt 10 ]; do
     if asuser personal-os-tasks --windows 2>&1 | grep -q -i -e probe -e 'net program'; then seen=$((seen + 1)); fi
     [ "$looks" -ne 1 ] || echo "PERSONAL-OS-PICTURE apps-3b-dotnet-window"
+    # still not in the list at the fifth look: what is running (for whoever reads the log; not judged)
+    if [ "$looks" -eq 4 ] && [ "$seen" -eq 0 ]; then
+      echo "missing .NET window, at the fifth look: Xwayland $(pgrep -c -x Xwayland), X11 sockets: $(find /tmp/.X11-unix -maxdepth 1 -name 'X*' 2>&1 | tr '\n' ' '), the program $(pgrep -c -f probe-window), wineserver $(pgrep -c -x wineserver), its words so far: $(tr -d '\r' </tmp/probe-window.txt | tail -n 3 | tr '\n' ';' | cut -c 1-300)"
+    fi
     sleep 1
     looks=$((looks + 1))
   done
   echo "a .NET program with a window, in the desktop's list of windows: $seen of $looks looks: $(asuser personal-os-tasks --windows 2>&1 | grep -i -e probe -e 'net program' | cut -d'|' -f1,3 | head -n 2 | tr '\n' ' ')"
   echo "the desktop's list of windows at that time: $(asuser personal-os-tasks --windows 2>&1 | cut -d'|' -f1,3 | head -n 6 | tr '\n' ' ' | cut -c 1-300)"
+  # not in the list after ten looks: up to ten more (not judged), to tell a window that comes late from one that never comes
+  if [ "$seen" -eq 0 ]; then
+    echo "PERSONAL-OS-PICTURE apps-3c-dotnet-window-late"
+    late=0
+    came=0
+    while [ "$came" -eq 0 ] && [ "$late" -lt 10 ]; do
+      sleep 1
+      late=$((late + 1))
+      if asuser personal-os-tasks --windows 2>&1 | grep -q -i -e probe -e 'net program'; then came=1; fi
+    done
+    if [ "$came" -eq 1 ]; then
+      echo "missing .NET window, it came into the desktop's list $late seconds after the ten looks"
+    else
+      echo "missing .NET window, still not in the desktop's list $late seconds after the ten looks"
+    fi
+  fi
   i=0
   while [ "$i" -lt 40 ] && ! grep -q 'PROBE-WINDOW closed' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
   echo "a .NET program with a window says: $(grep '^PROBE-' /tmp/probe-window.txt | tr -d '\r' | tr '\n' ' ' | cut -c 1-200)"
+  if [ "$seen" -eq 0 ]; then
+    echo "missing .NET window, all it and wine printed: $(tr -d '\r' </tmp/probe-window.txt | tail -n 12 | tr '\n' ';' | cut -c 1-700)"
+    echo "missing .NET window, the desktop's and the X11 server's own words: $(journalctl -b --no-pager 2>/dev/null | grep -i -e labwc -e xwayland | tail -n 8 | cut -c 1-200 | tr '\n' ';' | cut -c 1-1000)"
+  fi
   calm
 else
   echo "the .NET test program: was not built on the test computer, so this part was not tried"
