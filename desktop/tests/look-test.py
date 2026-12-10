@@ -409,9 +409,10 @@ def value_tests():
 def resolution_tests():
     look = M.Look()
     v = look.values()
-    expected = {"color.ink0": "#10131c", "color.ink1": "#171a24", "color.text": "#edeff5", "color.accent": "#ffc23d",
-                "color.on_accent": "#14161f", "rail.position": "left", "rail.button": "42", "rail.icon": "24", "rail.gap": "10",
-                "terminal.bg": "#131622", "terminal.fg": "#e6e9f2", "launcher.opacity": "0.97", "window.shadow.opacity": "0.44",
+    expected = {"color.ink0": "#0d1522", "color.ink1": "#131d2d", "color.text": "#eef3fa", "color.accent": "#6cc4ff",
+                "color.gold": "#f2d48a", "color.on_accent": "#0b1a2b", "rail.position": "left", "rail.button": "34", "rail.icon": "20",
+                "rail.gap": "6", "rail.spacing": "4", "ui.transition": "160",
+                "terminal.bg": "#0f1826", "terminal.fg": "#e8eef8", "launcher.opacity": "0.97", "window.shadow.opacity": "0.44",
                 "gtk.font.size": "10.5", "clock.hours": "24", "clock.seconds": "no", "clock.date": "no", "clock.layout": "stacked",
                 "app.launcher": "fuzzel", "app.web": "chromium", "text.orb": "All programs", "lock.ring.wrong": "#ff5c5c",
                 "notices.urgent.border": "#ff5c5c", "wallpaper": "", "wallpaper.mode": "fill", "gtk.dark": "yes"}
@@ -421,7 +422,9 @@ def resolution_tests():
     ok("original-values-are-in-one-written-form", all(M.clean_value(M.KEYS[n], x) == x for n, x in v.items() if n != "wallpaper"))
     # what follows what
     eq("clock-hour-follows-text", v["color.text"], v["clock.hour.color"])
-    eq("clock-minute-follows-accent", v["color.accent"], v["clock.minute.color"])
+    eq("clock-minute-follows-the-second-colour", v["color.gold"], v["clock.minute.color"])
+    eq("launcher-letters-follow-the-second-colour", v["color.gold"], v["launcher.match"])
+    eq("login-picture-goes-from-the-accent-to-the-second-colour", (v["color.accent"], v["color.gold"]), (v["login.avatar.from"], v["login.avatar.to"]))
     look.over["color.text"] = "#123456"
     eq("clock-hour-follows-a-changed-text", "#123456", look.values()["clock.hour.color"])
     look.over["clock.hour.color"] = "#abcdef"
@@ -430,10 +433,18 @@ def resolution_tests():
     del look.over["clock.hour.color"]
     look.over["color.accent"] = "#0000ff"
     w = look.values()
-    ok("accent-reaches-everything-that-follows-it", all(w[n] == "#0000ff" for n in ("clock.minute.color", "login.accent", "rail.mark.color")
-                                                         if n in M.KEYS), [n for n in ("clock.minute.color", "login.accent", "rail.mark.color") if w.get(n) != "#0000ff"])
+    ok("accent-reaches-everything-that-follows-it", all(w[n] == "#0000ff" for n in ("launcher.border", "login.accent", "rail.mark", "osd.border")),
+       [n for n in ("launcher.border", "login.accent", "rail.mark", "osd.border") if w.get(n) != "#0000ff"])
+    del look.over["color.accent"]
+    look.over["color.gold"] = "#00ff00"
+    w = look.values()
+    ok("second-colour-reaches-everything-that-follows-it", all(w[n] == "#00ff00" for n in ("clock.minute.color", "launcher.match", "login.avatar.to")),
+       [n for n in ("clock.minute.color", "launcher.match", "login.avatar.to") if w.get(n) != "#00ff00"])
+    ok("second-colour-leaves-the-accent-alone", w["login.accent"] == w["color.accent"] and w["login.avatar.from"] == w["color.accent"])
+    del look.over["color.gold"]
+    look.over["color.accent"] = "#0000ff"
     # a choice that equals what the look gives anyway is not kept as a choice
-    look.over = {"color.accent": "#ffc23d", "color.text": "#123456", "rail.position": "left"}
+    look.over = {"color.accent": "#6cc4ff", "color.text": "#123456", "rail.position": "left"}
     M.tidy(look)
     eq("tidy-drops-what-the-look-gives-anyway", {"color.text": "#123456"}, look.over)
     look = M.Look()
@@ -646,7 +657,7 @@ def show_tests():
     eq("show-exit", 0, rc)
     shows = dict(line.split("=", 1) for line in out.splitlines())
     eq("show-wallpaper", DEFAULT_PIC, shows["wallpaper"])
-    eq("show-accent", "#ffc23d", shows["accent"])
+    eq("show-accent", "#6cc4ff", shows["accent"])
     eq("show-rail", "left", shows["rail"])
     eq("show-default-wallpaper", DEFAULT_PIC, shows["default_wallpaper"])
     eq("show-look", "dawn", shows["preset"])
@@ -669,7 +680,7 @@ def show_tests():
     eq("list-json-problems", [], state["problems"])
     only = run(home, "list", "clock")[1].splitlines()
     ok("list-group-only-that-group", only and all(l.startswith("clock.") for l in only), only[:3])
-    ok("list-group-has-the-clock-colours", "clock.hour.color=#edeff5" in only)
+    ok("list-group-has-the-clock-colours", "clock.hour.color=#eef3fa" in only)
     eq("list-prefix-works-too", only, run(home, "list", "clock.")[1].splitlines())
 
 
@@ -685,8 +696,8 @@ def change_tests():
     has("conf-look", conf(home), r"^preset=dawn$")
     has("conf-choice", conf(home), r"^color\.accent=#5aa9ff$")
     eq("every-file-is-made", [], [f for f in MADE if not os.path.exists(cfg(home, f))])
-    old = [f for f in MADE if "ffc23d" in (read(cfg(home, f)) or "")]
-    eq("the-old-accent-is-in-none-of-the-files", ["foot/foot.ini"], old)       # the terminal's own yellow is not the accent
+    old = [f for f in MADE if "6cc4ff" in (read(cfg(home, f)) or "")]
+    eq("the-old-accent-is-in-none-of-the-files", [], old)
     eq("the-new-accent-is-in-the-rail", True, "#5aa9ff" in read(cfg(home, "waybar", "style.css")))
     ok("the-new-accent-is-in-the-programs", "#5aa9ff" in read(cfg(home, "gtk-3.0", "gtk.css")))
     ok("the-new-accent-is-in-the-launcher", "5aa9ff" in read(cfg(home, "fuzzel", "fuzzel.ini")))
@@ -718,7 +729,7 @@ def change_tests():
     # going back
     rc, out, err = run(home, "reset", "color.accent")
     eq("reset-exit", 0, rc)
-    eq("reset-gives-the-original", "#ffc23d", run(home, "get", "color.accent")[1].strip())
+    eq("reset-gives-the-original", "#6cc4ff", run(home, "get", "color.accent")[1].strip())
     lacks("reset-removes-the-line", conf(home), r"^color\.accent=")
     ok("reset-keeps-the-others", "color.text=#ffffff" in conf(home))
     rc, out, err = run(home, "reset", "launcher")        # a whole group
@@ -798,7 +809,7 @@ def look_tests():
     home = fresh_home("looks")
     rc, out, err = run(home, "preset")
     eq("preset-list-exit", 0, rc)
-    has("preset-list-marks-the-one-in-use", out, r"^\* dawn  Dawn  - Dark surfaces")
+    has("preset-list-marks-the-one-in-use", out, r"^\* dawn  Dawn  - Dark sky-blue surfaces")
     has("preset-list-has-daylight", out, r"^  daylight  Daylight  - ")
     eq("preset-list-has-four", 4, len(out.splitlines()))
     eq("preset-unknown-is-refused", 2, run(home, "preset", "nonsense")[0])
@@ -838,7 +849,7 @@ def look_tests():
         width, height, rows = M.png_read(open(os.path.join(folder, name), "rb").read())
         return set(tuple(row[i:i + 3]) for row in rows for i in range(0, len(row), 4) if row[i + 3] > 0)
     original = lambda name: set(tuple(r[i:i + 3]) for r in M.png_read(open(os.path.join(ICONS, name), "rb").read())[2] for i in range(0, len(r), 4) if r[i + 3] > 0)
-    ok("icons-text-colour-is-the-looks", (28, 32, 48) in shades("settings.png") and (237, 239, 245) not in shades("settings.png"), shades("settings.png"))
+    ok("icons-text-colour-is-the-looks", (28, 32, 48) in shades("settings.png") and (238, 243, 250) not in shades("settings.png"), shades("settings.png"))
     ok("icons-the-sun-keeps-its-colours", shades("orb.png") == original("orb.png"))
     ok("icons-the-tight-dial-is-the-warning-colour", (217, 131, 0) in shades("dial-tight.png"), shades("dial-tight.png"))
     ok("icons-the-update-is-the-accent", (180, 83, 9) in shades("update.png"), shades("update.png"))
@@ -852,7 +863,7 @@ def look_tests():
     setup(home, "preset", "dawn")
     eq("icons-the-original-look-uses-the-shipped-pictures", ICONS, run(home, "icons")[1].strip())
     # colouring a picture that is not a picture changes nothing
-    eq("icons-not-a-picture-stays", b"not a png", M.colour_icon(b"not a png", M.Look().values(), False))
+    eq("icons-not-a-picture-stays", b"not a png", M.colour_icon(b"not a png", M.Look().values()))
     data = open(os.path.join(ICONS, "settings.png"), "rb").read()
     width, height, rows = M.png_read(data)
     again = M.png_read(M.png_write(width, height, rows))
@@ -861,7 +872,7 @@ def look_tests():
     setup(home, "set", "rail.icon.color", "#ff0000")
     folder = run(home, "icons")[1].strip()
     ok("icons-your-own-colour", (255, 0, 0) in shades("settings.png"))
-    ok("icons-your-own-colour-leaves-the-muted-ones", (144, 151, 171) in shades("vol-muted.png") and (144, 151, 171) in shades("net-off.png"))
+    ok("icons-your-own-colour-leaves-the-muted-ones", (149, 165, 191) in shades("vol-muted.png") and (149, 165, 191) in shades("net-off.png"))
 
 
 def rail_tests():
@@ -874,13 +885,13 @@ def rail_tests():
         eq("rail-%s-exit" % pos, 0, run(home, "set", "rail.position", pos)[0])
         config = json.load(open(cfg(home, "waybar", "config")))
         eq("rail-%s-position" % pos, pos, config["position"])
-        eq("rail-%s-distance" % pos, 10, config[margin])
-        eq("rail-%s-size" % pos, 60, config[size])
+        eq("rail-%s-distance" % pos, 6, config[margin])
+        eq("rail-%s-size" % pos, 44, config[size])
         ok("rail-%s-only-its-own-size-and-margin" % pos,
            other not in config and len([k for k in config if k.startswith("margin-")]) == 1, sorted(config))
         css = read(cfg(home, "waybar", "style.css"))
-        has("rail-%s-mark-on-the-inner-edge" % pos, css, r"^#taskbar button\.active \{ background: #262a3d; box-shadow: %s #ffc23d; \}$" % re.escape(marks[pos]))
-        has("rail-%s-buttons-are-spaced-across" % pos, css, (r"^  margin: 2px 8px;$" if pos in ("left", "right") else r"^  margin: 8px 2px;$"))
+        has("rail-%s-mark-on-the-inner-edge" % pos, css, r"^#taskbar button\.active \{ background: #243249; box-shadow: %s #6cc4ff; \}$" % re.escape(marks[pos]))
+        has("rail-%s-buttons-are-spaced-across" % pos, css, (r"^  margin: 2px 4px;$" if pos in ("left", "right") else r"^  margin: 4px 2px;$"))
     # the size follows the buttons, the space beside them and the border
     setup(home, "set", "rail.button", "50", "rail.spacing", "4", "rail.border.width", "2", "rail.gap", "0")
     config = json.load(open(cfg(home, "waybar", "config")))
@@ -935,15 +946,15 @@ def clock_tests():
     eq("clock-original-minute-format", "{:%M}", config["clock#minute"]["format"])
     # the colour of each part, the first thing asked for
     css = read(cfg(home, "waybar", "style.css"))
-    has("clock-hour-original-colour", css, r"^#clock\.hour \{ color: #edeff5;")
-    has("clock-minute-original-colour", css, r"^#clock\.minute \{ color: #ffc23d;")
+    has("clock-hour-original-colour", css, r"^#clock\.hour \{ color: #eef3fa;")
+    has("clock-minute-original-colour", css, r"^#clock\.minute \{ color: #f2d48a;")
     clear_calls()
     eq("clock-colour-exit", 0, run(home, "set", "clock.hour.color", "#FF0000", "clock.minute.color", "#00ff00")[0])
     css = read(cfg(home, "waybar", "style.css"))
     has("clock-hour-colour", css, r"^#clock\.hour \{ color: #ff0000;")
     has("clock-minute-colour", css, r"^#clock\.minute \{ color: #00ff00;")
     has("clock-colour-reaches-the-open-rail", calls(), r"^pkill -u [0-9]+ -USR2 -x waybar$")
-    eq("clock-other-colours-stay", True, "#9097ab" in css)
+    eq("clock-other-colours-stay", True, "#95a5bf" in css)
     # the other colours of the clock
     setup(home, "set", "clock.hours", "12", "clock.seconds", "yes", "clock.date", "yes", "clock.second.color", "#0000ff",
         "clock.ampm.color", "#ff00ff", "clock.date.color", "#00ffff")
@@ -958,8 +969,8 @@ def clock_tests():
     for part, colour in (("second", "#0000ff"), ("ampm", "#ff00ff"), ("date", "#00ffff")):
         has("clock-%s-colour" % part, css, r"^#clock\.%s \{ color: %s;" % (part, colour))
     # the space after the last part only, and none after the others
-    has("clock-gap-only-after-the-last", css, r"^#clock\.date \{ color: #00ffff; font-size: \d+px; margin-bottom: 6px; \}$")
-    lacks("clock-no-gap-after-the-others", css, r"^#clock\.(hour|minute|ampm|second) \{[^}]*margin-bottom: 6px")
+    has("clock-gap-only-after-the-last", css, r"^#clock\.date \{ color: #00ffff; font-size: \d+px; margin-bottom: 2px; \}$")
+    lacks("clock-no-gap-after-the-others", css, r"^#clock\.(hour|minute|ampm|second) \{[^}]*margin-bottom: 2px")
     # the typeface, the size, the weight
     setup(home, "set", "clock.font", "Noto Serif", "clock.size", "20")
     css = read(cfg(home, "waybar", "style.css"))
@@ -985,8 +996,9 @@ def clock_tests():
     setup(home, "reset", "all")
     setup(home, "set", "color.text", "#abcdef")
     has("clock-hour-follows-the-text-colour", read(cfg(home, "waybar", "style.css")), r"^#clock\.hour \{ color: #abcdef;")
-    setup(home, "set", "color.accent", "#123456")
-    has("clock-minute-follows-the-accent", read(cfg(home, "waybar", "style.css")), r"^#clock\.minute \{ color: #123456;")
+    setup(home, "set", "color.gold", "#123456")
+    has("clock-minute-follows-the-second-colour", read(cfg(home, "waybar", "style.css")), r"^#clock\.minute \{ color: #123456;")
+    lacks("clock-minute-does-not-follow-the-accent", read(cfg(home, "waybar", "style.css")), r"^#clock\.minute \{ color: #6cc4ff;")
 
 
 def program_tests():
@@ -1025,6 +1037,18 @@ def program_tests():
     has("notices-corner", mako, r"^anchor=bottom-left$")
     has("notices-width", mako, r"^width=400$")
     has("notices-never-go-away-by-themselves", mako, r"^default-timeout=0$")
+    has("update-notice-also-stays-when-the-setting-is-0", mako, r'(?m)^\[app-name="personal-os-update"\]\ndefault-timeout=0$')
+    setup(home, "reset", "notices")
+    mako = read(cfg(home, "mako", "config"))
+    # the notice about updates: it goes away by itself (a bit later than the others), a click opens Settings AND closes it
+    has("update-notice-is-finite", mako, r'(?m)^\[app-name="personal-os-update"\]\ndefault-timeout=20000$')
+    has("update-notice-click-closes-and-opens-settings", mako,
+        r'(?m)^on-button-left=exec makoctl dismiss -n "\$id" 2>/dev/null \|\| makoctl dismiss; personal-os-run personal-os-settings updates$')
+    has("other-notices-use-the-setting", mako, r"(?m)^default-timeout=8000$")
+    setup(home, "set", "notices.timeout", "30")
+    has("update-notice-follows-a-longer-setting", read(cfg(home, "mako", "config")),
+        r'(?m)^\[app-name="personal-os-update"\]\ndefault-timeout=30000$')
+    setup(home, "reset", "notices")
     # the lock screen
     setup(home, "reset", "all")
     setup(home, "set", "lock.bg", "#001122", "lock.ring", "#ff00ff") if "lock.ring" in M.KEYS else run(home, "set", "lock.bg", "#001122")
@@ -1122,11 +1146,11 @@ def wallpaper_tests():
     setup(other, "wallpaper", "default")
     clear_calls()
     setup(other, "wallpaper", MINE_JPG, session=True)
-    ok("wallpaper-session-shows-it", wait_for_call(r"^swaybg -c #10131c -i %s -m fill$" % re.escape(MINE_JPG)), calls())
+    ok("wallpaper-session-shows-it", wait_for_call(r"^swaybg -c #0d1522 -i %s -m fill$" % re.escape(MINE_JPG)), calls())
     has("wallpaper-session-puts-the-old-one-away", calls(), r"^pkill -u [0-9]+ -x swaybg$")
     clear_calls()
     setup(other, "set", "wallpaper.mode", "fit", session=True)
-    ok("wallpaper-mode-shown-at-once", wait_for_call(r"^swaybg -c #10131c -i %s -m fit$" % re.escape(MINE_JPG)), calls())
+    ok("wallpaper-mode-shown-at-once", wait_for_call(r"^swaybg -c #0d1522 -i %s -m fit$" % re.escape(MINE_JPG)), calls())
     clear_calls()
     setup(other, "set", "wallpaper.color", "#112233", session=True)
     ok("wallpaper-colour-shown-at-once", wait_for_call(r"^swaybg -c #112233 -i %s -m fit$" % re.escape(MINE_JPG)), calls())
@@ -1149,7 +1173,7 @@ def undo_tests():
     eq("undo-first-takes-back-the-last", "#111111", run(home, "get", "color.accent")[1].strip())
     ok("undo-first-makes-the-files-again", "#111111" in read(cfg(home, "waybar", "style.css")) and "#222222" not in read(cfg(home, "waybar", "style.css")))
     eq("undo-second-exit", 0, run(home, "undo")[0])
-    eq("undo-second-goes-back-to-the-original", "#ffc23d", run(home, "get", "color.accent")[1].strip())
+    eq("undo-second-goes-back-to-the-original", "#6cc4ff", run(home, "get", "color.accent")[1].strip())
     eq("undo-nothing-left-exit", 1, run(home, "undo")[0])
     # a change that changes nothing is not something to take back
     setup(home, "set", "color.accent", "#333333")
@@ -1244,7 +1268,7 @@ def share_tests():
     clash = os.path.join(TMP, "clash.theme")
     write(clash, "title=Dawn\ncolor.accent=#654321\n")
     eq("import-a-shipped-name-gets-another", "dawn-2\n", run(other, "import", clash)[1])
-    eq("preset-dawn-is-still-the-shipped-one", "#ffc23d", (setup(other, "preset", "dawn"), run(other, "get", "color.accent")[1].strip())[1])
+    eq("preset-dawn-is-still-the-shipped-one", "#6cc4ff", (setup(other, "preset", "dawn"), run(other, "get", "color.accent")[1].strip())[1])
     # a title for the file that is not plain is refused when exporting
     eq("export-bad-title", 2, run(home, "export", os.path.join(TMP, "x.theme"), "<script>")[0])
     eq("export-unwritable-place", 4, run(home, "export", os.path.join(MINE_JPG, "inside", "x.theme"), "Fine")[0])
@@ -1345,7 +1369,7 @@ def start_tests():
     # in a desktop session, with the original look: the picture, and the lock timer
     clear_calls()
     eq("start-session-exit", 0, run(home, "start", session=True)[0])
-    ok("start-shows-the-wallpaper", wait_for_call(r"^swaybg -c #10131c -i %s -m fill$" % re.escape(DEFAULT_PIC)), calls())
+    ok("start-shows-the-wallpaper", wait_for_call(r"^swaybg -c #0d1522 -i %s -m fill$" % re.escape(DEFAULT_PIC)), calls())
     ok("start-starts-the-lock-timer", wait_for_call(r"^swayidle -w timeout 300 swaylock -f before-sleep swaylock -f$"), calls())
     has("start-puts-the-old-ones-away", calls(), r"^pkill -u [0-9]+ -x swaybg$")
     lacks("start-the-original-look-needs-no-window-manager-reload", calls(), r"^labwc")
@@ -1376,7 +1400,7 @@ def start_tests():
     setup(home, "wallpaper", MINE_PNG)
     clear_calls()
     run(home, "start", session=True)
-    ok("start-shows-the-chosen-wallpaper", wait_for_call(r"^swaybg -c #10131c -i %s -m fill$" % re.escape(MINE_PNG)), calls())
+    ok("start-shows-the-chosen-wallpaper", wait_for_call(r"^swaybg -c #0d1522 -i %s -m fill$" % re.escape(MINE_PNG)), calls())
     # problems are said, and the desktop still comes up
     write(cfg(home, "personal-os", "look.conf"), "color.accent=red\nbogus=1\n")
     rc, out, err = run(home, "start")
@@ -1450,7 +1474,7 @@ def render_tests():
         write(os.path.join(root, name), read(os.path.join(INC, name)))
     eq("render-copy-is-the-original-look", 0, run(TMP, "render", "--check", root, extra=extra, root_ok=False)[0])
     original = read(os.path.join(root, "etc/swaylock/config"))
-    write(os.path.join(root, "etc/swaylock/config"), original.replace("color=10131c", "color=000000"))
+    write(os.path.join(root, "etc/swaylock/config"), original.replace("color=0d1522", "color=000000"))
     rc, out, err = run(TMP, "render", "--check", root, extra=extra, root_ok=False)
     eq("render-check-sees-a-change", (1, "differs from the original look: etc/swaylock/config\n"), (rc, out))
     eq("render-check-changes-nothing", True, "color=000000" in read(os.path.join(root, "etc/swaylock/config")))
@@ -1576,7 +1600,7 @@ def login_tests():
     rc, out, err = login_run(program, "apply", uid, user)
     eq("login-own-look-exit", 0, rc)
     sheet = read(os.path.join(etc, "greeter.css"))
-    ok("login-own-accent", "#123456" in sheet and "#ffc23d" not in sheet)
+    ok("login-own-accent", "#123456" in sheet and "#6cc4ff" not in sheet)
     has("login-own-size", sheet, r"font-size: 30px")
     ok("login-sheet-keeps-the-place-for-the-picture", '@WALLPAPER@' in sheet)
     conf_text = read(os.path.join(etc, "greeter.conf"))

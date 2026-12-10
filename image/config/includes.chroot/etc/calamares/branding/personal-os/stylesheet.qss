@@ -9,65 +9,65 @@
 
 QPushButton {
     background-color: #ffffff;
-    color: #14161f;
-    border: 1px solid #cfcabd;
+    color: #0b1a2b;
+    border: 1px solid #c5cfdd;
     border-radius: 8px;
     padding: 5px 14px;
 }
-QPushButton:hover { border-color: #f0ae1a; }
-QPushButton:pressed { background-color: #efebe1; }
-QPushButton:disabled { background-color: #efece4; border-color: #e2ded2; color: #a9a596; }
+QPushButton:hover { border-color: #3fa7ec; }
+QPushButton:pressed { background-color: #e3e9f2; }
+QPushButton:disabled { background-color: #e9edf3; border-color: #dbe1ea; color: #9aa5b8; }
 
 /* "Next", "Install", "Done": the one button that goes on. */
-#view-button-next { background-color: #ffc23d; border-color: #f0ae1a; font-weight: 600; }
-#view-button-next:hover { background-color: #ffcd5e; }
-#view-button-next:pressed { background-color: #f3b32a; }
-#view-button-next:disabled { background-color: #efece4; border-color: #e2ded2; color: #a9a596; font-weight: 400; }
+#view-button-next { background-color: #6cc4ff; border-color: #3fa7ec; font-weight: 600; }
+#view-button-next:hover { background-color: #8ed2ff; }
+#view-button-next:pressed { background-color: #55b3f0; }
+#view-button-next:disabled { background-color: #e9edf3; border-color: #dbe1ea; color: #9aa5b8; font-weight: 400; }
 
 /* The two small buttons at the foot of the dark sidebar. */
-#aboutButton, #debugButton { background-color: transparent; border: none; color: #9097ab; padding: 4px; }
-#aboutButton:hover, #debugButton:hover { color: #edeff5; }
+#aboutButton, #debugButton { background-color: transparent; border: none; color: #95a5bf; padding: 4px; }
+#aboutButton:hover, #debugButton:hover { color: #eef3fa; }
 
 QLineEdit {
     background-color: #ffffff;
-    color: #14161f;
-    border: 1px solid #cfcabd;
+    color: #0b1a2b;
+    border: 1px solid #c5cfdd;
     border-radius: 8px;
     padding: 4px 8px;
-    selection-background-color: #ffc23d;
-    selection-color: #14161f;
+    selection-background-color: #6cc4ff;
+    selection-color: #0b1a2b;
 }
-QLineEdit:focus { border-color: #f0ae1a; }
-QLineEdit:disabled { background-color: #efece4; color: #a9a596; }
+QLineEdit:focus { border-color: #3fa7ec; }
+QLineEdit:disabled { background-color: #e9edf3; color: #9aa5b8; }
 
 /* Drop-down boxes keep their own frame and arrow; only the marked line of
  * their list takes the system's colour. */
 QComboBox QAbstractItemView {
     background-color: #ffffff;
-    color: #14161f;
-    selection-background-color: #ffc23d;
-    selection-color: #14161f;
+    color: #0b1a2b;
+    selection-background-color: #6cc4ff;
+    selection-color: #0b1a2b;
 }
 
 QListView, QTreeView, QTableView {
     background-color: #ffffff;
-    color: #14161f;
-    border: 1px solid #cfcabd;
+    color: #0b1a2b;
+    border: 1px solid #c5cfdd;
     border-radius: 8px;
-    selection-background-color: #ffc23d;
-    selection-color: #14161f;
+    selection-background-color: #6cc4ff;
+    selection-color: #0b1a2b;
 }
 
 /* The list of steps in the sidebar is a list too: it keeps the sidebar's colours. */
 #sidebarApp QListView { background-color: transparent; border: none; border-radius: 0; }
 
 QProgressBar {
-    background-color: #e6e2d8;
-    color: #14161f;
+    background-color: #dde4ee;
+    color: #0b1a2b;
     border: none;
     border-radius: 7px;
     text-align: center;
 }
-QProgressBar::chunk { background-color: #ffc23d; border-radius: 7px; }
+QProgressBar::chunk { background-color: #6cc4ff; border-radius: 7px; }
 
-QToolTip { background-color: #171a24; color: #edeff5; border: 1px solid #2e3348; padding: 4px; }
+QToolTip { background-color: #131d2d; color: #eef3fa; border: 1px solid #2c3b55; padding: 4px; }

@@ -1114,7 +1114,7 @@ PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$T/first-kept" >/dev/null 2>&1
 check first-installer-settings-kept-with-installer "yes yes" "$([ -e "$T/first-kept/etc/calamares/modules/users.conf" ] && echo yes || echo no) $([ -e "$T/first-kept/usr/share/calamares/helpers/calamares-sources-final" ] && echo yes || echo no)"
 for m in "$F/etc/skel/.config/labwc/menu.xml" "$F/home/alice/.config/labwc/menu.xml"; do
   check "first-menu-installer-gone-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" 0 "$(grep -c 'Install Personal OS\|personal-os-install' "$m")"
-  check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "9 1" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
+  check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "5 0" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
   if command -v xmllint >/dev/null 2>&1; then
     check "first-menu-still-xml-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "" "$(xmllint --noout "$m" 2>&1 | head -n 2)"
   fi
@@ -1685,6 +1685,27 @@ done
 
 # nothing in the overlay is writable by everyone, and nothing is set-user-id
 check overlay-no-setuid "" "$(find "$OV" -type f \( -perm -4000 -o -perm -2000 \) | head -n 1)"
+
+# A Windows program started directly (a file with its "execute" mark: from a USB stick, say) goes to open-app, and
+# the Windows file types always open with open-app (not with the program that the .exe layer brings along)
+BF=$OV/etc/binfmt.d/personal-os-exe.conf
+check binfmt-file-there yes "$([ -f "$BF" ] && echo yes || echo no)"
+BFLINE=$(grep -v '^[#;]' "$BF" 2>/dev/null | grep -v '^$')
+check binfmt-one-line 1 "$(printf '%s\n' "$BFLINE" | grep -c .)"
+check binfmt-line ':personal-os-exe:M::MZ::/usr/local/bin/open-app:' "$BFLINE"
+# no flags: nothing held open (F), no extra permission taken from the file (C), no changed first word (P)
+check binfmt-no-flags "" "$(printf '%s' "$BFLINE" | awk -F: '{ print $8 }')"
+check binfmt-interpreter-is-shipped yes "$([ -x "$REPO/launcher/bin/$(basename "$(printf '%s' "$BFLINE" | awk -F: '{ print $7 }')")" ] && echo yes || echo no)"
+check binfmt-interpreter-is-open-app open-app "$(basename "$(printf '%s' "$BFLINE" | awk -F: '{ print $7 }')")"
+MA=$OV/etc/xdg/mimeapps.list
+check mimeapps-file-there yes "$([ -f "$MA" ] && echo yes || echo no)"
+check mimeapps-only-the-default-list "[Default Applications]" "$(grep '^\[' "$MA" | tr '\n' ' ' | sed 's/ $//')"
+for t in application/vnd.microsoft.portable-executable application/x-msdownload application/x-ms-dos-executable application/x-msi application/x-bat; do
+  check "mimeapps-$t" "personal-os-open.desktop" "$(sed -n "s#^$t=##p" "$MA")"
+  # a file type may only be pinned to an entry that lists it
+  check "open-entry-lists-$t" 1 "$(grep -c "^MimeType=.*$t;" "$REPO/launcher/data/personal-os-open.desktop")"
+done
+check mimeapps-nothing-else 5 "$(grep -c '=' "$MA")"
 
 # ---- 12. the real build path, with stand-ins for live-build and its helpers ----
 # build.sh calls lb, debootstrap, mksquashfs, xorriso and gpg. Here they are
@@ -2512,7 +2533,7 @@ check desktop-starts-without-complaint "" "$(cat "$T/auto.live.out" "$T/auto.ins
 LOCK=$OV/etc/swaylock/config
 check lock-screen-picture-exists yes "$(f=$(sed -n 's/^image=//p' "$LOCK"); [ -n "$f" ] && [ -s "$OV$f" ] && echo yes || echo no)"
 check lock-screen-ring-always-there 1 "$(grep -cx 'indicator-idle-visible' "$LOCK")"
-check lock-screen-fallback-colour 1 "$(grep -cx 'color=10131c' "$LOCK")"
+check lock-screen-fallback-colour 1 "$(grep -cx 'color=0d1522' "$LOCK")"
 check lock-screen-lines-wellformed "" "$(grep -v '^#' "$LOCK" | grep -v '^$' | grep -Ev '^[a-z-]+(=[A-Za-z0-9 /._-]+)?$' | head -n 3)"
 # the system's log has a size of its own: a program that logs a great deal cannot fill the disk
 # (or the memory, in the live session, where the log is kept)
@@ -2563,7 +2584,7 @@ else:
     print("ok" if depth == 0 and rules and not bad else "not well-formed: %s" % bad[:2])
 EOF
 )"
-check_has installer-style-next-button "$(cat "$QSS")" '^#view-button-next \{ background-color: #ffc23d;'
+check_has installer-style-next-button "$(cat "$QSS")" '^#view-button-next \{ background-color: #6cc4ff;'
 check_has installer-style-keeps-sidebar "$(cat "$QSS")" '^#sidebarApp QListView \{ background-color: transparent;'
 check installer-style-no-outside-files "" "$(grep -n 'url(' "$QSS")"
 check installer-no-copied-settings "" "$(find "$ALL/etc/calamares" -maxdepth 1 -name settings.conf; find "$ALL/etc/calamares/modules" -name welcome.conf)"
@@ -2704,14 +2725,14 @@ def paint(picture, x0, y0, x1, y1, colour, round_=False):
                 picture[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(colour)
 
 bare = bytearray(night)                      # the sun button alone, as on a boot menu
-paint(bare, 20, 40, 61, 81, (255, 150, 80), True)
+paint(bare, 20, 40, 61, 81, (240, 201, 111), True)
 img = bytearray(night)                       # the rail with its sun button
 paint(img, 10, 20, 70, 190, bt.RAIL)
-paint(img, 20, 40, 61, 81, (255, 150, 80), True)
+paint(img, 20, 40, 61, 81, (240, 201, 111), True)
 marked = bytearray(img)                      # ... and the mark of the window in use, further down
-paint(marked, 18, 150, 21, 190, (255, 194, 61))
-wide = bytearray(img)                        # a warm band is not the button
-paint(wide, 10, 40, 78, 81, (255, 150, 80))
+paint(marked, 18, 150, 21, 190, (108, 196, 255))
+wide = bytearray(img)                        # a band of gold is not the button
+paint(wide, 10, 40, 78, 81, (240, 201, 111))
 img = bytes(img)
 print(bt.desktop_is_up(w, h, img), bt.desktop_is_up(w, h, bytes(marked)), bt.desktop_is_up(w, h, bytes(bare)),
       bt.desktop_is_up(w, h, bytes(wide)), bt.desktop_is_up(w, h, night), bt.desktop_is_up(w, h, bytes(w * h * 3)),
@@ -2732,13 +2753,16 @@ for y in range(40, 200):
 print(bt.changed((w, h, img), (w, h, img)), round(bt.changed((w, h, img), (w, h, bytes(window))), 2),
       bt.changed((w, h, img), (w + 1, h, img)), bt.changed((0, 0, b""), (w, h, img)))
 print(bt.esc("/a,b/c.iso"))
-# the wallpaper: night towards the top left, the sun in the bottom right corner
+# the wallpaper: sky blue towards the top left, the pale gold sun in the bottom right corner
 sunny = bytearray(img)
+for y in range(0, 60):
+    for x in range(80, 200):
+        sunny[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((29, 78, 144))
 for y in range(220, 300):
     for x in range(300, 400):
-        sunny[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((255, 180, 70))
+        sunny[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((246, 221, 154))
 print(bt.wallpaper_shown(w, h, bytes(sunny)), bt.wallpaper_shown(w, h, img), bt.wallpaper_shown(w, h, bytes(w * h * 3)),
-      bt.wallpaper_shown(w, h, bytes((255, 180, 70)) * (w * h)), bt.wallpaper_shown(0, 0, b""))
+      bt.wallpaper_shown(w, h, bytes((246, 221, 154)) * (w * h)), bt.wallpaper_shown(0, 0, b""))
 good = """kernel: 6.12.1-amd64  firmware: uefi
 user: uid=1000(user) gid=1000(user) groups=1000(user),27(sudo)
 secure boot: on  lockdown: none [integrity] confidentiality
@@ -3321,6 +3345,8 @@ a 64-bit .exe program says: Microsoft Windows 10.0.19045
 a 32-bit .exe program says: Microsoft Windows 10.0.19045
 a .exe program and a private file: could not read it
 Notepad running: 1
+the hook for programs started directly: enabled interpreter /usr/local/bin/open-app 
+a program with the execute mark, started directly: running: 1
 7-Zip installer: 1589510 bytes, sha256 abc, seen as exe
 7-Zip installer window running: 1
 7-Zip installed without questions: exit status 0
@@ -3367,6 +3393,8 @@ for what, old, new in (
         ("32-bit does not run", "32-bit .exe program says: Microsoft Windows 10.0.19045", "32-bit .exe program says: "),
         ("sandbox leaks", "could not read it", "IT READ THE FILE"),
         ("no window", "Notepad running: 1", "Notepad running: 0"),
+        ("no hook", "enabled interpreter /usr/local/bin/open-app", "disabled"),
+        ("direct start does not run", "started directly: running: 1", "started directly: running: 0"),
         ("installer does not open", "installer window running: 1", "installer window running: 0"),
         ("7-Zip does not run", "7-Zip says: 7-Zip 24.09", "7-Zip says: "),
         ("7-Zip window missing", "window program running: 1", "window program running: 0"),
@@ -3431,6 +3459,8 @@ no drive: the .exe drive could not be set up
 32-bit does not run: a 32-bit .exe program did not run
 sandbox leaks: not seen: a .exe program and a private file: could not read it
 no window: a .exe program with a window (Notepad) did not start
+no hook: the system does not hand a started-directly Windows program to open-app (the hook for programs started di
+direct start does not run: a Windows program with its execute mark set did not start when it was started directly (no word from open
 installer does not open: the 7-Zip installer (a program from outside) did not open
 7-Zip does not run: 7-Zip, installed by its own installer, did not run
 7-Zip window missing: 7-Zip's window program did not start
@@ -3466,7 +3496,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 35" "$got"
+nothing: 37" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 

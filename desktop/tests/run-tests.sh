@@ -577,7 +577,7 @@ print("rail moved:", s.rail_moved(["a", "b", "c"], "b", -1), s.rail_moved(["a", 
 print("colour:", s.rgba_hex(1, 0.5, 0), s.rgba_hex(-1, 2, 0.2))
 print("spin:", s.spin_text(10.4, "int"), s.spin_text(0.97, "float"), s.spin_text(1.0, "float"), s.spin_text(0.5, "float"))
 sheet = s.css_text()
-print("style sheet:", "window#settings" in sheet, "@" in sheet.replace("@define-color", ""), "#ffc23d" in sheet)
+print("style sheet:", "window#settings" in sheet, "@" in sheet.replace("@define-color", ""), "#6cc4ff" in sheet)
 sheet_again = s.css_text(original=True)
 print("original sheet:", sheet_again == "", "window#settings" in sheet_again)
 print("icons:", s.icons_folder().endswith("shell"))

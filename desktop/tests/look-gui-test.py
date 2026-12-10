@@ -167,7 +167,7 @@ check("a-fold-for-every-part", want + ["Your own additions"], folds)
 check("every-setting-has-a-control", sorted(k["name"] for k in state["keys"]), sorted(app.look_widgets))
 check("clock-colours-are-there", [True] * 5, [row_of(page, n) is not None for n in (
     "Colour of the hour", "Colour of the minutes", "Colour of the seconds", "Colour of the date", "Colour of AM or PM")])
-check("hour-colour-shown", "#edeff5", hexed(control("Colour of the hour", Gtk.ColorButton).get_rgba()))
+check("hour-colour-shown", "#eef3fa", hexed(control("Colour of the hour", Gtk.ColorButton).get_rgba()))
 check("unchanged-has-no-reset", False, app.look_widgets["clock.hour.color"]["reset"].get_visible())
 shown = [w for w in words(page) if not w.startswith("[")]
 check("no-other-systems-name-on-the-page", [], [w for w in shown if OTHER_SYSTEMS.search(w)])
@@ -186,7 +186,7 @@ check("control-shows-what-the-tool-holds", "#12ab34", hexed(control("Colour of t
 app.look_widgets["clock.hour.color"]["reset"].clicked()
 check("reset-removes-the-choice", True, until(lambda: "clock.hour.color" not in chosen()))
 settle()
-check("reset-brings-the-original-back", "#edeff5", hexed(control("Colour of the hour", Gtk.ColorButton).get_rgba()))
+check("reset-brings-the-original-back", "#eef3fa", hexed(control("Colour of the hour", Gtk.ColorButton).get_rgba()))
 check("reset-hides-its-button", False, app.look_widgets["clock.hour.color"]["reset"].get_visible())
 check("reset-takes-it-off-the-rail", False, "#12ab34" in read("waybar", "style.css"))
 

@@ -10,9 +10,9 @@ terminal-font: "Unifont Regular 16"
         width = 40%
         top = 54%
         height = 24%
-        item_color = "#9097ab"
+        item_color = "#95a5bf"
         item_font = "Unifont Regular 16"
-        selected_item_color = "#ffc23d"
+        selected_item_color = "#6cc4ff"
         selected_item_font = "Unifont Regular 16"
         item_height = 22
         item_padding = 0
@@ -29,9 +29,9 @@ terminal-font: "Unifont Regular 16"
         top = 100%-92
         height = 6
         width = 40%
-        fg_color = "#ffc23d"
-        bg_color = "#2e3348"
-        border_color = "#2e3348"
+        fg_color = "#6cc4ff"
+        bg_color = "#2c3b55"
+        border_color = "#2c3b55"
         text = ""
 }
 
@@ -42,6 +42,6 @@ terminal-font: "Unifont Regular 16"
         height = 20
         text = "Enter: start     e: change how it starts"
         align = "center"
-        color = "#747b90"
+        color = "#75849e"
         font = "Unifont Regular 16"
 }

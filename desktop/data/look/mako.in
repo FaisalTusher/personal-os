@@ -21,7 +21,8 @@ ignore-timeout=0
 border-color=@notices.urgent.border@
 default-timeout=0
 
-# Updates stay until they are looked at; a click opens Settings, under Updates.
+# A notice about updates: a click opens Settings, under Updates, and the notice goes away (a right click only
+# closes it). It stays a little longer than the others, but not for ever; the rail keeps a dot while updates wait.
 [app-name="personal-os-update"]
-default-timeout=0
-on-button-left=exec personal-os-run personal-os-settings updates
+default-timeout=@_notices_timeout_update@
+on-button-left=exec makoctl dismiss -n "$id" 2>/dev/null || makoctl dismiss; personal-os-run personal-os-settings updates

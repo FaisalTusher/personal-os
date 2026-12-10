@@ -28,6 +28,8 @@
     <font place="MenuItem"><name>Inter Variable</name><size>11</size></font>
     <font place="OnScreenDisplay"><name>Inter Variable</name><size>11</size></font>
   </theme>
+  <!-- the room the rail keeps for itself: windows are put and made full size beside it, not under it -->
+  <margin top="0" bottom="0" left="54" right="0" />
   <!-- personal-os-look: end -->
   <windowRules>
     <!-- .exe programs ask to be put in the top left corner of the screen.

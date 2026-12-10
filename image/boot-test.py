@@ -8,7 +8,7 @@ Two starts, each with 4 GB of memory and two processor cores:
          started from its own boot loader, exactly as a real PC would
   bios   an old-style BIOS start
 
-For each one it waits for the desktop (it recognises the round sun button at
+For each one it waits for the desktop (it recognises the round button at
 the top of the rail by its colours), opens a terminal with the desktop's own keyboard shortcut, types
 one command, and that command runs the checks in GUEST_SCRIPT inside the
 running system: who is logged in, which desktop programs run, memory use, the
@@ -437,6 +437,22 @@ echo "memory of the Windows side (MB): $(for p in $(pgrep -f 'wine|[.]exe'); do 
 shot apps-2-notepad
 tail -n 3 /tmp/notepad.log | cut -c 1-200 | sed 's/^/open-app says: /'
 pkill -x notepad.exe
+calm
+# a program with its "execute" mark set (a file from a USB stick looks like that), started directly, as the file
+# manager's "Execute" does: the system hands it to open-app (/etc/binfmt.d/personal-os-exe.conf), which starts it
+# inside the sandbox; before, it was run like a Linux program, failed, and said nothing
+echo "the hook for programs started directly: $(sed -n '1p;2p' /proc/sys/fs/binfmt_misc/personal-os-exe 2>&1 | tr '\n' ' ')"
+M="/home/$U/Downloads/marked.exe"
+asuser mkdir -p "/home/$U/Downloads"
+asuser cp "$D/drive_c/windows/notepad.exe" "$M"
+asuser chmod 755 "$M"
+asuser env PERSONAL_OS_NO_WINDOW=1 "$M" >/tmp/marked.log 2>&1 &
+i=0
+while [ "$i" -lt 60 ] && ! pgrep -x marked.exe >/dev/null; do sleep 1; i=$((i + 1)); done
+sleep 4
+echo "a program with the execute mark, started directly: running: $(pgrep -c -x marked.exe)"
+tail -n 3 /tmp/marked.log | cut -c 1-200 | sed 's/^/the direct start says: /'
+pkill -x marked.exe
 calm
 echo "--- a program from outside: 7-Zip, from its makers' site"
 apt-get install -y --no-install-recommends wget >/dev/null 2>&1
@@ -2009,53 +2025,64 @@ def pixel(width, pixels, x, y):
     return tuple(pixels[i:i + 3])
 
 
-def warm(colour):
-    """Is this one of the sun's colours (coral to amber)? The desktop's mark, the
-    round button at the top of the rail, is drawn in them, and so is the sun of
-    the wallpaper."""
+def skyish(colour):
+    """Is this a sky blue, from the deep blue of the wallpaper's corner to the pale blue of the round button?"""
     red, green, blue = colour
-    return red > 200 and 80 < green < 225 and blue < 140 and red - blue > 90
+    return blue > 150 and blue - red > 60 and green > red + 20 and blue >= green
 
 
-RAIL = (23, 26, 36)          # the rail's own colour (#171a24)
+def goldish(colour):
+    """Is this a pale gold, from cream to gold (the sun of the wallpaper, the bottom of the round button)?"""
+    red, green, blue = colour
+    return red > 200 and green > 170 and red - blue > 45 and red >= green
+
+
+def bright_mark(colour):
+    """Is this one of the colours of the mark? The desktop's mark, the round button at the top of the rail, is
+    drawn in sky blue and light gold. (The rail's icons are nearly white, so they are not these.)"""
+    return skyish(colour) or goldish(colour)
+
+
+RAIL = (19, 29, 45)          # the rail's own colour (#131d2d)
 
 
 def desktop_is_up(width, height, pixels):
-    """Is the rail there? Its round sun button stands at the left edge: one warm
-    spot about 40 dots across, with the rail's own dark colour beside and
-    below it. (Warm colours alone are not enough: a boot menu has them too.)"""
+    """Is the rail there? Its round button stands at the left edge: one spot of the mark's colours about 30
+    to 50 dots across, with the rail's own dark colour beside and below it. (The colours alone are not
+    enough: a boot menu has them too.)"""
     if width < 200 or height < 200:
         return False
     columns, rows = [], []
     for y in range(int(height * 0.05), int(height * 0.65), 2):
         for x in range(8, 78, 2):
-            if warm(pixel(width, pixels, x, y)):
+            if bright_mark(pixel(width, pixels, x, y)):
                 columns.append(x)
                 rows.append(y)
-    if len(columns) < 120:
+    if len(columns) < 60:
         return False
-    # The button is the topmost warm thing of the rail; further down the mark
-    # of the window in use has the same colours.
+    # The button is the topmost thing of the rail in those colours; further down the mark
+    # of the window in use, and the update sign, have colours of the same kind.
     top = min(rows)
     spot = [(x, y) for x, y in zip(columns, rows) if y <= top + 52]
     left, right, bottom = min(x for x, _ in spot), max(x for x, _ in spot), max(y for _, y in spot)
-    if len(spot) < 120 or not (24 <= right - left <= 52 and 24 <= bottom - top <= 52):
+    if len(spot) < 60 or not (24 <= right - left <= 52 and 24 <= bottom - top <= 52):
         return False
     across, down = (left + right) // 2, (top + bottom) // 2
+    edge = (right - left) // 2 + 3
 
     def rail(x, y):
         return all(abs(a - b) <= 4 for a, b in zip(pixel(width, pixels, x, y), RAIL))
-    return rail(across - 26, down) and rail(across + 26, down) and rail(across, bottom + 6)
+    return rail(across - edge, down) and rail(across + edge, down) and rail(across, bottom + 5)
 
 
 def wallpaper_shown(width, height, pixels):
-    """Is the wallpaper on the desktop: night blue towards the top left, the sun
-    in the bottom right corner? (Checked on a 16:10 screen with nothing open.)"""
+    """Is the wallpaper on the desktop: sky blue towards the top left, the pale gold sun in the bottom
+    right corner? (Checked on a 16:10 screen with nothing open.)"""
     if not width:
         return False
     red, green, blue = pixel(width, pixels, int(width * 0.3), int(height * 0.06))
-    night = blue > red + 6 and max(red, green, blue) < 110
-    return night and warm(pixel(width, pixels, int(width * 0.92), int(height * 0.9)))
+    sky = blue > red + 60 and 90 < blue < 200 and green < blue
+    return sky and goldish(pixel(width, pixels, int(width * 0.92), int(height * 0.9)))
 
 
 def changed(before, after):
@@ -2164,7 +2191,7 @@ def sketch(width, height, pixels, columns=100, rows=32):
         for col in range(columns):
             p = pixel(width, pixels, min(width - 1, int((col + 0.5) * width / columns)), y)
             light = sum(p) / 3
-            if warm(p):
+            if goldish(p):
                 line += "A"
             elif light < 12:
                 line += " "
@@ -2181,7 +2208,7 @@ def sketch(width, height, pixels, columns=100, rows=32):
 
 
 def show(title, shot):
-    print("%s, %dx%d (A the sun's colours, blank black, - + = # darker to lighter):"
+    print("%s, %dx%d (A gold, blank black, - + = # darker to lighter):"
           % (title, shot[0], shot[1]))
     print(sketch(*shot), flush=True)
 
@@ -2719,6 +2746,14 @@ def judge_apps(report, finished):
             problems.append("a %s .exe program did not run" % bits)
     if not re.match(r"Notepad running: [1-9]", line_of("Notepad running:")):
         problems.append("a .exe program with a window (Notepad) did not start")
+    hook = line_of("the hook for programs started directly:")
+    if "enabled interpreter /usr/local/bin/open-app" not in hook:
+        problems.append("the system does not hand a started-directly Windows program to open-app (%s)"
+                        % (hook or "no line"))
+    if not re.match(r"a program with the execute mark, started directly: running: [1-9]",
+                    line_of("a program with the execute mark, started directly: running:")):
+        problems.append("a Windows program with its execute mark set did not start when it was started directly (%s)"
+                        % (line_of("the direct start says:") or "no word from open-app"))
     if "could not be downloaded" not in line_of("7-Zip installer:"):
         # it was there, so it has to work: installer window, quiet install, the program itself
         if not re.match(r"7-Zip installer window running: [1-9]", line_of("7-Zip installer window running:")):

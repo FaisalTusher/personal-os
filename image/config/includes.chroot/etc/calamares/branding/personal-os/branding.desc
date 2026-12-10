@@ -44,7 +44,7 @@ slideshow:               "show.qml"
 slideshowAPI: 2
 
 style:
-   SidebarBackground:        "#171a24"
-   SidebarText:              "#c9cede"
-   SidebarTextCurrent:       "#14161f"
-   SidebarBackgroundCurrent: "#ffc23d"
+   SidebarBackground:        "#131d2d"
+   SidebarText:              "#cdd8e8"
+   SidebarTextCurrent:       "#0b1a2b"
+   SidebarBackgroundCurrent: "#6cc4ff"

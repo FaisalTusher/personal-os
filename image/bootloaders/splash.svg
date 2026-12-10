@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="640" height="480" viewBox="0 0 640 480"><defs><linearGradient id="orb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff6f5e"/><stop offset="1" stop-color="#ffc23d"/></linearGradient><radialGradient id="warm" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ff8a4c" stop-opacity="0.16"/><stop offset="1" stop-color="#ff8a4c" stop-opacity="0"/></radialGradient></defs><rect width="640" height="480" fill="#10131c"/><circle cx="320" cy="118" r="230" fill="url(#warm)"/><circle cx="320" cy="118" r="54" fill="url(#orb)"/><circle cx="320" cy="101.6" r="12" fill="#14161f"/><path d="M294 143a26 26 0 0 1 52 0" fill="none" stroke="#14161f" stroke-width="11" stroke-linecap="round"/><g transform="translate(236.5 196)">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="640" height="480" viewBox="0 0 640 480"><defs><linearGradient id="orb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fb0f8"/><stop offset="0.5" stop-color="#8fd0ff"/><stop offset="0.78" stop-color="#f8e6b0"/><stop offset="1" stop-color="#f0c96f"/></linearGradient><radialGradient id="warm" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#6cc4ff" stop-opacity="0.16"/><stop offset="1" stop-color="#6cc4ff" stop-opacity="0"/></radialGradient></defs><rect width="640" height="480" fill="#0d1522"/><circle cx="320" cy="118" r="230" fill="url(#warm)"/><circle cx="320" cy="118" r="54" fill="url(#orb)"/><circle cx="320" cy="101.6" r="12" fill="#0b1a2b"/><path d="M294 143a26 26 0 0 1 52 0" fill="none" stroke="#0b1a2b" stroke-width="11" stroke-linecap="round"/><g transform="translate(236.5 196)">
 <defs>
 <g>
 <g id="glyph-0-0">
@@ -35,7 +35,7 @@
 </g>
 </g>
 </defs>
-<g fill="rgb(92.941176%, 93.72549%, 96.078431%)" fill-opacity="1">
+<g fill="rgb(93.333333%, 95.294118%, 98.039216%)" fill-opacity="1">
 <use xlink:href="#glyph-0-0" x="0" y="29.0625"/>
 <use xlink:href="#glyph-0-1" x="18" y="29.0625"/>
 <use xlink:href="#glyph-0-2" x="35" y="29.0625"/>

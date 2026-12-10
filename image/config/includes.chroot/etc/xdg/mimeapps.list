@@ -1,0 +1,11 @@
+# Which program opens which kind of file, for everyone on this computer (a person's own choice, made in the file
+# manager, is kept in their own ~/.config/mimeapps.list and wins over this).
+# PC programs (.exe), installers and batch files always go to open-app: it starts them inside the sandbox and
+# after the memory check. The program that the .exe layer brings along (Wine's own "program loader") would
+# otherwise be able to take over these file types and start them without either.
+[Default Applications]
+application/vnd.microsoft.portable-executable=personal-os-open.desktop
+application/x-msdownload=personal-os-open.desktop
+application/x-ms-dos-executable=personal-os-open.desktop
+application/x-msi=personal-os-open.desktop
+application/x-bat=personal-os-open.desktop

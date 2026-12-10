@@ -61,7 +61,7 @@ UPDATE_MODES = (("notify", "Tell me", "Every day Personal OS looks for updates a
                 ("auto", "Install by themselves", "Every day Personal OS looks for updates and installs what it finds, "
                                                   "unless the battery is nearly empty. It tells you afterwards."),
                 ("off", "Off", "Personal OS does not look for updates by itself. \"Check now\" still works."))
-ACCENTS = (("Dawn", "#ffc23d"), ("Coral", "#ff6f5e"), ("Mint", "#5fd38d"), ("Sky", "#5aa9ff"),
+ACCENTS = (("Dawn", "#6cc4ff"), ("Gold", "#f2d48a"), ("Coral", "#ff6f5e"), ("Mint", "#5fd38d"),
            ("Violet", "#b18cff"), ("Rose", "#ff8fb3"))
 
 

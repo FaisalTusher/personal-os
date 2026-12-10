@@ -7,6 +7,23 @@ ROOT=${DPKG_ROOT:-}
 # something is refreshed at the next start.
 quiet() { "$@" >/dev/null 2>&1 || true; }
 
+# binfmt-begin
+# The hook that hands a Windows program started directly to open-app (/etc/binfmt.d/personal-os-exe.conf). The
+# system reads that file at every start; this puts it in place now, for the update, without touching anything
+# else that is registered (restarting the system's own service would drop the others as well).
+binfmt_now() {
+  _dir=${PERSONAL_OS_BINFMT_DIR:-/proc/sys/fs/binfmt_misc}
+  _conf=${PERSONAL_OS_BINFMT_CONF:-/etc/binfmt.d/personal-os-exe.conf}
+  [ -f "$_conf" ] || return 0
+  _line=$(grep -v '^[#;]' "$_conf" | head -n 1)
+  [ -n "$_line" ] || return 0
+  ls "$_dir" >/dev/null 2>&1 || true            # looking into the folder mounts it, when it is not mounted yet
+  [ -w "$_dir/register" ] || return 0
+  if [ -e "$_dir/personal-os-exe" ]; then echo -1 > "$_dir/personal-os-exe" || return 0; fi
+  printf '%s\n' "$_line" > "$_dir/register" || return 0
+}
+# binfmt-end
+
 case "$1" in
   configure)
     # the settings files: the part that must not fail
@@ -21,6 +38,7 @@ case "$1" in
       if [ -d /run/systemd/system ]; then
         quiet systemctl daemon-reload
       fi
+      binfmt_now >/dev/null 2>&1 || true
       quiet systemctl enable personal-os-update.timer
       quiet systemctl --global enable personal-os-update-notify.path
       if [ -d /run/systemd/system ]; then

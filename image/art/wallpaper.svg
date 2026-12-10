@@ -1,35 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1600" viewBox="0 0 2560 1600">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#10131c"/>
-      <stop offset="0.55" stop-color="#141726"/>
-      <stop offset="1" stop-color="#1c1626"/>
+      <stop offset="0" stop-color="#0b2350"/>
+      <stop offset="0.45" stop-color="#1a54a0"/>
+      <stop offset="0.8" stop-color="#4aa3ea"/>
+      <stop offset="1" stop-color="#8fd0f7"/>
     </linearGradient>
-    <radialGradient id="cool" cx="0.12" cy="0.08" r="0.75">
-      <stop offset="0" stop-color="#2a3566" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#2a3566" stop-opacity="0"/>
+    <radialGradient id="cool" cx="0.1" cy="0.05" r="0.7">
+      <stop offset="0" stop-color="#3a86d8" stop-opacity="0.40"/>
+      <stop offset="1" stop-color="#3a86d8" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#ff8a4c" stop-opacity="0.50"/>
-      <stop offset="0.45" stop-color="#ff6f5e" stop-opacity="0.20"/>
-      <stop offset="1" stop-color="#ff6f5e" stop-opacity="0"/>
+      <stop offset="0" stop-color="#fff3c8" stop-opacity="0.80"/>
+      <stop offset="0.40" stop-color="#fbe3a2" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#f2d48a" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="sun" x1="0.15" y1="0.1" x2="0.85" y2="0.9">
-      <stop offset="0" stop-color="#ffd15c"/>
-      <stop offset="0.5" stop-color="#ffab4a"/>
-      <stop offset="1" stop-color="#ff6f5e"/>
+      <stop offset="0" stop-color="#fff6d6"/>
+      <stop offset="0.5" stop-color="#f8e0a0"/>
+      <stop offset="1" stop-color="#efc874"/>
     </linearGradient>
     <filter id="soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="3"/></filter>
   </defs>
   <rect width="2560" height="1600" fill="url(#sky)"/>
   <rect width="2560" height="1600" fill="url(#cool)"/>
   <circle cx="2060" cy="1540" r="1250" fill="url(#glow)"/>
-  <g fill="none" stroke="#ffc23d">
-    <circle cx="2060" cy="1540" r="1030" stroke-opacity="0.07" stroke-width="2"/>
-    <circle cx="2060" cy="1540" r="860" stroke-opacity="0.10" stroke-width="2"/>
-    <circle cx="2060" cy="1540" r="700" stroke-opacity="0.14" stroke-width="2.5"/>
+  <g fill="none" stroke="#ffffff">
+    <circle cx="2060" cy="1540" r="1030" stroke-opacity="0.10" stroke-width="2"/>
+    <circle cx="2060" cy="1540" r="860" stroke-opacity="0.15" stroke-width="2"/>
+    <circle cx="2060" cy="1540" r="700" stroke-opacity="0.24" stroke-width="2.5"/>
   </g>
   <circle cx="2060" cy="1540" r="540" fill="url(#sun)" filter="url(#soft)"/>
-  <circle cx="1418" cy="1012" r="13" fill="#ffc23d" fill-opacity="0.85"/>
-  <circle cx="1318" cy="1250" r="6" fill="#ff6f5e" fill-opacity="0.8"/>
+  <circle cx="1418" cy="1012" r="13" fill="#f6e2a8" fill-opacity="0.95"/>
+  <circle cx="1318" cy="1250" r="6" fill="#ffffff" fill-opacity="0.9"/>
 </svg>

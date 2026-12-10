@@ -175,24 +175,25 @@ TITLE_BUTTONS = ("icon", "menu", "iconify", "max", "close", "shade", "desk")
 
 group("colours", "Colours", "The colours every part is made from. Each part below takes its colour from here "
                             "unless you give it one of its own.")
-colour("color.ink0", "#10131c", "Desktop base (behind the picture, the locked screen)")
-colour("color.ink1", "#171a24", "Panels, menus and cards")
-colour("color.ink2", "#1e2231", "Window background")
-colour("color.ink3", "#262a3d", "Raised parts (chosen rows, parts under the pointer)")
-colour("color.line", "#2e3348", "Lines and borders")
-colour("color.text", "#edeff5", "Text")
-colour("color.soft", "#c9cede", "Softer text")
-colour("color.muted", "#9097ab", "Quiet text")
-colour("color.dim", "#747b90", "Faint text")
-colour("color.accent", "#ffc23d", "Accent colour (marks, chosen entries, buttons that confirm)")
-colour("color.on_accent", "#14161f", "Text on the accent colour")
+colour("color.ink0", "#0d1522", "Desktop base (behind the picture, the locked screen)")
+colour("color.ink1", "#131d2d", "Panels, menus and cards")
+colour("color.ink2", "#1a2538", "Window background")
+colour("color.ink3", "#243249", "Raised parts (chosen rows, parts under the pointer)")
+colour("color.line", "#2c3b55", "Lines and borders")
+colour("color.text", "#eef3fa", "Text")
+colour("color.soft", "#cdd8e8", "Softer text")
+colour("color.muted", "#95a5bf", "Quiet text")
+colour("color.dim", "#75849e", "Faint text")
+colour("color.accent", "#6cc4ff", "Accent colour (marks, chosen entries, buttons that confirm)")
+colour("color.on_accent", "#0b1a2b", "Text on the accent colour")
+colour("color.gold", "#f2d48a", "Second colour, for small touches next to the accent (the minutes of the clock, the letters you typed)")
 colour("color.danger", "#ff6f5e", "Warning colour")
 colour("color.danger.soft", "#ffb4a8", "Warning text")
-colour("color.hover", "#30354b", "Button under the pointer (programs)")
-colour("color.pressed", "#3a405c", "Pressed or active parts")
-colour("color.slider", "#5a6285", "Scroll bar handle")
-colour("color.slider_hover", "#7b84ab", "Scroll bar handle under the pointer")
-colour("color.field_line", "#4a5170", "Edge of text fields")
+colour("color.hover", "#2b3c58", "Button under the pointer (programs)")
+colour("color.pressed", "#364b70", "Pressed or active parts")
+colour("color.slider", "#50678f", "Scroll bar handle")
+colour("color.slider_hover", "#7592c0", "Scroll bar handle under the pointer")
+colour("color.field_line", "#455a7e", "Edge of text fields")
 
 group("fonts", "Fonts and shapes", "The typeface everything uses, and how round the corners are.")
 typeface("font.ui", "Inter Variable", "Typeface of the desktop and its programs")
@@ -200,7 +201,7 @@ typeface("font.mono", "monospace", "Typeface of the terminal")
 number("shape.radius", 10, 0, 30, "Corners of buttons and fields (px)")
 number("shape.radius.card", 12, 0, 40, "Corners of menus and cards in programs (px)")
 number("gtk.scrollbar", 9, 3, 30, "Width of scroll bars (px)")
-number("ui.transition", 0, 0, 600, "Fade when the pointer moves over things (ms, 0 is none)", theme=False)
+number("ui.transition", 160, 0, 600, "Fade when the pointer moves over things (ms, 0 is none)", theme=False)
 
 group("desktop", "Wallpaper", "The picture behind your windows.", theme=False)
 add("wallpaper", "file", "", "Picture (JPEG or PNG)")
@@ -210,13 +211,13 @@ choose("wallpaper.mode", "fill", MODES, "How the picture fills the screen")
 group("rail", "Rail", "The bar with the launcher, the open windows, the network, the sound and the clock.")
 add("rail.items", "list", ",".join(RAIL_ITEMS), "What is on the rail, in this order", choices=RAIL_ITEMS, theme=False)
 choose("rail.position", "left", SIDES, "Edge of the screen", theme=False)
-number("rail.gap", 10, 0, 300, "Distance from the edge (px)")
-number("rail.button", 42, 24, 96, "Size of a button (px)")
-number("rail.icon", 24, 12, 64, "Size of an icon (px)")
-number("rail.taskbar.icon", 30, 16, 64, "Size of the icons of open windows (px)")
-number("rail.spacing", 8, 0, 24, "Space beside the buttons (px)")
-number("rail.padding", 9, 0, 40, "Space at the ends (px)")
-number("rail.radius", 30, 0, 60, "Corners of the rail (px)")
+number("rail.gap", 6, 0, 300, "Distance from the edge (px)")
+number("rail.button", 34, 24, 96, "Size of a button (px)")
+number("rail.icon", 20, 12, 64, "Size of an icon (px)")
+number("rail.taskbar.icon", 24, 16, 64, "Size of the icons of open windows (px)")
+number("rail.spacing", 4, 0, 24, "Space beside the buttons (px)")
+number("rail.padding", 6, 0, 40, "Space at the ends (px)")
+number("rail.radius", 22, 0, 60, "Corners of the rail (px)")
 yesno("rail.button.round", "yes", "Round buttons")
 number("rail.button.radius", 8, 0, 48, "Corners of a button when they are not round (px)")
 colour("rail.bg", "=color.ink1", "Background")
@@ -227,7 +228,7 @@ colour("rail.hover", "=color.ink3", "Button under the pointer, and the window in
 colour("rail.mark", "=color.accent", "Mark beside the window in use")
 number("rail.mark.size", 3, 0, 8, "Thickness of that mark (px)")
 typeface("rail.font", "=font.ui", "Typeface")
-number("rail.font.size", 12, 8, 32, "Text size (px)")
+number("rail.font.size", 11, 8, 32, "Text size (px)")
 colour("rail.icon.color", "=color.text", "Icons")
 colour("rail.icon.muted", "=color.muted", "Icons that are switched off")
 colour("rail.icon.accent", "=color.accent", "Icon that says there is an update")
@@ -240,12 +241,12 @@ yesno("rail.tooltips", "yes", "Say what a button does when the pointer rests on 
 
 group("clock", "Clock", "The clock on the rail: its colours, its typeface and what it shows.")
 colour("clock.hour.color", "=color.text", "Colour of the hour")
-colour("clock.minute.color", "=color.accent", "Colour of the minutes")
+colour("clock.minute.color", "=color.gold", "Colour of the minutes")
 colour("clock.second.color", "=color.muted", "Colour of the seconds")
 colour("clock.date.color", "=color.muted", "Colour of the date")
 colour("clock.ampm.color", "=color.muted", "Colour of AM or PM")
 typeface("clock.font", "=rail.font", "Typeface")
-number("clock.size", 16, 8, 48, "Size of the digits (px)")
+number("clock.size", 14, 8, 48, "Size of the digits (px)")
 number("clock.weight", 700, 100, 900, "Thickness of the digits (100 thin, 400 normal, 700 bold)")
 choose("clock.layout", "stacked", ("stacked", "line"), "The hour above the minutes, or in one line", theme=False)
 choose("clock.hours", "24", ("24", "12"), "24 hours, or 12 with AM and PM", theme=False)
@@ -265,7 +266,7 @@ fraction("window.shadow.opacity", 0.44, 0, 1, "Strength of the shadow of the win
 fraction("window.shadow.opacity.inactive", 0.25, 0, 1, "Strength of the shadow of the other windows")
 number("window.border.width", 1, 0, 10, "Width of the frame (px)")
 colour("window.border.active", "=color.pressed", "Frame of the window in use")
-colour("window.border.inactive", "#262a3a", "Frame of the other windows")
+colour("window.border.inactive", "#222e44", "Frame of the other windows")
 colour("window.title.bg.active", "=color.ink1", "Title bar of the window in use")
 colour("window.title.bg.inactive", "=color.ink1", "Title bar of the other windows")
 colour("window.title.text.active", "=color.text", "Title of the window in use")
@@ -297,7 +298,7 @@ number("menu.size", 11, 6, 32, "Menus: text size (pt)")
 colour("osd.border", "=color.accent", "Pop-ups such as volume: border")
 number("osd.border.width", 1, 0, 8, "Pop-ups such as volume: border width (px)")
 
-group("launcher", "Launcher", "The list of programs that opens from the sun button.")
+group("launcher", "Launcher", "The list of programs that opens from the round button at the top of the rail.")
 typeface("launcher.font", "=font.ui", "Typeface")
 number("launcher.size", 13, 6, 40, "Text size (pt)")
 words("launcher.prompt", "  ", "Text before what you type")
@@ -314,7 +315,7 @@ choose("launcher.anchor", "center", CORNERS, "Where on the screen", theme=False)
 colour("launcher.bg", "=color.ink1", "Background")
 fraction("launcher.opacity", 0.97, 0.1, 1, "Opacity of the background")
 colour("launcher.text", "=color.text", "Text")
-colour("launcher.match", "=color.accent", "The letters you typed")
+colour("launcher.match", "=color.gold", "The letters you typed")
 colour("launcher.selection", "=color.ink3", "Chosen entry")
 colour("launcher.selection.text", "#ffffff", "Text of the chosen entry")
 colour("launcher.border", "=color.accent", "Border")
@@ -345,14 +346,14 @@ number("terminal.pad.y", 12, 0, 80, "Space above and below (px)")
 words("terminal.title", "Terminal", "Title of the window", theme=False)
 choose("terminal.cursor", "beam", ("beam", "block", "underline"), "Cursor", theme=False)
 yesno("terminal.blink", "yes", "Cursor blinks", theme=False)
-colour("terminal.bg", "#131622", "Background")
-colour("terminal.fg", "#e6e9f2", "Text")
+colour("terminal.bg", "#0f1826", "Background")
+colour("terminal.fg", "#e8eef8", "Text")
 fraction("terminal.opacity", 1, 0.1, 1, "Opacity of the background")
-for _n, _c, _l in ((0, "#1e2231", "black"), (1, "#ff6f5e", "red"), (2, "#5fd38d", "green"), (3, "#ffc23d", "yellow"),
-                   (4, "#6aa7ff", "blue"), (5, "#c792ea", "purple"), (6, "#5ccfe6", "cyan"), (7, "#c9cede", "white"),
-                   (8, "#5b6178", "bright black"), (9, "#ff8a7a", "bright red"), (10, "#7fe0a5", "bright green"),
+for _n, _c, _l in ((0, "#1a2538", "black"), (1, "#ff6f5e", "red"), (2, "#5fd38d", "green"), (3, "#ffc23d", "yellow"),
+                   (4, "#6aa7ff", "blue"), (5, "#c792ea", "purple"), (6, "#5ccfe6", "cyan"), (7, "#cdd8e8", "white"),
+                   (8, "#5a6d8f", "bright black"), (9, "#ff8a7a", "bright red"), (10, "#7fe0a5", "bright green"),
                    (11, "#ffd36b", "bright yellow"), (12, "#8fbdff", "bright blue"), (13, "#d7adf2", "bright purple"),
-                   (14, "#86e1f2", "bright cyan"), (15, "#edeff5", "bright white")):
+                   (14, "#86e1f2", "bright cyan"), (15, "#eef3fa", "bright white")):
     colour("terminal.color%d" % _n, _c, "Colour: " + _l)
 colour("terminal.selection.fg", "=color.ink0", "Chosen text: letters")
 colour("terminal.selection.bg", "=color.accent", "Chosen text: background")
@@ -382,7 +383,7 @@ themename("gtk.cursor", "", "Mouse pointer set (empty is the system's own)", the
 number("gtk.cursor.size", 0, 0, 128, "Mouse pointer size (0 is the system's own)", theme=False)
 
 group("apps", "Programs the rail starts", "Which program a button starts.", theme=False)
-add("app.launcher", "command", "fuzzel", "Launcher (the sun button)")
+add("app.launcher", "command", "fuzzel", "Launcher (the round button at the top)")
 add("app.files", "command", "pcmanfm", "Files")
 add("app.web", "command", "chromium", "Web")
 add("app.terminal", "command", "foot", "Terminal")
@@ -416,8 +417,8 @@ colour("login.text", "=color.text", "Text")
 colour("login.text.soft", "=color.soft", "Softer text")
 colour("login.muted", "=color.muted", "Quiet text")
 colour("login.accent", "=color.accent", "Accent colour")
-colour("login.accent.hover", "#ffd06a", "Accent colour under the pointer")
-colour("login.accent.off", "#6b5f3c", "Accent colour when the button cannot be used")
+colour("login.accent.hover", "#8ed2ff", "Accent colour under the pointer")
+colour("login.accent.off", "#386486", "Accent colour when the button cannot be used")
 colour("login.on_accent", "=color.on_accent", "Text on the accent colour")
 colour("login.line", "=color.pressed", "Edge of the password field")
 colour("login.border", "=color.line", "Border of the panels")
@@ -427,8 +428,8 @@ colour("login.danger.soft", "#ff9c8f", "Message that something went wrong")
 number("login.name.size", 24, 12, 60, "Size of the name (px)")
 number("login.clock.size", 46, 16, 120, "Size of the clock (px)")
 colour("login.clock.color", "=color.text", "Colour of the clock")
-colour("login.avatar.from", "=color.danger", "Round picture: from")
-colour("login.avatar.to", "=color.accent", "Round picture: to")
+colour("login.avatar.from", "=color.accent", "Round picture: from")
+colour("login.avatar.to", "=color.gold", "Round picture: to")
 colour("login.avatar.text", "=color.on_accent", "Round picture: letter")
 
 PLACEHOLDERS = {"ifname": "{ifname}", "ipaddr": "{ipaddr}", "essid": "{essid}", "signal": "{signalStrength}",
@@ -817,11 +818,10 @@ class Look:
 # ---- icons: the pictures, coloured for the look in use ---------------------------
 
 # the colours the shipped icon pictures are drawn in (one or two shades each), and which setting owns each
-ICON_ROLES = (("rail.icon.color", ((237, 239, 245),)), ("rail.icon.muted", ((144, 151, 171),)),
-              ("rail.icon.accent", ((255, 194, 61),)), ("rail.icon.danger", ((255, 92, 92), (255, 111, 94))),
-              ("rail.icon.ok", ((95, 211, 141),)))
-ICON_KEEP = ("orb.png",)            # the sun keeps its own colours
-ICON_WARN = ("dial-tight.png",)     # drawn in the accent colour, but it is the warning colour
+ICON_ROLES = (("rail.icon.color", ((238, 243, 250),)), ("rail.icon.muted", ((149, 165, 191),)),
+              ("rail.icon.accent", ((108, 196, 255),)), ("rail.icon.danger", ((255, 92, 92), (255, 111, 94))),
+              ("rail.icon.ok", ((95, 211, 141),)), ("rail.icon.warn", ((255, 194, 61),)))
+ICON_KEEP = ("orb.png",)            # the round button at the top keeps its own colours
 
 
 def rgb_of(colour_):
@@ -884,26 +884,25 @@ def png_write(width, height, rows):
 
 
 def icon_colours(values):
-    return [(name, rgb_of(values[name])) for name, _was in ICON_ROLES] + [("rail.icon.warn", rgb_of(values["rail.icon.warn"]))]
+    return [(name, rgb_of(values[name])) for name, _was in ICON_ROLES]
 
 
 def icons_need_colouring(values):
-    wanted = [(name, shades[0]) for name, shades in ICON_ROLES] + [("rail.icon.warn", ICON_ROLES[2][1][0])]
-    for name, was in wanted:
-        now = rgb_of(values[name])
+    for name, shades in ICON_ROLES:
+        now, was = rgb_of(values[name]), shades[0]
         if max(abs(now[i] - was[i]) for i in range(3)) > 6:
             return True
     return False
 
 
-def colour_icon(data, values, warn):
+def colour_icon(data, values):
     picture = png_read(data)
     if picture is None:
         return data
     width, height, rows = picture
     target = []
     for name, shades in ICON_ROLES:
-        new = rgb_of(values["rail.icon.warn" if warn and name == "rail.icon.accent" else name])
+        new = rgb_of(values[name])
         target.extend((new, was) for was in shades)
     out = []
     for row in rows:
@@ -940,7 +939,7 @@ def icons_folder(values):
             with open(os.path.join(SHELL_ICONS, name), "rb") as handle:
                 data = handle.read()
             if name not in ICON_KEEP:
-                data = colour_icon(data, values, name in ICON_WARN)
+                data = colour_icon(data, values)
             with open(os.path.join(tmp, name), "wb") as handle:
                 handle.write(data)
         with open(os.path.join(tmp, "done"), "w") as handle:
@@ -1061,6 +1060,12 @@ def derive(v, title, icons):
     line = "%dpx solid %s" % (bw, v["rail.border"]) if bw else "none"
     d["_capsule_border"] = line
     d["_rail_size"] = btn + 2 * sp + 2 * bw
+    # The space the rail keeps for itself, told to the window manager (no window is put under the rail,
+    # and a window made full size stops at it). The rail does not ask for this room itself: asked by the
+    # rail it was not kept on some systems, and windows then lay under it. A few pixels more, so that a
+    # window does not touch the rail.
+    for side in ("top", "bottom", "left", "right"):
+        d["_margin_" + side] = (d["_rail_size"] + n("rail.gap") + 4) if side == pos else 0
     d["_capsule_padding"] = "%dpx 0" % pad if vertical else "0 %dpx" % pad
     d["_button_margin"] = "2px %dpx" % sp if vertical else "%dpx 2px" % sp
     d["_button_radius"] = btn // 2 if yes("rail.button.round") else min(n("rail.button.radius"), btn // 2)
@@ -1068,12 +1073,14 @@ def derive(v, title, icons):
     d["_icon_small"] = max(n("rail.icon") - 2, 10)
     small = max(btn - 6, 12)
     d["_small_dims"] = ("min-height: %dpx;" if vertical else "min-width: %dpx;") % small
-    d["_orb_gap"] = "margin-bottom: 8px;" if vertical else "margin-right: 8px;"
-    d["_network_gap"] = "margin-top: 10px;" if vertical else "margin-left: 10px;"
+    # the gaps between the groups follow the space beside the buttons (at 8 px they are 8, 10 and 8 px, as they were)
+    gap_group, gap_net = max(sp, 2), max(sp + 2, 2)
+    d["_orb_gap"] = "margin-bottom: %dpx;" % gap_group if vertical else "margin-right: %dpx;" % gap_group
+    d["_network_gap"] = "margin-top: %dpx;" % gap_net if vertical else "margin-left: %dpx;" % gap_net
     if vertical:
-        d["_taskbar_edge"] = "margin: 8px 0 0 0; padding: 8px 0 0 0; border-top: %s;" % line
+        d["_taskbar_edge"] = "margin: %dpx 0 0 0; padding: %dpx 0 0 0; border-top: %s;" % (gap_group, gap_group, line)
     else:
-        d["_taskbar_edge"] = "margin: 0 0 0 8px; padding: 0 0 0 8px; border-left: %s;" % line
+        d["_taskbar_edge"] = "margin: 0 0 0 %dpx; padding: 0 0 0 %dpx; border-left: %s;" % (gap_group, gap_group, line)
     ms = n("rail.mark.size")
     colour_ = v["rail.mark"]
     d["_mark_shadow"] = "none" if not ms else {"left": "inset %dpx 0 0 %s", "right": "inset -%dpx 0 0 %s",
@@ -1086,12 +1093,13 @@ def derive(v, title, icons):
     parts = ["hour"] if layout == "line" else ["hour", "minute"] + (["ampm"] if twelve else []) + (["second"] if yes("clock.seconds") else [])
     if yes("clock.date"):
         parts.append("date")
-    gap = "margin-bottom: 6px;" if vertical else "margin-right: 6px;"
+    gap_clock = max(sp - 2, 2)
+    gap = "margin-bottom: %dpx;" % gap_clock if vertical else "margin-right: %dpx;" % gap_clock
     for part in ("hour", "minute", "ampm", "second", "date"):
         d["_gap_" + part] = gap if parts and parts[-1] == part else ""
     cline = line if yes("clock.line") else "none"
-    d["_hour_edge"] = ("margin-top: 8px; padding-top: 8px; border-top: %s;" if vertical
-                       else "margin-left: 8px; padding-left: 8px; border-left: %s;") % cline
+    d["_hour_edge"] = ("margin-top: %dpx; padding-top: %dpx; border-top: %s;" if vertical
+                       else "margin-left: %dpx; padding-left: %dpx; border-left: %s;") % (gap_group, gap_group, cline)
     d["_small_clock"] = max(n("clock.size") - 4, 7)
     d["_clock_parts"] = parts
     # windows
@@ -1108,6 +1116,8 @@ def derive(v, title, icons):
     d["_foot_alpha"] = "" if v["terminal.opacity"] == "1" else "alpha=%s\n" % v["terminal.opacity"]
     d["_notices_icons"] = "1" if yes("notices.icons") else "0"
     d["_notices_timeout"] = n("notices.timeout") * 1000
+    # the notice about updates stays a little longer than the others (0 is still: until it is clicked)
+    d["_notices_timeout_update"] = 0 if n("notices.timeout") == 0 else max(n("notices.timeout"), 20) * 1000
     picture = v["wallpaper"] or DEFAULT_WALLPAPER
     d["_lock_image_line"] = "image=%s" % picture if yes("lock.picture") and "\n" not in picture else ""
     d["_lock_scaling"] = v["wallpaper.mode"] if yes("lock.picture") else "solid_color"
@@ -1219,6 +1229,7 @@ def rail_json(v, d, hook):
     config = {"layer": "top", "name": PROG, "position": pos}
     config["width" if vertical else "height"] = int(d["_rail_size"])
     config["margin-" + pos] = int(v["rail.gap"])
+    config["exclusive"] = False          # the room is kept by the window manager (see _margin_ in derive)
     config.update({"spacing": 0, "modules-left": [], "modules-center": modules, "modules-right": []})
     config.update(configs)
     if hook.strip():

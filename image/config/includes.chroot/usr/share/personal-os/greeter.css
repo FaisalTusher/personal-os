@@ -5,8 +5,8 @@
    "@WALLPAPER@" stands for the picture named in /etc/personal-os/greeter.conf. */
 * { font-family: "Inter Variable", "Inter", "Noto Sans", sans-serif; }
 window#login {
-  background-color: #10131c;
-  background-image: linear-gradient(rgba(16, 19, 28, 0.3), rgba(16, 19, 28, 0.82)), url("@WALLPAPER@");
+  background-color: #0d1522;
+  background-image: linear-gradient(rgba(13, 21, 34, 0.3), rgba(13, 21, 34, 0.82)), url("@WALLPAPER@");
   background-size: cover;
   background-position: center;
 }
@@ -15,39 +15,39 @@ window#login {
 #card { padding: 0 24px; margin-bottom: 76px; }
 #avatar {
   min-width: 104px; min-height: 104px; border-radius: 52px;
-  background-image: linear-gradient(135deg, #ff6f5e, #ffc23d);
-  color: #14161f; font-size: 44px; font-weight: 700;
+  background-image: linear-gradient(135deg, #6cc4ff, #f2d48a);
+  color: #0b1a2b; font-size: 44px; font-weight: 700;
 }
-#who { color: #edeff5; font-size: 24px; font-weight: 600; margin-top: 16px; }
-#prompt { color: #c9cede; font-size: 13px; margin-top: 22px; margin-bottom: 6px; }
+#who { color: #eef3fa; font-size: 24px; font-weight: 600; margin-top: 16px; }
+#prompt { color: #cdd8e8; font-size: 13px; margin-top: 22px; margin-bottom: 6px; }
 #secret {
   min-width: 300px; min-height: 42px; border-radius: 14px;
-  background-image: none; background-color: rgba(16, 19, 28, 0.88);
-  color: #edeff5; caret-color: #ffc23d; font-size: 15px;
-  border: 1px solid #3a405c; box-shadow: none; padding: 0 14px;
+  background-image: none; background-color: rgba(13, 21, 34, 0.88);
+  color: #eef3fa; caret-color: #6cc4ff; font-size: 15px;
+  border: 1px solid #364b70; box-shadow: none; padding: 0 14px;
 }
-#secret:focus { border-color: #ffc23d; }
-#secret:disabled { color: #9097ab; }
+#secret:focus { border-color: #6cc4ff; }
+#secret:disabled { color: #95a5bf; }
 #go {
   min-height: 42px; margin-top: 10px; border-radius: 14px;
-  background-image: none; background-color: #ffc23d; border: 1px solid #ffc23d;
-  color: #14161f; font-size: 15px; font-weight: 700; box-shadow: none; text-shadow: none;
+  background-image: none; background-color: #6cc4ff; border: 1px solid #6cc4ff;
+  color: #0b1a2b; font-size: 15px; font-weight: 700; box-shadow: none; text-shadow: none;
 }
-#go:hover { background-color: #ffd06a; }
-#go:disabled { background-color: #6b5f3c; border-color: #6b5f3c; }
-#go label { color: #14161f; }
+#go:hover { background-color: #8ed2ff; }
+#go:disabled { background-color: #386486; border-color: #386486; }
+#go label { color: #0b1a2b; }
 #message { color: #ff9c8f; font-size: 13px; min-height: 36px; margin-top: 14px; }
-#message.calm { color: #c9cede; }
+#message.calm { color: #cdd8e8; }
 #people { margin-top: 10px; }
 #people button, #corner button {
-  background-image: none; background-color: rgba(23, 26, 36, 0.86);
-  color: #edeff5; border: 1px solid #2e3348; border-radius: 12px;
+  background-image: none; background-color: rgba(19, 29, 45, 0.86);
+  color: #eef3fa; border: 1px solid #2c3b55; border-radius: 12px;
   padding: 8px 16px; box-shadow: none; text-shadow: none; font-size: 13px;
 }
-#people button:hover, #corner button:hover { background-color: #262a3d; }
+#people button:hover, #corner button:hover { background-color: #243249; }
 #corner { margin: 0 28px 26px 0; }
 #brand { margin: 26px 0 0 28px; }
-#brand label { color: #edeff5; font-size: 16px; font-weight: 600; }
+#brand label { color: #eef3fa; font-size: 16px; font-weight: 600; }
 #times { margin: 0 0 22px 30px; }
-#clock { color: #edeff5; font-size: 46px; font-weight: 700; }
-#date { color: #c9cede; font-size: 15px; }
+#clock { color: #eef3fa; font-size: 46px; font-weight: 700; }
+#date { color: #cdd8e8; font-size: 15px; }

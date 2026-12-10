@@ -15,7 +15,12 @@
 #
 # When this is started from the file manager there is no terminal to print
 # to, so what would be a message becomes a window: the Apps page of Settings
-# when the kind of app is off, a question when memory is short.
+# when the kind of app is off, a question when memory is short, a small window
+# that says what is wrong when the file cannot be opened at all, and one that
+# says that something takes a while (making the .exe drive, the first time).
+# A program with its execute permission set (a file from a USB stick, say) gets
+# here as well: the system hands every .exe program that is started directly to
+# this program (/etc/binfmt.d/personal-os-exe.conf).
 #
 # .exe programs are started inside personal-os-sandbox, which hides the
 # rest of your files from them (see that program for what it does and does not
@@ -34,6 +39,9 @@ FORCE=0
 DETECT_ONLY=0
 DOTNET_ONLY=0
 NOTE=
+LASTSAY=
+BUSYPID=
+EXTRA=
 LAYER=none
 LAYERNAME=
 REQCMD=
@@ -44,15 +52,16 @@ NOSANDBOX=0
 SHAREARGS=
 SBX=personal-os-sandbox
 
-say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+say() { LASTSAY=$*; printf '%s: %s\n' "$PROG" "$*" >&2; }
 
 usage() {
   cat >&2 <<EOF
-Usage: $PROG [options] [--] FILE
+Usage: $PROG [options] [--] FILE [WORDS...]
 
 Opens FILE with the right layer: programs made for Personal OS (native),
 .exe and .msi files (Wine), .app programs (Darling), .apk phone apps
-(Waydroid), or, for a disc image (.iso), a virtual PC.
+(Waydroid), or, for a disc image (.iso), a virtual PC. WORDS after the
+file are given to the program (a .exe program or a native one).
 
   --detect       print the detected file type and stop
   --detect-dotnet
@@ -209,7 +218,7 @@ plan() {
         NOTE="This program is not marked as executable. Run: chmod +x $(quote "$file")"
         return 4
       fi
-      CMDSTR=$(quote "$file") ;;
+      CMDSTR=$(quote "$file")$EXTRA ;;
     native-deb)
       # Not offered for a double-click (see data/personal-os-open.desktop): a
       # package runs its own set-up programs as administrator.
@@ -221,7 +230,7 @@ plan() {
       CMDSTR="flatpak install -y $(quote "$file")" ;;
     exe)
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
-      CMDSTR="wine $(quote "$file")" ;;
+      CMDSTR="wine $(quote "$file")$EXTRA" ;;
     msi)
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
       CMDSTR="wine msiexec /i $(quote "$file")" ;;
@@ -253,6 +262,9 @@ plan() {
     *)
       LAYER=none
       NOTE="This file type is not recognised."
+      if [ "$(hex "$file" 0 2)" = 4d5a ]; then
+        NOTE="This looks like a very old DOS or 16-bit PC program, or a damaged download. Personal OS runs 32-bit and 64-bit PC programs, so it was not started."
+      fi
       return 4 ;;
   esac
   return 0
@@ -284,6 +296,32 @@ has_window() {
   [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && command -v personal-os-settings >/dev/null 2>&1
 }
 
+# stop CODE [MESSAGE]: end with CODE, after saying MESSAGE (or, with none, the last thing that was said).
+# Started from the file manager there is no terminal to read it on, so it is shown in a small window as
+# well: without that a double-click that cannot work would look as if nothing at all had happened.
+stop() {
+  _code=$1
+  [ $# -lt 2 ] || say "$2"
+  if [ "$_code" -ne 0 ] && [ -n "$LASTSAY" ] && [ "$DRY" -eq 0 ] && has_window; then
+    personal-os-settings ask --title "This could not be opened" --text "$LASTSAY" --ok OK --cancel "" >/dev/null 2>&1 || true
+  fi
+  exit "$_code"
+}
+
+# busy_start TITLE TEXT SECONDS / busy_stop: a small window that says that something takes a while, while
+# it takes it (only when there is no terminal: a terminal gets the line that was printed instead)
+busy_start() {
+  BUSYPID=
+  if [ "$DRY" -eq 0 ] && has_window; then
+    personal-os-settings busy --title "$1" --text "$2" --seconds "$3" >/dev/null 2>&1 &
+    BUSYPID=$!
+  fi
+}
+busy_stop() {
+  if [ -n "$BUSYPID" ]; then kill "$BUSYPID" 2>/dev/null || true; fi
+  BUSYPID=
+}
+
 # The .exe drive: where it is, and setting it up. Wine fills a new drive
 # with its own copy of a system folder tree, which takes about a minute.
 # Wine's own set-up would offer to download two add-ons (for .NET programs and
@@ -300,9 +338,11 @@ prepare_exe() {
   _drive=$(wine_drive)
   if [ -f "$_drive/system.reg" ]; then return 0; fi
   say "setting up your .exe drive (once, about a minute): $_drive"
+  busy_start "Setting up PC programs" "Your own drive for .exe programs is being made. This happens once and takes about a minute or two; the program opens by itself afterwards." 900
   WINEDLLOVERRIDES='mscoree=d;mshtml=d' WINEDEBUG=${WINEDEBUG:--all} \
     "$SBX" --wineprefix "$_drive" -- wineboot --init
   _rc=$?
+  busy_stop
   if [ ! -f "$_drive/system.reg" ]; then
     say "the .exe drive could not be set up (wineboot ended with status $_rc)."
     return 1
@@ -354,7 +394,9 @@ ensure_mono() {
     return 0
   fi
   say "setting up .NET in your .exe drive (once, a few seconds)"
+  busy_start "Setting up .NET" "The runtime that .NET programs need is being put into your .exe drive. This happens once and takes a few seconds." 600
   WINEDEBUG=${WINEDEBUG:--all} "$SBX" --wineprefix "$(wine_drive)" -- wine msiexec /i "$_msi" /qn
+  busy_stop
   if ! mono_in_drive; then
     say "the .NET runtime could not be put into your .exe drive; the program may not start."
   fi
@@ -604,9 +646,11 @@ while [ $# -gt 0 ]; do
       SHAREARGS="$SHAREARGS --share $(quote "$2")"
       shift ;;
     -h|--help)    usage; exit 0 ;;
-    --)           shift; FILE=${1-}; break ;;
-    -*)           say "unknown option: $1"; usage; exit 2 ;;
-    *)            FILE=$1 ;;
+    --)           shift; FILE=${1-}; [ $# -eq 0 ] || shift
+                  for _w in "$@"; do EXTRA="$EXTRA $(quote "$_w")"; done
+                  break ;;
+    -*)           if [ -n "$FILE" ]; then EXTRA="$EXTRA $(quote "$1")"; else say "unknown option: $1"; usage; exit 2; fi ;;
+    *)            if [ -z "$FILE" ]; then FILE=$1; else EXTRA="$EXTRA $(quote "$1")"; fi ;;
   esac
   shift
 done
@@ -633,8 +677,7 @@ fi
 if [ -z "$FILE" ]; then usage; exit 2; fi
 
 if [ ! -e "$FILE" ]; then
-  say "no such file: $FILE"
-  exit 2
+  stop 2 "no such file: $FILE"
 fi
 
 # Make the path absolute so layers that change directory still find it.
@@ -656,8 +699,7 @@ if [ "$DOTNET_ONLY" -eq 1 ]; then
 fi
 
 if ! plan "$KIND" "$ABS"; then
-  say "$NOTE"
-  exit 4
+  stop 4 "$NOTE"
 fi
 
 if [ -n "$REQCMD" ] && [ "$LAYER" != core ]; then
@@ -672,12 +714,10 @@ if [ -n "$REQCMD" ] && [ "$LAYER" != core ]; then
       # No terminal to say it on: show the page where it can be turned on.
       exec personal-os-settings apps --want "$(module_of "$LAYER")" --file "$ABS"
     fi
-    say "$_why"
-    exit 3
+    stop 3 "$_why"
   fi
 elif [ -n "$REQCMD" ] && ! command -v "$REQCMD" >/dev/null 2>&1; then
-  say "the ${LAYERNAME} is not installed."
-  exit 3
+  stop 3 "the ${LAYERNAME} is not installed."
 fi
 
 if [ "$SANDBOX" -eq 1 ]; then
@@ -685,12 +725,10 @@ if [ "$SANDBOX" -eq 1 ]; then
     say "warning: starting this .exe program without the sandbox. It can read and change everything your user account can."
   else
     if ! command -v "$SBX" >/dev/null 2>&1; then
-      say "the sandbox ($SBX) is not installed, so this .exe program was not started. Install it, or use --no-sandbox if you accept the risk."
-      exit 3
+      stop 3 "the sandbox ($SBX) is not installed, so this .exe program was not started. Install it, or use --no-sandbox if you accept the risk."
     fi
     if [ -z "${HOME:-}" ]; then
-      say "HOME is not set, so there is no place for the .exe drive."
-      exit 2
+      stop 2 "HOME is not set, so there is no place for the .exe drive."
     fi
     WINEDRIVE=$(wine_drive)
     # A program that lives in the .exe drive can be reached already. Sharing
@@ -721,13 +759,12 @@ fi
 # (PERSONAL_OS_TEST_UID exists for the tests; it only changes this check.)
 RUN_UID=${PERSONAL_OS_TEST_UID:-$(id -u)}
 if [ "$RUN_UID" = 0 ]; then
-  say "refusing to run programs as root: an .exe, .app or .apk program must not get full control of the computer. Log in as a normal user and try again."
-  exit 6
+  stop 6 "refusing to run programs as root: an .exe, .app or .apk program must not get full control of the computer. Log in as a normal user and try again."
 fi
 
 if [ "$LAYER" = waydroid ]; then
-  ensure_phone || exit 5
-  phone_open "$ABS" || exit 5
+  ensure_phone || stop 5
+  phone_open "$ABS" || stop 5
 fi
 
 if [ "$LAYER" = wine ]; then
@@ -736,9 +773,15 @@ if [ "$LAYER" = wine ]; then
   : "${WINEDEBUG:=-all}"
   export WINEDEBUG
   if [ "$NOSANDBOX" -eq 0 ]; then
-    prepare_exe || exit 5
+    prepare_exe || stop 5
     if needs_dotnet "$ABS"; then ensure_mono; fi
   fi
+fi
+
+# A PC program takes a few seconds to show its window; from the file manager nothing would seem to
+# happen meanwhile, so a small notice says that it is on its way.
+if [ "$LAYER" = wine ] && has_window && command -v notify-send >/dev/null 2>&1; then
+  notify-send --app-name=open-app --icon=personal-os-settings "Opening a PC program" "It can take a few seconds to start." >/dev/null 2>&1 || true
 fi
 
 # Every program opened here is an app of its own: one that tries to take the

@@ -14,4 +14,6 @@
     <font place="MenuItem"><name>@menu.font@</name><size>@menu.size@</size></font>
     <font place="OnScreenDisplay"><name>@menu.font@</name><size>@menu.size@</size></font>
   </theme>
+  <!-- the room the rail keeps for itself: windows are put and made full size beside it, not under it -->
+  <margin top="@_margin_top@" bottom="@_margin_bottom@" left="@_margin_left@" right="@_margin_right@" />
   <!-- personal-os-look: end -->
