@@ -20,7 +20,7 @@ dpkg -i "$DEB"
 VERSION=$(dpkg-deb -f "$DEB" Version)
 mkdir -p /var/lib/personal-os/update/current
 cp "$DEB" "/var/lib/personal-os/update/current/personal-os_${VERSION}_all.deb"
-rm -rf /usr/share/personal-os-build
+rm -f "$DEB"
 
 # Everything the package put in place must be there.
 for f in /usr/local/bin/open-app /usr/lib/os-release /etc/issue /usr/share/personal-os/package-overrides; do
@@ -63,3 +63,24 @@ if [ -f /usr/share/keyrings/personal-os-archive.asc ] && grep -q '^SOURCE_URL=ht
     exit 1
   fi
 fi
+
+# The live session's desktop menu has an entry for the installer; the menu in
+# the package (what an installed system keeps, and what updates bring) has
+# none. The live version was put beside the package by the build (see
+# image/build.sh); the first start after an installation takes the entry out
+# again, which gives exactly the package's menu.
+LIVE_MENU=/usr/share/personal-os-build/menu.xml.live
+if [ ! -f "$LIVE_MENU" ]; then
+  echo "personal-os: $LIVE_MENU is missing; the build did not put the live menu in the image" >&2
+  exit 1
+fi
+cp "$LIVE_MENU" /etc/skel/.config/labwc/menu.xml
+if ! grep -q '<item label="Install Personal OS">' /etc/skel/.config/labwc/menu.xml; then
+  echo "personal-os: the live menu has no entry for the installer" >&2
+  exit 1
+fi
+# What the installer needs came with the build too, at its places (not in the package).
+for f in /usr/local/bin/personal-os-install /usr/share/applications/personal-os-install.desktop /etc/calamares/modules/users.conf; do
+  if [ ! -e "$f" ]; then echo "personal-os: $f is not there" >&2; exit 1; fi
+done
+rm -rf /usr/share/personal-os-build

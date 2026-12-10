@@ -605,7 +605,6 @@ cmd_notify() {
   [ "$(mode)" != off ] || return 0
   _dir=$(state_home)
   mkdir -p "$_dir" 2>/dev/null || return 0
-  _seen=$(cat "$_dir/update-notified" 2>/dev/null)
   _key=
   _title=
   _text=
@@ -638,12 +637,26 @@ cmd_notify() {
     _text="$_text Open Settings, Updates, to install."
     [ "$(mode)" != auto ] || _key=
   fi
-  if [ -n "$_key" ] && [ "$_key" != "$_seen" ]; then
-    send "$_title" "$_text"
-    printf '%s\n' "$_key" > "$_dir/update-notified"
+  if [ -n "$_key" ]; then
+    # One at a time, and the key is written before the notice is sent: the file that starts this changes
+    # more than once while a check runs, so two of these can start together, and both would find the key not
+    # written yet (the first cloud run with updates showed two identical notices).
+    if command -v flock >/dev/null 2>&1; then
+      { flock -w 20 8 && tell_once; } 8>>"$_dir/update-notified.lock" 2>/dev/null || true
+    else
+      tell_once
+    fi
   fi
   signal_panel
   return 0
+}
+
+tell_once() { # uses _dir _key _title _text of cmd_notify
+  _seen=$(cat "$_dir/update-notified" 2>/dev/null)
+  if [ "$_key" != "$_seen" ]; then
+    printf '%s\n' "$_key" > "$_dir/update-notified"
+    send "$_title" "$_text"
+  fi
 }
 
 cmd_badge() {

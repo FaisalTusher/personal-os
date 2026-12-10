@@ -1182,8 +1182,9 @@ def rail_json(v, d, hook):
             module("battery", dict({"format": " ", "format-charging": " ", "states": {"warning": 20, "critical": 10}},
                                    **tip("text.battery")))
         elif item == "updates":
+            # shown only while there is something to tell (the program says nothing in its text otherwise)
             module("custom/updates", {"format": " ", "exec": "personal-os-update badge", "return-type": "json",
-                                      "interval": 900, "signal": 8, "tooltip": True,
+                                      "interval": 900, "signal": 8, "tooltip": True, "hide-empty-text": True,
                                       "on-click": run_("personal-os-settings updates")})
         elif item == "dial":
             module("memory", dict({"interval": 5, "format": " ",

@@ -259,9 +259,10 @@ for bad in 'http://example.com/x/' 'ftp://example.com/' 'https://exa mple.com/' 
   esac
   check "bad-address-$(printf '%s' "$bad" | tr -c 'A-Za-z0-9\n' '_')" no "$([ -f "$A/etc/apt/sources.list.d/personal-os.sources" ] && echo yes || echo no)"
 done
-# (a name that can never exist, so that the check below cannot reach any real server)
+# (a name that can never exist, so that the check below cannot reach any real server; and no proxy is
+# asked either, so that nothing leaves the machine at all)
 printf 'SOURCE_URL=https://updates.invalid/updates\n' > "$W/update.conf"
-up check >/dev/null 2>&1
+( unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; up check >/dev/null 2>&1 )
 check good-address-gets-slash yes "$(grep -q '^URIs: https://updates.invalid/updates/$' "$A/etc/apt/sources.list.d/personal-os.sources" && echo yes || echo no)"
 
 # ---- 5. a source that must not be believed -------------------------------------------------------------------
@@ -539,6 +540,23 @@ check_has notify-text "$n" 'Personal OS 0\.2\.1 is ready\. Open Settings, Update
 check_has notify-app "$n" -- '--app-name=personal-os-update'
 up notify
 check notify-not-twice 1 "$(grep -c . "$W/notify.log")"
+# Several at once (the file that starts them changes more than once during a check): one notice, whatever
+# the order. The stand-in is slow on purpose, so that a second one would find the key not written yet.
+new_world
+up check >/dev/null 2>&1
+cat > "$W/bin/notify-send-fake" <<STANDIN
+#!/bin/sh
+sleep 0.3
+printf '%s\n' "\$*" >> "$W/notify.log"
+STANDIN
+for _i in 1 2 3 4 5 6 7 8; do up notify & done
+wait
+check notify-at-once-sends-one 1 "$(grep -c . "$W/notify.log")"
+check notify-at-once-key-written yes "$([ -s "$W/user-state/update-notified" ] && echo yes || echo no)"
+cat > "$W/bin/notify-send-fake" <<STANDIN
+#!/bin/sh
+printf '%s\n' "\$*" >> "$W/notify.log"
+STANDIN
 mkpkg 0.2.2 "Even newer." >/dev/null 2>&1
 sh "$MAKEREPO" --deb "$T/debs/personal-os_0.2.2_all.deb" --out "$T/repo" --sign "$FPR" --gnupghome "$T/key/home" >/dev/null 2>&1
 up check >/dev/null 2>&1
@@ -679,6 +697,8 @@ real_query = subprocess.run(["sh", "-c", "command -v dpkg-query"], capture_outpu
 stub("personal-os-update", 'exec sh "%s" "$@"' % UPDATE)
 stub("pgrep", "echo 1")
 stub("sleep", "exit 0")
+stub("pkill", "exit 0")                 # (the real one would match the text of this very script and end it)
+stub("personal-os-settings", "exit 0")  # the page that the real run takes a picture of
 stub("makoctl", 'cat "%s/notify.log" 2>/dev/null' % W)
 stub("dpkg-query", 'exec "%s" --admindir="%s/var/lib/dpkg" "$@"' % (real_query, A))
 text = bt.update_parts((public, port), "")[1]
@@ -687,6 +707,10 @@ for before, after in (("STATE=/var/lib/personal-os/update", "STATE=%s/state" % W
                       ("/usr/local/bin/personal-os-settings", "%s/usr/local/bin/personal-os-settings" % A),
                       ("/etc/apt/sources.list.d/personal-os.sources", "%s/etc/apt/sources.list.d/personal-os.sources" % A),
                       ("/etc/apt/sources.list /etc/apt/sources.list.d/*", "%s/etc/apt/sources.list %s/etc/apt/sources.list.d/*" % (A, A)),
+                      # (the installer's files and the menus: those of this made-up system, not of the computer the test runs on)
+                      ("for _f in /etc/calamares /usr/share/calamares /usr/local/bin/personal-os-install /usr/share/applications/personal-os-install.desktop /usr/local/share/applications/calamares-install-debian.desktop;",
+                       "for _f in %s/etc/calamares %s/usr/share/calamares %s/usr/local/bin/personal-os-install %s/usr/share/applications/personal-os-install.desktop %s/usr/local/share/applications/calamares-install-debian.desktop;" % ((A,) * 5)),
+                      ("cat /etc/skel/.config/labwc/menu.xml \"/home/$U/.config/labwc/menu.xml\"", "cat %s/etc/skel/.config/labwc/menu.xml %s/home/x/.config/labwc/menu.xml" % (A, A)),
                       ("/etc/personal-os/update.conf", "%s/system-update.conf" % W),
                       ("UD=/var/tmp/update-e2e", "UD=%s/ud" % W),
                       (r"10\.0\.2\.2", r"127\.0\.0\.1"),

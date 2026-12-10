@@ -306,11 +306,34 @@ stage() {
   chmod 0440 "$inc/etc/sudoers.d/10-personal-os"
   chmod 0755 "$cfg"/hooks/live/*personal-os*.hook.chroot
 
+  # What only the live session needs (the installer, and its entry in the
+  # desktop's menu) is not in the package: an installed system has had those
+  # taken away, and an update must not bring them back. live-build copies
+  # them in at their places (before the hooks run); the hook
+  # 0500-personal-os-package puts the menu's live version over the package's
+  # one. The package's menu has no entry for the installer; the same sed
+  # expression is in security/personal-os-firstboot-harden, so that the
+  # menu of an installed system is exactly the package's.
+  live=$cfg/includes.chroot_after_packages
+  _list=${PERSONAL_OS_LIVE_ONLY_LIST:-$HERE/live-only.list}
+  [ -f "$_list" ] || die "the list of what only the live session needs is missing: $_list"
+  while read -r _p; do
+    case $_p in ''|'#'*) continue ;; esac
+    [ -e "$inc/$_p" ] || die "image/live-only.list: $_p is not in the tree"
+    mkdir -p "$live/$(dirname "$_p")"
+    mv "$inc/$_p" "$live/$_p"
+  done < "$_list"
+  _menu=etc/skel/.config/labwc/menu.xml
+  mkdir -p "$live/usr/share/personal-os-build"
+  cp "$inc/$_menu" "$live/usr/share/personal-os-build/menu.xml.live"
+  sed '/<item label="Install Personal OS">/,/<\/item>/d' "$live/usr/share/personal-os-build/menu.xml.live" > "$inc/$_menu"
+  chmod 0644 "$inc/$_menu" "$live/usr/share/personal-os-build/menu.xml.live"
+
   # The package: everything in the tree above, as one .deb. It is put in the
-  # image as the only file live-build copies in itself, and the hook
-  # 0500-personal-os-package installs it after all other packages (so that a
-  # file of another package that one of ours replaces is there to be put
-  # aside first). Later versions of it are what the updates are made of.
+  # image beside the files above, and the hook 0500-personal-os-package
+  # installs it after all other packages (so that a file of another package
+  # that one of ours replaces is there to be put aside first). Later versions
+  # of it are what the updates are made of.
   rm -rf "$cfg/packages.chroot"
   _debdir=$inc.deb
   rm -rf "$_debdir"

@@ -70,6 +70,18 @@ check stage-exit 0 "$?"
 OV=$T/work/pkgroot
 [ -d "$OV" ] || { echo "cannot continue: the overlay was not staged"; cat "$T/stage.log"; exit 1; }
 
+# $OV is what the package holds. What only the live session has (the installer and its menu entry, see
+# image/live-only.list) is put in the image beside it; $ALL is the two together, as the image's files are
+# when the build is done: the installer's files at their places, and the desktop menu with its entry.
+LIVEDIR=$T/work/config/includes.chroot_after_packages
+ALL=$T/all-files
+rm -rf "$ALL"; mkdir -p "$ALL"
+cp -R "$OV/." "$ALL/"
+cp -R "$LIVEDIR/." "$ALL/"
+chmod -R u+rwX "$ALL"
+cp "$LIVEDIR/usr/share/personal-os-build/menu.xml.live" "$ALL/etc/skel/.config/labwc/menu.xml"
+rm -rf "$ALL/usr/share/personal-os-build"
+
 # What the desktop shows (the rail, the launcher, the notices, the programs' style) is made at every start
 # by the look tool from its templates, into the account's own folder; the new-account folder holds none of
 # it. So the checks below that look at those files look at what the staged tool makes for a new account.
@@ -655,7 +667,7 @@ mkstatus() { # FILE PACKAGE...
 
 IMG=$T/image
 rm -rf "$IMG"
-cp -R "$OV" "$IMG"
+cp -R "$ALL" "$IMG"
 chmod -R u+rwX "$IMG"
 mkdir -p "$IMG/var/lib/dpkg" "$IMG/etc/systemd/system/multi-user.target.wants" "$IMG/etc/systemd/system/getty@tty1.service.d"
 # shellcheck disable=SC2086  # a word list on purpose
@@ -729,7 +741,7 @@ rm -rf "$T/m"; cp -R "$IMG" "$T/m"; chmod -R u+rwX "$T/m"; M=$T/m; m_no_installe
 run_audit --profile image --root "$T/m"
 check_has installer-absent-skips "$OUT" '^SKIP +INSTALLER +no installer settings here'
 check installer-absent-exit 0 "$RC"
-run_audit --profile overlay --root "$OV"
+run_audit --profile overlay --root "$ALL"
 check_has installer-overlay-skips-word-list "$OUT" '^SKIP +INSTALLER +the installer.s word list is not checked in the overlay profile'
 check_has installer-overlay-skips-tools "$OUT" '^SKIP +INSTALLER +the installer.s tools are not checked in the overlay profile'
 check_has installer-overlay-skips-look "$OUT" '^SKIP +INSTALLER +the installer.s look and first page are not checked here'
@@ -1065,8 +1077,8 @@ mkfirst() { # DIR
   mkdir -p "$1/usr/share/applications" "$1/usr/local/bin" "$1/etc/skel/.config/labwc" "$1/home/alice/.config/labwc" "$1/home/bob/.config/labwc"
   : > "$1/usr/share/applications/personal-os-install.desktop"; : > "$1/usr/share/applications/other.desktop"
   : > "$1/usr/local/bin/personal-os-install"; : > "$1/usr/local/bin/open-app"
-  cp "$OV/etc/skel/.config/labwc/menu.xml" "$1/etc/skel/.config/labwc/menu.xml"
-  cp "$OV/etc/skel/.config/labwc/menu.xml" "$1/home/alice/.config/labwc/menu.xml"
+  cp "$ALL/etc/skel/.config/labwc/menu.xml" "$1/etc/skel/.config/labwc/menu.xml"
+  cp "$ALL/etc/skel/.config/labwc/menu.xml" "$1/home/alice/.config/labwc/menu.xml"
   chmod 0600 "$1/home/alice/.config/labwc/menu.xml"
   printf '<openbox_menu><menu id="root-menu"><item label="Mine"><action name="Exit" /></item></menu></openbox_menu>\n' > "$1/home/bob/.config/labwc/menu.xml"
   printf '[Service]\nEnvironment=KEEP=me\n' > "$1/etc/systemd/system/getty@tty1.service.d/other.conf"
@@ -1108,6 +1120,20 @@ for m in "$F/etc/skel/.config/labwc/menu.xml" "$F/home/alice/.config/labwc/menu.
   fi
 done
 check first-menu-keeps-permissions 600 "$(stat -c %a "$F/home/alice/.config/labwc/menu.xml")"
+# The menu an installed system has after its first start is exactly the one in the package (the entry for the
+# installer is not in the package), so that an update finds nothing of the user's in it and replaces it, and
+# does not leave a "kept" copy beside it (the first cloud build with updates found one).
+check first-menu-is-the-packages-menu same "$(cmp -s "$F/etc/skel/.config/labwc/menu.xml" "$OV/etc/skel/.config/labwc/menu.xml" && echo same || echo different)"
+check first-menu-of-an-account-is-the-packages-menu same "$(cmp -s "$F/home/alice/.config/labwc/menu.xml" "$OV/etc/skel/.config/labwc/menu.xml" && echo same || echo different)"
+# ... and everything the build keeps out of the package is taken away by it
+mkfirst "$T/first-list"
+LIVELIST=$(grep -v '^#' "$REPO/image/live-only.list" | grep -v '^$')
+for p in $LIVELIST; do
+  mkdir -p "$T/first-list/$(dirname "$p")"
+  [ -e "$T/first-list/$p" ] || : > "$T/first-list/$p"
+done
+PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$T/first-list" >/dev/null 2>&1
+check first-takes-away-everything-live-only "" "$(for p in $LIVELIST; do [ -e "$T/first-list/$p" ] && echo "$p"; done)"
 check first-own-menu-untouched 1 "$(grep -c 'label="Mine"' "$F/home/bob/.config/labwc/menu.xml")"
 check first-no-temp-files "" "$(find "$F" -name '*personal-os-tmp*' | head -n 1)"
 check first-other-dropin-kept yes "$([ -e "$F/etc/systemd/system/getty@tty1.service.d/other.conf" ] && echo yes || echo no)"
@@ -1527,15 +1553,43 @@ WORK=$T/work sh "$BUILD" --stage-only >/dev/null 2>&1
 check build-restage-keeps-lb-files yes "$([ -f "$T/work/config/package-lists/live.list.chroot" ] && echo yes || echo no)"
 check build-restage-drops-stale no "$([ -e "$T/work/pkgroot/etc/stale-file" ] && echo yes || echo no)"
 check build-restage-empties-old-name no "$([ -e "$T/work/config/includes.chroot" ] && echo yes || echo no)"
-# the only file live-build is given to copy in is the package
-check build-include-folder-holds-only-the-package "/usr/share/personal-os-build/personal-os.deb" \
-  "$(cd "$T/work/config/includes.chroot_after_packages" && find . -type f | sed 's|^\./|/|')"
+# What live-build is given to copy in: the package, the desktop menu of the live session, and the files that
+# image/live-only.list names (the installer): nothing else. An installed system must not get any of the
+# latter back from an update, so none of them is in the package.
+INC=$T/work/config/includes.chroot_after_packages
+LIST=$(grep -v '^#' "$REPO/image/live-only.list" | grep -v '^$')
+check build-live-only-list-is-not-empty yes "$([ -n "$LIST" ] && echo yes || echo no)"
+check build-include-folder-holds-the-package-and-the-live-menu \
+  "usr/share/personal-os-build/menu.xml.live usr/share/personal-os-build/personal-os.deb" \
+  "$(find "$INC/usr/share/personal-os-build" -type f -printf 'usr/share/personal-os-build/%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+check build-include-folder-holds-nothing-else "" "$(cd "$INC" && find . \( -type f -o -type l \) | sed 's|^\./||' |
+  grep -v '^usr/share/personal-os-build/\(personal-os\.deb\|menu\.xml\.live\)$' | while read -r f; do
+    ok=no
+    for p in $LIST; do case $f in "$p"|"$p"/*) ok=yes ;; esac; done
+    [ $ok = yes ] || echo "$f"
+  done)"
+check build-live-only-paths-are-staged "" "$(for p in $LIST; do [ -e "$INC/$p" ] || echo "$p"; done)"
+check build-live-only-paths-are-not-in-the-package "" "$(for p in $LIST; do [ -e "$OV/$p" ] && echo "$p"; done)"
+# a path in the list that is not in the tree stops the build, and so does a missing list
+printf 'usr/share/nothing-here\n' > "$T/live-only-bad.list"
+out=$(WORK=$T/work7 PERSONAL_OS_LIVE_ONLY_LIST="$T/live-only-bad.list" sh "$BUILD" --stage-only 2>&1); rc=$?
+check build-live-only-bad-path-exit 1 "$rc"
+check_has build-live-only-bad-path-says "$out" 'usr/share/nothing-here is not in the tree'
+out=$(WORK=$T/work7 PERSONAL_OS_LIVE_ONLY_LIST="$T/no-such.list" sh "$BUILD" --stage-only 2>&1); rc=$?
+check build-live-only-missing-list-exit 1 "$rc"
+check_has build-live-only-missing-list-says "$out" 'list of what only the live session needs is missing'
+check build-package-has-no-installer-files "" "$(find "$OV" \( -path '*/calamares*' -o -name 'personal-os-install*' -o -name 'calamares-*' \) | head -n 3)"
+check build-package-menu-has-no-installer-entry 0 "$(grep -c 'Install Personal OS\|personal-os-install' "$OV/etc/skel/.config/labwc/menu.xml")"
+check build-live-menu-has-the-installer-entry 1 "$(grep -c '<item label="Install Personal OS">' "$INC/usr/share/personal-os-build/menu.xml.live")"
+check build-live-menu-is-the-package-menu-with-the-entry yes "$(
+  sed '/<item label="Install Personal OS">/,/<\/item>/d' "$INC/usr/share/personal-os-build/menu.xml.live" | cmp -s - "$OV/etc/skel/.config/labwc/menu.xml" && echo yes || echo no)"
 # the hook reads the package from where the build script puts it, and that is not a folder that
 # live-build empties (its own hook 8070 empties /tmp and /var/tmp before the hooks of ours run: the
 # first cloud build with the package found its file gone)
 HOOKDEB=$(sed -n 's|^DEB=||p' "$REPO/image/config/hooks/live/0500-personal-os-package.hook.chroot")
-check build-hook-reads-where-the-package-is-put "$HOOKDEB" \
-  "$(cd "$T/work/config/includes.chroot_after_packages" && find . -type f | sed 's|^\./|/|')"
+check build-hook-reads-where-the-package-is-put yes "$([ -f "$INC$HOOKDEB" ] && echo yes || echo no)"
+HOOKMENU=$(sed -n 's|^LIVE_MENU=||p' "$REPO/image/config/hooks/live/0500-personal-os-package.hook.chroot")
+check build-hook-reads-where-the-live-menu-is-put yes "$([ -n "$HOOKMENU" ] && [ -f "$INC$HOOKMENU" ] && echo yes || echo no)"
 case $HOOKDEB in /tmp/*|/var/tmp/*) _emptied=yes ;; *) _emptied=no ;; esac
 check build-package-not-in-a-folder-live-build-empties no "$_emptied"
 check build-hook-removes-the-staged-package yes "$(grep -q '^rm -rf /usr/share/personal-os-build$' "$REPO/image/config/hooks/live/0500-personal-os-package.hook.chroot" && echo yes || echo no)"
@@ -2019,7 +2073,7 @@ fi
 # ---- 14. starting the installer --------------------------------------------------
 # personal-os-install with stand-ins for sudo, xhost, pkexec and calamares.
 
-INST=$OV/usr/local/bin/personal-os-install
+INST=$ALL/usr/local/bin/personal-os-install
 IB=$T/instbin
 mkdir -p "$IB" "$T/instbase"
 for c in grep sh mv cat printf env; do
@@ -2098,13 +2152,13 @@ for missing in calamares pkexec xhost sudo; do
   check_has "install-missing-$missing-says" "$OUT_I" "'$missing' is not on this image"
 done
 # the menu entry and the launcher agree on the name
-check install-menu-entry 1 "$(grep -c '<command>personal-os-install</command>' "$OV/etc/skel/.config/labwc/menu.xml")"
+check install-menu-entry 1 "$(grep -c '<command>personal-os-install</command>' "$ALL/etc/skel/.config/labwc/menu.xml")"
 
 # ---- 15. the installer's settings -------------------------------------------------
 
 # Debian's list uses "remove", which fails the whole installation when apt does
 # not know one name; ours must use try_remove and take the installer off too.
-PKGCONF=$OV/etc/calamares/modules/packages.conf
+PKGCONF=$ALL/etc/calamares/modules/packages.conf
 if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null; then
   got=$(python3 -I -c '
 import sys, yaml
@@ -2130,7 +2184,7 @@ else
 fi
 
 # The account rules: Debian's file, with a minimum length for the password.
-USERSCONF=$OV/etc/calamares/modules/users.conf
+USERSCONF=$ALL/etc/calamares/modules/users.conf
 if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null; then
   got=$(python3 -I -c '
 import sys, yaml
@@ -2143,7 +2197,7 @@ fi
 check_has guard-hook-checks-users-conf "$(cat "$T/work/config/hooks/live/5150-personal-os-installer.hook.chroot")" '^owned /etc/calamares/modules/users\.conf$'
 
 # The last package-source step: keep the image's own list, never write plain http.
-SF=$OV/usr/share/calamares/helpers/calamares-sources-final
+SF=$ALL/usr/share/calamares/helpers/calamares-sources-final
 check sources-final-executable yes "$([ -x "$SF" ] && echo yes || echo no)"
 check_lacks sources-final-no-http "$(grep -v '^[[:space:]]*#' "$SF")" 'http://|backports|deb-src'
 check_lacks sources-final-no-placeholders "$(cat "$SF")" '@[A-Z]+@'
@@ -2279,7 +2333,7 @@ EOF
 # Window names the rail maps to one of our menu entries (the installer calls
 # its window "io.calamares.calamares"): the entry has to be in the image, and
 # so has the program it starts, or the entry counts as not there at all.
-check look-rail-mapped-windows "" "$(python3 - "$OV" "$RAIL" <<'EOF'
+check look-rail-mapped-windows "" "$(python3 - "$ALL" "$RAIL" <<'EOF'
 import json, os, re, sys
 root = sys.argv[1]
 rail = json.load(open(sys.argv[2]))
@@ -2324,7 +2378,7 @@ done
 check look-program-icons-present "" "$missing"
 
 # friendlier names in the launcher, and nothing there that is not for people
-APPS=$OV/usr/local/share/applications
+APPS=$ALL/usr/local/share/applications
 check look-files-name "Name=Files" "$(grep '^Name=' "$APPS/pcmanfm.desktop")"
 check look-terminal-name "Name=Terminal" "$(grep '^Name=' "$APPS/foot.desktop")"
 for hidden in footclient foot-server pcmanfm-desktop-pref htop calamares-install-debian; do
@@ -2336,7 +2390,7 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
   done
 fi
 missing=
-for f in "$APPS"/*.desktop "$OV"/usr/share/applications/*.desktop; do
+for f in "$APPS"/*.desktop "$ALL"/usr/share/applications/*.desktop; do
   icon=$(sed -n 's/^Icon=//p' "$f")
   [ -z "$icon" ] || [ -s "$OV/usr/share/icons/hicolor/48x48/apps/$icon.png" ] || missing="$missing $icon"
 done
@@ -2462,7 +2516,7 @@ check_has firewall-answers-group-queries "$(cat "$OV/etc/nftables.conf")" 'icmpv
 # place, run for real against made-up copies (inside bubblewrap).
 LOOKHOOK=$T/work/config/hooks/live/5160-personal-os-installer-look.hook.chroot
 check installer-look-hook-staged yes "$([ -x "$LOOKHOOK" ] && echo yes || echo no)"
-BRAND=$OV/etc/calamares/branding/personal-os
+BRAND=$ALL/etc/calamares/branding/personal-os
 check_has installer-brand-name "$(cat "$BRAND/branding.desc")" '^    productName: +Personal OS$'
 # The installed system is called Personal OS; the boot loader's folder on the
 # EFI partition is kept "debian" by the hook below and by the start-up menu's
@@ -2494,7 +2548,7 @@ EOF
 check_has installer-style-next-button "$(cat "$QSS")" '^#view-button-next \{ background-color: #ffc23d;'
 check_has installer-style-keeps-sidebar "$(cat "$QSS")" '^#sidebarApp QListView \{ background-color: transparent;'
 check installer-style-no-outside-files "" "$(grep -n 'url(' "$QSS")"
-check installer-no-copied-settings "" "$(find "$OV/etc/calamares" -maxdepth 1 -name settings.conf; find "$OV/etc/calamares/modules" -name welcome.conf)"
+check installer-no-copied-settings "" "$(find "$ALL/etc/calamares" -maxdepth 1 -name settings.conf; find "$ALL/etc/calamares/modules" -name welcome.conf)"
 if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / true 2>/dev/null; then
   mkcal() {     # a made-up /etc/calamares as Debian ships it, plus our branding folder
     rm -rf "$T/caletc"; mkdir -p "$T/caletc/calamares/modules" "$T/caletc/calamares/branding"
@@ -2520,7 +2574,7 @@ import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 print(d["requirements"]["requiredStorage"], d["requirements"]["internetCheckUrl"], d["showSupportUrl"])' "$T/cal/modules/welcome.conf" 2>&1)"
   fi
-  check installer-look-leaves-nothing-behind "" "$(ls "$T/cal/modules" | grep -v '^\(welcome\|bootloader\)\.conf$')"
+  check installer-look-leaves-nothing-behind "" "$(find "$T/cal/modules" -mindepth 1 -maxdepth 1 ! -name welcome.conf ! -name bootloader.conf -printf '%f\n')"
   check installer-look-efi-folder-stays-debian 'efiBootloaderId: "debian"' "$(grep '^efiBootloaderId' "$T/cal/modules/bootloader.conf")"
   check installer-look-keeps-debians-boot-settings 7 "$(grep -c -E '^(efiBootLoader|kernel|timeout|grubInstall|grubMkconfig|grubCfg|installEFIFallback):' "$T/cal/modules/bootloader.conf")"
   check installer-look-boot-settings-still-yaml ok "$(python3 - "$T/cal/modules/bootloader.conf" <<'EOF'
@@ -2687,15 +2741,6 @@ screen locked: 0
 update timer: enabled active
 update notice unit: enabled
 notices program running: 1
-look check: Nothing wrong with the look.
-look settings count: 234; changed to begin with: 0
-making the look's files again takes (ms): 120
-look set the clock: exit status 0; 
-after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 1; the minutes': 1; seconds on the rail: 2
-look preset daylight: exit status 0; 
-after the light look: waybar 1, mako 1, labwc 1; the notices program has the light look: 1
-look back to the original: exit status 0; changed settings left: 0
-after going back: waybar 1, mako 1, labwc 1; the hour's colour is gone from the rail's style: 0
 update package: installed 0.2.0
 update client says: No check has been made yet.
 update client badge: {"text":"","class":"none","tooltip":""}
@@ -2736,12 +2781,6 @@ for what, report, uefi, with_chrome, finished in (
         ("no update package", good.replace("update package: installed 0.2.0", "update package: not-installed "), True, False, True),
         ("update client silent", good.replace('update client badge: {"text":"","class":"none","tooltip":""}', "update client badge: "), True, False, True),
         ("no version kept for going back", good.replace("personal-os_0.2.0_all.deb ", ""), True, False, True),
-        ("look has a problem", good.replace("look check: Nothing wrong with the look.", "look check: look.conf line 1: bad"), True, False, True),
-        ("look is slow", good.replace("takes (ms): 120", "takes (ms): 9000"), True, False, True),
-        ("clock colour not on the rail", good.replace("rail's style: 1; the minutes", "rail's style: 0; the minutes"), True, False, True),
-        ("rail stops after the light look", good.replace("after the light look: waybar 1", "after the light look: waybar 0"), True, False, True),
-        ("look does not go back", good.replace("changed settings left: 0", "changed settings left: 3"), True, False, True),
-        ("no look lines at all", "\n".join(l for l in good.splitlines() if not l.startswith(("look ", "after the ", "making the look"))), True, False, True),
         ("chrome missing", good, False, True, True),
         ("chrome failed", chrome.replace("add-chrome: exit status 0", "add-chrome: exit status 5"), False, True, True)):
     print(what + ":", "; ".join(bt.judge(report, uefi, with_chrome, finished)))
@@ -2797,12 +2836,6 @@ no notices program: not seen: notices program running: 1
 no update package: the package personal-os is not installed
 update client silent: the update client does not answer for the rail's mark: update client badge: 
 no version kept for going back: the version of Personal OS that came with the image is not kept for going back
-look has a problem: the look tool found something wrong with the look of a new system: look check: look.conf line 1: bad
-look is slow: making the look's files takes too long or did not run: making the look's files again takes (ms): 9000
-clock colour not on the rail: a change of the clock's colours did not reach the rail, or something stopped: after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 0; the minutes': 1; seconds on the rail: 2
-rail stops after the light look: the light look did not reach the running desktop, or something stopped: after the light look: waybar 0, mako 1, labwc 1; the notices program has the light look: 1
-look does not go back: the look did not go back to the original: look back to the original: exit status 0; changed settings left: 3
-no look lines at all: the look tool found something wrong with the look of a new system: ; the list of settings is not as expected: ; making the look's files takes too long or did not run: ; the look tool could not change the clock's colours: ; a change of the clock's colours did not reach the rail, or something stopped: ; the look tool could not take the light look: ; the light look did not reach the running desktop, or something stopped: ; the look did not go back to the original: 
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
 chrome failed: not seen: add-chrome: exit status 0
 fits the script disk with room to spare: True True
@@ -2828,8 +2861,10 @@ update test, install: exit status 0; now installed: 0.2.1; marker of the new ver
 update test, install said: Downloading Personal OS 0.2.1 ...;Installing Personal OS 0.2.1 ...;Personal OS 0.2.1 is the newest version.
 update test, after the install: labwc 1, waybar 1, mako 1; settings program present; files kept instead of replaced: 0; version kept for going back: personal-os_0.2.0_all.deb 
 update test, the same again: Everything is up to date.
+update test, the installer after the install: files back: 0; entry in the menus: 0
 update test, going back: exit status 0; now installed: 0.2.0; marker: absent; skipped: 0.2.1
 update test, after going back: update offered: 0; skipped: 1; was installed before: 0.2.0; files kept instead of replaced: 0
+update test, the installer after going back: files back: 0; entry in the menus: 0
 update test, left as it was: the test's address in the package sources: 0; in the settings: 0; folder of the test: absent
 """
 table = "level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext\n" \
@@ -2941,6 +2976,16 @@ for name, options in (("plain", {}), ("button word not read", {"read_button": Fa
         "seen" if getattr(installer, "slide_seen", False) else "not seen",
         " ".join("%s x%d" % (c, installer.clicks.count(c)) for c in dict.fromkeys(installer.clicks))))
 
+LOOK = """look check: Nothing wrong with the look.
+look settings count: 234; changed to begin with: 0
+making the look's files again takes (ms): 120
+look set the clock: exit status 0; 
+after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 1; the minutes': 1; seconds on the rail: 2
+look preset daylight: exit status 0; 
+after the light look: waybar 1, mako 1, labwc 1; the notices program has the light look: 1
+look back to the original: exit status 0; changed settings left: 0
+after going back: waybar 1, mako 1, labwc 1; the hour's colour is gone from the rail's style: 0
+"""
 good = """started from: /dev/vda2 ext4  live words on the command line: 0
 secure boot: on  lockdown: none [integrity] confidentiality
 user: uid=1000(tester) gid=1000(tester) groups=1000(tester),27(sudo)
@@ -2982,7 +3027,7 @@ update package: installed 0.2.0
 update client says: No check has been made yet.
 update client badge: {"text":"","class":"none","tooltip":""}
 update version kept for going back: personal-os_0.2.0_all.deb
-""" + STEPS
+""" + LOOK + STEPS
 print("installed, good:", bt.judge_installed(good, True))
 for what, old, new in (
         ("still live", "command line: 0", "command line: 1"),
@@ -2999,7 +3044,7 @@ for what, old, new in (
         ("live sudo rule", "10-personal-os README", "10-personal-os live README"),
         ("live polkit rule", "49-polkit", "sudo_on_live.rules 49-polkit"),
         ("installer files", "installer left over: ", "installer left over: /usr/bin/calamares "),
-        ("installer in menu", "menus: 0", "menus: 2"),
+        ("installer in menu", "installer in the menus: 0", "installer in the menus: 2"),
         ("plain http", "deb https://deb.debian.org", "deb http://deb.debian.org"),
         ("no lock watcher", "running swayidle: 1", "running swayidle: 0"),
         ("locked early", "screen locked: 0 after 85", "screen locked: 1 after 85"),
@@ -3018,6 +3063,13 @@ for what, old, new in (
         ("update timer off", "update timer: enabled active", "update timer: disabled inactive"),
         ("no notices program", "notices program running: 1", "notices program running: 0"),
         ("no version kept for going back", "personal-os_0.2.0_all.deb\n", "\n"),
+        ("look has a problem", "look check: Nothing wrong with the look.", "look check: look.conf line 1: bad"),
+        ("look is slow", "takes (ms): 120", "takes (ms): 9000"),
+        ("clock colour not on the rail", "rail's style: 1; the minutes", "rail's style: 0; the minutes"),
+        ("rail stops after the light look", "after the light look: waybar 1", "after the light look: waybar 0"),
+        ("look does not go back", "changed settings left: 0", "changed settings left: 3"),
+        ("no look lines at all", LOOK, ""),
+        ("installer back after an update", "the installer after the install: files back: 0", "the installer after the install: files back: 3"),
         ("update test silent", STEPS, ""),
         ("update test not run", STEPS, "update test: not run (no staged package in build)\n"),
         ("update install fails", "now installed: 0.2.1; marker of the new version: present; last result: ok", "now installed: 0.2.0; marker of the new version: absent; last result: failed")):
@@ -3109,6 +3161,13 @@ audit: audit: FAIL DISK the system disk is not encrypted
 update timer off: not seen: update timer: enabled active
 no notices program: not seen: notices program running: 1
 no version kept for going back: the version of Personal OS that came with the image is not kept for going back
+look has a problem: the look tool found something wrong with the look of a new system: look check: look.conf line 1: bad
+look is slow: making the look's files takes too long or did not run: making the look's files again takes (ms): 9000
+clock colour not on the rail: a change of the clock's colours did not reach the rail, or something stopped: after the change: waybar 1, mako
+rail stops after the light look: the light look did not reach the running desktop, or something stopped: after the light look: waybar 0, mako 1
+look does not go back: the look did not go back to the original: look back to the original: exit status 0; changed settings left: 3
+no look lines at all: the look tool found something wrong with the look of a new system: ; the list of settings is not as expected: 
+installer back after an update: update: after the installation the installer's files, or its entry in the menu, are back: update test, the ins
 update test silent: the update test did not print anything
 update test not run: 
 update install fails: update: the installation did not go as it should: update test, install: exit status 0; now installed: 0.2.0; m
@@ -3146,8 +3205,10 @@ update test, install: exit status 0; now installed: 0.2.1; marker of the new ver
 update test, install said: Downloading Personal OS 0.2.1 ...;Installing Personal OS 0.2.1 ...;Personal OS 0.2.1 is the newest version.
 update test, after the install: labwc 1, waybar 1, mako 1; settings program present; files kept instead of replaced: 0; version kept for going back: personal-os_0.2.0_all.deb 
 update test, the same again: Everything is up to date.
+update test, the installer after the install: files back: 0; entry in the menus: 0
 update test, going back: exit status 0; now installed: 0.2.0; marker: absent; skipped: 0.2.1
 update test, after going back: update offered: 0; skipped: 1; was installed before: 0.2.0; files kept instead of replaced: 0
+update test, the installer after going back: files back: 0; entry in the menus: 0
 update test, left as it was: the test's address in the package sources: 0; in the settings: 0; folder of the test: absent
 """
 good = static + steps
@@ -3173,6 +3234,10 @@ for what, old, new in (
         ("marker stays after going back", "marker: absent;", "marker: present;"),
         ("skipped version offered again", "update offered: 0; skipped: 1; was installed", "update offered: 1; skipped: 0; was installed"),
         ("files kept after going back", "was installed before: 0.2.0; files kept instead of replaced: 0", "was installed before: 0.2.0; files kept instead of replaced: 4"),
+        ("installer back after the install", "the installer after the install: files back: 0;", "the installer after the install: files back: 3;"),
+        ("installer's menu entry back after the install", "after the install: files back: 0; entry in the menus: 0", "after the install: files back: 0; entry in the menus: 1"),
+        ("installer back after going back", "the installer after going back: files back: 0;", "the installer after going back: files back: 2;"),
+        ("installer line missing", "update test, the installer after going back: files back: 0; entry in the menus: 0\n", ""),
         ("test address left in the package sources", "package sources: 0;", "package sources: 1;"),
         ("test address left in the settings", "in the settings: 0;", "in the settings: 1;"),
         ("test folder left", "folder of the test: absent", "folder of the test: present")):
@@ -3206,6 +3271,10 @@ going back failed: update: going back to the earlier version did not work: updat
 marker stays after going back: update: going back to the earlier version did not work: update test, going back: exit status 0; now installed: 0.2.0; marker: present; skipped: 0.2.1
 skipped version offered again: update: after going back the skipped version is offered again, or files were kept: update test, after going back: update offered: 1; skipped: 0; was i
 files kept after going back: update: after going back the skipped version is offered again, or files were kept: update test, after going back: update offered: 0; skipped: 1; was i
+installer back after the install: update: after the installation the installer's files, or its entry in the menu, are back: update test, the installer after the install: files back: 3;
+installer's menu entry back after the install: update: after the installation the installer's files, or its entry in the menu, are back: update test, the installer after the install: files back: 0;
+installer back after going back: update: after going back the installer's files, or its entry in the menu, are back: update test, the installer after going back: files back: 2; entry 
+installer line missing: update: after going back the installer's files, or its entry in the menu, are back: 
 test address left in the package sources: update: the test did not leave the system as it was: update test, left as it was: the test's address in the package sources: 1; in the settings: 0; fo
 test address left in the settings: update: the test did not leave the system as it was: update test, left as it was: the test's address in the package sources: 0; in the settings: 1; fo
 test folder left: update: the test did not leave the system as it was: update test, left as it was: the test's address in the package sources: 0; in the settings: 0; fo

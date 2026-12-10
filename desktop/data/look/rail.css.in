@@ -52,10 +52,13 @@ window#waybar { background: transparent; }
 #battery { background-size: @rail.icon:px@; @_small_dims@ background-image: url("@_icons@/battery.png"); }
 #battery.charging, #battery.plugged { background-image: url("@_icons@/battery-charging.png"); }
 #battery.warning:not(.charging), #battery.critical:not(.charging) { background-image: url("@_icons@/battery-low.png"); }
-/* Updates: a mark that is there only when something is ready (the panel hides it
-   when the program says nothing), and another when a restart finishes the job. */
+/* Updates: a mark that is there only when something is ready (the panel hides the module while the update
+   program's text is empty, which is what "hide-empty-text" in its settings says), and another when a
+   restart finishes the job. The rule for the idle class is for a panel program that does not know that
+   setting: the module is then invisible and takes no room, instead of showing an arrow with nothing to say. */
 #custom-updates { background-size: @_icon_small@px; @_small_dims@ background-image: url("@_icons@/update.png"); }
 #custom-updates.restart { background-image: url("@_icons@/update-restart.png"); }
+#custom-updates.none { background-image: none; background-color: transparent; min-width: 0; min-height: 0; margin: 0; padding: 0; }
 /* The clock. */
 #clock { font-family: "@clock.font@", "Inter", "Noto Sans", sans-serif; font-size: @clock.size:px@; font-weight: @clock.weight@; margin: 0; padding: 0; }
 #clock.hour { color: @clock.hour.color@; @_hour_edge@ @_gap_hour@ }

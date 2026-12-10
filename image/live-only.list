@@ -1,0 +1,14 @@
+# What only the live session and its installer need.
+#
+# These files are put in the image beside the package personal-os, not in it,
+# so that an update (or going back to an earlier version) can never bring them
+# back to an installed system: the first start after an installation takes
+# them away (security/personal-os-firstboot-harden). One path per line, from
+# the root of the system; a folder stands for everything in it. The desktop
+# menu's entry for the installer is handled in image/build.sh, because that
+# file also belongs to the installed system.
+etc/calamares
+usr/share/calamares
+usr/local/bin/personal-os-install
+usr/local/share/applications/calamares-install-debian.desktop
+usr/share/applications/personal-os-install.desktop

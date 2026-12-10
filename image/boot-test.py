@@ -40,6 +40,7 @@ xorriso for the extra start after a failure. Written for the cloud build,
 where it runs after the image is made; it works on any Linux PC that has those.
 """
 
+import atexit
 import base64
 import glob
 import hashlib
@@ -322,6 +323,7 @@ echo "timers: $(systemctl list-timers --no-legend --plain 2>/dev/null | awk '{pr
 echo "processes: $(ps -e --no-headers | wc -l); biggest by memory of their own (MB, PSS): $(for p in /proc/[0-9]*; do [ -r "$p/smaps_rollup" ] || continue; printf '%s %s\n' "$(awk '/^Pss:/ {print $2}' "$p/smaps_rollup" 2>/dev/null)" "$(cat "$p/comm" 2>/dev/null)"; done | sort -rn | head -n 30 | awk '{printf "%d %s; ", $1 / 1024, $2}')"
 echo "all processes together by name (MB, PSS): $(for p in /proc/[0-9]*; do [ -r "$p/smaps_rollup" ] || continue; printf '%s %s\n' "$(awk '/^Pss:/ {print $2}' "$p/smaps_rollup" 2>/dev/null)" "$(cat "$p/comm" 2>/dev/null)"; done | awk '{m[$2] += $1} END {for (k in m) printf "%d %s\n", m[k] / 1024, k}' | sort -rn | head -n 20 | tr '\n' ';')"
 echo "why the compiler's parts are here (the installed packages that need them): $(apt-cache rdepends --installed cpp-14-x86-64-linux-gnu 2>&1 | tr '\n' ' ' | cut -c1-300)"
+echo "further up from the compiler's parts: needing cpp-14: $(apt-cache rdepends --installed cpp-14 2>/dev/null | tail -n +3 | tr -s ' \n' ' ' | cut -c1-200); needing cpp: $(apt-cache rdepends --installed cpp 2>/dev/null | tail -n +3 | tr -s ' \n' ' ' | cut -c1-200); needing cpp-x86-64-linux-gnu: $(apt-cache rdepends --installed cpp-x86-64-linux-gnu 2>/dev/null | tail -n +3 | tr -s ' \n' ' ' | cut -c1-200); put there by hand (not by a dependency): $(apt-mark showmanual 2>/dev/null | grep -E '^(gcc|cpp|g\+\+|build-essential|make|dkms|linux-headers|x11-xserver-utils)' | tr '\n' ' ')"
 echo "what holds the space in /var (MB): $(du -smx /var/cache/* /var/lib/apt/* /var/lib/dpkg/* /var/log/* 2>/dev/null | sort -rn | head -n 8 | awk '{printf "%s %d; ", $2, $1}')"
 echo "translations by language (MB, the biggest): $(du -smx /usr/share/locale/* 2>/dev/null | sort -rn | head -n 6 | awk '{printf "%s %d; ", $2, $1}') number of languages: $(find /usr/share/locale -mindepth 1 -maxdepth 1 | wc -l)"
 echo "what holds the space in /usr/lib/chromium (MB): $(du -smx /usr/lib/chromium/* 2>/dev/null | sort -rn | head -n 5 | awk '{printf "%s %d; ", $2, $1}')"
@@ -605,18 +607,18 @@ echo "making the look's files again takes (ms): $(( (t1 - t0) / 1000000 ))"
 asuser personal-os-look set clock.hour.color '#22dd66' clock.minute.color '#ff4d6d' clock.seconds yes >/tmp/look-set.log 2>&1
 echo "look set the clock: exit status $?; $(tr '\n' ' ' < /tmp/look-set.log | cut -c 1-160)"
 sleep 4
-echo "after the change: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the hour's colour in the rail's style: $(grep -c '#22dd66' /home/user/.config/waybar/style.css); the minutes': $(grep -c '#ff4d6d' /home/user/.config/waybar/style.css); seconds on the rail: $(grep -c 'clock#second' /home/user/.config/waybar/config)"
+echo "after the change: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the hour's colour in the rail's style: $(grep -c '#22dd66' "/home/$U/.config/waybar/style.css"); the minutes': $(grep -c '#ff4d6d' "/home/$U/.config/waybar/style.css"); seconds on the rail: $(grep -c 'clock#second' "/home/$U/.config/waybar/config")"
 shot look-1-clock-colours
 asuser personal-os-look preset daylight >/tmp/look-preset.log 2>&1
 echo "look preset daylight: exit status $?; $(tr '\n' ' ' < /tmp/look-preset.log | cut -c 1-160)"
 sleep 4
 if command -v notify-send >/dev/null 2>&1; then asuser notify-send "A notice" "In the light look" >/dev/null 2>&1; fi
-echo "after the light look: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the notices program has the light look: $(grep -c 'background-color=#f' /home/user/.config/mako/config)"
+echo "after the light look: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the notices program has the light look: $(grep -c 'background-color=#f' "/home/$U/.config/mako/config")"
 shot look-2-daylight
 asuser personal-os-look reset all >/tmp/look-reset.log 2>&1
 echo "look back to the original: exit status $?; changed settings left: $(asuser personal-os-look list --changed 2>&1 | wc -l)"
 sleep 4
-echo "after going back: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the hour's colour is gone from the rail's style: $(grep -c '#22dd66' /home/user/.config/waybar/style.css)"
+echo "after going back: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the hour's colour is gone from the rail's style: $(grep -c '#22dd66' "/home/$U/.config/waybar/style.css")"
 # The switch in Settings, the way a person uses it: with the pointer, the
 # question, and the window that asks for the administrator's password. The
 # programs are on the disk already, so this takes a moment.
@@ -1513,6 +1515,7 @@ UPDATE_STATIC = r"""echo "--- Personal OS updates"
 echo "update timer: $(systemctl is-enabled personal-os-update.timer 2>&1) $(systemctl is-active personal-os-update.timer 2>&1)"
 echo "update notice unit: $(systemctl --global is-enabled personal-os-update-notify.path 2>&1)"
 echo "notices program running: $(pgrep -c -x mako)"
+echo "rail program: $(waybar --version 2>&1 | head -n 1 | cut -c 1-80); the mark for updates is hidden while there is nothing to tell: $(grep -c '"hide-empty-text": true' "/home/${U:-user}/.config/waybar/config" 2>/dev/null)"
 echo "update package: $(dpkg-query -W -f='${db:Status-Status} ${Version}' personal-os 2>&1)"
 echo "update client says: $(personal-os-update status 2>&1 | head -n 1 | cut -c 1-120)"
 echo "update client badge: $(personal-os-update badge 2>&1 | cut -c 1-120)"
@@ -1539,6 +1542,9 @@ UPDATE_TEST_KEY
   st() { personal-os-update status --raw | sed -n "s/^$1=//p"; }
   setconf() { printf 'MODE=notify\nSECURITY=yes\nSOURCE_URL=http://10.0.2.2:@UPDATE_PORT@/%s/\n' "$1" >"$UD/update.conf"; chmod 644 "$UD/update.conf"; }
   here() { if [ -e "$1" ]; then echo present; else echo absent; fi; }
+  # what only the live session has (the installer, its entry in the menu) must not come back with an update
+  parts() { _n=0; for _f in /etc/calamares /usr/share/calamares /usr/local/bin/personal-os-install /usr/share/applications/personal-os-install.desktop /usr/local/share/applications/calamares-install-debian.desktop; do [ -e "$_f" ] && _n=$((_n + 1)); done; echo "$_n"; }
+  entries() { cat /etc/skel/.config/labwc/menu.xml "/home/$U/.config/labwc/menu.xml" 2>/dev/null | grep -c 'personal-os-install'; }
   kept() { _n=$(grep -sc '' "$STATE/kept-files"); echo "${_n:-0}"; }
   count_in() { _c=0; for _f in "$@"; do [ -f "$_f" ] || continue; _k=$(grep -c '10\.0\.2\.2' "$_f"); _c=$((_c + _k)); done; echo "$_c"; }
   was=$(dpkg-query -W -f='${Version}' personal-os 2>/dev/null)
@@ -1549,6 +1555,14 @@ UPDATE_TEST_KEY
   out=$(timeout 300 personal-os-update check 2>&1); rc=$?
   echo "update test, the right source: exit status $rc; accepted: $(st ok); installed: $(st installed); offered: $(st candidate); update offered: $(st os_update)"
   echo "update test, the mark on the rail: $(personal-os-update badge | cut -c 1-110)"
+  # the page a person opens for it, with the test's own address and key as the update client reads them
+  asuser env PERSONAL_OS_UPDATE_CONF="$UD/update.conf" PERSONAL_OS_UPDATE_KEY="$UD/key.asc" PERSONAL_OS_UPDATE_ALLOW_ANY_URL=1 \
+    personal-os-settings updates >/dev/null 2>&1 &
+  sleep 8
+  echo "PERSONAL-OS-PICTURE update-1-page-ready"
+  sleep 8
+  pkill -f bin/personal-os-settings
+  sleep 2
   asuser env PERSONAL_OS_UPDATE_CONF="$UD/update.conf" personal-os-update notify
   sleep 3
   echo "update test, notices shown by the notices program: $(asuser makoctl list 2>&1 | grep -c 'Updates are ready')"
@@ -1556,10 +1570,12 @@ UPDATE_TEST_KEY
   echo "update test, install: exit status $rc; now installed: $(dpkg-query -W -f='${Version}' personal-os 2>&1); marker of the new version: $(here "$MARK"); last result: $(st last_result); can go back: $(st can_rollback); restart needed: $(st reboot)"
   echo "update test, install said: $(printf '%s' "$out" | head -n 3 | tr '\n' ';' | cut -c 1-200)"
   echo "update test, after the install: labwc $(pgrep -c -x labwc), waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako); settings program $(here /usr/local/bin/personal-os-settings); files kept instead of replaced: $(kept); version kept for going back: $(find "$STATE/previous" -name 'personal-os_*.deb' -printf '%f ' 2>/dev/null)"
+  echo "update test, the installer after the install: files back: $(parts); entry in the menus: $(entries)"
   out=$(timeout 300 personal-os-update apply 2>&1)
   echo "update test, the same again: $(printf '%s' "$out" | head -n 1 | cut -c 1-100)"
   out=$(timeout 600 personal-os-update rollback 2>&1); rc=$?
   echo "update test, going back: exit status $rc; now installed: $(dpkg-query -W -f='${Version}' personal-os 2>&1); marker: $(here "$MARK"); skipped: $(cat "$STATE/skip-version" 2>/dev/null)"
+  echo "update test, the installer after going back: files back: $(parts); entry in the menus: $(entries)"
   timeout 300 personal-os-update check >/dev/null 2>&1
   echo "update test, after going back: update offered: $(st os_update); skipped: $(st skipped); was installed before: $was; files kept instead of replaced: $(kept)"
   # put everything as it was: the system's own settings file and key were never touched
@@ -1609,7 +1625,9 @@ def update_test_source(out):
     Personal OS (the files of this image's own package, plus one marker file), and a second source signed
     with a key that nobody trusts. The virtual PC reads them through the address of this computer, 10.0.2.2.
     -> (folder to serve, the public key as text, version in the image, newer version, a line that says
-    what happened); the folder is "" when the test cannot be made"""
+    what happened); the folder is "" when the test cannot be made.
+    It is made in a folder of its own, away from `out` (the pictures and logs that are kept after the run: the
+    keys' folders must not end up among them), and taken away again when this program ends."""
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     staged = os.environ.get("PERSONAL_OS_STAGED") or os.path.join(repo, "build")
     tree = os.path.join(staged, "pkgroot")
@@ -1626,9 +1644,8 @@ def update_test_source(out):
         new = "%s%d" % (found.group(1), int(found.group(2)) + 1) if found else old + "1"
         if subprocess.run(["dpkg", "--compare-versions", new, "gt", old], timeout=30).returncode != 0:
             return "", "", "", "", "no newer version than %s could be made" % old
-        work = os.path.join(out, "update-source")
-        shutil.rmtree(work, ignore_errors=True)
-        os.makedirs(work)
+        work = tempfile.mkdtemp(prefix="update-source-")
+        atexit.register(shutil.rmtree, work, True)
         copy = os.path.join(work, "tree")
         shutil.copytree(tree, copy, symlinks=True)
         marker = os.path.join(copy, "usr/share/personal-os/update-test-marker")
@@ -2184,6 +2201,11 @@ def judge_updates(report, whole=False):
     if not re.search(r"labwc 1, waybar 1, mako 1; settings program present; files kept instead of replaced: 0; "
                      r"version kept for going back: personal-os_%s_all\.deb" % re.escape(old), after):
         problems.append("update: after the installation the desktop, or what it keeps, is not as it should be: " + after)
+    for when, start in (("the installation", "update test, the installer after the install:"),
+                        ("going back", "update test, the installer after going back:")):
+        if "files back: 0; entry in the menus: 0" not in line_of(start):
+            problems.append("update: after %s the installer's files, or its entry in the menu, are back: %s"
+                            % (when, line_of(start)))
     if "Everything is up to date" not in line_of("update test, the same again:"):
         problems.append("update: a second installation did not say that everything is up to date")
     back = line_of("update test, going back:")
@@ -2238,7 +2260,6 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("the rail cannot show its part \"%s\"" % failed.group(1))
     if "screen locked: 0" not in report:
         problems.append("the live session locked its screen, and its password is public")
-    problems += judge_look(report)
     if with_chrome:
         if "add-chrome: exit status 0" not in report:
             problems.append("not seen: add-chrome: exit status 0")
@@ -2452,7 +2473,10 @@ def connect_wifi(machine, name, password, slow):
     return "pressed Connect next to '%s' and typed the password" % name
 
 
-ROW_TITLES = ("Linux apps", "PC programs", "phone apps", ".app programs", "the other system itself", "iPhone apps")
+# The headings of the rows on Settings' Apps page, as people read them there (the first words of each module's
+# title, desktop/modules/*.module), top to bottom.
+ROW_TITLES = ("Personal OS apps", "PC programs", "Phone apps", "Apple-computer programs", "Another system",
+              "Apple phone apps")
 
 
 def switch_spot(machine, title):
@@ -3300,7 +3324,7 @@ def judge_installed(report, finished):
                        "cryptsetup", "cryptsetup-initramfs", "labwc", "systemd-sysv", "udev", "kmod"}
     if needed:
         problems.append("an automatic clean-up would remove needed packages: " + " ".join(sorted(needed)))
-    return problems + judge_updates(report, True)
+    return problems + judge_look(report) + judge_updates(report, True)
 
 
 def install(iso, out):

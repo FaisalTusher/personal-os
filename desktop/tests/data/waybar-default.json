@@ -95,6 +95,7 @@
     "interval": 900,
     "signal": 8,
     "tooltip": true,
+    "hide-empty-text": true,
     "on-click": "personal-os-run personal-os-settings updates"
   },
   "memory": {
