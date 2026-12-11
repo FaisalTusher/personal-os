@@ -1,23 +1,21 @@
-- Updates install by themselves, every night at 3 (and soon after the
-  computer starts, if it was off at night). No password is asked for them.
-  The button "Update now" in Settings, Updates, does it at once, also
-  without a password. "Tell me" and "Off" are still there.
-- The web browser's add-on now loads for an ordinary user (it showed an
-  "Error Loading Extension" window at every start).
-- Screen size: in Settings, Sound and screen. A size you try goes back
-  by itself after 15 seconds unless you keep it.
-- The screen no longer locks while a song or a video plays.
-- A picture of the screen: Print takes all of it, the logo key + Shift + S
-  a part that you mark. It is kept in Pictures/Screenshots and put on the
-  clipboard.
-- Settings opens one window only.
-- Menus open on a right click only, and the desktop menu no longer has
-  restart or shut down (they are behind the power button of the rail).
-- The web browser has minimise and maximise buttons, and tells websites
-  that this is a PC, so that download pages offer PC programs (.exe).
-- A double-click on a .exe or .msi file in the files program opens it.
-- A narrower rail, new default colours, softer changes.
+- Google Chrome becomes the web browser. About a minute and a half after
+  you log in, once, Personal OS asks whether to add it ("Add Chrome", "Not
+  now", "Never ask again"). Only on "Add Chrome" is anything downloaded, and
+  your password is asked once. The browser that came with Personal OS is
+  taken away after Chrome is in; the Web entry, the rail and every web
+  address then open Chrome.
+- New mouse pointers: a 3D set, "PersonalOS", for the whole desktop.
+- Less lag: the system's own background jobs (updates of the package lists,
+  clean-up of logs and disk) now work only when you are not.
+- Lock screen, Log out, Restart and Shut down are on a new Power page in
+  Settings (each asks once more); the rail has no power button.
+- A virtual PC's small screen gets a roomy wide size by itself, also on the
+  login screen; if the screen refuses a size, the next smaller is tried.
+  Settings says why a size was refused. Tip for VirtualBox: Settings of the
+  virtual PC, Display, Video Memory 128 MB.
+- The start-up menu no longer writes text lines before the start-up picture.
+- A PC program that stops at once says so in one message (and no longer opens
+  Wine's crash windows). Programs that need the computer's disks or USB
+  sticks cannot work in Wine; a virtual PC can run them.
 
-Log out and in once to get the new keys and menu. A desktop file that you
-changed yourself is left as it is; the new one is put next to it, with
-.personal-os-new at the end.
+Log out and in once to see the pointers and the new rail.

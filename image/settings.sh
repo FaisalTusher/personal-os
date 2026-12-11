@@ -11,7 +11,7 @@ IMAGE_NAME="personal-os"
 # The version of Personal OS itself. It is in /usr/lib/os-release, in the
 # version of the update package, and so on; raise it for every update that is
 # to reach computers that already have the system (see image/update/).
-OS_VERSION="0.2.3"
+OS_VERSION="0.2.4"
 
 # Where the computers look for updates of Personal OS itself: a folder on the web
 # that image/update/make-repo.sh made (the workflow "Publish a Personal OS update"
