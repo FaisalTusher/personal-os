@@ -35,7 +35,7 @@
   "custom/web": {
     "format": " ",
     "tooltip-format": "Web",
-    "on-click": "personal-os-run chromium"
+    "on-click": "personal-os-run personal-os-browser"
   },
   "custom/terminal": {
     "format": " ",

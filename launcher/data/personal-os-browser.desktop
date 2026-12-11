@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Web
+GenericName=Web browser
+Comment=Look at web sites
+Exec=personal-os-browser %U
+Icon=personal-os-web
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Keywords=browser;internet;web;chrome;
+StartupNotify=true
+Actions=new-window;private-window;
+
+[Desktop Action new-window]
+Name=New window
+Exec=personal-os-browser --new-window
+
+[Desktop Action private-window]
+Name=New private window
+Exec=personal-os-browser --incognito

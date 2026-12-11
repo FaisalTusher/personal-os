@@ -57,6 +57,18 @@ grub_now() {
 }
 # grub-end
 
+# addon-begin
+# The small add-on that tells web sites this is a PC (the one in /usr/share/chromium/extensions/personal-os-platform)
+# is packed for Google Chrome once, when Chrome is added (personal-os-browser-install). An update that brings a newer
+# add-on packs it again, so that Chrome loads the new one; the helper keeps the add-on's name, does nothing when the
+# file is up to date and nothing at all when Chrome is not on the computer. It never installs or removes anything.
+addon_now() {
+  _helper=${PERSONAL_OS_BROWSER_INSTALL:-/usr/local/bin/personal-os-browser-install}
+  [ -x "$_helper" ] || return 0
+  "$_helper" --addon-only
+}
+# addon-end
+
 case "$1" in
   configure)
     # the settings files: the part that must not fail
@@ -74,6 +86,7 @@ case "$1" in
       binfmt_now >/dev/null 2>&1 || true
       cursor_now >/dev/null 2>&1 || true
       grub_now >/dev/null 2>&1 || true
+      addon_now >/dev/null 2>&1 || true
       quiet systemctl enable personal-os-update.timer
       quiet systemctl --global enable personal-os-update-notify.path
       if [ -d /run/systemd/system ]; then

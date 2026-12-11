@@ -1817,7 +1817,18 @@ for t in application/vnd.microsoft.portable-executable application/x-msdownload 
   # a file type may only be pinned to an entry that lists it
   check "open-entry-lists-$t" 1 "$(grep -c "^MimeType=.*$t;" "$REPO/launcher/data/personal-os-open.desktop")"
 done
-check mimeapps-nothing-else 5 "$(grep -c '=' "$MA")"
+# the web addresses and web pages go to the Web entry (personal-os-browser: Google Chrome when it is here, else the
+# browser that comes with the system), whose own entry lists those types
+for t in x-scheme-handler/http x-scheme-handler/https text/html application/xhtml+xml; do
+  check "mimeapps-$t" "personal-os-browser.desktop" "$(sed -n "s#^$t=##p" "$MA")"
+  check "browser-entry-lists-$t" 1 "$(grep -c "^MimeType=.*$t;" "$REPO/launcher/data/personal-os-browser.desktop")"
+done
+check mimeapps-nothing-else 9 "$(grep -c '=' "$MA")"
+# the two browsers' own entries stay out of the menu and out of the choice of programs (the Web entry is the way in)
+for hidden in chromium google-chrome; do
+  check "mimeapps-hidden-$hidden-no-types" "" "$(sed -n 's/^MimeType=//p' "$OV/usr/local/share/applications/$hidden.desktop")"
+  check "mimeapps-hidden-$hidden-not-shown" "NoDisplay=true" "$(grep '^NoDisplay=' "$OV/usr/local/share/applications/$hidden.desktop")"
+done
 
 # ---- 12. the real build path, with stand-ins for live-build and its helpers ----
 # build.sh calls lb, debootstrap, mksquashfs, xorriso and gpg. Here they are
@@ -2957,6 +2968,12 @@ WARN  SUDO-5  the live session lets its user become administrator without a pass
 apt-get update: exit status 0 after 1 tries
 chromium page: <html><head></head><body><p>page-ok</p></body></html>
 sandbox: inside-ok 
+web browser program says: chromium
+web addresses open with: personal-os-browser.desktop; web pages: personal-os-browser.desktop
+the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2
+the Web button of the rail: personal-os-run personal-os-browser 
+adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
+the offer to add Chrome, in the live session or after an answer: status 0
 running calamares: 1
 login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
@@ -3251,6 +3268,12 @@ WARN  DISK  the system disk is not encrypted
 apt-get update: exit status 0 after 1 tries
 chromium page: <html><head></head><body><p>page-ok</p></body></html>
 sandbox: inside-ok 
+web browser program says: chromium
+web addresses open with: personal-os-browser.desktop; web pages: personal-os-browser.desktop
+the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2
+the Web button of the rail: personal-os-run personal-os-browser 
+adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
+the offer to add Chrome, in the live session or after an answer: status 0
 login manager: active; its screen still running: 0; text login on the first console: inactive
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1

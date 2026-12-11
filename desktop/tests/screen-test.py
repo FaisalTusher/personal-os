@@ -435,6 +435,82 @@ rc, out, err = screen("start", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_RANDR=fuss
 check("virtual-screen-refuses-exit", 0, rc)
 check("virtual-screen-refuses-size-stays", ("1024x768", 60.0), current())
 check("virtual-screen-refuses-nothing-kept", None, conf())
+# a screen that takes only small sizes (a virtual PC with little video memory): the sizes are tried from the best
+# down, and the first one that is taken stays
+small = os.path.join(BIN, "wlr-randr-small")
+with open(small, "w") as handle:
+    handle.write(r"""#!/usr/bin/python3
+import os, subprocess, sys
+args = sys.argv[1:]
+limit = int(os.environ.get("FAKE_AREA_LIMIT", "0"))
+if "--mode" in args:
+    word = args[args.index("--mode") + 1]
+    w, h = (int(n) for n in word.partition("@")[0].split("x"))
+    with open(os.environ["FAKE_LOG"] + ".tries", "a") as tries:
+        tries.write("%dx%d\n" % (w, h))
+    if w * h > limit:
+        print("failed to apply the mode", file=sys.stderr)
+        sys.exit(1)
+sys.exit(subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "wlr-randr")] + args).returncode)
+""")
+os.chmod(small, 0o755)
+
+
+def small_start(now, sizes, limit, command="start", conf_text=None):
+    new_state([virtual_screen(now, sizes)])
+    if os.path.exists(LOG + ".tries"):
+        os.unlink(LOG + ".tries")
+    if conf_text is not None:
+        os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)
+        open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write(conf_text)
+    result = screen(command, PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_RANDR=small, FAKE_AREA_LIMIT=str(limit))
+    try:
+        tries = open(LOG + ".tries").read().split()
+    except OSError:
+        tries = []
+    return result, tries
+
+
+SMALLER = ["1920x1080", "1600x900", "1366x768", "1280x720", "848x480", "1024x768", "800x600"]
+(rc, out, err), tries = small_start("1024x768", SMALLER, 500000)
+check("virtual-small-screen-exit", 0, rc)
+check("virtual-small-screen-tries-from-the-best-down", ["1920x1080", "1600x900", "1366x768", "1280x720", "848x480"], tries)
+check("virtual-small-screen-keeps-the-first-that-is-taken", ("848x480", 60.0), current())
+check("virtual-small-screen-says-nothing", "", out + err)
+check("virtual-small-screen-writes-no-choice", None, conf())
+(rc, out, err), tries = small_start("1024x768", SMALLER, 1000000)
+check("virtual-medium-screen-stops-at-the-first-that-is-taken", ["1920x1080", "1600x900", "1366x768", "1280x720"], tries)
+check("virtual-medium-screen-size", ("1280x720", 60.0), current())
+(rc, out, err), tries = small_start("1024x768", SMALLER, 100)
+check("virtual-no-size-taken-exit", 0, rc)
+check("virtual-no-size-taken-tried-them-all", ["1920x1080", "1600x900", "1366x768", "1280x720", "848x480"], tries)
+check("virtual-no-size-taken-stays", ("1024x768", 60.0), current())
+# no more than six are tried
+MANY = ["1920x1080", "1600x900", "1440x810", "1366x768", "1280x720", "1152x648", "1024x576", "960x540", "848x480", "1024x768"]
+(rc, out, err), tries = small_start("1024x768", MANY, 100)
+check("virtual-no-more-than-six-are-tried", ["1920x1080", "1600x900", "1440x810", "1366x768", "1280x720", "1152x648"], tries)
+# a wide size with fewer than half the pixels of the squarish one is no help; one with a little over half is
+(rc, out, err), tries = small_start("1024x768", ["640x360", "800x450", "1024x768"], 10000000)
+check("virtual-too-small-wide-sizes-are-not-tried", [], tries)
+check("virtual-too-small-wide-sizes-stay", ("1024x768", 60.0), current())
+(rc, out, err), tries = small_start("1024x768", ["640x360", "848x480", "1024x768"], 10000000)
+check("virtual-a-little-over-half-is-tried", ["848x480"], tries)
+check("virtual-a-little-over-half-is-taken", ("848x480", 60.0), current())
+# a smaller wide size than the squarish one is a better picture (right shape) when nothing bigger is taken
+(rc, out, err), tries = small_start("800x600", ["1920x1080", "848x480", "800x600"], 450000)
+check("virtual-a-smaller-wide-size-after-the-bigger-ones-are-refused", ["1920x1080", "848x480"], tries)
+check("virtual-a-smaller-wide-size-is-kept", ("848x480", 60.0), current())
+# 16:9 sizes all come before the 16:10 ones, bigger as they may be; the 16:10 ones are the second choice
+(rc, out, err), tries = small_start("1024x768", ["1680x1050", "1280x800", "1280x720", "848x480", "1024x768"], 500000)
+check("virtual-16-9-before-16-10-when-refused", ["1280x720", "848x480"], tries)
+(rc, out, err), tries = small_start("1024x768", ["1680x1050", "1440x900", "1280x800", "1024x768"], 1100000)
+check("virtual-16-10-from-the-best-down", ["1680x1050", "1440x900", "1280x800"], tries)
+check("virtual-16-10-size", ("1280x800", 60.0), current())
+# "the screen's own size" in a virtual PC goes through the same search
+(rc, out, err), tries = small_start("1024x768", SMALLER, 500000, command="reset", conf_text="VGA-1=1280x720\n")
+check("virtual-reset-small-screen-exit", 0, rc)
+check("virtual-reset-small-screen-size", ("848x480", 60.0), current())
+check("virtual-reset-small-screen-forgets-the-choice", False, "VGA-1" in (conf() or ""))
 # the desktop does not answer: the same word as before, and nothing else
 new_state([virtual_screen("1024x768", WIDE)])
 open(STATE + ".down", "w").close()

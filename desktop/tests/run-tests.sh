@@ -741,7 +741,8 @@ for a in actions:
 every = {"allow_any": "auth_admin", "allow_inactive": "auth_admin", "allow_active": "auth_admin"}
 wanted = {"org.personal-os.module": "/usr/local/bin/personal-os-module", "org.personal-os.audit": "/usr/local/sbin/personal-os-audit",
           "org.personal-os.update": "/usr/local/bin/personal-os-update", "org.personal-os.look": "/usr/local/bin/personal-os-look",
-          "org.personal-os.update-now": "/usr/local/bin/personal-os-update-now"}
+          "org.personal-os.update-now": "/usr/local/bin/personal-os-update-now",
+          "org.personal-os.browser-install": "/usr/local/bin/personal-os-browser-install"}
 now = dict(every, allow_active="yes")                 # the one thing that needs no password: a person at this computer
 ok = {k: v[0] for k, v in found.items()} == wanted and all(v[1] == (now if k == "org.personal-os.update-now" else every) for k, v in found.items())
 print("ok" if ok else found)' "$POL" 2>&1)"
@@ -1178,6 +1179,18 @@ loader.exec_module(tasks)
 print(*(tasks.same_program(one, other) for one, other in (
     ("libreoffice", "libreoffice_writer"), ("foot", "footclient"), ("chromium", "chromium"),
     ("gimp_2.10", "gimp"), ("organizer", "org"), ("calculator", "gnome_calculator"))))
+EOF
+)"
+
+# the web browser is called the same, whichever one it is and however it was started (the rail starts it through
+# personal-os-browser, an old menu entry may start Chrome or Chromium by their own names)
+check tasks-title-web-browser "Web browser|Web browser|Web browser|Web browser" "$(python3 - "$TASKS" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("tasks", sys.argv[1])
+tasks = importlib.util.module_from_spec(importlib.util.spec_from_loader("tasks", loader))
+loader.exec_module(tasks)
+print(*(tasks.title_of(name, [["/opt/google/chrome/chrome", "--no-first-run"]])
+        for name in ("personal_os_browser", "google_chrome_stable", "google_chrome", "chromium")), sep="|")
 EOF
 )"
 

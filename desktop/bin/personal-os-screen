@@ -20,8 +20,11 @@ It works through wlr-randr, so it needs the desktop it is to change (WAYLAND_DIS
 A virtual PC (VirtualBox, VMware, Hyper-V, QEMU) that does not know the size of its window starts the screen at a
 small, squarish size (800x600, 1024x768), and the program that shows the virtual PC then stretches that picture to its
 window: everything looks flat and blurred. When nobody chose a size, "start" gives such a screen the biggest wide size
-up to 1920x1080 that it lists (16:9 before 16:10). A screen that is already roomy or already wide, a real computer's
-screen, and every size that was chosen are left alone. The pick is not written to the file: it is made again each time.
+up to 1920x1080 that it lists (16:9 before 16:10), and when the screen does not take that one (a virtual PC with
+little video memory takes only small sizes) the next smaller one, and so on, down to a wide size that has half the
+pixels of the squarish one: a smaller picture of the right shape looks better than a bigger one that is stretched.
+A screen that is already roomy or already wide, a real computer's screen, and every size that was chosen are left
+alone. The pick is not written to the file: it is made again each time.
 
 Exit codes: 0 done, 1 the screen did not take it or nothing to do, 2 bad usage, 3 no desktop or no wlr-randr.
 """
@@ -42,7 +45,10 @@ LIMITS = (320, 8192, 200, 8192)       # smallest and largest width, smallest and
 SMALL_AREA = 1024 * 768               # a virtual screen at this many pixels or fewer, and squarish, has fallen back
 SQUARISH = (1.2, 1.4)                 # width / height of the sizes it falls back to (4:3, a little over and under)
 ROOMY_AREA = 1920 * 1080              # the most pixels that are picked for it
+MIN_SHARE = 0.5                       # a wide size needs at least this share of the squarish size's pixels
 WIDE_SHAPES = ((1.7, 1.85), (1.55, 1.65))    # 16:9, then 16:10: the shapes of nearly every window and screen
+TRY_AT_MOST = 6                       # sizes that are tried, one after the other, when the screen refuses some
+TRY_SECONDS = 40                      # and the time they may take altogether
 
 
 class Bad(Exception):
@@ -186,40 +192,51 @@ def in_virtual_pc():
         return False
 
 
-def roomy_size(output):
-    """The size for a virtual screen that nobody chose a size for -> "1920x1080", or None when it is fine as it is."""
+def roomy_sizes(output):
+    """The sizes for a virtual screen that nobody chose a size for, the best first -> ["1920x1080", ...]; none when it
+    is fine as it is. Wide sizes only (16:9 before 16:10, bigger before smaller), none above 1920x1080, none with
+    fewer than half the pixels that the squarish size has, and only what the screen lists."""
     now = current(output)
     if now is None:
-        return None
+        return []
     here = re.fullmatch(r"([0-9]+)x([0-9]+)", now["size"])
     if not here:
-        return None
+        return []
     width, height = int(here.group(1)), int(here.group(2))
     if width * height > SMALL_AREA or not SQUARISH[0] <= width / height <= SQUARISH[1]:
-        return None
-    best, best_key = None, None
+        return []
+    keyed = {}
     for mode in output["modes"]:
         found = re.fullmatch(r"([0-9]+)x([0-9]+)", mode["size"])
-        if not found:
+        if not found or mode["size"] == now["size"]:
             continue
         wide, high = int(found.group(1)), int(found.group(2))
-        if wide * high <= width * height or wide * high > ROOMY_AREA:
+        if wide * high > ROOMY_AREA or wide * high < MIN_SHARE * width * height:
             continue
         for rank, (low, top) in enumerate(WIDE_SHAPES):
             if low <= wide / high <= top:
-                key = (-rank, wide * high)
-                if best_key is None or key > best_key:
-                    best, best_key = mode["size"], key
-    return best
+                keyed[mode["size"]] = (-rank, wide * high)
+                break
+    return sorted(keyed, key=lambda size: keyed[size], reverse=True)
+
+
+def roomy_size(output):
+    """the first of roomy_sizes (the one that is tried first), or None"""
+    found = roomy_sizes(output)
+    return found[0] if found else None
 
 
 def make_roomy(output):
-    """give a virtual screen that fell back to a small size a roomy one -> the size that it was given, or None"""
-    size = roomy_size(output)
-    if size is None:
-        return None
-    worked, _text = apply_size(output, size)
-    return size if worked else None
+    """give a virtual screen that fell back to a small size a roomy one: the sizes of roomy_sizes are tried in turn
+    until the screen takes one -> the size that it was given, or None"""
+    started = time.monotonic()
+    for number, size in enumerate(roomy_sizes(output)):
+        if number >= TRY_AT_MOST or time.monotonic() - started > TRY_SECONDS:
+            break
+        worked, _text = apply_size(output, size)
+        if worked:
+            return size
+    return None
 
 
 def read_conf():

@@ -1,0 +1,275 @@
+#!/bin/sh
+# personal-os-browser-install - make Google Chrome the web browser of this computer, and take the browser that came
+# with Personal OS away.
+#
+# It is run with the administrator's rights (pkexec, the polkit action org.personal-os.browser-install) by the
+# "Add Chrome" button of personal-os-browser, and by the update of Personal OS for the one step --addon-only. In this
+# order, stopping at the first thing that fails, so that the old browser is only taken away when the new one is in:
+#
+#   1. personal-os-add-chrome --yes. That program adds Google's package source and installs the package, and it
+#      trusts Google's key only when its fingerprint is the one written into it (see there). Nothing else of
+#      Google's is trusted.
+#   2. The small add-on of Personal OS for Chrome, the one that tells web sites that this is a PC that runs .exe
+#      programs (the folder /usr/share/chromium/extensions/personal-os-platform, also used by the browser that
+#      comes with the system). Chrome loads an add-on for everyone only from a packed file, so it is packed here,
+#      signed with a key that this computer makes for itself (it only gives the add-on a name that stays the
+#      same; it is kept in /var/lib/personal-os, readable by the administrator only), and named in a file in
+#      /opt/google/chrome/extensions, the place where Chrome looks for add-ons that a system adds.
+#   3. The browser that came with Personal OS is taken away: the packages whose name is chromium or starts with
+#      chromium- (apt-get purge). The files in your own home folder stay, bookmarks included, but the new
+#      browser does not read them.
+#
+# Usage: personal-os-browser-install [options]
+#   --keep-old-browser  do not take the old browser away
+#   --addon-only        only make the file of the add-on for Chrome, when Chrome is installed (nothing to do, and
+#                       nothing said, when it is not or when the file is up to date); never installs or removes anything
+#   -h, --help
+#
+# Exit codes: 0 done (or --addon-only had nothing to do), 2 bad usage, 3 not possible on this computer (the live
+# session, or a computer that Google's package is not made for), 4 the key did not match the pinned fingerprint,
+# 5 download, free space or package problem, 6 not run as root, 8 the old browser is open (close it, then try again).
+#
+# The variables PERSONAL_OS_ROOT, PERSONAL_OS_TEST_UID, PERSONAL_OS_ADD_CHROME and PERSONAL_OS_CMDLINE exist for the
+# tests; they only move the files, pretend to be root, name another add-chrome program and fake the kernel
+# command line, and they are only read when PERSONAL_OS_ROOT is set, so that a run on the real system takes
+# nothing from the environment.
+#
+# Status: tests/run-tests.sh (launcher) covers every step with made-up add-chrome, apt-get, dpkg-query and pgrep
+# programs, and packs a real add-on file. desktop/tests/chrome-addon-check.sh (cloud recipe) loads such a file in
+# the real Chrome as an ordinary user.
+
+set -u
+umask 022
+LC_ALL=C
+export LC_ALL
+
+PROG=personal-os-browser-install
+
+ROOT=
+ADD_CHROME=/usr/local/bin/personal-os-add-chrome
+RUN_UID=$(id -u)
+CMDLINE=/proc/cmdline
+if [ -n "${PERSONAL_OS_ROOT:-}" ]; then
+  ROOT=$PERSONAL_OS_ROOT
+  ADD_CHROME=${PERSONAL_OS_ADD_CHROME:-$ADD_CHROME}
+  RUN_UID=${PERSONAL_OS_TEST_UID:-$RUN_UID}
+  CMDLINE=${PERSONAL_OS_CMDLINE:-$CMDLINE}
+fi
+
+CHROME_PACKAGE=google-chrome-stable
+CHROME_PROGRAM=/usr/bin/google-chrome-stable
+ADDON_SOURCE=/usr/share/chromium/extensions/personal-os-platform
+ADDON_FOLDER=/usr/share/personal-os/chrome
+ADDON_FILE=$ADDON_FOLDER/personal-os-platform.crx
+ADDON_KEY=/var/lib/personal-os/chrome-addon-key.pem
+EXTERNAL_FOLDER=/opt/google/chrome/extensions
+
+KEEP_OLD=0
+ADDON_ONLY=0
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { _rc=$1; shift; say "$*"; exit "$_rc"; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --keep-old-browser) KEEP_OLD=1 ;;
+    --addon-only)       ADDON_ONLY=1 ;;
+    -h|--help)          usage; exit 0 ;;
+    *)                  say "unknown option: $1"; usage; exit 2 ;;
+  esac
+  shift
+done
+
+[ "$RUN_UID" = 0 ] || die 6 "this changes the system; it is started with the administrator's password (Settings or the offer of personal-os-browser do that)"
+
+chrome_installed() {
+  [ "$(dpkg-query -W -f='${db:Status-Status}' "$CHROME_PACKAGE" 2>/dev/null)" = installed ] && [ -x "$ROOT$CHROME_PROGRAM" ]
+}
+
+# old_packages: the names of the installed packages of the browser that came with the system, one on each line
+old_packages() {
+  dpkg-query -W -f='${Package} ${db:Status-Status}\n' 'chromium*' 2>/dev/null |
+    awk '($1 == "chromium" || $1 ~ /^chromium-/) && ($2 == "installed" || $2 == "config-files") { print $1 }'
+}
+
+# ---- the add-on, packed for Chrome ---------------------------------------------------------------------------------
+# The packer is Python (it is on every Personal OS), the key and the signature are openssl's. A .crx (version 3) is
+# a header with the add-on's public key and a signature, and then the add-on's folder as a zip archive. The name that
+# Chrome gives the add-on comes from the public key, which is why the key is kept: an add-on that changes in a later
+# update keeps its name and is replaced, not added a second time.
+pack_addon() { # SOURCE-FOLDER KEY-FILE CRX-FILE JSON-FOLDER CRX-FILE-AS-CHROME-SEES-IT -> prints "NAME VERSION CHANGED"
+  python3 -I - "$@" <<'PYEOF'
+import hashlib, json, os, struct, subprocess, sys, tempfile, zipfile
+
+source, key, crx_path, json_folder, crx_seen = sys.argv[1:6]
+
+
+def varint(n):
+    out = bytearray()
+    while True:
+        low = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(low | 0x80)
+        else:
+            out.append(low)
+            return bytes(out)
+
+
+def field(number, data):
+    return varint((number << 3) | 2) + varint(len(data)) + data
+
+
+def openssl(*words, **more):
+    done = subprocess.run(("openssl",) + words, capture_output=True, **more)
+    if done.returncode != 0:
+        raise OSError("openssl failed: " + done.stderr.decode("utf-8", "replace").strip()[:200])
+    return done.stdout
+
+
+with open(os.path.join(source, "manifest.json"), encoding="utf-8") as handle:
+    version = str(json.load(handle)["version"])
+
+if not os.path.isfile(key):
+    os.makedirs(os.path.dirname(key), exist_ok=True)
+    scrap = key + ".new.%d" % os.getpid()
+    old_mask = os.umask(0o077)
+    try:
+        openssl("genrsa", "-out", scrap, "2048")
+    finally:
+        os.umask(old_mask)
+    os.chmod(scrap, 0o600)
+    os.replace(scrap, key)
+os.chmod(key, 0o600)
+der = openssl("rsa", "-in", key, "-pubout", "-outform", "DER")
+
+# the add-on's files as a zip, the same bytes every time (names in order, one fixed date), so that an unchanged
+# add-on gives an unchanged file
+names = []
+for folder, _dirs, files in os.walk(source):
+    for name in files:
+        if not name.startswith("."):
+            names.append(os.path.relpath(os.path.join(folder, name), source).replace(os.sep, "/"))
+names.sort()
+scrap_zip = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+scrap_zip.close()
+try:
+    with zipfile.ZipFile(scrap_zip.name, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in names:
+            info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            with open(os.path.join(source, name), "rb") as handle:
+                archive.writestr(info, handle.read())
+    with open(scrap_zip.name, "rb") as handle:
+        archive_bytes = handle.read()
+finally:
+    os.unlink(scrap_zip.name)
+
+crx_id = hashlib.sha256(der).digest()[:16]
+signed = field(1, crx_id)
+material = b"CRX3 SignedData\x00" + struct.pack("<I", len(signed)) + signed + archive_bytes
+signature = openssl("dgst", "-sha256", "-sign", key, input=material)
+proof = field(1, der) + field(2, signature)
+header = field(2, proof) + field(10000, signed)
+packed = b"Cr24" + struct.pack("<II", 3, len(header)) + header + archive_bytes
+name = "".join(chr(ord("a") + (b >> 4)) + chr(ord("a") + (b & 15)) for b in crx_id)
+
+wanted_json = json.dumps({"external_crx": crx_seen, "external_version": version}, indent=2) + "\n"
+json_path = os.path.join(json_folder, name + ".json")
+
+
+def same(path, data):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read() == data
+    except OSError:
+        return False
+
+
+def put(path, data, mode):
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    scrap = path + ".new.%d" % os.getpid()
+    with open(scrap, "wb") as handle:
+        handle.write(data)
+    os.chmod(scrap, mode)
+    os.replace(scrap, path)
+
+
+changed = 0
+if not same(crx_path, packed):
+    put(crx_path, packed, 0o644)
+    changed = 1
+if not same(json_path, wanted_json.encode()):
+    put(json_path, wanted_json.encode(), 0o644)
+    changed = 1
+print("%s %s %d" % (name, version, changed))
+PYEOF
+}
+
+make_addon() { # -> 0 done or up to date, 1 could not (a line says why)
+  [ -d "$ROOT$ADDON_SOURCE" ] || { say "note: the add-on is not here ($ADDON_SOURCE), so web sites are told what kind of computer this is by the User-Agent line only"; return 1; }
+  if ! command -v python3 >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; then
+    say "note: python3 or openssl is missing, so the add-on for Chrome could not be packed"
+    return 1
+  fi
+  install -d -m 0755 "$ROOT$ADDON_FOLDER" "$ROOT$EXTERNAL_FOLDER" || { say "note: could not make $ADDON_FOLDER"; return 1; }
+  if _got=$(pack_addon "$ROOT$ADDON_SOURCE" "$ROOT$ADDON_KEY" "$ROOT$ADDON_FILE" "$ROOT$EXTERNAL_FOLDER" "$ADDON_FILE" 2>&1); then
+    IFS=' ' read -r _name _version _changed <<EOF
+$_got
+EOF
+    if [ "${_changed:-0}" = 1 ]; then say "the add-on for Chrome (version $_version) is in place, under the name $_name"; fi
+    return 0
+  fi
+  say "note: the add-on for Chrome could not be packed: $(printf '%s' "$_got" | tail -n 1)"
+  return 1
+}
+
+# ---- only the add-on --------------------------------------------------------------------------------------------------
+if [ "$ADDON_ONLY" = 1 ]; then
+  chrome_installed || exit 0
+  make_addon || exit 0
+  exit 0
+fi
+
+# ---- the whole change --------------------------------------------------------------------------------------------------
+if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then
+  die 3 "this is the live session: what is added now is gone when the computer is switched off. Install Personal OS first, then add Chrome"
+fi
+[ -x "$ADD_CHROME" ] || die 3 "the program that adds Chrome ($ADD_CHROME) is not here"
+
+if [ "$KEEP_OLD" = 0 ] && [ -n "$(old_packages)" ] && pgrep -x chromium >/dev/null 2>&1; then
+  die 8 "the browser that came with Personal OS is open. It is replaced by Chrome, so close it first, then try again; nothing was changed"
+fi
+
+if ! chrome_installed; then
+  echo "== adding Google Chrome (personal-os-add-chrome)"
+  "$ADD_CHROME" --yes
+  _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    say "Google Chrome was not added (personal-os-add-chrome ended with $_rc); the browser that came with Personal OS stays as it is"
+    exit "$_rc"
+  fi
+  chrome_installed || die 5 "personal-os-add-chrome ended well but Chrome is not there; the browser that came with Personal OS stays as it is"
+fi
+
+echo "== the add-on of Personal OS for Chrome"
+make_addon || true
+
+if [ "$KEEP_OLD" = 1 ]; then
+  echo "== the browser that came with Personal OS is kept (--keep-old-browser)"
+else
+  _old=$(old_packages | tr '\n' ' ')
+  if [ -n "$_old" ]; then
+    echo "== taking the browser that came with Personal OS away: $_old"
+    # shellcheck disable=SC2086  # _old is a list of plain package names
+    if ! DEBIAN_FRONTEND=noninteractive apt-get purge -y $_old; then
+      say "note: the old browser could not be taken away (look at the messages above); Chrome is in place and works"
+    fi
+  fi
+fi
+
+echo
+echo "Done. Google Chrome is this computer's web browser: the Web button of the rail opens it."
+exit 0

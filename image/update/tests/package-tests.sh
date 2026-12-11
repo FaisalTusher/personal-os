@@ -451,5 +451,40 @@ check grub-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "
 check grub-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /grub_now >/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
 check grub-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
 
+# ---- 10. the add-on for Google Chrome is packed again (addon_now in the postinst) -------------------------------------
+sed -n '/^# addon-begin/,/^# addon-end/p' "$UPD/postinst" > "$T/addon-fn.sh"
+check_has addon-function-cut-out "$(cat "$T/addon-fn.sh")" '^addon_now\(\) \{'
+AD="$T/addonnow"
+mkdir -p "$AD"
+cat > "$AD/helper" <<'STUB'
+#!/bin/sh
+echo "helper $*" >> "$AD_LOG"
+exit "${AD_EXIT:-0}"
+STUB
+chmod +x "$AD/helper"
+printf '#!/bin/sh\necho "not to be run" >> "$AD_LOG"\n' > "$AD/helper-not-runnable"
+ad_run() { # HELPER
+  : > "$AD/log"
+  AD_LOG="$AD/log" PERSONAL_OS_BROWSER_INSTALL="$1" /bin/sh -c '. "$1"; addon_now' sh "$T/addon-fn.sh"
+}
+ad_run "$AD/helper"; rc=$?
+check addon-exit 0 "$rc"
+check addon-asks-the-helper-for-the-add-on-only "helper --addon-only" "$(cat "$AD/log")"
+ad_run "$AD/none"; rc=$?
+check addon-no-helper-exit 0 "$rc"
+check addon-no-helper-asks-nothing "" "$(cat "$AD/log")"
+ad_run "$AD/helper-not-runnable"; rc=$?
+check addon-helper-not-runnable-exit 0 "$rc"
+check addon-helper-not-runnable-runs-nothing "" "$(cat "$AD/log")"
+# a helper that fails does not stop the update (the postinst calls it with "|| true")
+AD_EXIT=3 ad_run "$AD/helper"; rc=$?
+check addon-helper-fails-is-passed-on-to-the-postinst 3 "$rc"
+check_has addon-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'addon_now >/dev/null 2>&1 \|\| true'
+check addon-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /addon_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check addon-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /addon_now >/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
+check addon-the-update-only-ever-asks-for-the-add-on 1 "$(grep -c '^  "\$_helper" --addon-only$' "$UPD/postinst")"
+check addon-postinst-never-asks-for-more-than-the-add-on "" "$(grep -n 'personal-os-browser-install' "$UPD/postinst" | grep -v -e 'addon-only' -e '^[0-9]*:#' -e 'PERSONAL_OS_BROWSER_INSTALL' )"
+check addon-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+
 echo "package tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

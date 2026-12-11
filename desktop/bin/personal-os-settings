@@ -311,6 +311,21 @@ def size_label(size, preferred=False):
     return "%d × %d%s%s" % (width, height, shape, ", recommended" if preferred else "")
 
 
+def refused_text(size, listed, virtual):
+    """What the screen card says when the screen did not take a size that was tried: that it did not, and, for a
+    virtual PC, what usually is the matter (the sizes that a virtual screen takes depend on its video memory) and
+    what to do about it; for a real screen with a size that is not in its list, that it takes only the listed ones."""
+    text = "The screen did not take %s." % size_label(size)
+    if virtual:
+        text += (" A virtual PC may need more video memory for a bigger size: in the program that runs it, give it more "
+                 "(128 MB, for example) and start it again.")
+        if not listed:
+            text += " A size that is not in the list above is only taken by some virtual screens."
+    elif not listed:
+        text += " This screen takes only the sizes in its list above."
+    return text
+
+
 def screen_state(text):
     """The answer of personal-os-screen list -> [{"name", "title", "current", "chosen", "virtual", "sizes": [{"size",
     "preferred"}]}], only the screens that are switched on; None when the answer cannot be read."""
@@ -1582,11 +1597,13 @@ class Settings:
                 counting.set_text("Keep this size? The old size comes back in %d s." % state["left"])
                 return True
 
-            def tried(result, size="", state=state, counting=counting, bar=bar, report=report, apply=apply):
+            def tried(result, size="", state=state, counting=counting, bar=bar, report=report, apply=apply,
+                      sizes=sizes, virtual=screen["virtual"]):
                 code, words_ = result
                 if code != 0:
                     apply.set_sensitive(True)
-                    report.set_text("The screen did not take %s." % size_label(size))
+                    report.set_text(refused_text(size, any(entry["size"] == size for entry in sizes), virtual))
+                    report.set_line_wrap(True)
                     report.show()
                     return
                 report.set_text("")
