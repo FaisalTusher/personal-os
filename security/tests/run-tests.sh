@@ -2644,6 +2644,8 @@ done
 rm -f "$T/powbin/fuzzel"
 POWLOG="$T/pow.log" PATH="$T/powbin" /bin/sh "$POWER" 2>/dev/null; check look-power-needs-launcher 3 "$?"
 check look-power-offers-four "Lock Log out Restart Shut down" "$(sed -n "s/^choice=\$(printf '\(.*\)\\\\n' |\$/\1/p" "$POWER" | sed 's/\\n/ /g')"
+# the Start menu opens at the bottom (the look's file says so); this short list stays in the middle of the screen
+check_has look-power-list-stays-in-the-middle "$(cat "$POWER")" 'fuzzel --dmenu .*--anchor center'
 # With a word it does that one thing at once, with no list and no launcher (the Power page of Settings asks first and then
 # calls it this way); more than one word, or a word that is none of the four, does nothing and says so.
 for w in lock logout restart shutdown; do
@@ -3635,7 +3637,7 @@ a .NET program with a window, tries: 1; the first try had it in the desktop's li
 switched off: exit status 0; exe|off|light|PC programs (.exe); open-app then says: open-app: the .exe layer is switched off. Turn it on in Settings, under
 switched on again: exit status 0; exe|on|light|PC programs (.exe)
 look check: Nothing wrong with the look.
-look settings count: 234; changed to begin with: 0
+look settings count: 235; changed to begin with: 0
 making the look's files again takes (ms): 120
 look set the clock: exit status 0; 
 after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 1; the minutes': 1; seconds on the rail: 2

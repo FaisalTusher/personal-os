@@ -6,7 +6,8 @@
 # Power, where each of them asks once more before it does anything.
 #
 # The list is shown with the launcher (fuzzel), so it looks like the rest of
-# the desktop. Closing it without choosing does nothing.
+# the desktop. It stays in the middle of the screen (the Start menu opens at the
+# bottom). Closing it without choosing does nothing.
 #
 # With a word it does that one thing at once, without a list: lock, logout, restart or
 # shutdown. (Settings calls it this way, after its own question.)
@@ -35,7 +36,7 @@ if ! command -v fuzzel >/dev/null 2>&1; then
 fi
 
 choice=$(printf 'Lock\nLog out\nRestart\nShut down\n' |
-  fuzzel --dmenu --lines 4 --width 18 --prompt '' 2>/dev/null) || exit 0
+  fuzzel --dmenu --lines 4 --width 18 --prompt '' --anchor center 2>/dev/null) || exit 0
 
 case $choice in
   Lock)        exec swaylock -f ;;
