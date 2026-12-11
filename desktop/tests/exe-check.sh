@@ -9,6 +9,11 @@
 # the titles of the windows it opened and what Wine said about it. A picture of the screen is printed (as text) for the
 # ones that did not show a window of their own, so that a crash message can be read.
 #
+# Then it starts the USB writer (which cannot work under Wine: it asks Windows' disk service for the disks, and that
+# service is not there) several times, each time with Wine's crash windows ("Wine Debugger", "Program Error") switched off in a
+# different way, on a screen of its own, and prints which windows are left and whether the program ended by itself, so that
+# the quiet way can be picked by what Wine does and not by what it is remembered to do.
+#
 # It changes nothing in the project. It is meant for a container that is thrown away, as administrator, with a network;
 # the programs are downloaded from their makers' own pages and run only there.
 #
@@ -203,6 +208,87 @@ if [ -s "$DL/rufus-4.16.exe" ]; then
   grep -E "^[0-9a-f]+:(err|fixme):" "$work/diag.log" | cut -c 1-200 | tail -n 25
   echo "the last 12 libraries loaded:"
   grep "loaddll:build_module\|Loaded " "$work/diag.log" | cut -c 1-160 | tail -n 12
+fi
+
+# ---- the crash windows, switched off in different ways -------------------------------------------------------------------
+# quiet_try NAME EXTRA-ENVIRONMENT, with the registry changes (a .reg file) on its standard input, or nothing
+quiet_try() {
+  name=$1; extra=$2
+  work=$OUT/quiet-$name
+  rm -rf "$work"; mkdir -p "$work/home"
+  cp -a "$OUT/quiet-base/drive" "$work/drive"
+  cat > "$work/quiet.reg"
+  chown -R tester "$work"
+  cat > "$work/env.sh" <<EOF
+export HOME=$work/home WINEPREFIX=$work/drive DISPLAY=:77 WINEDEBUG=-all
+EOF
+  if [ -s "$work/quiet.reg" ]; then
+    su tester -c ". $work/env.sh; wine regedit /S $work/quiet.reg" >"$work/step.log" 2>&1 \
+      || echo "    (the registry step said: $(head -n 1 "$work/step.log" | cut -c 1-120))"
+    su tester -c ". $work/env.sh; wineserver -k; wineserver -w" >/dev/null 2>&1
+  fi
+  pkill -u tester >/dev/null 2>&1; sleep 1
+  cat > "$work/go.sh" <<EOF
+. $work/env.sh
+export WINEDEBUG=err+all,fixme-all $extra
+start=\$(date +%s)
+timeout 30 wine $DL/rufus-4.16.exe
+echo "wine ended with status \$? after \$((\$(date +%s) - start)) s"
+EOF
+  su tester -c "sh $work/go.sh" >"$work/wine.log" 2>&1 &
+  runner=$!
+  sleep 12
+  if kill -0 "$runner" 2>/dev/null; then alive="still running"; else alive="ended"; fi
+  windows=$(DISPLAY=:77 xdotool search --onlyvisible --name '.' 2>/dev/null | while read -r w; do
+    printf '[%s] ' "$(DISPLAY=:77 xdotool getwindowname "$w" 2>/dev/null | cut -c 1-50)"; done)
+  echo "QUIET $name: after 12 s: $alive; windows: ${windows:-none}; $(grep 'wine ended with status' "$work/wine.log" | head -n 1)"
+  grep -E 'Unhandled|page fault|exception|ebugger' "$work/wine.log" | cut -c 1-170 | head -n 3 | sed 's/^/    wine said: /'
+  pkill -u tester >/dev/null 2>&1
+  wait "$runner" 2>/dev/null
+  sleep 1
+}
+
+if [ -s "$DL/rufus-4.16.exe" ]; then
+  echo "--- the USB writer with Wine's crash windows switched off in different ways (windows seen 12 s after the start)"
+  work=$OUT/quiet-base
+  rm -rf "$work"; mkdir -p "$work/home" "$work/drive"; chown -R tester "$work"
+  pkill -u tester >/dev/null 2>&1; sleep 1
+  su tester -c "HOME=$work/home WINEPREFIX=$work/drive DISPLAY=:77 WINEDLLOVERRIDES='mscoree=d;mshtml=d' WINEDEBUG=-all timeout 180 wineboot --init" >/dev/null 2>&1
+  su tester -c "HOME=$work/home WINEPREFIX=$work/drive WINEDEBUG=-all wineserver -k; wineserver -w" >/dev/null 2>&1
+  echo "  what this drive says about the debugger: $(grep -A 3 -i 'AeDebug' "$work/drive/system.reg" | tr -d '\r' | tr '\n' '|' | cut -c 1-300)"
+  quiet_try none "" </dev/null
+  quiet_try crashdialog "" <<'REG'
+REGEDIT4
+
+[HKEY_CURRENT_USER\Software\Wine\WineDbg]
+"ShowCrashDialog"=dword:00000000
+REG
+  quiet_try aedebug-deleted "" <<'REG'
+REGEDIT4
+
+[-HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\AeDebug]
+REG
+  quiet_try winedbg-off "WINEDLLOVERRIDES='mscoree=d;mshtml=d;winedbg.exe=d'" </dev/null
+  quiet_try debugger-empty "" <<'REG'
+REGEDIT4
+
+[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\AeDebug]
+"Debugger"=""
+"Auto"="1"
+REG
+  quiet_try debugger-exit "" <<'REG'
+REGEDIT4
+
+[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\AeDebug]
+"Debugger"="C:\\windows\\system32\\cmd.exe /c exit"
+"Auto"="1"
+REG
+  quiet_try crashdialog-and-winedbg-off "WINEDLLOVERRIDES='mscoree=d;mshtml=d;winedbg.exe=d'" <<'REG'
+REGEDIT4
+
+[HKEY_CURRENT_USER\Software\Wine\WineDbg]
+"ShowCrashDialog"=dword:00000000
+REG
 fi
 
 if [ "$RECOMMENDS" = 1 ]; then

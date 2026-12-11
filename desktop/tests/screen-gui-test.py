@@ -41,7 +41,7 @@ if cmd == "list":
                      "chosen": data.get("chosen", ""), "hz": 60.0,
                      "sizes": [{"size": s, "hz": 60.0, "current": s == data["current"], "preferred": s == data["preferred"]}
                                for s in data["sizes"]]})
-    print(json.dumps({"outputs": outs}))
+    print(json.dumps({"outputs": outs, "virtual": bool(data.get("virtual"))}))
 elif cmd == "try":
     size = args[1]
     if size in data.get("refuse", []):
@@ -329,3 +329,17 @@ new_state(chosen="auto")
 app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
 pump(1.5)
 check("chosen-auto-is-said", True, "The screen's own size is used each time the desktop starts." in texts(app.page_boxes["sound"]))
+
+# a virtual PC: the card says why the picture is stretched, and what to choose
+new_state(virtual=True)
+app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
+pump(1.5)
+page = app.page_boxes["sound"]
+check("virtual-pc-says-it-stretches", True, any(t.startswith("This is a virtual PC: the program that shows it stretches the picture") for t in texts(page)))
+check("virtual-pc-says-the-shape-to-choose", True, any("16:9 fills a full screen on most monitors" in t for t in texts(page)))
+check("virtual-pc-still-lists-the-sizes", 4, len(entries(combo(page)[0])))
+new_state()
+app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
+pump(1.5)
+check("real-computer-does-not-say-it", False, any("This is a virtual PC" in t for t in texts(app.page_boxes["sound"])))
+

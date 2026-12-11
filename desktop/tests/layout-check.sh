@@ -125,6 +125,9 @@ EOT
   rm -rf "$XDG_RUNTIME_DIR"; mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
   export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1
   export XDG_SESSION_TYPE=wayland HOME="$2" XDG_CONFIG_HOME="$2/.config" GTK_OVERLAY_SCROLLING=0
+  # the cloud computer is a virtual one, and the screen program would give its small screen a roomy size: these
+  # pictures are made at the sizes that the checks ask for (the program has its own checks for the virtual case)
+  export PERSONAL_OS_VIRTUAL=no
   DESK=$2
   setsid dbus-run-session -- labwc -C "$2/.config/labwc" > "$OUT/labwc-$1.log" 2>&1 &
   i=0
@@ -298,6 +301,17 @@ screen_check() {
   export PERSONAL_OS_SCREEN_SECONDS=4
   echo "screen    what the real wlr-randr says: $(wlr-randr 2>&1 | tr '\n' '|' | cut -c 1-400)"
   echo "screen    the program's list: $("$MEASURE_PYTHON" "$_prog" list 2>&1 | tr -d '\n ' | cut -c 1-300)"
+  # the login screen is shown by cage, not by the window manager: does it answer wlr-randr (so that the same program
+  # could give the login screen of a virtual PC a roomy size)? Information only.
+  if command -v cage >/dev/null 2>&1; then
+    _cage_run=$SCRATCH/cage-run
+    rm -rf "$_cage_run"; mkdir -p "$_cage_run"; chmod 700 "$_cage_run"
+    echo "screen    cage and wlr-randr: $(env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$_cage_run" WLR_BACKENDS=headless WLR_RENDERER=pixman \
+      WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 timeout 40 cage -- sh -c 'wlr-randr 2>&1 | head -n 8' 2>&1 | tr '\n' '|' | cut -c 1-500)"
+    echo "screen    cage version: $(cage -v 2>&1 | head -n 1)"
+  else
+    echo "screen    cage is not installed here"
+  fi
   rm -f "$_home/.config/personal-os/screen.conf"
   "$MEASURE_PYTHON" "$_prog" set 1024x768 >"$OUT/screen-set1.log" 2>&1; screen_say set-1024x768-exit 0 $?
   screen_say set-1024x768-in-use "1024x768 chosen=1024x768" "$(screen_now)"

@@ -2633,6 +2633,25 @@ done
 rm -f "$T/powbin/fuzzel"
 POWLOG="$T/pow.log" PATH="$T/powbin" /bin/sh "$POWER" 2>/dev/null; check look-power-needs-launcher 3 "$?"
 check look-power-offers-four "Lock Log out Restart Shut down" "$(sed -n "s/^choice=\$(printf '\(.*\)\\\\n' |\$/\1/p" "$POWER" | sed 's/\\n/ /g')"
+# With a word it does that one thing at once, with no list and no launcher (the Power page of Settings asks first and then
+# calls it this way); more than one word, or a word that is none of the four, does nothing and says so.
+for w in lock logout restart shutdown; do
+  : > "$T/pow.log"
+  POWLOG="$T/pow.log" PATH="$T/powbin:/usr/bin:/bin" sh "$POWER" "$w"; rc=$?
+  case $w in
+    lock) want="swaylock -f" ;; logout) want="labwc --exit" ;; restart) want="systemctl reboot" ;; shutdown) want="systemctl poweroff" ;;
+  esac
+  check "look-power-word-$w" "0 $want" "$rc $(cat "$T/pow.log")"
+done
+for bad in reboot Lock "Shut down" ""; do
+  : > "$T/pow.log"
+  POWLOG="$T/pow.log" PATH="$T/powbin:/usr/bin:/bin" sh "$POWER" "$bad" 2>/dev/null; rc=$?
+  check "look-power-word-[$bad]-is-refused" "2 " "$rc $(cat "$T/pow.log")"
+done
+: > "$T/pow.log"
+POWLOG="$T/pow.log" PATH="$T/powbin:/usr/bin:/bin" sh "$POWER" lock logout 2>/dev/null; rc=$?
+check look-power-two-words-are-refused "2 " "$rc $(cat "$T/pow.log")"
+check_has look-power-refusal-says "$(POWLOG="$T/pow.log" PATH="$T/powbin:/usr/bin:/bin" sh "$POWER" reboot 2>&1 >/dev/null)" 'say one of: lock, logout, restart, shutdown'
 
 # the drawings can be made again: the generator names every picture that is kept
 if command -v python3 >/dev/null 2>&1; then

@@ -169,10 +169,13 @@ asuser personal-os-screen list >/tmp/screen-list.json 2>/tmp/screen-list.err
 rc=$?
 echo "screen size program: exit status $rc; $(python3 -c 'import json, sys
 try:
-    shown = [o for o in json.load(open("/tmp/screen-list.json"))["outputs"] if o["enabled"]]
-    print("%d screen(s), the first now at %s, offers %d size(s)" % (len(shown), shown[0]["current"], len(shown[0]["sizes"])))
+    data = json.load(open("/tmp/screen-list.json"))
+    shown = [o for o in data["outputs"] if o["enabled"]]
+    print("%d screen(s), the first now at %s (the screen itself asks for %s), offers %d size(s), says it is a virtual PC: %s" % (
+        len(shown), shown[0]["current"], ",".join(m["size"] for m in shown[0]["sizes"] if m["preferred"]) or "nothing",
+        len(shown[0]["sizes"]), data.get("virtual")))
 except Exception as error:
-    print("unreadable: %s" % error)' 2>&1 | head -n 1 | cut -c 1-160)"
+    print("unreadable: %s" % error)' 2>&1 | head -n 1 | cut -c 1-260)"
 head -n 3 /tmp/screen-list.err | cut -c 1-160 | sed 's/^/screen size program says: /'
 asuser sh -c 'rm -rf /tmp/shots; PERSONAL_OS_SHOT_FOLDER=/tmp/shots personal-os-shot screen' >/tmp/shot.out 2>&1
 rc=$?

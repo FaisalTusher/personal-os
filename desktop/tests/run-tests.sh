@@ -417,6 +417,31 @@ check menu-name-for-the-menu-full-path "Personal OS|hidden|1" "$(sh "$T/usr/sbin
 check menu-name-for-the-boot-folder "Debian|hidden|1" "$(sh "$T/grub-efi-amd64.postinst")"
 check menu-name-for-a-plain-shell "Debian" "$(sh -c ". '$M'; echo \"\$GRUB_DISTRIBUTOR\"")"
 
+# The menu's entries are made by the base system's own program, put aside by the package; the wrapper in its place tidies
+# the words (see etc/grub.d/10_linux). The lines that print "Loading ..." on the black screen before the start-up picture
+# are not kept, in any language; other lines that print something are. Run on made-up output of the real program.
+W=$INC/etc/grub.d/10_linux
+sed -n '/^tidy() {/,/^}/p' "$W" > "$T/tidy.sh"
+check grub-wrapper-has-its-tidy-function 1 "$(grep -c '^tidy() {$' "$T/tidy.sh")"
+printf '%s\n' "menuentry 'Debian GNU/Linux' --class debian {" "	load_video" "	echo	'Loading Linux 6.12.1-amd64 ...'" \
+  "	linux	/boot/vmlinuz-6.12.1-amd64 root=UUID=1 ro  quiet splash" "	echo	'Loading initial ramdisk ...'" \
+  "	initrd	/boot/initrd.img-6.12.1-amd64" "}" "submenu 'Advanced options for Debian GNU/Linux' {" \
+  "	menuentry 'Debian GNU/Linux, with Linux 6.12.1-amd64 (recovery mode)' {" "		echo	'Lade Linux 6.12.1-amd64 ...'" \
+  "		linux	/boot/vmlinuz-6.12.1-amd64 root=UUID=1 ro single" "		echo	'Lade Initial-RAM-Disk ...'" \
+  "		initrd	/boot/initrd.img-6.12.1-amd64" "	}" "}" "	echo	'a message that stays'" "	echo" "	echo	'two in a row: the first stays'" \
+  "	echo	'Loading Linux x ...'" "	linuxefi	/boot/vmlinuz-x" "	echo 'the last line stays'" > "$T/menu-in.txt"
+# shellcheck source=/dev/null
+tidied=$(. "$T/tidy.sh"; tidy < "$T/menu-in.txt")
+check grub-wrapper-no-loading-line 0 "$(printf '%s\n' "$tidied" | grep -c -i 'loading\|lade ')"
+check grub-wrapper-keeps-the-kernel-lines 3 "$(printf '%s\n' "$tidied" | grep -c -E '^[[:space:]]*(linux|linuxefi)[[:space:]]')"
+check grub-wrapper-keeps-the-ramdisk-lines 2 "$(printf '%s\n' "$tidied" | grep -c -E '^[[:space:]]*initrd[[:space:]]')"
+check grub-wrapper-keeps-other-echo-lines 4 "$(printf '%s\n' "$tidied" | grep -c -E '^[[:space:]]*echo([[:space:]]|$)')"
+check grub-wrapper-still-says-the-short-name "menuentry 'Debian' --class debian {" "$(printf '%s\n' "$tidied" | sed -n 1p)"
+check grub-wrapper-still-says-kernel "1" "$(printf '%s\n' "$tidied" | grep -c "with kernel 6.12.1-amd64 (recovery mode)")"
+check grub-wrapper-output-line-count 16 "$(printf '%s\n' "$tidied" | wc -l | tr -d ' ')"
+[ -e /usr/share/personal-os/diverted/etc/grub.d/10_linux ] || check grub-wrapper-without-the-program 1 "$(sh "$W" >/dev/null 2>&1; echo $?)"
+rm -f "$T/tidy.sh" "$T/menu-in.txt"
+
 # the boot menus of the USB stick
 B=$REPO/image/bootloaders
 check_has bootmenu-grub-entry "$(cat "$B/grub.cfg")" '^menuentry "Personal OS" '
@@ -655,7 +680,7 @@ view-ready: Version 0.2.0. Version 0.2.1 is ready. | ('Ready to install', 'chip-
 view-current: Version 0.2.1. This is the newest version. | ('Up to date', 'chip') | No other updates are waiting. | Yesterday. | False True notify yes | Puts Personal OS 0.2.0 back. Version 0.2.1 is not offered again until a newer one comes.
 view-skipped: Version 0.2.1. Version 0.2.2 was taken away on purpose, and is not offered again until a newer one comes. | ('Could not look', 'chip-off') | 2 updates for the programs of this computer, 2 of them security fixes. | False True | Could not reach the update servers. Is the network on? | True
 view-broken-numbers: 1 update for the programs of this computer. The last look did not work. Not yet. False ''
-modes: ['notify', 'auto', 'off'] ['look', 'updates', 'about']
+modes: ['notify', 'auto', 'off'] ['updates', 'power', 'about']
 arguments: updates" "$got"
 # looking and installing go through the program that asks for no password, everything else through the update program
 check settings-update-pkexec-fixed-program 1 "$(grep -c '\[PKEXEC, shutil.which(program) or program\] + command' "$BIN/personal-os-settings")"
