@@ -2,7 +2,8 @@
 # instead of the long image build: where windows go beside the rail (desktop/tests/layout-check.sh), and
 # what the web browser says about itself (desktop/tests/chromium-check.sh) and whether its add-on works for an ordinary user
 # (desktop/tests/chromium-addon-check.sh); how the same add-on can reach Google's own Chrome, which no longer
-# takes the add-on from the start-up line (desktop/tests/chrome-addon-check.sh); with the real wlr-randr, the program that
+# takes the add-on from the start-up line (desktop/tests/chrome-addon-check.sh); what the desktop and the browser cost on a computer
+# without a graphics card (desktop/tests/speed-check.sh); with the real wlr-randr, the program that
 # changes the size of the screen; whether the browser draws the window buttons that the look asks for; and what
 # Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh). It prints
 # what it finds and keeps the pictures; the image is not built here.
@@ -125,6 +126,39 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: chrome
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  speed:
+    name: Speed without a graphics card
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Measure what the desktop and Google Chrome cost on a computer without a graphics card
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                labwc grim dbus-bin dbus-daemon python3 procps ca-certificates util-linux fonts-dejavu-core
+              sh desktop/tests/speed-check.sh --out /work/out/speed
+            ' 2>&1 | tee out/speed.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: speed
           path: out/*.txt
           if-no-files-found: ignore
           retention-days: 14
