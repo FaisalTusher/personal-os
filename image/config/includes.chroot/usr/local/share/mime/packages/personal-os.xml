@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Personal OS: the words that the file manager and the "Open with" lists use for kinds of files.
+  The system's own list of file kinds names other systems in some of them; here they are named
+  as Personal OS names them (a ".exe" is a PC program). This file only changes the words: which
+  kind a file is stays with the system's list. After a change, run:
+      update-mime-database /usr/local/share/mime
+  (the image and every update do it; Personal OS's own test reads the list back).
+-->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/appinstaller">
+    <comment>PC app installer</comment>
+  </mime-type>
+  <mime-type type="application/appx">
+    <comment>PC app package</comment>
+  </mime-type>
+  <mime-type type="application/appxbundle">
+    <comment>PC app bundle</comment>
+  </mime-type>
+  <mime-type type="application/msix">
+    <comment>PC app package</comment>
+  </mime-type>
+  <mime-type type="application/msixbundle">
+    <comment>PC app bundle</comment>
+  </mime-type>
+  <mime-type type="application/vnd.android.package-archive">
+    <comment>Phone app package</comment>
+  </mime-type>
+  <mime-type type="application/vnd.debian.binary-package">
+    <comment>Software package</comment>
+  </mime-type>
+  <mime-type type="application/vnd.microsoft.portable-executable">
+    <comment>PC program</comment>
+  </mime-type>
+  <mime-type type="application/vnd.microsoft.windows.thumbnail-cache">
+    <comment>PC thumbnail cache</comment>
+  </mime-type>
+  <mime-type type="application/x-bat">
+    <comment>PC batch file</comment>
+  </mime-type>
+  <mime-type type="application/x-dosexec">
+    <comment>Old PC program</comment>
+  </mime-type>
+  <mime-type type="application/x-font-linux-psf">
+    <comment>PSF console font</comment>
+  </mime-type>
+  <mime-type type="application/x-gz-font-linux-psf">
+    <comment>PSF console font (gzip-compressed)</comment>
+  </mime-type>
+  <mime-type type="application/x-ms-ne-executable">
+    <comment>16-bit PC program</comment>
+  </mime-type>
+  <mime-type type="application/x-ms-pdb">
+    <comment>PC program database</comment>
+  </mime-type>
+  <mime-type type="application/x-ms-shortcut">
+    <comment>PC shortcut</comment>
+  </mime-type>
+  <mime-type type="application/x-ms-win-installer">
+    <comment>PC installer</comment>
+  </mime-type>
+  <mime-type type="application/x-msdownload">
+    <comment>PC program</comment>
+  </mime-type>
+  <mime-type type="application/x-msi">
+    <comment>PC installer package</comment>
+  </mime-type>
+  <mime-type type="application/x-navi-animation">
+    <comment>Animated pointer</comment>
+  </mime-type>
+  <mime-type type="application/x-netshow-channel">
+    <comment>Media station file</comment>
+  </mime-type>
+  <mime-type type="application/x-oleo">
+    <comment>Oleo spreadsheet</comment>
+  </mime-type>
+  <mime-type type="application/x-smb-server">
+    <comment>Network server</comment>
+  </mime-type>
+  <mime-type type="application/x-smb-workgroup">
+    <comment>Network workgroup</comment>
+  </mime-type>
+  <mime-type type="application/x-windows-themepack">
+    <comment>PC theme pack</comment>
+  </mime-type>
+  <mime-type type="audio/x-ms-wma">
+    <comment>WMA audio</comment>
+  </mime-type>
+  <mime-type type="image/bmp">
+    <comment>BMP image</comment>
+  </mime-type>
+  <mime-type type="image/vnd.microsoft.icon">
+    <comment>Icon image</comment>
+  </mime-type>
+  <mime-type type="image/x-icns">
+    <comment>ICNS icon</comment>
+  </mime-type>
+  <mime-type type="image/x-win-bitmap">
+    <comment>Pointer image</comment>
+  </mime-type>
+  <mime-type type="message/x-gnu-rmail">
+    <comment>Mail message (rmail)</comment>
+  </mime-type>
+  <mime-type type="text/x-ms-regedit">
+    <comment>Registry extract</comment>
+  </mime-type>
+  <mime-type type="video/x-ms-wmv">
+    <comment>WMV video</comment>
+  </mime-type>
+  <mime-type type="x-content/win32-software">
+    <comment>PC software</comment>
+  </mime-type>
+</mime-info>

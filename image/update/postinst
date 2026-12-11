@@ -57,6 +57,20 @@ grub_now() {
 }
 # grub-end
 
+# mime-begin
+# The words for kinds of files (/usr/local/share/mime/packages/personal-os.xml, a file of this package): the system's own
+# list names other systems in some of them ("Windows or DOS program" for a .exe, "Android package" for an .apk). This
+# makes the list of Personal OS's own from that file, the list that the file manager reads before the system's. It is
+# also how the image gets it (the package is installed while the image is made). Asking again changes nothing; where
+# the file or the program is not there, nothing is made. (When the package is taken away the list stays, harmlessly.)
+mime_now() {
+  _mime_dir=${PERSONAL_OS_MIME_DIR:-/usr/local/share/mime}
+  [ -f "$_mime_dir/packages/personal-os.xml" ] || return 0
+  command -v update-mime-database >/dev/null 2>&1 || return 0
+  update-mime-database "$_mime_dir"
+}
+# mime-end
+
 # addon-begin
 # The small add-on that tells web sites this is a PC (the one in /usr/share/chromium/extensions/personal-os-platform)
 # is packed for Google Chrome once, when Chrome is added (personal-os-browser-install). An update that brings a newer
@@ -85,6 +99,7 @@ case "$1" in
       fi
       binfmt_now >/dev/null 2>&1 || true
       cursor_now >/dev/null 2>&1 || true
+      mime_now >/dev/null 2>&1 || true
       grub_now >/dev/null 2>&1 || true
       addon_now >/dev/null 2>&1 || true
       quiet systemctl enable personal-os-update.timer

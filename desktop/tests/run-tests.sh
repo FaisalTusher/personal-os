@@ -1750,6 +1750,20 @@ fi
 # the system's own set is this one (the package registers it, see image/update/postinst), and the settings name it
 check cursors-look-names-the-set yes "$(grep -q '^themename("gtk.cursor", "PersonalOS",' "$L" && echo yes || echo no)"
 check cursors-no-name-of-another-system "" "$(grep -rIlwE 'Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora' "$CURSORS" 2>/dev/null | head -n 3)"
+
+# ---- 8h. the words for kinds of files: the file manager names no other system -------------------------------------
+# (the system's own list of kinds says "Windows or DOS program" for a .exe, "Android package" for an .apk and so on;
+# Personal OS's file changes the words, and mime-names-check.py reads the result the way the file manager does)
+MIMEXML=$INC/usr/local/share/mime/packages/personal-os.xml
+check mime-names-file-is-shipped yes "$([ -f "$MIMEXML" ] && echo yes || echo no)"
+if command -v update-mime-database >/dev/null 2>&1 && "$PY" -c 'import gi' >/dev/null 2>&1; then
+  mime_out=$("$PY" "$HERE/mime-names-check.py" "$MIMEXML" 2>&1)
+  check mime-names-no-failure "" "$(printf '%s\n' "$mime_out" | grep -v '^ok ' | head -n 12)"
+  check mime-names-looked-at-everything yes "$([ "$(printf '%s\n' "$mime_out" | grep -c '^ok ')" -ge 12 ] && echo yes || echo no)"
+  # a file with a kind taken out of the file is found by the check (the check can fail)
+  sed -e '/application\/x-msi"/,/<\/mime-type>/d' "$MIMEXML" > "$T/partial-mime.xml"
+  check mime-names-check-can-fail 1 "$("$PY" "$HERE/mime-names-check.py" "$T/partial-mime.xml" >/dev/null 2>&1; echo $?)"
+fi
 check cursors-generator-is-in-the-repo yes "$([ -f "$REPO/desktop/tools/make-cursors.py" ] && echo yes || echo no)"
 
 # ---- 9. everything is well-formed ------------------------------------------------
@@ -1763,12 +1777,12 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
-  check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" 2>&1 | head -n 6)"
+  check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

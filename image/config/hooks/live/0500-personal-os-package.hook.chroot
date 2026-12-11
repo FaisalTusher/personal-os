@@ -29,6 +29,12 @@ for f in /usr/local/bin/open-app /usr/lib/os-release /etc/issue /usr/share/perso
     exit 1
   fi
 done
+# The words for kinds of files (the file manager says "PC program" for a .exe, not the system's own words): the package makes
+# the list of its own while it is installed; without it the system's words, which name other systems, would show.
+if [ ! -f /usr/local/share/mime/application/x-msdownload.xml ]; then
+  echo "personal-os: the list of words for kinds of files was not made" >&2
+  exit 1
+fi
 if ! grep -q '^ID=personal-os$' /usr/lib/os-release; then
   echo "personal-os: /usr/lib/os-release is not the Personal OS one" >&2
   exit 1

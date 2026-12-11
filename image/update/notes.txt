@@ -1,23 +1,16 @@
-- Updates install by themselves, every night at 3 (and soon after the
-  computer starts, if it was off at night). No password is asked for them.
-  The button "Update now" in Settings, Updates, does it at once, also
-  without a password. "Tell me" and "Off" are still there.
-- The web browser's add-on now loads for an ordinary user (it showed an
-  "Error Loading Extension" window at every start).
-- Screen size: in Settings, Sound and screen. A size you try goes back
-  by itself after 15 seconds unless you keep it.
-- The screen no longer locks while a song or a video plays.
-- A picture of the screen: Print takes all of it, the logo key + Shift + S
-  a part that you mark. It is kept in Pictures/Screenshots and put on the
-  clipboard.
-- Settings opens one window only.
-- Menus open on a right click only, and the desktop menu no longer has
-  restart or shut down (they are behind the power button of the rail).
-- The web browser has minimise and maximise buttons, and tells websites
-  that this is a PC, so that download pages offer PC programs (.exe).
-- A double-click on a .exe or .msi file in the files program opens it.
-- A narrower rail, new default colours, softer changes.
+- A virtual PC's screen takes the size of the window that shows it each
+  time that window is made bigger or smaller, so the letters are not
+  stretched and blurred. This works when the virtual PC tells the size of
+  its window (VirtualBox with the graphics controller VBoxSVGA and View,
+  Auto-resize Guest Display on; QEMU with virtio-gpu). A size that you
+  choose in Settings, Sound and screen, stays; "Use the screen's own size"
+  lets the screen follow the window again. Tip for VirtualBox: with the
+  virtual PC shut down, Settings, Display, Video Memory 128 MB; the bigger
+  the picture that fits, the sharper the letters.
+- The message of a PC program that stops at once no longer says "-21585
+  seconds" when the clock of a virtual PC is put right just after the
+  start.
+- The file manager names the kinds of files in Personal OS's own words
+  ("PC program", "PC installer package", "Phone app package", ...).
 
-Log out and in once to get the new keys and menu. A desktop file that you
-changed yourself is left as it is; the new one is put next to it, with
-.personal-os-new at the end.
+Log out and in once for the screen to follow the window.

@@ -304,6 +304,32 @@ done
 out=$(FAKE_WINE_EXIT=160 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
 check quick-stop-160-is-a-failure-code "160" "$rc"
 case $out in *"with the code 160"*) check quick-stop-160-says ok ok ;; *) check quick-stop-160-says "a note" "$out" ;; esac
+# how long a program ran is not measured with the clock: a virtual PC starts with the time of the computer it runs on and
+# a few seconds later the network sets the clock right (a jump of hours); a program was once said to have ended after
+# -21585 seconds. A stand-in for "date" that goes back by that much with every call shows it.
+mkdir -p "$T/fake-date"
+cat > "$T/fake-date/date" <<'EOF'
+#!/bin/sh
+n=$(cat "$DATE_COUNT" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$DATE_COUNT"
+echo $((1796000000 - (n - 1) * 21585))
+EOF
+chmod +x "$T/fake-date/date"
+rm -f "$T/date-count"
+out=$(DATE_COUNT=$T/date-count FAKE_WINE_EXIT=5 PATH=$T/fake-date:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
+case $out in *"app.exe ended after "[0-9]" second(s), with the code 5."*) check quick-stop-clock-set-back-uses-the-kernels-count ok ok ;; *) check quick-stop-clock-set-back-uses-the-kernels-count "a small number of seconds" "$out" ;; esac
+check quick-stop-clock-not-asked "no" "$([ -e "$T/date-count" ] && echo yes || echo no)"
+printf '1000.50 2000.00\n' > "$T/uptime"
+out=$(PERSONAL_OS_UPTIME_FILE=$T/uptime FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
+case $out in *"app.exe ended after 0 second(s), with the code 5."*) check quick-stop-reads-the-count-of-the-kernel ok ok ;; *) check quick-stop-reads-the-count-of-the-kernel "after 0 seconds" "$out" ;; esac
+# where the count cannot be read, the clock is used, and a duration below nothing says 0
+for bad in "$T/no-such-file" "$T/garbage"; do
+  printf 'not a number\n' > "$T/garbage"
+  rm -f "$T/date-count"
+  out=$(DATE_COUNT=$T/date-count PERSONAL_OS_UPTIME_FILE=$bad FAKE_WINE_EXIT=5 PATH=$T/fake-date:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
+  case $out in *"app.exe ended after 0 second(s), with the code 5."*) check "quick-stop-clock-set-back-says-0-${bad##*/}" ok ok ;; *) check "quick-stop-clock-set-back-says-0-${bad##*/}" "after 0 seconds" "$out" ;; esac
+done
 # one that ran for a while is left alone
 printf '#!/bin/sh\nsleep 2\nexit 3\n' > "$FAKE/wine"
 out=$(PERSONAL_OS_QUICK_STOP_SECONDS=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?

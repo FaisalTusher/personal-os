@@ -533,3 +533,228 @@ check("real-reset-gives-the-screens-own-size", ("1024x768", 60.0), current())
 for word, expected in (("yes", True), ("no", False)):
     check("virtual-word-%s" % word, expected, json.loads(screen("list", PERSONAL_OS_VIRTUAL=word)[1])["virtual"])
 
+
+# ---- follow: the screen of a virtual PC takes the size of the window that shows it ---------------------------------------
+# The kernel's list of sizes of a screen is made-up here (a folder like /sys/class/drm, with the size that the kernel
+# recommends first); the program looks at it again every 0.2 seconds, instead of waiting for the kernel's messages.
+import importlib.machinery
+import importlib.util
+
+DRM = os.path.join(TMP, "drm")
+os.environ["PERSONAL_OS_DRM_DIR"] = DRM
+_loader = importlib.machinery.SourceFileLoader("personal_os_screen", PROGRAM)
+_spec = importlib.util.spec_from_loader("personal_os_screen", _loader)
+module = importlib.util.module_from_spec(_spec)
+_loader.exec_module(module)
+
+
+def kernel_says(name, first, others=("1280x800", "1024x768", "800x600")):
+    folder = os.path.join(DRM, "card0-" + name)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "modes.new"), "w") as handle:
+        handle.write("\n".join([first] + list(others)) + "\n")
+    os.replace(os.path.join(folder, "modes.new"), os.path.join(folder, "modes"))
+
+
+def safe_current():
+    try:
+        return current()
+    except (ValueError, OSError):
+        return None
+
+
+def asked_for_a_size():
+    return sum(1 for line in log().splitlines() if "--mode" in line or "--custom-mode" in line)
+
+
+def follower(poll="0.2", **more):
+    settings = {"PERSONAL_OS_VIRTUAL": "yes", "PERSONAL_OS_DRM_DIR": DRM}
+    if poll:
+        settings["PERSONAL_OS_SCREEN_POLL"] = poll
+    settings.update(more)
+    return subprocess.Popen([sys.executable, PROGRAM, "follow"], env=env(**settings), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+
+
+def lists():
+    """how often the screens were listed (wlr-randr with no word after it)"""
+    return sum(1 for line in log().splitlines() if line.strip() == "wlr-randr")
+
+
+def listed_twice():
+    return lists() >= 2
+
+
+# what the kernel's own messages are read as, and what the kernel's list of sizes is read as
+screen_change = b"change@/devices/pci0000:00/0000:00:02.0/drm/card0\0ACTION=change\0DEVPATH=/devices/pci0000:00/0000:00:02.0/drm/card0\0SUBSYSTEM=drm\0HOTPLUG=1\0SEQNUM=77\0"
+check("follow-a-screen-change-is-one", True, module.drm_event(screen_change))
+check("follow-a-new-screen-is-one", True, module.drm_event(b"add@/x/drm/card0-Virtual-1\0ACTION=add\0SUBSYSTEM=drm\0"))
+check("follow-a-disk-is-not", False, module.drm_event(b"change@/devices/x/block/sda\0ACTION=change\0SUBSYSTEM=block\0"))
+check("follow-a-screen-that-goes-is-not", False, module.drm_event(b"remove@/x/drm/card0-Virtual-1\0ACTION=remove\0SUBSYSTEM=drm\0"))
+check("follow-no-message-is-not-one", False, module.drm_event(b""))
+check("follow-no-kernel-list-says-nothing", "", module.kernel_size("NOT-THERE-1"))
+kernel_says("VGA-1", "1752x902")
+check("follow-the-first-size-of-the-kernel", "1752x902", module.kernel_size("VGA-1"))
+kernel_says("VGA-1", "1920x1080i")
+check("follow-a-size-with-a-letter-after-it", "1920x1080", module.kernel_size("VGA-1"))
+kernel_says("VGA-1", "wide")
+check("follow-rubbish-says-nothing", "", module.kernel_size("VGA-1"))
+kernel_says("VGA-1", "99999x99999")
+check("follow-a-size-over-the-limit-says-nothing", "", module.kernel_size("VGA-1"))
+check("follow-a-name-with-glob-characters-says-nothing", "", module.kernel_size("[a-z]*"))
+check("follow-the-screens-own-size-without-a-recommendation", "", module.preferred_size({"modes": [{"size": "800x600", "preferred": False}]}))
+
+# not a virtual PC: nothing is done, and the screen is not even asked
+new_state()
+rc, out, err = screen("follow")
+check("follow-real-computer-exit", 0, rc)
+check("follow-real-computer-asks-nothing", "", log())
+# a virtual PC and no desktop to follow
+new_state([virtual_screen("1024x768", WIDE)])
+open(STATE + ".down", "w").close()
+rc, out, err = screen("follow", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_SCREEN_POLL="0.2")
+check("follow-no-desktop-ends-at-once", 0, rc)
+# it stops by itself after the number of looks that a check asks for
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+rc, out, err = screen("follow", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_SCREEN_POLL="0.1", PERSONAL_OS_SCREEN_FOLLOW_STEPS="3")
+check("follow-stops-after-the-looks-asked-for", 0, rc)
+check("follow-looked-once-at-the-start-and-three-times-after", 4, lists())
+check("follow-nothing-changed-nothing-was-asked", 0, asked_for_a_size())
+
+# the window is made bigger, smaller, and back to a size that the screen lists
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+process = follower()
+check("follow-the-first-look-changes-nothing", True, wait_for(listed_twice) and asked_for_a_size() == 0)
+kernel_says("VGA-1", "1752x902")
+check("follow-a-bigger-window-gives-its-size", True, wait_for(lambda: safe_current() == ("1752x902", 60.0)))
+check("follow-a-size-the-screen-does-not-list-is-asked-for-as-it-is", True, "--output VGA-1 --custom-mode 1752x902" in log())
+check("follow-writes-no-choice", None, conf())
+kernel_says("VGA-1", "1280x720")
+check("follow-a-smaller-window-gives-its-size", True, wait_for(lambda: safe_current() == ("1280x720", 60.0)))
+check("follow-a-listed-size-is-asked-for-as-a-listed-one", True, "--output VGA-1 --mode 1280x720" in log())
+before = asked_for_a_size()
+kernel_says("VGA-1", "1280x720")
+time.sleep(1.0)
+check("follow-the-same-size-again-asks-nothing", before, asked_for_a_size())
+check("follow-keeps-running", True, process.poll() is None)
+stop(process)
+
+# a size that was chosen in Settings stays; "auto" follows
+new_state([virtual_screen("1024x768", WIDE)], )
+os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("VGA-1=1280x720\n")
+kernel_says("VGA-1", "1024x768")
+process = follower()
+wait_for(listed_twice)
+kernel_says("VGA-1", "1752x902")
+time.sleep(1.5)
+check("follow-a-chosen-size-stays", ("1024x768", 60.0), safe_current())
+check("follow-a-chosen-size-asks-for-no-size", 0, asked_for_a_size())
+stop(process)
+new_state([virtual_screen("1024x768", WIDE)])
+os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("VGA-1=auto\n")
+kernel_says("VGA-1", "1024x768")
+process = follower()
+wait_for(listed_twice)
+kernel_says("VGA-1", "1752x902")
+check("follow-auto-follows", True, wait_for(lambda: safe_current() == ("1752x902", 60.0)))
+stop(process)
+
+# a size that is being tried is not touched; when it is kept or taken back, the change is looked at again
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+pending_note = os.path.join(RUN, "personal-os-screen-%d.pending" % os.getuid())
+process = follower()
+wait_for(listed_twice)
+open(pending_note, "w").write("{}")
+kernel_says("VGA-1", "1752x902")
+time.sleep(1.2)
+check("follow-leaves-a-size-that-is-tried-alone", ("1024x768", 60.0), safe_current())
+os.unlink(pending_note)
+check("follow-takes-the-change-up-when-nothing-is-tried-any-more", True, wait_for(lambda: safe_current() == ("1752x902", 60.0)))
+stop(process)
+
+# a screen that does not take the size: no storm of tries, and the next change is followed
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+open(STATE + ".refuse-custom", "w").close()
+process = follower()
+wait_for(listed_twice)
+kernel_says("VGA-1", "1752x902")
+wait_for(lambda: asked_for_a_size() >= 1)
+time.sleep(1.5)
+check("follow-a-refused-size-is-asked-for-once", 1, asked_for_a_size())
+check("follow-a-refused-size-leaves-the-screen-as-it-was", ("1024x768", 60.0), safe_current())
+check("follow-a-refused-size-keeps-running", True, process.poll() is None)
+os.unlink(STATE + ".refuse-custom")
+kernel_says("VGA-1", "1600x900")
+check("follow-the-next-change-is-followed", True, wait_for(lambda: safe_current() == ("1600x900", 60.0)))
+stop(process)
+
+# two screens: each one follows its own size, one that is off is left alone
+new_state([virtual_screen("1024x768", WIDE, "VGA-1"), virtual_screen("800x600", WIDE, "VGA-2", enabled=False),
+           virtual_screen("1024x768", WIDE, "VGA-3")])
+kernel_says("VGA-1", "1024x768")
+kernel_says("VGA-2", "800x600")
+kernel_says("VGA-3", "1024x768")
+process = follower()
+wait_for(listed_twice)
+kernel_says("VGA-1", "1752x902")
+kernel_says("VGA-2", "1000x700")
+wait_for(lambda: "--output VGA-1 --custom-mode 1752x902" in log())
+time.sleep(0.6)
+modes_now = {o["name"]: [(m["w"], m["h"]) for m in o["modes"] if m.get("current")] for o in json.load(open(STATE))["outputs"]}
+check("follow-two-screens-the-one-that-changed", [(1752, 902)], modes_now["VGA-1"])
+check("follow-two-screens-the-one-that-is-off-is-left-alone", [(800, 600)], modes_now["VGA-2"])
+check("follow-two-screens-the-one-that-did-not-change", [(1024, 768)], modes_now["VGA-3"])
+stop(process)
+
+# only one at a time
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+process = follower()
+wait_for(listed_twice)
+second = subprocess.run([sys.executable, PROGRAM, "follow"], env=env(PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_DRM_DIR=DRM, PERSONAL_OS_SCREEN_POLL="0.2"),
+                        capture_output=True, text=True, timeout=10)
+check("follow-a-second-one-ends-at-once", 0, second.returncode)
+check("follow-the-first-one-is-still-there", True, process.poll() is None)
+stop(process)
+
+# it ends by itself when the desktop is gone
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+socket_path = os.path.join(RUN, "wayland-test")
+open(socket_path, "w").close()
+process = follower(WAYLAND_DISPLAY="wayland-test")
+wait_for(listed_twice)
+check("follow-stays-while-the-desktop-is-there", True, process.poll() is None)
+os.unlink(socket_path)
+check("follow-ends-when-the-desktop-is-gone", True, wait_for(lambda: process.poll() is not None, 10))
+check("follow-ends-in-peace", 0, process.returncode)
+stop(process)
+
+# with the kernel's messages (no polling): the program waits and asks nothing of the screen until the kernel says something
+if module.open_kernel_messages() is None:
+    print("ok follow-waits-for-the-kernel-skipped (this computer gives no messages of the kernel)")
+else:
+    new_state([virtual_screen("1024x768", WIDE)])
+    kernel_says("VGA-1", "1024x768")
+    process = follower(poll="")
+    wait_for(lambda: lists() >= 1)
+    time.sleep(2.6)
+    check("follow-waits-for-the-kernel-and-does-not-poll", 1, lists())
+    check("follow-waits-in-peace", True, process.poll() is None)
+    stop(process)

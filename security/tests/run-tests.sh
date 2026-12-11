@@ -2971,7 +2971,8 @@ sandbox: inside-ok
 web browser program says: chromium
 web addresses open with: personal-os-browser.desktop; web pages: personal-os-browser.desktop
 the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2
-the Web button of the rail: personal-os-run personal-os-browser 
+the Web button of the rail: personal-os-run personal-os-browser
+words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; kinds that name another system: 0 of 971
 adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
 the offer to add Chrome, in the live session or after an answer: status 0
 running calamares: 1
@@ -2979,7 +2980,7 @@ login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0
-screen size program: exit status 0; 1 screen(s), the first now at 1280x800, offers 14 size(s)
+screen size program: exit status 0; 1 screen(s), the first now at 1280x800 (the screen itself asks for 1280x800), offers 14 size(s), says it is a virtual PC: True
 picture of the screen: exit status 0; 89504e470d0a1a0a; 51234 bytes
 locking while something plays, with nothing playing: exit status 1 (1 means that nothing plays)
 update timer: enabled active
@@ -3015,8 +3016,17 @@ for what, report, uefi, with_chrome, finished in (
         ("rail part not made", good + "\nrail problem: [warning] module wlr/taskbar: no protocol", True, False, True),
         ("rail other words", good + "\nrail problem: [error] Can't open RFKILL control device\nrail: Task (1) setting app_id to foot", True, False, True),
         ("locked", good.replace("screen locked: 0", "screen locked: 1"), True, False, True),
-        ("no list of screen sizes", good.replace("exit status 0; 1 screen(s), the first now at 1280x800, offers 14 size(s)", "exit status 3; unreadable: Expecting value: line 1 column 1"), True, False, True),
+        ("no list of screen sizes", good.replace("exit status 0; 1 screen(s), the first now at 1280x800 (the screen itself asks for 1280x800), offers 14 size(s), says it is a virtual PC: True", "exit status 3; unreadable: Expecting value: line 1 column 1"), True, False, True),
         ("screen size list without a size", good.replace("offers 14 size(s)", "offers 0 size(s)"), True, False, True),
+        ("a virtual PC that the screen program does not know", good.replace("says it is a virtual PC: True", "says it is a virtual PC: False"), True, False, True),
+        ("the browser program finds no browser", good.replace("web browser program says: chromium", "web browser program says: No web browser"), True, False, True),
+        ("web pages open with another entry", good.replace("web pages: personal-os-browser.desktop", "web pages: chromium.desktop"), True, False, True),
+        ("a browser's own entry stays in the menu", good.replace("out of the menu: 2 of 2", "out of the menu: 1 of 2"), True, False, True),
+        ("the rail's Web button starts Chromium itself", good.replace("the Web button of the rail: personal-os-run personal-os-browser", "the Web button of the rail: personal-os-run chromium"), True, False, True),
+        ("no password action for adding Chrome", good.replace("the password action: org.personal-os.browser-install", "the password action: "), True, False, True),
+        ("the offer to add Chrome speaks in the live session", good.replace("after an answer: status 0", "after an answer: status 1"), True, False, True),
+        ("the file manager says another word for a program", good.replace("words for kinds of files: PC program /", "words for kinds of files: Windows or DOS program /"), True, False, True),
+        ("a kind of file still names another system", good.replace("name another system: 0 of 971", "name another system: 3 of 971 (application/x-ms-ne-executable, message/x-gnu-rmail)"), True, False, True),
         ("no picture of the screen", good.replace("exit status 0; 89504e470d0a1a0a;", "exit status 1; ;"), True, False, True),
         ("a picture that is not a PNG", good.replace("89504e470d0a1a0a", "ffd8ffe000104a46"), True, False, True),
         ("the lock thinks that something plays", good.replace("with nothing playing: exit status 1", "with nothing playing: exit status 0"), True, False, True),
@@ -3080,6 +3090,15 @@ rail other words:
 locked: the live session locked its screen, and its password is public
 no list of screen sizes: the program for the screen's size gave no list of sizes
 screen size list without a size: the program for the screen's size gave no list of sizes
+a virtual PC that the screen program does not know: the program for the screen's size does not know that this is a virtual PC
+the browser program finds no browser: web browser: the web browser program does not find the browser that comes with the system
+web pages open with another entry: web browser: web addresses and web pages do not open with the Web entry
+a browser's own entry stays in the menu: web browser: the Web entry or the hiding of the browsers' own entries is wrong
+the rail's Web button starts Chromium itself: web browser: the rail's Web button does not start the web browser program
+no password action for adding Chrome: web browser: adding Chrome is not set up (password action or add-on missing)
+the offer to add Chrome speaks in the live session: web browser: the offer to add Chrome did not stay quiet
+the file manager says another word for a program: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
+a kind of file still names another system: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
 no picture of the screen: the program for a picture of the screen made no picture
 a picture that is not a PNG: the program for a picture of the screen made no picture
 the lock thinks that something plays: the lock thinks that something plays when nothing does
@@ -3271,7 +3290,8 @@ sandbox: inside-ok
 web browser program says: chromium
 web addresses open with: personal-os-browser.desktop; web pages: personal-os-browser.desktop
 the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2
-the Web button of the rail: personal-os-run personal-os-browser 
+the Web button of the rail: personal-os-run personal-os-browser
+words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; kinds that name another system: 0 of 971
 adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
 the offer to add Chrome, in the live session or after an answer: status 0
 login manager: active; its screen still running: 0; text login on the first console: inactive
@@ -3611,6 +3631,7 @@ sound cards in the kernel: 1
 a .exe program plays a tone: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000 took_ms=8030
 a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown
 a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003
+a .NET program with a window, tries: 1; the first try had it in the desktop's list at 9 of 10 looks
 switched off: exit status 0; exe|off|light|PC programs (.exe); open-app then says: open-app: the .exe layer is switched off. Turn it on in Settings, under
 switched on again: exit status 0; exe|on|light|PC programs (.exe)
 look check: Nothing wrong with the look.
@@ -3669,6 +3690,20 @@ for what, old, new in (
         ("tone not played", "played=yes asked_ms=8000", "played=no asked_ms=8000"),
         ("no .NET window", "PROBE-WINDOW closed", "PROBE-WINDOW failed"),
         ("window not in the list", "windows: 9 of 10 looks", "windows: 0 of 10 looks"),
+        ("window at a later try", "a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown\na .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\na .NET program with a window, tries: 1; the first try had it in the desktop's list at 9 of 10 looks",
+         "try 1, a .NET program with a window, in the desktop's list of windows: 0 of 10 looks: \ntry 1, the desktop's list of windows at that time: foot|front \n"
+         "try 1, a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\n"
+         "a .NET program with a window, in the desktop's list of windows: 10 of 10 looks: personal-os-probe-window.exe|front \n"
+         "a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\n"
+         "a .NET program with a window, tries: 2; the first try had it in the desktop's list at 0 of 10 looks"),
+        ("window in no try", "a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown\na .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\na .NET program with a window, tries: 1; the first try had it in the desktop's list at 9 of 10 looks",
+         "a .NET program with a window, in the desktop's list of windows: 0 of 10 looks: \n"
+         "a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\n"
+         "a .NET program with a window, tries: 3; the first try had it in the desktop's list at 0 of 10 looks"),
+        ("window of a failed try only", "a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown\na .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\na .NET program with a window, tries: 1; the first try had it in the desktop's list at 9 of 10 looks",
+         "try 1, a .NET program with a window, in the desktop's list of windows: 0 of 10 looks: \n"
+         "try 1, a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\n"
+         "a .NET program with a window, tries: 2; the first try had it in the desktop's list at 0 of 10 looks"),
         ("test program not built", "extras on the disk:",
          "the .NET test program: was not built on the test computer, so this part was not tried\nextras on the disk:"),
         ("Wi-Fi password left", "left behind: 0", "left behind: 1"),
@@ -3733,6 +3768,9 @@ no sound devices: a .exe program could not play a sound
 tone not played: a .exe program could not play a sound
 no .NET window: a .NET program could not show a window and close it
 window not in the list: the window of a .NET program was never in the desktop's list of windows
+window at a later try: 
+window in no try: the window of a .NET program was never in the desktop's list of windows, in any of the 3 tries
+window of a failed try only: a .NET program could not show a window and close it
 the Windows extras: the .NET test program was not built on the test computer, so .NET and sound were not tried
 test program not built: 
 Wi-Fi password left: the Wi-Fi password was left behind in a file

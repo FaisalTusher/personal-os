@@ -2,8 +2,15 @@
 # Chromium is Debian's build of the engine behind Google Chrome, so websites,
 # extensions from the Chrome Web Store and the look all match what a Windows
 # user is used to. Debian updates it through its security archive. It has no
-# Google account sync and no Widevine video protection; real Google Chrome can be
-# added on the running system with: sudo personal-os-add-chrome. Its process sandbox uses user namespaces, which
-# Personal OS leaves switched on for that reason. For something lighter, swap
-# this line for epiphany-browser.
+# Google account sync and no Widevine video protection. Google Chrome cannot be
+# part of an image (Google's terms), so this one is the browser until the person
+# says yes to the offer that the desktop makes after a login (personal-os-browser
+# --offer, or "personal-os-browser --install" at any time): Chrome is then added
+# from Google's own package source and this package is taken away.
+# The Web entry, the rail's Web button and every web address go to the program
+# personal-os-browser, which starts whichever of the two is there. Keep this package
+# in the image: a computer with no network needs a browser. Its process sandbox uses
+# user namespaces, which Personal OS leaves switched on for that reason. For
+# something lighter, swap this line for epiphany-browser (then the Web entry has
+# nothing to start; change launcher/bin/personal-os-browser too).
 chromium

@@ -1548,8 +1548,10 @@ class Settings:
             below = ("A bigger size shows more on the screen, smaller; a smaller size shows less, bigger. "
                      "Choose the one that is the screen's own shape to keep the picture from looking squeezed.")
             if screen["virtual"]:
-                below = ("This is a virtual PC: the program that shows it stretches the picture to its own window. "
-                         "A size with the shape of that window looks right (16:9 fills a full screen on most monitors).")
+                below = ("This is a virtual PC: the program that shows it stretches the picture to its own window, "
+                         "and a stretched picture looks blurred. When the virtual PC tells the size of its window, the screen "
+                         "takes that size by itself, unless you choose one here. Otherwise choose a size with the shape of "
+                         "that window (16:9 fills a full screen on most monitors).")
             if len(sizes) <= 1:
                 below = ("This screen lists one size only. In a virtual PC the size usually follows the window "
                          "of the virtual PC; or try another size by hand below.")

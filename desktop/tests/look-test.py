@@ -1454,10 +1454,14 @@ def start_tests():
     ok("start-puts-the-chosen-size-back", wait_for_call(r"^personal-os-screen start$"), calls())
     first = [line for line in calls().splitlines() if line]
     ok("start-puts-the-size-back-before-anything-else", bool(first) and first[0] == "personal-os-screen start", first[:3])
+    ok("start-then-follows-the-window-of-a-virtual-pc", wait_for_call(r"^personal-os-screen follow$"), calls())
+    order = [line for line in calls().splitlines() if line.startswith("personal-os-screen ")]
+    ok("start-follows-after-the-size-is-put-back", order[:2] == ["personal-os-screen start", "personal-os-screen follow"], order[:3])
     clear_calls()
     run(home, "start", extra=with_size)
     time.sleep(0.3)
     lacks("start-without-a-desktop-no-size", calls(), r"personal-os-screen")
+    lacks("start-without-a-desktop-no-follow", calls(), r"personal-os-screen follow")
     os.unlink(cfg(home, "personal-os", "screen.conf"))
     # the offer to add Google Chrome is started in the background in a desktop session (the program itself decides
     # whether to ask: it does nothing in the live session, when Chrome is there, after "never", without a network)

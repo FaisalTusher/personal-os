@@ -557,48 +557,159 @@ if [ "$(wc -c <"$P" 2>/dev/null || echo 0)" -gt 2000 ]; then
   echo "a .exe program plays a tone: $(grep '^PROBE-SOUND' /tmp/tone.txt | cut -c 1-200)"
   calm
   # a window of .NET's own windowing library, the way a double-click would show it
-  # (not through "opened": its pipe keeps the words until the program has ended, by when the window is gone)
-  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 120 open-app "${P%.exe}-window.exe" >/tmp/probe-window.txt 2>&1 &
-  i=0
-  while [ "$i" -lt 120 ] && ! grep -q '^PROBE-WINDOW' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
-  # looked at every second for ten seconds: how often is the window in the desktop's list of windows
-  looks=0
-  seen=0
-  while [ "$looks" -lt 10 ]; do
-    if asuser personal-os-tasks --windows 2>&1 | grep -q -i -e probe -e 'net program'; then seen=$((seen + 1)); fi
-    [ "$looks" -ne 1 ] || echo "PERSONAL-OS-PICTURE apps-3b-dotnet-window"
-    # still not in the list at the fifth look: what is running (for whoever reads the log; not judged)
-    if [ "$looks" -eq 4 ] && [ "$seen" -eq 0 ]; then
-      echo "missing .NET window, at the fifth look: Xwayland $(pgrep -c -x Xwayland), X11 sockets: $(find /tmp/.X11-unix -maxdepth 1 -name 'X*' 2>&1 | tr '\n' ' '), the program $(pgrep -c -f probe-window), wineserver $(pgrep -c -x wineserver), its words so far: $(tr -d '\r' </tmp/probe-window.txt | tail -n 3 | tr '\n' ';' | cut -c 1-300)"
-    fi
-    sleep 1
-    looks=$((looks + 1))
-  done
-  echo "a .NET program with a window, in the desktop's list of windows: $seen of $looks looks: $(asuser personal-os-tasks --windows 2>&1 | grep -i -e probe -e 'net program' | cut -d'|' -f1,3 | head -n 2 | tr '\n' ' ')"
-  echo "the desktop's list of windows at that time: $(asuser personal-os-tasks --windows 2>&1 | cut -d'|' -f1,3 | head -n 6 | tr '\n' ' ' | cut -c 1-300)"
-  # not in the list after ten looks: up to ten more (not judged), to tell a window that comes late from one that never comes
-  if [ "$seen" -eq 0 ]; then
-    echo "PERSONAL-OS-PICTURE apps-3c-dotnet-window-late"
-    late=0
-    came=0
-    while [ "$came" -eq 0 ] && [ "$late" -lt 10 ]; do
+  # (not through "opened": its pipe keeps the words until the program has ended, by when the window is gone).
+  # Up to three tries. Twice, in two different builds, the window of this program was missing once (the desktop's
+  # list had nothing, the picture no window, though the program said it had shown one) while it was there at all
+  # ten looks in the builds before and after. A window that comes at a later try is told from one that never comes;
+  # only the last try is judged (its lines are the ones without "try N," in front), and the tries are counted.
+  cat >/tmp/xwindows.py <<'XWINDOWS_PY'
+# xwindows.py: the windows that the X11 server (Xwayland) knows, two levels deep: id, state, size, name, class, properties
+import ctypes, sys
+from ctypes import POINTER, Structure, byref, c_char_p, c_int, c_long, c_uint, c_ulong, c_void_p
+
+
+class Attrs(Structure):
+    _fields_ = [("x", c_int), ("y", c_int), ("width", c_int), ("height", c_int), ("border_width", c_int), ("depth", c_int),
+                ("visual", c_void_p), ("root", c_ulong), ("cls", c_int), ("bit_gravity", c_int), ("win_gravity", c_int),
+                ("backing_store", c_int), ("backing_planes", c_ulong), ("backing_pixel", c_ulong), ("save_under", c_int),
+                ("colormap", c_ulong), ("map_installed", c_int), ("map_state", c_int), ("all_event_masks", c_long),
+                ("your_event_mask", c_long), ("do_not_propagate_mask", c_long), ("override_redirect", c_int),
+                ("screen", c_void_p)]
+
+
+class Hint(Structure):
+    _fields_ = [("res_name", c_char_p), ("res_class", c_char_p)]
+
+
+try:
+    x = ctypes.CDLL("libX11.so.6")
+except OSError as error:
+    print("no X library:", error)
+    sys.exit(0)
+x.XOpenDisplay.restype = c_void_p
+x.XOpenDisplay.argtypes = [c_char_p]
+x.XDefaultRootWindow.restype = c_ulong
+x.XDefaultRootWindow.argtypes = [c_void_p]
+x.XQueryTree.argtypes = [c_void_p, c_ulong, POINTER(c_ulong), POINTER(c_ulong), POINTER(POINTER(c_ulong)), POINTER(c_uint)]
+x.XGetWindowAttributes.argtypes = [c_void_p, c_ulong, POINTER(Attrs)]
+x.XFetchName.argtypes = [c_void_p, c_ulong, POINTER(c_char_p)]
+x.XGetClassHint.argtypes = [c_void_p, c_ulong, POINTER(Hint)]
+x.XListProperties.restype = POINTER(c_ulong)
+x.XListProperties.argtypes = [c_void_p, c_ulong, POINTER(c_int)]
+x.XGetAtomName.restype = c_void_p
+x.XGetAtomName.argtypes = [c_void_p, c_ulong]
+x.XFree.argtypes = [c_void_p]
+x.XSetErrorHandler.restype = c_void_p
+HANDLER = ctypes.CFUNCTYPE(c_int, c_void_p, c_void_p)
+quiet = HANDLER(lambda display, event: 0)      # a window that is gone while we look is no error
+x.XSetErrorHandler(quiet)
+display = x.XOpenDisplay(None)
+if not display:
+    print("no connection to the X11 server")
+    sys.exit(0)
+STATE = ("unmapped", "unviewable", "viewable")
+lines = []
+
+
+def children(window):
+    root, parent, kids, count = c_ulong(), c_ulong(), POINTER(c_ulong)(), c_uint()
+    if not x.XQueryTree(display, window, byref(root), byref(parent), byref(kids), byref(count)):
+        return []
+    found = [kids[i] for i in range(count.value)]
+    if kids:
+        x.XFree(kids)
+    return found
+
+
+def describe(window, depth):
+    attrs = Attrs()
+    if not x.XGetWindowAttributes(display, window, byref(attrs)):
+        return "gone"
+    name = c_char_p()
+    named = x.XFetchName(display, window, byref(name)) and name.value
+    hint = Hint()
+    classed = x.XGetClassHint(display, window, byref(hint)) and (hint.res_name, hint.res_class)
+    count = c_int()
+    atoms = x.XListProperties(display, window, byref(count))
+    names = []
+    for i in range(count.value if atoms else 0):
+        pointer = x.XGetAtomName(display, atoms[i])
+        if pointer:
+            names.append(ctypes.string_at(pointer).decode("ascii", "replace"))
+            x.XFree(pointer)
+    return "%s%s %s%s %dx%d at %d,%d name=%r class=%r properties=%s" % (
+        "  " * depth, hex(window), STATE[attrs.map_state] if 0 <= attrs.map_state < 3 else attrs.map_state,
+        " override-redirect" if attrs.override_redirect else "", attrs.width, attrs.height, attrs.x, attrs.y,
+        named.decode("utf-8", "replace") if named else None,
+        tuple(c.decode("utf-8", "replace") for c in classed) if classed else None, ",".join(names[:16]))
+
+
+root = x.XDefaultRootWindow(display)
+for top in children(root)[:40]:
+    lines.append(describe(top, 0))
+    for inner in children(top)[:6]:
+        lines.append(describe(inner, 1))
+print("X11 windows: %d at the top" % len(children(root)))
+print("\n".join(lines[:60]))
+XWINDOWS_PY
+  try=1
+  first_seen=
+  while :; do
+    # (Wine's own error words are on, for the log: the launcher keeps them off for people, and a window
+    # that is "shown" with no display driver behind it looks just like this)
+    asuser env PERSONAL_OS_NO_WINDOW=1 WINEDEBUG=err+all timeout 120 open-app "${P%.exe}-window.exe" >/tmp/probe-window.txt 2>&1 &
+    i=0
+    while [ "$i" -lt 120 ] && ! grep -q '^PROBE-WINDOW' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    # looked at every second for ten seconds: how often is the window in the desktop's list of windows
+    looks=0
+    seen=0
+    while [ "$looks" -lt 10 ]; do
+      if asuser personal-os-tasks --windows 2>&1 | grep -q -i -e probe -e 'net program'; then seen=$((seen + 1)); fi
+      if [ "$looks" -eq 1 ] && [ "$try" -eq 1 ]; then echo "PERSONAL-OS-PICTURE apps-3b-dotnet-window"; fi
+      # still not in the list at the fifth look: what is running, and what the X11 server knows (for whoever reads the log; not judged)
+      if [ "$looks" -eq 4 ] && [ "$seen" -eq 0 ]; then
+        echo "missing .NET window (try $try), at the fifth look: Xwayland $(pgrep -c -x Xwayland), X11 sockets: $(find /tmp/.X11-unix -maxdepth 1 -name 'X*' 2>&1 | tr '\n' ' '), the program $(pgrep -c -f probe-window), wine servers $(pgrep -c -f wineserver), its words so far: $(tr -d '\r' </tmp/probe-window.txt | tail -n 3 | tr '\n' ';' | cut -c 1-300)"
+        # shellcheck disable=SC2009  # the seconds each one has run are the point, which pgrep does not print
+        echo "missing .NET window (try $try), processes (id, seconds running, command): $(ps -eo pid,etimes,args 2>/dev/null | grep -E 'Xwayland|labwc|wineserver|probe-window' | grep -v grep | cut -c 1-120 | head -n 12 | tr '\n' ';')"
+        asuser python3 /tmp/xwindows.py 2>&1 | head -n 40 | cut -c 1-230 | sed "s/^/missing .NET window (try $try), the X11 server: /"
+      fi
       sleep 1
-      late=$((late + 1))
-      if asuser personal-os-tasks --windows 2>&1 | grep -q -i -e probe -e 'net program'; then came=1; fi
+      looks=$((looks + 1))
     done
-    if [ "$came" -eq 1 ]; then
-      echo "missing .NET window, it came into the desktop's list $late seconds after the ten looks"
-    else
-      echo "missing .NET window, still not in the desktop's list $late seconds after the ten looks"
+    [ -n "$first_seen" ] || first_seen=$seen
+    pre="try $try, "
+    if [ "$seen" -gt 0 ] || [ "$try" -ge 3 ]; then pre=; fi
+    echo "${pre}a .NET program with a window, in the desktop's list of windows: $seen of $looks looks: $(asuser personal-os-tasks --windows 2>&1 | grep -i -e probe -e 'net program' | cut -d'|' -f1,3 | head -n 2 | tr '\n' ' ')"
+    echo "${pre}the desktop's list of windows at that time: $(asuser personal-os-tasks --windows 2>&1 | cut -d'|' -f1,3 | head -n 6 | tr '\n' ' ' | cut -c 1-300)"
+    # not in the list after ten looks: up to ten more (not judged), to tell a window that comes late from one that never comes
+    if [ "$seen" -eq 0 ]; then
+      if [ "$try" -eq 1 ]; then echo "PERSONAL-OS-PICTURE apps-3c-dotnet-window-late"; fi
+      late=0
+      came=0
+      while [ "$came" -eq 0 ] && [ "$late" -lt 10 ]; do
+        sleep 1
+        late=$((late + 1))
+        if asuser personal-os-tasks --windows 2>&1 | grep -q -i -e probe -e 'net program'; then came=1; fi
+      done
+      if [ "$came" -eq 1 ]; then
+        echo "missing .NET window (try $try), it came into the desktop's list $late seconds after the ten looks"
+      else
+        echo "missing .NET window (try $try), still not in the desktop's list $late seconds after the ten looks"
+      fi
     fi
-  fi
-  i=0
-  while [ "$i" -lt 40 ] && ! grep -q 'PROBE-WINDOW closed' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
-  echo "a .NET program with a window says: $(grep '^PROBE-' /tmp/probe-window.txt | tr -d '\r' | tr '\n' ' ' | cut -c 1-200)"
-  if [ "$seen" -eq 0 ]; then
-    echo "missing .NET window, all it and wine printed: $(tr -d '\r' </tmp/probe-window.txt | tail -n 12 | tr '\n' ';' | cut -c 1-700)"
-    echo "missing .NET window, the desktop's and the X11 server's own words: $(journalctl -b --no-pager 2>/dev/null | grep -i -e labwc -e xwayland | tail -n 8 | cut -c 1-200 | tr '\n' ';' | cut -c 1-1000)"
-  fi
+    i=0
+    while [ "$i" -lt 40 ] && ! grep -q 'PROBE-WINDOW closed' /tmp/probe-window.txt 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    echo "${pre}a .NET program with a window says: $(grep '^PROBE-' /tmp/probe-window.txt | tr -d '\r' | tr '\n' ' ' | cut -c 1-200)"
+    if [ "$seen" -eq 0 ]; then
+      echo "missing .NET window (try $try), all it and wine printed: $(tr -d '\r' </tmp/probe-window.txt | tail -n 12 | tr '\n' ';' | cut -c 1-700)"
+      journalctl -b --no-pager --since "-150 seconds" 2>/dev/null | grep -i -e labwc -e xwayland | tail -n 14 | cut -c 1-230 | sed "s/^/missing .NET window (try $try), the desktop's and the X11 server's own words: /"
+    fi
+    # the last try ends it; before another try the Wine server of this one has to be gone
+    [ -n "$pre" ] || break
+    calm
+    try=$((try + 1))
+  done
+  echo "a .NET program with a window, tries: $try; the first try had it in the desktop's list at $first_seen of 10 looks"
   calm
 else
   echo "the .NET test program: was not built on the test computer, so this part was not tried"
@@ -1590,7 +1701,20 @@ exit 0
 WEB_LINES = r"""echo "web browser program says: $(asuser personal-os-browser --which 2>&1 | head -n 1)"
 echo "web addresses open with: $(asuser xdg-mime query default x-scheme-handler/https 2>&1 | head -n 1); web pages: $(asuser xdg-mime query default text/html 2>&1 | head -n 1)"
 echo "the Web entry starts: $(sed -n 's/^Exec=//p' /usr/share/applications/personal-os-browser.desktop 2>&1 | head -n 1); the browsers' own entries are out of the menu: $(grep -l '^NoDisplay=true' /usr/local/share/applications/chromium.desktop /usr/local/share/applications/google-chrome.desktop 2>/dev/null | wc -l) of 2"
-echo "the Web button of the rail: $(grep -o 'personal-os-run personal-os-[a-z]*' "/home/${U:-user}/.config/waybar/config" 2>/dev/null | sort -u | tr '\n' ' ')"
+echo "the Web button of the rail: $(python3 -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1]))["custom/web"]["on-click"])
+except Exception as error:
+    print("unreadable:", error)' "/home/${U:-user}/.config/waybar/config" 2>&1 | head -n 1 | cut -c 1-160)"
+echo "words for kinds of files: $(python3 -c 'import re
+try:
+    from gi.repository import Gio
+    said = [Gio.content_type_get_description(Gio.content_type_guess(name, None)[0]) for name in ("x.exe", "x.msi", "x.apk", "x.deb", "x.lnk")]
+    every = Gio.content_types_get_registered()
+    named = [kind for kind in every if re.search(r"(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|MacOS|iOS|iPadOS|iPhone|Fedora|openSUSE|FreeBSD|OpenBSD|NetBSD|ChromeOS|CentOS|LineageOS|Mac OS|OS X|Red Hat|Chrome OS)([^A-Za-z0-9_]|$)", Gio.content_type_get_description(kind) or "")]
+    print(" / ".join(said) + "; kinds that name another system: %d of %d" % (len(named), len(every)) + ((" (" + ", ".join(named[:4]) + ")") if named else ""))
+except Exception as error:
+    print("unreadable:", error)' 2>&1 | head -n 1 | cut -c 1-300)"
 echo "adding Chrome needs the administrator: $(asuser personal-os-browser-install 2>&1 | head -n 1 | cut -c 1-90); the password action: $(pkaction --action-id org.personal-os.browser-install 2>&1 | head -n 1); the add-on for Chrome: $(find /usr/share/chromium/extensions/personal-os-platform -maxdepth 1 -type f -printf '%f ' 2>/dev/null)"
 echo "the offer to add Chrome, in the live session or after an answer: status $(asuser personal-os-browser --offer >/dev/null 2>&1; echo $?)"
 """
@@ -2394,9 +2518,14 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("the rail cannot show its part \"%s\"" % failed.group(1))
     if "screen locked: 0" not in report:
         problems.append("the live session locked its screen, and its password is public")
-    if not re.search(r"^screen size program: exit status 0; [1-9]\d* screen\(s\), the first now at \d+x\d+, offers [1-9]\d* size\(s\)$",
+    # "... 1 screen(s), the first now at 1280x800 (the screen itself asks for 1280x800), offers 13 size(s),
+    # says it is a virtual PC: True"; the test machine is a virtual PC, so the program has to know that
+    if not re.search(r"^screen size program: exit status 0; [1-9]\d* screen\(s\), the first now at \d+x\d+ "
+                     r"\(the screen itself asks for [^)]*\), offers [1-9]\d* size\(s\), says it is a virtual PC: (?:True|False|None)$",
                      report, re.M):
         problems.append("the program for the screen's size gave no list of sizes")
+    elif "says it is a virtual PC: True" not in report:
+        problems.append("the program for the screen's size does not know that this is a virtual PC")
     if "picture of the screen: exit status 0; 89504e470d0a1a0a;" not in report:
         problems.append("the program for a picture of the screen made no picture")
     if "locking while something plays, with nothing playing: exit status 1" not in report:
@@ -2420,6 +2549,9 @@ def judge_browser(report):
             (r"^the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2$",
              "the Web entry or the hiding of the browsers' own entries is wrong"),
             (r"^the Web button of the rail: personal-os-run personal-os-browser\s*$", "the rail's Web button does not start the web browser program"),
+            (r"^words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; "
+             r"kinds that name another system: 0 of [1-9][0-9]*$",
+             "the file manager's words for kinds of files are not Personal OS's, or a kind still names another system"),
             (r"^adding Chrome needs the administrator: personal-os-browser-install: this changes the system.*; the password action: "
              r"org\.personal-os\.browser-install; the add-on for Chrome: .*manifest\.json", "adding Chrome is not set up (password action or add-on missing)"),
             (r"^the offer to add Chrome, in the live session or after an answer: status 0$", "the offer to add Chrome did not stay quiet")):
@@ -2890,7 +3022,9 @@ def judge_apps(report, finished):
         if "PROBE-WINDOW shown" not in window or "PROBE-WINDOW closed" not in window:
             problems.append("a .NET program could not show a window and close it")
         elif not re.search(r"in the desktop's list of windows: [1-9]\d* of \d+ looks", line_of("a .NET program with a window, in the desktop's list")):
-            problems.append("the window of a .NET program was never in the desktop's list of windows")
+            tries = re.search(r"^a \.NET program with a window, tries: (\d+);", report, re.M)
+            problems.append("the window of a .NET program was never in the desktop's list of windows"
+                            + (", in any of the %s tries" % tries.group(1) if tries and tries.group(1) != "1" else ""))
     off = line_of("switched off:")
     if "exit status 0; exe|off|" not in off or "switched off" not in off.split("open-app then says:", 1)[-1]:
         problems.append("switching PC programs off did not stop them from being used")

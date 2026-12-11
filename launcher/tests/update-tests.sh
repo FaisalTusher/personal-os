@@ -853,6 +853,23 @@ fi
 # it must do nothing but start the update program with one of two words, and nothing of the caller's may reach it.
 NOWPROG=$REPO/launcher/bin/personal-os-update-now
 N=$T/now
+# The program decides by who runs it (id -u), and nothing of the caller's may change that, so its cases for the
+# administrator must be run by the administrator: here when the tests are run as root, otherwise (the cloud recipe
+# runs them as a person) through sudo, which carries nothing over: the variables a case sets are given on the
+# command line with "env", after sudo. Without either, the section is left out and says so.
+if [ "$(id -u)" = 0 ]; then
+  CAN_ADMIN=yes
+elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+  CAN_ADMIN=yes
+else
+  CAN_ADMIN=no
+fi
+asroot() { # COMMAND...: the command, run as the administrator
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi
+}
+if [ "$CAN_ADMIN" = no ]; then
+  echo "(neither the administrator nor sudo is here: the cases of personal-os-update-now were not played)"
+else
 rm -rf "$N"; mkdir -p "$N/bin" "$N/evil" "$N/alone"
 cp "$NOWPROG" "$N/bin/personal-os-update-now"
 cp "$NOWPROG" "$N/alone/personal-os-update-now"
@@ -874,7 +891,7 @@ done
 printf '#!/bin/sh\necho update >> "%s/evil-called"\nexit 9\n' "$N" > "$N/evil/personal-os-update"
 printf '#!/bin/sh\nfor a in "$@"; do printf "[%%s] " "$a"; done > "%s/pk.txt"\nexit 0\n' "$N" > "$N/fakepk"
 chmod 0755 "$N"/bin/* "$N"/alone/* "$N"/evil/* "$N/fakepk"
-now() { rm -f "$N/bin/seen.txt" "$N/evil-called"; sh "$N/bin/personal-os-update-now" "$@"; }
+now() { rm -f "$N/bin/seen.txt" "$N/evil-called"; asroot sh "$N/bin/personal-os-update-now" "$@"; }
 seen() { cat "$N/bin/seen.txt" 2>/dev/null; }
 
 now apply >/dev/null 2>&1; rc=$?
@@ -912,7 +929,7 @@ check now-help-starts-nothing no "$([ -e "$N/bin/seen.txt" ] && echo yes || echo
 # nothing of the caller's reaches the update program, whatever the caller set
 rm -f "$N/bin/seen.txt" "$N/evil-called"
 (umask 077
- env PERSONAL_OS_UPDATE_AS_ROOT=1 PERSONAL_OS_UPDATE_CONF=/x PERSONAL_OS_UPDATE_STATE=/x PERSONAL_OS_UPDATE_APT_GET=/evil/apt-get \
+ asroot env PERSONAL_OS_UPDATE_AS_ROOT=1 PERSONAL_OS_UPDATE_CONF=/x PERSONAL_OS_UPDATE_STATE=/x PERSONAL_OS_UPDATE_APT_GET=/evil/apt-get \
    PERSONAL_OS_UPDATE_KEY=/x PERSONAL_OS_UPDATE_SOURCES=/x PERSONAL_OS_UPDATE_ALLOW_ANY_URL=1 PERSONAL_OS_UPDATE_NOW=1 \
    PERSONAL_OS_PKEXEC=/x LD_PRELOAD=/x/evil.so LD_LIBRARY_PATH=/x BASH_ENV=/x ENV=/x IFS=x HOME=/x LANG=xx LC_ALL=xx \
    PATH="$N/evil:$PATH" sh "$N/bin/personal-os-update-now" apply) >/dev/null 2>&1
@@ -927,23 +944,23 @@ check now-works-from-the-root-folder / "$(seen | sed -n 's/^cwd: //p')"
 check now-no-program-of-the-callers-was-run no "$([ -e "$N/evil-called" ] && echo yes || echo no)"
 # the update program is the one next to it, not one that is found in the caller's path
 rm -f "$N/bin/seen.txt" "$N/evil-called"
-PATH="$N/evil:$PATH" sh "$N/bin/personal-os-update-now" check >/dev/null 2>&1
+asroot env PATH="$N/evil:$PATH" sh "$N/bin/personal-os-update-now" check >/dev/null 2>&1
 check now-uses-the-one-next-to-it "args: [check]" "$(seen | sed -n 1p)"
 check now-did-not-run-the-other no no "$([ -e "$N/evil-called" ] && echo yes || echo no)"
-out=$(sh "$N/alone/personal-os-update-now" apply 2>&1); rc=$?
+out=$(asroot sh "$N/alone/personal-os-update-now" apply 2>&1); rc=$?
 check now-alone-exit 1 "$rc"
 check_has now-alone-says "$out" 'personal-os-update is not next to this program'
 # the root folder's own ownership is not looked at here (the audit looks at who may change the files)
 
 # started by a person in a terminal (not the administrator): it asks the system's password window, for this same program
-if command -v setpriv >/dev/null 2>&1 && setpriv --reuid=65534 --regid=65534 --clear-groups true 2>/dev/null; then
-  chmod 0711 "$T"; chmod -R a+rX "$N"; chmod 0777 "$N"
+if command -v setpriv >/dev/null 2>&1 && asroot setpriv --reuid=65534 --regid=65534 --clear-groups true 2>/dev/null; then
+  chmod 0711 "$T"; chmod -R a+rX "$N" 2>/dev/null; chmod 0777 "$N"
   rm -f "$N/bin/seen.txt" "$N/pk.txt"
-  setpriv --reuid=65534 --regid=65534 --clear-groups env PERSONAL_OS_PKEXEC="$N/fakepk" sh "$N/bin/personal-os-update-now" check >/dev/null 2>&1; rc=$?
+  asroot setpriv --reuid=65534 --regid=65534 --clear-groups env PERSONAL_OS_PKEXEC="$N/fakepk" sh "$N/bin/personal-os-update-now" check >/dev/null 2>&1; rc=$?
   check now-person-exit 0 "$rc"
   check now-person-asks-the-password-window-for-itself "[$N/bin/personal-os-update-now] [check] " "$(cat "$N/pk.txt" 2>/dev/null)"
   check now-person-starts-no-update-itself no "$([ -e "$N/bin/seen.txt" ] && echo yes || echo no)"
-  out=$(setpriv --reuid=65534 --regid=65534 --clear-groups env PERSONAL_OS_PKEXEC="$N/no-such-program" sh "$N/bin/personal-os-update-now" 2>&1); rc=$?
+  out=$(asroot setpriv --reuid=65534 --regid=65534 --clear-groups env PERSONAL_OS_PKEXEC="$N/no-such-program" sh "$N/bin/personal-os-update-now" 2>&1); rc=$?
   check now-person-without-pkexec-exit 3 "$rc"
   check_has now-person-without-pkexec-says "$out" 'pkexec is not installed'
   chmod 0700 "$T"
@@ -952,13 +969,14 @@ else
 fi
 # as the administrator the name of the program that asks is not looked at
 rm -f "$N/bin/seen.txt" "$N/pk.txt"
-PERSONAL_OS_PKEXEC="$N/fakepk" sh "$N/bin/personal-os-update-now" apply >/dev/null 2>&1
+asroot env PERSONAL_OS_PKEXEC="$N/fakepk" sh "$N/bin/personal-os-update-now" apply >/dev/null 2>&1
 check now-administrator-does-not-ask-anybody no "$([ -e "$N/pk.txt" ] && echo yes || echo no)"
 check now-administrator-runs-the-update "args: [apply]" "$(seen | sed -n 1p)"
 # the password window's policy names exactly this program, and it is one the build installs
 _polpath=$(sed -n '/<action id="org.personal-os.update-now">/,/<\/action>/ s#.*exec.path">\(.*\)</annotate>#\1#p' "$REPO/desktop/data/org.personal-os.policy")
 check now-policy-program /usr/local/bin/personal-os-update-now "$_polpath"
 check now-policy-program-is-in-the-launcher-folder yes "$([ -x "$REPO/launcher/bin/${_polpath##*/}" ] && echo yes || echo no)"
+fi
 
 echo "update tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

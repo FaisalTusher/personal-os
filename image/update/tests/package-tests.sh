@@ -486,5 +486,51 @@ check addon-the-update-only-ever-asks-for-the-add-on 1 "$(grep -c '^  "\$_helper
 check addon-postinst-never-asks-for-more-than-the-add-on "" "$(grep -n 'personal-os-browser-install' "$UPD/postinst" | grep -v -e 'addon-only' -e '^[0-9]*:#' -e 'PERSONAL_OS_BROWSER_INSTALL' )"
 check addon-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
 
+# ---- 11. the words for kinds of files (mime_now in the postinst) ---------------------------------------------------
+sed -n '/^# mime-begin/,/^# mime-end/p' "$UPD/postinst" > "$T/mime-fn.sh"
+check_has mime-function-cut-out "$(cat "$T/mime-fn.sh")" '^mime_now\(\) \{'
+MI="$T/mimenow"
+mkdir -p "$MI/bin" "$MI/empty" "$MI/dir/packages" "$MI/nofile"
+cat > "$MI/bin/update-mime-database" <<'STUB'
+#!/bin/sh
+echo "update-mime-database $*" >> "$MI_LOG"
+exit "${MI_EXIT:-0}"
+STUB
+chmod +x "$MI/bin/update-mime-database"
+: > "$MI/dir/packages/personal-os.xml"
+mi_run() { # DIR [PATH]
+  : > "$MI/log"
+  MI_LOG="$MI/log" PATH="${2:-$MI/bin:/usr/bin:/bin}" PERSONAL_OS_MIME_DIR="$1" /bin/sh -c '. "$1"; mime_now' sh "$T/mime-fn.sh"
+}
+mi_run "$MI/dir"; rc=$?
+check mime-exit 0 "$rc"
+check mime-makes-the-list-of-its-own "update-mime-database $MI/dir" "$(cat "$MI/log")"
+mi_run "$MI/nofile"; rc=$?
+check mime-no-file-exit 0 "$rc"
+check mime-no-file-asks-nothing "" "$(cat "$MI/log")"
+mi_run "$MI/dir" "$MI/empty"; rc=$?
+check mime-no-program-exit 0 "$rc"
+# a list that cannot be made does not stop the update (the postinst calls it with "|| true")
+MI_EXIT=1 mi_run "$MI/dir"; rc=$?
+check mime-program-fails-is-passed-on-to-the-postinst 1 "$rc"
+check_has mime-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'mime_now >/dev/null 2>&1 \|\| true'
+check mime-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /mime_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check mime-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /mime_now >/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
+check mime-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+# with the real program: the list is made and the file manager's words are the ones of the file
+if command -v update-mime-database >/dev/null 2>&1; then
+  MR="$T/mimereal"; mkdir -p "$MR/packages"
+  cp "$UPD/../config/includes.chroot/usr/local/share/mime/packages/personal-os.xml" "$MR/packages/personal-os.xml"
+  PERSONAL_OS_MIME_DIR="$MR" /bin/sh -c '. "$1"; mime_now' sh "$T/mime-fn.sh" >/dev/null 2>&1; rc=$?
+  check mime-real-program-exit 0 "$rc"
+  check mime-real-program-made-the-list yes "$([ -f "$MR/mime.cache" ] && [ -f "$MR/application/x-msdownload.xml" ] && echo yes || echo no)"
+  check_has mime-real-program-exe-is-a-pc-program "$(cat "$MR/application/x-msdownload.xml" 2>/dev/null)" '<comment>PC program</comment>'
+  # asking again changes nothing
+  before=$(cd "$MR" && find . -type f -exec cksum {} + 2>/dev/null | sort | cksum)
+  PERSONAL_OS_MIME_DIR="$MR" /bin/sh -c '. "$1"; mime_now' sh "$T/mime-fn.sh" >/dev/null 2>&1
+  after=$(cd "$MR" && find . -type f -exec cksum {} + 2>/dev/null | sort | cksum)
+  check mime-real-program-again-changes-nothing "$before" "$after"
+fi
+
 echo "package tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
