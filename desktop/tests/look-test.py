@@ -142,6 +142,7 @@ def env_for(home, session=False, extra=None, root_ok=True):
     env = {"HOME": home, "PATH": BIN + ":/usr/bin:/bin", "LANG": "C.UTF-8",
            "PERSONAL_OS_LOOK_TEMPLATES": TEMPLATES, "PERSONAL_OS_LOOK_THEMES": THEMES, "PERSONAL_OS_LOOK_ICONS": ICONS,
            "PERSONAL_OS_SHARE": SHARE, "PERSONAL_OS_DEFAULT_WALLPAPER": DEFAULT_PIC,
+           "PERSONAL_OS_SKEL": os.path.join(INC, "etc", "skel"),
            "PERSONAL_OS_CMDLINE": os.path.join(TMP, "cmdline")}
     if os.geteuid() == 0 and root_ok:
         env["PERSONAL_OS_LOOK_ALLOW_ROOT"] = "1"
@@ -1466,6 +1467,140 @@ def start_tests():
     has("start-cannot-write-says", err, r"the look could not be set up")
 
 
+def refresh_tests():
+    """the desktop's own files in a home that was made by an older version: the ones that the person never
+    changed are replaced by the ones of the new version, the others are left alone"""
+    me = engine()
+    names = me.DESKTOP_FILES
+    eq("refresh-the-files", ("rc.xml", "menu.xml", "autostart", "environment"), tuple(names))
+    # the list of shipped versions: well formed, and it holds every file of this tree
+    lines = [line for line in (read(os.path.join(SHARE, "skel-stock.list")) or "").splitlines() if line.strip() and not line.startswith("#")]
+    ok("refresh-list-is-not-empty", len(lines) >= len(names), len(lines))
+    ok("refresh-list-is-well-formed", all(re.fullmatch(r"[0-9a-f]{64}  (rc\.xml|menu\.xml|autostart|environment)", line) for line in lines),
+       [line for line in lines if not re.fullmatch(r"[0-9a-f]{64}  (rc\.xml|menu\.xml|autostart|environment)", line)][:3])
+    ok("refresh-list-has-no-doubles", len(lines) == len(set(lines)), len(lines) - len(set(lines)))
+    listed = me.read_stock_list()
+    for name in names:
+        text = read(os.path.join(SKEL, "labwc", name))
+        ok("refresh-list-has-this-version-of-%s" % name, text is not None and me.stock_hash(name, text) in listed.get(name, ()),
+           "run image/update/skel-stock.py after changing %s" % name)
+    # what "the same" means: the made part of rc.xml and the installer's entry of the menu do not count
+    rc = read(os.path.join(SKEL, "labwc", "rc.xml"))
+    other = re.sub(r"(<!-- personal-os-look: begin[^\n]*\n).*?(\n[ \t]*<!-- personal-os-look: end -->)", r"\1<theme><name>x</name></theme>\2", rc, flags=re.S)
+    ok("refresh-the-test-changed-the-made-part", other != rc)
+    eq("refresh-made-part-does-not-count", me.stock_hash("rc.xml", rc), me.stock_hash("rc.xml", other))
+    ok("refresh-the-rest-of-rc-counts", me.stock_hash("rc.xml", rc) != me.stock_hash("rc.xml", rc.replace("W-Return", "W-x")))
+    menu = read(os.path.join(SKEL, "labwc", "menu.xml"))
+    withit = menu if 'label="Install Personal OS"' in menu else menu.replace("</menu>", '<item label="Install Personal OS"><action name="Execute"><command>x</command></action></item>\n  </menu>')
+    eq("refresh-installer-entry-does-not-count", me.stock_hash("menu.xml", menu), me.stock_hash("menu.xml", withit))
+
+    # a fake older version of everything, in a skeleton and a list of its own
+    old_rc = rc.replace("W-Return", "W-x")                  # (an older rc.xml)
+    old_menu = menu.replace("Reload settings", "Reload the settings")
+    old_auto = (read(os.path.join(SKEL, "labwc", "autostart")) or "") + "# old\n"
+    old_env = (read(os.path.join(SKEL, "labwc", "environment")) or "") + "OLD=1\n"
+    old = {"rc.xml": old_rc, "menu.xml": old_menu, "autostart": old_auto, "environment": old_env}
+    skel = os.path.join(TMP, "refresh-skel")
+    for name in names:
+        write(os.path.join(skel, ".config", "labwc", name), read(os.path.join(SKEL, "labwc", name)))
+    stock = os.path.join(TMP, "refresh-stock.list")
+    write(stock, "# test list\n" + "".join("%s  %s\n" % (me.stock_hash(n, t), n) for n, t in old.items()))
+    extra = {"PERSONAL_OS_SKEL": skel, "PERSONAL_OS_STOCK_LIST": stock}
+
+    def home_with(texts, label):
+        home = fresh_home(label)
+        for name, text in texts.items():
+            write(cfg(home, "labwc", name), text)
+        return home
+
+    def mine(home, name):
+        return read(cfg(home, "labwc", name))
+
+    # 1. a home of an older version, never touched: every file is replaced, and the desktop is told to read them again
+    home = home_with(old, "refresh-old")
+    os.chmod(cfg(home, "labwc", "autostart"), 0o755)
+    clear_calls()
+    rc_, out, err = run(home, "start", session=True, extra=extra)
+    eq("refresh-exit", 0, rc_)
+    for name in names:
+        shipped = read(os.path.join(skel, ".config", "labwc", name))
+        if name == "rc.xml":
+            eq("refresh-replaces-rc.xml-apart-from-the-made-part", me.stock_text(name, shipped), me.stock_text(name, mine(home, name)))
+        else:
+            eq("refresh-replaces-%s" % name, shipped, mine(home, name))
+        ok("refresh-leaves-no-new-file-for-%s" % name, not os.path.exists(cfg(home, "labwc", name + ".personal-os-new")))
+    eq("refresh-keeps-the-mode-of-autostart", 0o755, os.stat(cfg(home, "labwc", "autostart")).st_mode & 0o777)
+    eq("refresh-says-nothing", "", err)
+    has("refresh-the-desktop-reads-its-files-again", calls(), r"^labwc --reconfigure$")
+    # ... and the second start finds nothing to do
+    clear_calls()
+    run(home, "start", session=True, extra=extra)
+    lacks("refresh-twice-reads-nothing-again", calls(), r"^labwc")
+    # 2. the person's own look: the made part of rc.xml is made again over the new file
+    home = home_with(old, "refresh-look")
+    setup(home, "set", "window.radius", "11", extra=extra)
+    write(cfg(home, "labwc", "rc.xml"), re.sub(r"(<!-- personal-os-look: begin[^\n]*\n).*?(\n[ \t]*<!-- personal-os-look: end -->)", r"\1<theme><name>mine</name></theme>\2", old_rc, flags=re.S))
+    run(home, "start", session=True, extra=extra)
+    now = mine(home, "rc.xml")
+    ok("refresh-the-new-rc-has-the-new-keys", "W-Return" in now and "W-x" not in now)
+    ok("refresh-the-made-part-follows-the-settings", "<cornerRadius>11</cornerRadius>" in now, "the made part:\n" + now[:900])
+    ok("refresh-the-made-part-is-not-the-old-one", "<name>mine</name>" not in now)
+    # 3. a file with changes of the person is left alone, and the new one is put next to it
+    home = home_with(old, "refresh-changed")
+    own = old_rc.replace("<keybind key=\"W-d\">", "<keybind key=\"W-q\">")
+    ok("refresh-the-test-changed-the-keys", own != old_rc)
+    write(cfg(home, "labwc", "rc.xml"), own)
+    rc_, out, err = run(home, "start", session=True, extra=extra)
+    eq("refresh-changed-exit", 0, rc_)
+    eq("refresh-changed-file-is-left-alone", own, mine(home, "rc.xml"))
+    eq("refresh-changed-new-one-is-next-to-it", read(os.path.join(skel, ".config", "labwc", "rc.xml")), mine(home, "rc.xml.personal-os-new"))
+    has("refresh-changed-says-so", err, r"rc\.xml has changes of yours, so it was left as it is; the one of this version of Personal OS is next to it, as .*rc\.xml\.personal-os-new")
+    eq("refresh-the-others-are-replaced-anyway", read(os.path.join(skel, ".config", "labwc", "menu.xml")), mine(home, "menu.xml"))
+    # the note is not repeated while the new one is next to it
+    rc_, out, err = run(home, "start", session=True, extra=extra)
+    eq("refresh-changed-says-it-once", "", err)
+    # 4. a file that is the new version already, or older than any that was shipped and changed: nothing
+    home = home_with({}, "refresh-new")
+    clear_calls()
+    rc_, out, err = run(home, "start", session=True, extra=extra)
+    eq("refresh-new-home-says-nothing", "", err)
+    lacks("refresh-new-home-reads-nothing-again", calls(), r"^labwc")
+    ok("refresh-new-home-has-no-new-files", not glob.glob(cfg(home, "labwc", "*.personal-os-new")))
+    # 5. a link is not followed, a file that is not there is not made, a file that cannot be read is left alone
+    home = home_with(old, "refresh-links")
+    target = os.path.join(TMP, "refresh-link-target")
+    write(target, old_menu)
+    os.unlink(cfg(home, "labwc", "menu.xml"))
+    os.symlink(target, cfg(home, "labwc", "menu.xml"))
+    os.unlink(cfg(home, "labwc", "environment"))
+    run(home, "start", session=True, extra=extra)
+    ok("refresh-link-stays-a-link", os.path.islink(cfg(home, "labwc", "menu.xml")))
+    eq("refresh-link-target-is-untouched", old_menu, read(target))
+    ok("refresh-missing-file-is-not-made", not os.path.exists(cfg(home, "labwc", "environment")))
+    eq("refresh-the-rest-is-replaced-anyway", read(os.path.join(skel, ".config", "labwc", "autostart")), mine(home, "autostart"))
+    binary = fresh_home("refresh-binary")
+    with open(cfg(binary, "labwc", "autostart"), "wb") as handle:
+        handle.write(b"\xff\xfe not text")
+    rc_, out, err = run(binary, "start", session=True, extra=extra)
+    eq("refresh-binary-exit", 0, rc_)
+    eq("refresh-binary-is-left-alone", b"\xff\xfe not text", read_bytes(cfg(binary, "labwc", "autostart")))
+    # 6. no list, no skeleton: nothing is touched
+    home = home_with(old, "refresh-nolist")
+    run(home, "start", session=True, extra={"PERSONAL_OS_SKEL": skel, "PERSONAL_OS_STOCK_LIST": os.path.join(TMP, "no-such-list")})
+    eq("refresh-without-a-list-menu-stays", old_menu, mine(home, "menu.xml"))
+    ok("refresh-without-a-list-nothing-is-put-next-to-it", not glob.glob(cfg(home, "labwc", "*.personal-os-new")))
+    home = home_with(old, "refresh-noskel")
+    run(home, "start", session=True, extra={"PERSONAL_OS_SKEL": os.path.join(TMP, "no-such-skel"), "PERSONAL_OS_STOCK_LIST": stock})
+    eq("refresh-without-a-skeleton-menu-stays", old_menu, mine(home, "menu.xml"))
+    ok("refresh-without-a-skeleton-nothing-is-put-next-to-it", not glob.glob(cfg(home, "labwc", "*.personal-os-new")))
+    # 7. a list that is damaged is read as far as it goes
+    write(stock, "garbage\n" + "%s  %s\n" % (me.stock_hash("menu.xml", old_menu), "menu.xml") + "zz  rc.xml\n" + "%s  other.xml\n" % ("0" * 64))
+    home = home_with(old, "refresh-garbage")
+    run(home, "start", session=True, extra=extra)
+    eq("refresh-garbage-list-still-replaces-the-listed", read(os.path.join(skel, ".config", "labwc", "menu.xml")), mine(home, "menu.xml"))
+    eq("refresh-garbage-list-does-not-replace-the-unlisted", old_rc, mine(home, "rc.xml"))
+
+
 def check_tests():
     home = fresh_home("check")
     rc, out, err = run(home, "check")
@@ -1789,7 +1924,7 @@ def main():
     began = time.time()
     for part in (registry_tests, template_tests, preset_tests, value_tests, resolution_tests, injection_tests, usage_tests, show_tests,
                  change_tests, apply_tests, look_tests, rail_tests, clock_tests, program_tests, wallpaper_tests, undo_tests, share_tests,
-                 custom_tests, start_tests, check_tests, concurrency_tests, render_tests, root_tests, login_tests):
+                 custom_tests, start_tests, refresh_tests, check_tests, concurrency_tests, render_tests, root_tests, login_tests):
         try:
             part()
         except Exception as why:                  # a test that cannot run is a failure, with its reason

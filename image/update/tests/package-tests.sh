@@ -121,6 +121,32 @@ check_has build-notes-in-description "$desc" 'What is new in 1\.0\.1'
 check_has build-notes-text "$desc" 'First line\.'
 check_has build-notes-blank-is-dot "$desc" '^ \.$'
 
+# what the package asks for: apt, dpkg and, without --needs, the programs of needs.list
+_needs=$(sed -e 's/#.*//' "$UPD/needs.list")
+_want="apt, dpkg"
+for _n in $_needs; do _want="$_want, $_n"; done
+check build-depends-default "$_want" "$(dpkg-deb -f "$DEB1" Depends)"
+check build-depends-the-tools "apt, dpkg, grim, slurp, wl-clipboard, wlr-randr, pulseaudio-utils" "$(dpkg-deb -f "$DEB1" Depends)"
+$BUILD --root "$T/tree" --version 1.0.7 --out "$T/out" --needs none >/dev/null 2>&1
+check build-depends-none "apt, dpkg" "$(dpkg-deb -f "$T/out/personal-os_1.0.7_all.deb" Depends)"
+$BUILD --root "$T/tree" --version 1.0.8 --out "$T/out" --needs "foo, bar baz,qux.2+x" >/dev/null 2>&1
+check build-depends-given "apt, dpkg, foo, bar, baz, qux.2+x" "$(dpkg-deb -f "$T/out/personal-os_1.0.8_all.deb" Depends)"
+$BUILD --root "$T/tree" --version 1.0.9 --out "$T/out" --needs "" >/dev/null 2>&1
+check build-depends-empty "apt, dpkg" "$(dpkg-deb -f "$T/out/personal-os_1.0.9_all.deb" Depends)"
+# every name in needs.list is a package of the image (dpkg, which installs the package at the end of the build, wants them there)
+_list=$UPD/../config/package-lists/personal-os.list.chroot
+for _n in $_needs; do
+  check "needs-in-the-image-list-$_n" 1 "$(grep -cx -- "$_n" "$_list")"
+done
+check needs-list-not-empty yes "$([ -n "$(printf '%s' "$_needs" | tr -d ' \n')" ] && echo yes || echo no)"
+# ... and each of them is something that a program of the package really calls
+_bin=$UPD/../../desktop/bin
+check needs-grim-is-called yes "$(grep -q 'grim' "$_bin/personal-os-shot" && echo yes || echo no)"
+check needs-slurp-is-called yes "$(grep -q 'slurp' "$_bin/personal-os-shot" && echo yes || echo no)"
+check needs-wl-clipboard-is-called yes "$(grep -q 'wl-copy' "$_bin/personal-os-shot" && echo yes || echo no)"
+check needs-wlr-randr-is-called yes "$(grep -q 'wlr-randr' "$_bin/personal-os-screen" && echo yes || echo no)"
+check needs-pulseaudio-utils-is-called yes "$(grep -q 'pactl' "$_bin/personal-os-idle" && echo yes || echo no)"
+
 # refusals
 refuse() { # NAME EXPECTED-TEXT ARGS...
   _n=$1; _t=$2; shift 2
@@ -138,6 +164,12 @@ refuse missing-value 'needs a value' --root "$T/tree" --version
 refuse plain-needs-slash 'must end in a slash' --root "$T/tree" --version 1.0.0 --out "$T/out" --plain usr/foo
 refuse plain-absolute 'without the first slash' --root "$T/tree" --version 1.0.0 --out "$T/out" --plain /usr/foo/
 refuse notes-missing 'is not a file' --root "$T/tree" --version 1.0.0 --out "$T/out" --notes "$T/none.txt"
+refuse needs-semicolon 'is not a package name' --root "$T/tree" --version 1.0.0 --out "$T/out" --needs 'x;y'
+refuse needs-upper-case 'is not a package name' --root "$T/tree" --version 1.0.0 --out "$T/out" --needs 'Foo'
+refuse needs-leading-dash 'is not a package name' --root "$T/tree" --version 1.0.0 --out "$T/out" --needs '-x'
+refuse needs-version-range 'is not a package name' --root "$T/tree" --version 1.0.0 --out "$T/out" --needs 'foo(>=1)'
+refuse needs-alternative 'is not a package name' --root "$T/tree" --version 1.0.0 --out "$T/out" --needs 'foo|bar'
+refuse needs-missing-value 'needs a value' --root "$T/tree" --version 1.0.0 --out "$T/out" --needs
 mkdir -p "$T/t-empty"
 refuse empty-tree 'the tree is empty' --root "$T/t-empty" --version 1.0.0 --out "$T/out"
 mkdir -p "$T/t-deb/DEBIAN" "$T/t-deb/usr/local/bin"; : > "$T/t-deb/usr/local/bin/a"

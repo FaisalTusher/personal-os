@@ -1,0 +1,15 @@
+# The programs of the desktop that Personal OS's own programs call, one package of
+# the base system per line (a picture of the screen, the size of the screen, the
+# lock that waits for a song or a video). They are in the image already. The
+# package asks for them (build-package.sh puts them in its "Depends" line) so that an
+# update brings them to a computer whose image is older: without them the
+# programs the update brings would find their tools missing.
+#
+# Every name here must also be in image/config/package-lists/personal-os.list.chroot
+# (the image installs the package after all the others, with dpkg, which wants
+# these to be there already); the package tests look at that.
+grim
+slurp
+wl-clipboard
+wlr-randr
+pulseaudio-utils

@@ -39,7 +39,10 @@ Usage: personal-os-look show
   apply      make the files again from the settings (they are made again by
              themselves whenever a setting changes; --force: the programs that
              are open read their files again, even if no file is different)
-  start      the desktop runs this when it starts: files, wallpaper, lock timer
+  start      the desktop runs this when it starts: files, wallpaper, lock timer;
+             and the desktop's own files (keys, menu) of an older version that
+             you never changed are replaced by the ones of this version (a
+             file you changed stays, the new one is put next to it)
   check      look for problems in your settings and files
   custom     the folder for your own additions (a style file for each program,
              added at the end of the made file); with a name, makes that file
@@ -87,6 +90,8 @@ THEMES = env_path("PERSONAL_OS_LOOK_THEMES", os.path.join(SHARE, "themes"))
 SHELL_ICONS = env_path("PERSONAL_OS_LOOK_ICONS", os.path.join(SHARE, "shell"))
 DEFAULT_WALLPAPER = env_path("PERSONAL_OS_DEFAULT_WALLPAPER", os.path.join(SHARE, "wallpaper.jpg"))
 LOGIN_DIR = env_path("PERSONAL_OS_LOGIN_DIR", "/etc/personal-os")
+SKEL = env_path("PERSONAL_OS_SKEL", "/etc/skel")
+STOCK_LIST = env_path("PERSONAL_OS_STOCK_LIST", os.path.join(SHARE, "skel-stock.list"))
 GREETER_DEFAULT_CSS = env_path("PERSONAL_OS_GREETER_DEFAULT_CSS", os.path.join(SHARE, "greeter.css"))
 MAX_PICTURE = 40 * 1024 * 1024
 MAX_HOOK = 256 * 1024
@@ -1696,14 +1701,80 @@ def cmd_apply(args):
     return 0
 
 
+# ---- the desktop's own files, of which every account has a copy ----------------------
+
+DESKTOP_FILES = ("rc.xml", "menu.xml", "autostart", "environment")      # in ~/.config/labwc
+INSTALL_ITEM = re.compile(r'[ \t]*<item label="Install Personal OS">.*?</item>[ \t]*\n?', re.S)
+
+
+def stock_text(name, text):
+    """a desktop file without what differs from one account to another: the made part of rc.xml (it is
+    made from the settings of the look), and the menu's entry for the installer (only the live session has it)"""
+    if name == "rc.xml":
+        return BLOCK.sub("<!-- personal-os-look: made part -->", text, count=1)
+    if name == "menu.xml":
+        return INSTALL_ITEM.sub("", text)
+    return text
+
+
+def stock_hash(name, text):
+    return hashlib.sha256(stock_text(name, text).encode("utf-8")).hexdigest()
+
+
+def read_stock_list():
+    """-> {file name: {hashes}} of every version of these files that Personal OS has shipped"""
+    found = {}
+    for line in (read_file(STOCK_LIST, 1024 * 1024) or "").splitlines():
+        words = line.split("#", 1)[0].split()
+        if len(words) == 2 and re.fullmatch(r"[0-9a-f]{64}", words[0]) and words[1] in DESKTOP_FILES:
+            found.setdefault(words[1], set()).add(words[0])
+    return found
+
+
+def refresh_desktop_files(notes):
+    """The desktop's own files (rc.xml with the keys and the mouse, the menu, the start-up list) are copied into an
+    account when it is made, so an update of the system cannot change the copies that exist. Here, at every start
+    of the desktop, a copy that is exactly one of the versions that Personal OS has shipped (the person never
+    changed it) is replaced by the one of this version. A copy that has changes of the person is left alone, and the
+    new one is put next to it, with ".personal-os-new" at the end. -> the names of the files that were replaced"""
+    stock = read_stock_list()
+    if not stock:
+        return []               # no list of what was shipped: there is no telling a copy of the person's from an old one
+    folder = os.path.join(config_home(), "labwc")
+    done = []
+    for name in DESKTOP_FILES:
+        mine = os.path.join(folder, name)
+        shipped = os.path.join(SKEL, ".config", "labwc", name)
+        try:
+            if os.path.islink(mine) or not os.path.isfile(mine) or os.path.islink(shipped):
+                continue
+            old, new = read_file(mine, 1024 * 1024), read_file(shipped, 1024 * 1024)
+            if old is None or new is None or stock_text(name, old) == stock_text(name, new):
+                continue
+            if stock_hash(name, old) in stock.get(name, ()):
+                write_atomic(mine, new, os.stat(mine).st_mode & 0o777)
+                done.append(name)
+            else:
+                keep = mine + ".personal-os-new"
+                if not os.path.islink(keep) and read_file(keep, 1024 * 1024) != new:
+                    write_atomic(keep, new)
+                    notes.append("%s has changes of yours, so it was left as it is; the one of this version of Personal OS "
+                                 "is next to it, as %s" % (mine, keep))
+        except OSError as why:
+            notes.append("%s could not be brought up to date: %s" % (mine, why.strerror or why))
+    return done
+
+
 def cmd_start(_args):
     start_screen()
+    notes_files = []
+    renewed = refresh_desktop_files(notes_files)       # before the files are made: the made part of rc.xml is made again over a new rc.xml
     look = Look().load()
     values = look.values()
     changed, notes = apply(look, reload=False)
-    for note in notes + look.problems:
+    for note in notes_files + notes + look.problems:
         say(note)
-    if look.over or look.preset != "dawn":
+    if look.over or look.preset != "dawn" or renewed:
         if in_session():
             quiet(["labwc", "--reconfigure"])
     show_wallpaper(values)

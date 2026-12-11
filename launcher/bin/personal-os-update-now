@@ -1,0 +1,70 @@
+#!/bin/sh
+# personal-os-update-now - look for updates and install them now, without a password.
+#
+# Usage: personal-os-update-now [apply | check]
+#
+#   apply   (the default) look for updates and install everything that is ready
+#   check   only look, and say what is ready
+#
+# This is what the button "Update now" in Settings, under Updates, runs. It is the one
+# way in which a person at this computer starts an update without the administrator's
+# password: the system's password window (polkit; the action org.personal-os.update-now
+# in /usr/share/polkit-1/actions/org.personal-os.policy) lets a person who is sitting at
+# this computer run exactly this program as the administrator, and this program can do
+# nothing but start personal-os-update, next to it, with one of the two words above, in a
+# clean environment (nothing of the caller's reaches it, not even a variable).
+#
+# What gets installed does not depend on who asks. It comes from the signed source of
+# Personal OS and from the base system's own package source, the same as when the timer
+# starts the update at night, and the update program refuses what it must refuse (an
+# update that would take programs away, a source with a wrong signature). Putting an
+# earlier version back and changing how updates are handled are not here: they still ask
+# for the administrator's password (personal-os-update itself).
+#
+# Exit codes: those of personal-os-update (0 done, 1 failed, 4 nothing to look at, 75 another
+# update is running), 2 bad usage, 3 pkexec is not there to ask for the rights.
+
+set -u
+# Nothing of the caller's reaches this program: what it runs comes from the system's own folders, and
+# what it makes is not writable by anyone else.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+PROG=personal-os-update-now
+
+usage() {
+  sed -n '2,/^$/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+action=apply
+case $# in
+  0) ;;
+  1)
+    case $1 in
+      apply | check) action=$1 ;;
+      -h | --help) usage; exit 0 ;;
+      *) echo "$PROG: unknown word: $1 (apply or check)" >&2; exit 2 ;;
+    esac
+    ;;
+  *) echo "$PROG: too many words (apply or check)" >&2; exit 2 ;;
+esac
+
+# the update program is the one that is next to this one (a link is followed to the real folder)
+here=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P) || { echo "$PROG: cannot find my own folder" >&2; exit 1; }
+if [ ! -x "$here/personal-os-update" ]; then
+  echo "$PROG: personal-os-update is not next to this program" >&2
+  exit 1
+fi
+
+# Started by a person in a terminal: the system's password window decides (for a person who sits at this
+# computer it says yes without a question, see above), and starts this program again as the administrator.
+# (PERSONAL_OS_PKEXEC names the program that asks, for a test. It is read only here, where nobody has more
+# rights than they came with.)
+if [ "$(id -u)" != 0 ]; then
+  pk=${PERSONAL_OS_PKEXEC:-pkexec}
+  command -v "$pk" >/dev/null 2>&1 || { echo "$PROG: pkexec is not installed, so this needs the administrator" >&2; exit 3; }
+  exec "$pk" "$here/$PROG" "$action"
+fi
+
+cd / || exit 1
+exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 "$here/personal-os-update" "$action"

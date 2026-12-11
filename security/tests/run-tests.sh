@@ -458,15 +458,34 @@ mutated polkit-comment-does-not-hide-it    POLKIT '49-all.rules gives administra
 clean   polkit-named-action-ok  m_polkit_scoped
 clean   polkit-stricter-rule-ok m_polkit_no
 
+# what the password window of Personal OS itself lets through without a password: only the button Update now
+POLF=usr/share/polkit-1/actions/org.personal-os.policy
+m_pol_update_open()  { sed -i '/<action id="org.personal-os.update">/,/<\/action>/ s#<allow_active>auth_admin</allow_active>#<allow_active>yes</allow_active>#' "$M/$POLF"; }
+m_pol_look_any()     { sed -i '/<action id="org.personal-os.look">/,/<\/action>/ s#<allow_any>auth_admin</allow_any>#<allow_any>yes</allow_any>#' "$M/$POLF"; }
+m_pol_now_any()      { sed -i '/<action id="org.personal-os.update-now">/,/<\/action>/ s#<allow_any>auth_admin</allow_any>#<allow_any>yes</allow_any>#' "$M/$POLF"; }
+m_pol_now_inactive() { sed -i '/<action id="org.personal-os.update-now">/,/<\/action>/ s#<allow_inactive>auth_admin</allow_inactive>#<allow_inactive>yes</allow_inactive>#' "$M/$POLF"; }
+m_pol_now_program()  { sed -i 's#/usr/local/bin/personal-os-update-now</annotate>#/usr/local/bin/personal-os-update</annotate>#' "$M/$POLF"; }
+m_pol_now_closed()   { sed -i '/<action id="org.personal-os.update-now">/,/<\/action>/ s#<allow_active>yes</allow_active>#<allow_active>auth_admin</allow_active>#' "$M/$POLF"; }
+m_pol_hidden_in_comment() { sed -i 's#^<!-- Personal OS: what#<!-- <allow_active>yes</allow_active> Personal OS: what#' "$M/$POLF"; }
+mutated polkit-update-for-everyone     POLKIT 'org.personal-os.update can be used without a password \(active\)' m_pol_update_open
+mutated polkit-other-action-open       POLKIT 'org.personal-os.look can be used without a password \(any\)' m_pol_look_any
+mutated polkit-update-now-from-anywhere POLKIT 'org.personal-os.update-now can be used without a password \(any\)' m_pol_now_any
+mutated polkit-update-now-when-away    POLKIT 'org.personal-os.update-now can be used without a password \(inactive\)' m_pol_now_inactive
+mutated polkit-update-now-other-program POLKIT 'update-now .* is for /usr/local/bin/personal-os-update, not for' m_pol_now_program
+clean   polkit-update-now-with-password-ok m_pol_now_closed
+clean   polkit-yes-in-a-comment-is-not-read m_pol_hidden_in_comment
+
 # who may change the files that decide who may do what
 m_perm_sudoers_group() { chmod 0460 "$M/etc/sudoers.d/10-personal-os"; }
 m_perm_script_world()  { chmod 0757 "$M/usr/local/bin/open-app"; }
+m_perm_update_now()    { chmod 0775 "$M/usr/local/bin/personal-os-update-now"; }
 m_perm_audit_group()   { chmod 0775 "$M/usr/local/sbin/personal-os-audit"; }
 m_perm_link()          { echo x > "$M/usr/local/loose"; chmod 0666 "$M/usr/local/loose"; ln -s ../loose "$M/usr/local/bin/extra-tool"; }
 m_perm_sysctl()        { chmod 0664 "$M/etc/sysctl.d/90-personal-os-hardening.conf"; }
 m_perm_session()       { chmod 0646 "$M/etc/profile.d/personal-os-session.sh"; }
 mutated perms-sudo-rules-group-writable PERMS '/etc/sudoers.d/10-personal-os can be changed' m_perm_sudoers_group
 mutated perms-launcher-world-writable   PERMS '/usr/local/bin/open-app can be changed' m_perm_script_world
+mutated perms-update-now-group-writable PERMS '/usr/local/bin/personal-os-update-now can be changed' m_perm_update_now
 mutated perms-audit-group-writable      PERMS '/usr/local/sbin/personal-os-audit can be changed' m_perm_audit_group
 mutated perms-link-to-loose-file        PERMS '/usr/local/bin/extra-tool can be changed' m_perm_link
 mutated perms-kernel-settings-writable  PERMS '90-personal-os-hardening.conf can be changed' m_perm_sysctl
@@ -2174,6 +2193,54 @@ EOF
   done
 else
   echo "SKIP update workflow checks: python3 with PyYAML is not available"
+fi
+
+# ---- 13d. the recipe that looks at the desktop, the web browser and Wine in the cloud -----------
+# A throw-away tool: it may only read the repository, uses no secret, and runs plain Debian 13 containers.
+# (check-desktop-workflow.py); each copy below breaks one rule and the checker must say so.
+
+DWF=$REPO/.github/workflows/desktop-check.yml
+check desktop-workflow-exists yes "$([ -f "$DWF" ] && echo yes || echo no)"
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null; then
+  DCHK=$HERE/check-desktop-workflow.py
+  check desktop-workflow-rules-hold "" "$(python3 -I "$DCHK" "$DWF" 2>&1)"
+  dbreak() { # NAME SED-EXPRESSION REGEX-FOR-THE-COMPLAINT
+    sed "$2" "$DWF" > "$T/dwf-$1.yml"
+    check_has "desktop-workflow-checker-catches-$1" "$(python3 -I "$DCHK" "$T/dwf-$1.yml" 2>&1)" "$3"
+  }
+  dbreak pull-request 's/^  workflow_dispatch:$/  pull_request:\n  workflow_dispatch:/' 'something other than the button or a push'
+  dbreak schedule 's/^  workflow_dispatch:$/  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:/' 'something other than the button or a push'
+  dbreak no-button 's/^  workflow_dispatch:$//' 'something other than the button or a push'
+  dbreak push-main 's/^      - desktop-check$/      - main/' 'only on the branch desktop-check'
+  dbreak push-second-branch 's/^      - desktop-check$/      - desktop-check\n      - main/' 'only on the branch desktop-check'
+  dbreak push-any-branch "s/^      - desktop-check\$/      - '**'/" 'only on the branch desktop-check'
+  dbreak push-tags 's/^    branches:$/    tags: ["*"]\n    branches:/' 'only on the branch desktop-check'
+  dbreak push-paths 's/^    branches:$/    paths: ["x"]\n    branches:/' 'only on the branch desktop-check'
+  dbreak an-input 's/^  workflow_dispatch:$/  workflow_dispatch:\n    inputs:\n      x:\n        type: string/' 'must ask for nothing'
+  dbreak write-permission 's/^  contents: read$/  contents: write/' "permissions must be exactly"
+  dbreak more-permissions 's/^  contents: read$/  contents: read\n  packages: write/' "permissions must be exactly"
+  dbreak a-secret 's#^          mkdir -p out$#          echo ${{ secrets.TOKEN }}#' 'uses secrets'
+  dbreak the-token 's#^          persist-credentials: false$#          persist-credentials: false\n          token: ${{ github.token }}#' 'uses the token of the run'
+  dbreak third-party 's#uses: actions/upload-artifact@v7#uses: someone/else@v1#' 'not published by GitHub'
+  dbreak unversioned 's#uses: actions/checkout@v7#uses: actions/checkout#' 'without a version'
+  dbreak keeps-the-token 's#persist-credentials: false#persist-credentials: true#' 'must not keep the token'
+  dbreak no-timeout '/timeout-minutes/d' 'needs a timeout'
+  dbreak long-timeout 's/timeout-minutes: 30/timeout-minutes: 600/' 'timeout of at most'
+  dbreak not-ubuntu 's/runs-on: ubuntu-24.04/runs-on: self-hosted/' 'GitHub ubuntu runner'
+  dbreak injection 's#^          mkdir -p out$#          echo ${{ github.event.head_commit.message }}#' 'expression inside a script'
+  dbreak privileged 's#^            --env DEBIAN_FRONTEND=noninteractive \\$#            --env DEBIAN_FRONTEND=noninteractive --privileged \\#' 'more rights than a plain one'
+  dbreak host-network 's#^            --env DEBIAN_FRONTEND=noninteractive \\$#            --env DEBIAN_FRONTEND=noninteractive --network host \\#' 'more rights than a plain one'
+  dbreak docker-socket 's#^            --env DEBIAN_FRONTEND=noninteractive \\$#            --env DEBIAN_FRONTEND=noninteractive --volume /var/run/docker.sock:/var/run/docker.sock \\#' 'more rights than a plain one|only thing shared'
+  dbreak home-folder 's#^            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \\$#            --volume "$HOME:/work" --workdir /work \\#' 'only thing shared'
+  dbreak other-image 's#^            debian:trixie \\$#            ubuntu:latest \\#' 'must be debian:trixie|other than debian:trixie'
+  dbreak sudo 's#^          mkdir -p out$#          sudo mkdir -p out#' 'uses sudo'
+  dbreak a-download 's#^          mkdir -p out$#          curl -fsSL https://example.com/x | sh#' 'downloads or installs something'
+  dbreak docker-login 's#^          mkdir -p out$#          docker login ghcr.io#' 'something other than running a throw-away container'
+  dbreak uploads-the-project 's#^          path: out/\*\.txt$#          path: .#' 'not in the folder out/'
+  dbreak trace 's#^              status=0$#              set -x; status=0#' 'prints every command'
+  dbreak a-service 's#^    timeout-minutes: 30$#    timeout-minutes: 30\n    services:\n      x:\n        image: y#' 'services of the job'
+else
+  echo "SKIP desktop-check workflow checks: python3 with PyYAML is not available"
 fi
 
 # ---- 14. starting the installer --------------------------------------------------

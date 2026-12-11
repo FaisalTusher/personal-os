@@ -140,12 +140,14 @@ check("os-row", ["Personal OS", "Version 0.2.0. Version 0.2.1 is ready.", "Ready
 check("others-row", ["Other programs", "3 updates for the programs of this computer, 1 of them security fixes."],
       words(row_of(page, "Other programs")))
 check("last-looked-row", ["Last looked", "5 minutes ago.", "[Check now]"], words(row_of(page, "Last looked")))
-check("install-row", ["Install what is ready", "About 12 MB to download. The administrator's password is asked for.",
-                      "[Install updates]"], words(row_of(page, "Install what is ready")))
+check("update-now-row", ["Update now", "About 12 MB to download. Looks for updates and installs all of them right away. "
+                             "No password is needed.", "[Update now]"], words(row_of(page, "Update now")))
+check("no-password-is-asked-for-in-words", [], [w for w in shown if "password is asked" in w])
+check("old-install-button-is-gone", None, button(page, "Install updates"))
 check("no-restart-row", None, row_of(page, "Restart to finish"))
-check("mode-row", ["When updates are found", "Every day Personal OS looks for updates and tells you when something is "
-                   "ready. You decide when to install.", "[Tell me]", "[Install by themselves]", "[Off]"],
-      words(row_of(page, "When updates are found")))
+check("mode-row", ["When updates are found", "Every night at 3, and soon after the computer starts, Personal OS looks for "
+                   "updates and tells you when something is ready. You press Update now to install.", "[Tell me]",
+                   "[Install by themselves]", "[Off]"], words(row_of(page, "When updates are found")))
 check("mode-chosen", ["Tell me"], [b.get_label() for b in walk(page) if isinstance(b, Gtk.RadioButton) and b.get_active()])
 check("security-row-text", True, "Security fixes by themselves" in words(row_of(page, "Security fixes by themselves")))
 switches = [part for part in walk(page) if isinstance(part, Gtk.Switch)]
@@ -163,14 +165,14 @@ check("side-menu-has-the-page", True, "updates" in [entry.page for entry in app.
 
 # ---- the buttons ------------------------------------------------------------------------------------------------------------
 check("check-pressed", True, press(page, "Check now"))
-check("check-asks-the-program", True, wait_for("check"))
+check("check-asks-the-no-password-program", True, wait_for("now check"))
 pump(1.0)
 check("page-drawn-again-after-a-check", True, row_of(app.page_boxes["updates"], "Last looked") is not None)
 check("not-busy-afterwards", None, app.update_busy)
-check("install-pressed", True, press(app.page_boxes["updates"], "Install updates"))
-check("install-asks-the-program", True, wait_for("apply"))
+check("install-pressed", True, press(app.page_boxes["updates"], "Update now"))
+check("install-asks-the-no-password-program", True, wait_for("now apply"))
 pump(0.8)
-check("nothing-else-was-asked", True, all(line in ("check", "apply") for line in calls()))
+check("nothing-else-was-asked", ["now check", "now apply"], calls())
 
 # ---- while it works, the page says so and cannot be pressed twice -------------------------------------------------------
 open(log, "w").close()
@@ -179,18 +181,19 @@ app.update_do(["check"], "Looking for updates...")
 pump(0.8)
 busy_page = app.page_boxes["updates"]
 check("busy-says-what-it-does", True, any(w.startswith("Looking") for w in words(busy_page)))
-check("busy-buttons-off", True, "[Check now](off)" in words(busy_page))
+check("busy-buttons-off", True, "[Check now](off)" in words(busy_page) and "[Update now](off)" in words(busy_page))
 check("busy-mode-off", True, all(not b.get_sensitive() for b in walk(busy_page) if isinstance(b, Gtk.RadioButton)))
 check("busy-switch-off", True, all(not b.get_sensitive() for b in walk(busy_page) if isinstance(b, Gtk.Switch)))
 check("busy-has-a-state", True, app.update_busy is not None)
 app.update_do(["apply"], "Installing...")
 pump(0.5)
-check("second-request-ignored", ["check"], calls())
+check("second-request-ignored", ["now check"], calls())
 os.remove(log + ".slow")
 pump(3.0)
 check("busy-ends", None, app.update_busy)
-check("busy-buttons-on-again", True, "[Check now]" in words(app.page_boxes["updates"]))
-check("only-the-one-request-was-made", ["check"], calls())
+check("busy-buttons-on-again", True, "[Check now]" in words(app.page_boxes["updates"]) and
+      "[Update now]" in words(app.page_boxes["updates"]))
+check("only-the-one-request-was-made", ["now check"], calls())
 
 # ---- choices -------------------------------------------------------------------------------------------------------------------
 open(log, "w").close()
@@ -204,7 +207,8 @@ app.updates_tick()
 pump(0.5)
 page = app.page_boxes["updates"]
 check("mode-shown-after", ["Install by themselves"], [b.get_label() for b in walk(page) if isinstance(b, Gtk.RadioButton) and b.get_active()])
-check("mode-words-follow", True, any(w.startswith("Every day Personal OS looks for updates and installs") for w in words(page)))
+check("mode-words-follow", True, any(w.startswith("Every night at 3, and soon after the computer starts, Personal OS installs every "
+                                      "update it finds") for w in words(page)))
 switch = [part for part in walk(page) if isinstance(part, Gtk.Switch)][0]
 switch.set_active(False)
 check("security-asks-the-program", True, wait_for("set security no"))
@@ -243,7 +247,8 @@ check("problem-is-said", True, "Could not reach the update servers. Is the netwo
 check("removal-is-said", True, any(w.startswith("Some updates would take programs away") for w in shown))
 check("os-chip-says-could-not-look", True, "Could not look" in words(row_of(page, "Personal OS")))
 check("kept-is-said", True, any(w.startswith("Personal OS kept 3 of the files you had changed") for w in shown))
-check("no-install-row-when-nothing-ready", None, row_of(page, "Install what is ready"))
+check("update-now-row-when-nothing-is-ready", ["Update now", "Looks for updates and installs all of them right away. "
+                                                 "No password is needed.", "[Update now]"], words(row_of(page, "Update now")))
 check("restart-row", ["Restart to finish", "Updates were installed. Some of them only work after the computer has started again.",
                       "[Restart now]"], words(row_of(page, "Restart to finish")))
 check("put-back-row", ["Go back one version", "Puts Personal OS 0.2.0 back. Version 0.2.1 is not offered again until a newer "
@@ -281,7 +286,28 @@ pump(0.5)
 page = app.page_boxes["updates"]
 check("nothing-known-os-row", ["Personal OS", "Nothing has been looked at yet.", "Not looked at"], words(row_of(page, "Personal OS")))
 check("nothing-known-last-looked", ["Last looked", "Not yet.", "[Check now]"], words(row_of(page, "Last looked")))
-check("nothing-known-no-install-row", None, row_of(page, "Install what is ready"))
+check("nothing-known-update-now-row", ["Update now", "Looks for updates and installs all of them right away. No password is "
+                                       "needed.", "[Update now]"], words(row_of(page, "Update now")))
+check("nothing-known-mode-is-the-shipped-one", ["Install by themselves"],
+      [b.get_label() for b in walk(page) if isinstance(b, Gtk.RadioButton) and b.get_active()])
+
+# ---- a status without a mode says the one Personal OS is delivered with; a mode that is none of the three, the careful one --------------
+def chosen():
+    return [b.get_label() for b in walk(app.page_boxes["updates"]) if isinstance(b, Gtk.RadioButton) and b.get_active()]
+
+
+def draw():
+    app.fill_updates(app.page_boxes["updates"])
+    app.page_boxes["updates"].show_all()
+    pump(0.4)
+
+
+write_status("".join(line for line in status().splitlines(True) if not line.startswith("mode=")))
+draw()
+check("no-mode-line-shows-install-by-themselves", ["Install by themselves"], chosen())
+write_status(status(mode="banana"))
+draw()
+check("unknown-mode-shows-the-careful-one", ["Tell me"], chosen())
 
 # ---- the status changes by itself ---------------------------------------------------------------------------------------------------
 write_status(status(os_update="0", base_count="0", installed="0.2.1", candidate="0.2.1"))

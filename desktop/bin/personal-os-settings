@@ -59,17 +59,19 @@ MODULE = os.environ.get("PERSONAL_OS_MODULE", "personal-os-module")
 LOOK = os.environ.get("PERSONAL_OS_LOOK", "personal-os-look")
 VM = os.environ.get("PERSONAL_OS_VM", "personal-os-vm")
 UPDATE = os.environ.get("PERSONAL_OS_UPDATE", "personal-os-update")
+UPDATE_NOW = os.environ.get("PERSONAL_OS_UPDATE_NOW_PROGRAM", "personal-os-update-now")
 UPDATE_STATE = os.environ.get("PERSONAL_OS_UPDATE_STATE", "/var/lib/personal-os/update")
 SCREEN = os.environ.get("PERSONAL_OS_SCREEN", "personal-os-screen")
 PKEXEC = os.environ.get("PERSONAL_OS_PKEXEC", "pkexec")
 RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
 PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
          ("look", "Look", "look"), ("updates", "Updates", "updates"), ("about", "About", "about"))
-UPDATE_MODES = (("notify", "Tell me", "Every day Personal OS looks for updates and tells you when something is ready. "
-                                       "You decide when to install."),
-                ("auto", "Install by themselves", "Every day Personal OS looks for updates and installs what it finds, "
-                                                  "unless the battery is nearly empty. It tells you afterwards."),
-                ("off", "Off", "Personal OS does not look for updates by itself. \"Check now\" still works."))
+UPDATE_MODES = (("notify", "Tell me", "Every night at 3, and soon after the computer starts, Personal OS looks for updates "
+                                       "and tells you when something is ready. You press Update now to install."),
+                ("auto", "Install by themselves", "Every night at 3, and soon after the computer starts, Personal OS "
+                                                  "installs every update it finds, unless the battery is nearly empty. "
+                                                  "It tells you afterwards."),
+                ("off", "Off", "Personal OS does not look for updates by itself. \"Update now\" still works."))
 ACCENTS = (("Dawn", "#6cc4ff"), ("Gold", "#f2d48a"), ("Coral", "#ff6f5e"), ("Mint", "#5fd38d"),
            ("Violet", "#b18cff"), ("Rose", "#ff8fb3"))
 
@@ -430,7 +432,7 @@ def update_view(facts, now=None):
         return {"known": False, "os_line": "Nothing has been looked at yet.", "os_chip": ("Not looked at", "chip-off"),
                 "others_line": "Press \"Check now\" to find out.", "checked_line": "Not yet.", "can_install": False,
                 "install_line": "", "restart": False, "problem": "", "removal": False, "kept": 0, "can_rollback": False,
-                "rollback_line": "", "mode": "notify", "security": "yes"}
+                "rollback_line": "", "mode": "auto", "security": "yes"}
     installed, candidate = facts.get("installed", ""), facts.get("candidate", "")
     number = lambda name: int(facts[name]) if facts.get(name, "").isdigit() else 0   # noqa: E731
     ready, skipped = facts.get("os_update") == "1", facts.get("skipped") == "1"
@@ -468,7 +470,7 @@ def update_view(facts, now=None):
             "rollback_line": "" if not rollback else
                              ("Puts Personal OS %s back. Version %s is not offered again until a newer one comes."
                               % (previous, installed)) if previous else "Puts the earlier version of Personal OS back.",
-            "mode": facts.get("mode") if facts.get("mode") in ("off", "notify", "auto") else "notify",
+            "mode": facts.get("mode", "auto") if facts.get("mode", "auto") in ("off", "notify", "auto") else "notify",
             "security": "no" if facts.get("security") == "no" else "yes"}
 
 
@@ -2023,8 +2025,8 @@ class Settings:
         self.updates_shown = facts
         view = update_view(facts)
         busy = self.update_busy is not None
-        self.heading(box, "Updates", "New versions of Personal OS and of the programs it is made of. Security fixes come "
-                                     "by themselves; the rest you can have told, or installed, as you like.")
+        self.heading(box, "Updates", "New versions of Personal OS and of the programs it is made of. By default they are "
+                                     "installed by themselves, every night at 3. \"Update now\" does it right away.")
         if busy:
             self.update_progress = self.label(self.update_busy, "progress")
             box.pack_start(self.update_progress, False, False, 0)
@@ -2044,13 +2046,14 @@ class Settings:
         check.connect("clicked", lambda *_: self.update_do(["check"], "Looking for updates..."))
         check.set_sensitive(not busy)
         self.row(card, "Last looked", view["checked_line"], check)
-        if view["can_install"]:
-            install = Gtk.Button(label="Install updates")
-            install.get_style_context().add_class("suggested-action")
-            install.connect("clicked", lambda *_: self.update_do(["apply"], "Installing updates. This can take a few minutes..."))
-            install.set_sensitive(not busy)
-            self.row(card, "Install what is ready", ((view["install_line"] + " ") if view["install_line"] else "")
-                     + "The administrator's password is asked for.", install)
+        # the one button that does it all, and asks for no password (personal-os-update-now, see its comment)
+        install = Gtk.Button(label="Update now")
+        install.get_style_context().add_class("suggested-action")
+        install.connect("clicked", lambda *_: self.update_do(["apply"], "Looking for updates and installing them. "
+                                                                        "This can take a few minutes..."))
+        install.set_sensitive(not busy)
+        self.row(card, "Update now", ((view["install_line"] + " ") if view["install_line"] else "")
+                 + "Looks for updates and installs all of them right away. No password is needed.", install)
         if view["restart"]:
             again = Gtk.Button(label="Restart now")
             again.get_style_context().add_class("suggested-action")
@@ -2111,9 +2114,9 @@ class Settings:
             line, _under = self.row(card, "What happened")
             for when, what in found:
                 line.words.pack_start(self.label("%s  \u2022  %s" % (what, when), "muted"), False, False, 0)
-        box.pack_start(self.label("From a terminal: personal-os-update status, and sudo personal-os-update check, apply or "
-                                  "rollback. The choices are kept in /etc/personal-os/update.conf.", "small"),
-                       False, False, 0)
+        box.pack_start(self.label("From a terminal: personal-os-update status; personal-os-update-now (no password); and "
+                                  "sudo personal-os-update rollback. The choices are kept in /etc/personal-os/update.conf.",
+                                  "small"), False, False, 0)
         if self.updates_timer is None:
             self.updates_timer = self.GLib.timeout_add_seconds(15, self.updates_tick)
 
@@ -2125,9 +2128,12 @@ class Settings:
         return True
 
     def update_do(self, command, working):
-        """Run personal-os-update with the administrator's rights while the page says what is going on; then draw it again."""
+        """Run the update program with the administrator's rights while the page says what is going on; then draw the
+        page again. Looking and installing (check, apply) go through personal-os-update-now, which asks for no password;
+        putting an earlier version back and changing the choices (rollback, set) are the update program's own and ask."""
         if self.update_busy is not None:
             return
+        program = UPDATE_NOW if command[:1] in (["check"], ["apply"]) else UPDATE
         self.update_busy = working
         page = self.page_boxes["updates"]
         self.fill_updates(page)
@@ -2136,7 +2142,7 @@ class Settings:
 
         def work():
             try:
-                process = subprocess.Popen([PKEXEC, shutil.which(UPDATE) or UPDATE] + command,
+                process = subprocess.Popen([PKEXEC, shutil.which(program) or program] + command,
                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             except OSError as problem:
                 return 127, [str(problem)]
