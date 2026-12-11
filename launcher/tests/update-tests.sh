@@ -823,6 +823,8 @@ finally:
 with open(out + ".%s.txt" % mode, "w") as fh:
     fh.write(done.stdout + "\n--- errors:\n" + done.stderr)
 static = ("update timer: enabled active\nupdate notice unit: enabled\nnotices program running: 1\n"
+          "update settings of the image: MODE=auto SECURITY=yes \n"
+          "update timer times: { OnCalendar=*-*-* 03:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }\n"
           "update package: installed %s\nupdate client says: No check has been made yet.\n"
           'update client badge: {"text":"","class":"none","tooltip":""}\n'
           "update version kept for going back: personal-os_%s_all.deb \n" % (old, old))
