@@ -3,12 +3,15 @@
 # OS's own (programs, settings, look, services) in one .deb, so that it can be
 # updated later like any other package (see personal-os-update).
 #
-# Usage: build-package.sh --root TREE --version VERSION --out DIR [--notes FILE]
+# Usage: build-package.sh --root TREE --version VERSION --out DIR [--notes FILE] [--needs LIST]
 #
 #   --root TREE      the files, laid out as they are to be on the computer
 #   --version V      the package version, for example 0.2.0
 #   --out DIR        where personal-os_VERSION_all.deb is written
 #   --notes FILE     "what is new", plain text, shown by Settings under Updates
+#   --needs LIST     the packages of the base system that the package asks for besides
+#                    apt and dpkg (names separated by spaces or commas; "none" for none).
+#                    Without it: the ones in needs.list, next to this program.
 #   --plain PREFIX   a place (path without the first slash, ending in a slash)
 #                    whose files are plain files of the package; repeatable
 #
@@ -33,15 +36,18 @@ VERSION=
 OUT=
 NOTES=
 PLAIN=
+NEEDS=
+NEEDS_GIVEN=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --root|--version|--out|--notes|--plain)
+    --root|--version|--out|--notes|--needs|--plain)
       [ $# -ge 2 ] || die "$1 needs a value"
       case $1 in
         --root) ROOT_TREE=$2 ;;
         --version) VERSION=$2 ;;
         --out) OUT=$2 ;;
         --notes) NOTES=$2 ;;
+        --needs) NEEDS=$2; NEEDS_GIVEN=1 ;;
         --plain)
           case $2 in
             */) ;;
@@ -71,6 +77,25 @@ case $VERSION in
 esac
 [ -z "$NOTES" ] || [ -f "$NOTES" ] || die "--notes: '$NOTES' is not a file"
 command -v dpkg-deb >/dev/null 2>&1 || die "dpkg-deb is not installed"
+
+# What the package asks for besides apt and dpkg: the programs of the desktop that its own programs call.
+# The names are checked as names; they end up in the package's "Depends" line.
+if [ "$NEEDS_GIVEN" = 0 ]; then
+  [ -r "$HERE/needs.list" ] || die "needs.list is missing next to this program (or give --needs none)"
+  NEEDS=$(sed -e 's/#.*//' "$HERE/needs.list")
+fi
+NEEDS_LINE=
+for _n in $(printf '%s\n' "$NEEDS" | tr ',' ' '); do
+  [ "$_n" != none ] || continue
+  case $_n in
+    [a-z0-9]*) ;;
+    *) die "--needs: '$_n' is not a package name" ;;
+  esac
+  case $_n in
+    *[!a-z0-9.+-]*) die "--needs: '$_n' is not a package name (lower case letters, digits and . + - only)" ;;
+  esac
+  NEEDS_LINE="$NEEDS_LINE, $_n"
+done
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/personal-os-package.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT INT TERM
@@ -148,7 +173,7 @@ SIZE=$(du -sk --exclude=DEBIAN "$PKG" | cut -f1)
   printf 'Architecture: all\n'
   printf 'Maintainer: Personal OS <noreply@personal-os.invalid>\n'
   printf 'Installed-Size: %s\n' "$SIZE"
-  printf 'Depends: apt, dpkg\n'
+  printf 'Depends: apt, dpkg%s\n' "$NEEDS_LINE"
   printf 'Section: misc\n'
   printf 'Priority: optional\n'
   printf 'Description: Personal OS: the desktop, its settings and its look\n'

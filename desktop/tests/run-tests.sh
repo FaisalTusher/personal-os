@@ -850,6 +850,13 @@ printf '%s\n' "$look_out" | grep '^skipped' || true
 # the desktop starts with it, before the programs that read what it makes
 check_has look-autostart-uses-it "$(cat "$INC/etc/skel/.config/labwc/autostart")" '^  personal-os-look start$'
 check look-autostart-first "personal-os-look start" "$(grep -v '^#' "$INC/etc/skel/.config/labwc/autostart" | grep -v '^$' | sed -n 2p | sed 's/^ *//')"
+# an update cannot change the copies of the desktop's own files that accounts already have, so the look tool replaces the
+# ones that are an older shipped version (image/update/skel-stock.py keeps the list of those; the list holds this tree's)
+check skel-stock-list-is-complete 0 "$(env -i PATH="/usr/bin:/bin" "$PY" -I "$REPO/image/update/skel-stock.py" --check >/dev/null 2>&1; echo $?)"
+check skel-stock-list-is-shipped yes "$([ -s "$INC/usr/share/personal-os/skel-stock.list" ] && echo yes || echo no)"
+check skel-stock-list-is-plain 0 "$(grep -v '^#' "$INC/usr/share/personal-os/skel-stock.list" | grep -vcE '^[0-9a-f]{64}  (rc\.xml|menu\.xml|autostart|environment)$')"
+check skel-stock-tool-usage 2 "$(env -i PATH="/usr/bin:/bin" "$PY" -I "$REPO/image/update/skel-stock.py" --nonsense >/dev/null 2>&1; echo $?)"
+check look-start-renews-the-files yes "$(grep -q 'refresh_desktop_files' "$BIN/personal-os-look" && echo yes || echo no)"
 # what a new account gets does not hold a copy of what the tool makes (it is made again at every start)
 for f in waybar/config waybar/style.css fuzzel/fuzzel.ini mako/config foot/foot.ini gtk-3.0/gtk.css; do
   check "skel-has-no-made-file-${f##*/}" no "$([ -e "$INC/etc/skel/.config/$f" ] && echo yes || echo no)"
@@ -1634,10 +1641,10 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
-  check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$HERE/look-test.py" 2>&1 | head -n 6)"
+  check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
 fi
 

@@ -1,4 +1,17 @@
-This is the first update that came through the real update source of
-Personal OS. Nothing about how the desktop looks or works changes; only the
-version number goes up. It shows that an update is found, checked,
-installed, and can be taken back.
+- Screen size: in Settings, Sound and screen. A size you try goes back
+  by itself after 15 seconds unless you keep it.
+- The screen no longer locks while a song or a video plays.
+- A picture of the screen: Print takes all of it, the logo key + Shift + S
+  a part that you mark. It is kept in Pictures/Screenshots and put on the
+  clipboard.
+- Settings opens one window only.
+- Menus open on a right click only, and the desktop menu no longer has
+  restart or shut down (they are behind the power button of the rail).
+- The web browser has minimise and maximise buttons, and tells websites
+  that this is a PC, so that download pages offer PC programs (.exe).
+- A double-click on a .exe or .msi file in the files program opens it.
+- A narrower rail, new default colours, softer changes.
+
+Log out and in once to get the new keys and menu. A desktop file that you
+changed yourself is left as it is; the new one is put next to it, with
+.personal-os-new at the end.

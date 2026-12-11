@@ -56,7 +56,7 @@ mkpkg() { # VERSION NOTES-TEXT
   chmod 0755 "$T/tree/usr/local/bin/hello"
   printf 'setting-%s\n' "$1" > "$T/tree/etc/thing.conf"
   printf '%s\n' "$2" > "$T/notes-$1.txt"
-  sh "$BUILDPKG" --root "$T/tree" --version "$1" --out "$T/debs" --notes "$T/notes-$1.txt" >/dev/null 2>&1
+  sh "$BUILDPKG" --root "$T/tree" --version "$1" --out "$T/debs" --notes "$T/notes-$1.txt" --needs none >/dev/null 2>&1
 }
 mkpkg 0.2.0 "What is new in the first version."
 mkpkg 0.2.1 "The clock has a new colour.
@@ -362,6 +362,76 @@ rm -f "$W/fail-install"
 out=$(up apply 2>&1); rc=$?
 check fail-then-ok-exit 0 "$rc"
 check fail-then-ok-installed 0.2.1 "$(installed)"
+
+# ---- 8b. the package asks for programs of the base system -------------------------------------------------------------------------
+# The update that brings new programs asks for the tools that they call (image/update/needs.list, put into
+# the package's "Depends" by build-package.sh). A computer whose image is older does not have the tools; the
+# base system's source does. The real list is used here, with stand-ins for the tools.
+NEEDLIST=$(sed -e 's/#.*//' "$REPO/image/update/needs.list" | tr -s ' \n' '  ')
+check needs-list-has-names yes "$([ -n "$(printf '%s' "$NEEDLIST" | tr -d ' ')" ] && echo yes || echo no)"
+NEEDDEBS=
+for n in $NEEDLIST; do
+  d=$T/pk-need-$n; mkdir -p "$d/DEBIAN" "$d/usr/bin"
+  printf 'Package: %s\nVersion: 1.0\nArchitecture: all\nMaintainer: x <x@example.invalid>\nDescription: stand-in for a tool\n' "$n" > "$d/DEBIAN/control"
+  printf '#!/bin/sh\necho %s\n' "$n" > "$d/usr/bin/$n"; chmod 0755 "$d/usr/bin/$n"
+  dpkg-deb --root-owner-group --build "$d" "$T/debs/${n}_1.0_all.deb" >/dev/null 2>&1
+  NEEDDEBS="$NEEDDEBS ${n}_1.0_all.deb"
+done
+rm -rf "$T/tree3"; mkdir -p "$T/tree3/usr/local/bin" "$T/tree3/etc" "$T/debs3"
+printf '#!/bin/sh\necho 0.2.3\n' > "$T/tree3/usr/local/bin/hello"; chmod 0755 "$T/tree3/usr/local/bin/hello"
+printf 'setting-0.2.3\n' > "$T/tree3/etc/thing.conf"
+printf 'New programs that call tools.\n' > "$T/notes-0.2.3.txt"
+sh "$BUILDPKG" --root "$T/tree3" --version 0.2.3 --out "$T/debs3" --notes "$T/notes-0.2.3.txt" >/dev/null 2>&1   # with the real list
+check needs-package-built yes "$([ -f "$T/debs3/personal-os_0.2.3_all.deb" ] && echo yes || echo no)"
+_dep=$(dpkg-deb -f "$T/debs3/personal-os_0.2.3_all.deb" Depends 2>/dev/null)
+for n in $NEEDLIST; do check_has "needs-package-asks-for-$n" "$_dep" "(^|, )$n(,|$)"; done
+sh "$MAKEREPO" --deb "$T/debs3/personal-os_0.2.3_all.deb" --out "$T/repo-needs" --sign "$FPR" --gnupghome "$T/key/home" >/dev/null 2>&1
+check needs-repo-made yes "$([ -f "$T/repo-needs/InRelease" ] && echo yes || echo no)"
+# the tools can be had from the base system's source: they come along with the update
+new_world
+printf 'MODE=notify\nSECURITY=yes\nSOURCE_URL=file://%s/\n' "$T/repo-needs" > "$W/update.conf"
+# shellcheck disable=SC2086  # names on purpose
+make_base_repo "$T/repo-base-tools" $NEEDDEBS
+base_source "$T/repo-base-tools"
+out=$(up apply 2>&1); rc=$?
+check needs-with-source-exit 0 "$rc"
+check needs-with-source-installed 0.2.3 "$(installed)"
+_all=yes; for n in $NEEDLIST; do [ -x "$A/usr/bin/$n" ] || _all=no; done
+check needs-with-source-tools-came-along yes "$_all"
+check_has needs-with-source-history "$(cat "$W/state/history")" '\|installed\|Personal OS 0\.2\.0 -> 0\.2\.3$'
+# the tools cannot be had (no base source): nothing is installed, the old version stays and is not lost
+new_world
+printf 'MODE=notify\nSECURITY=yes\nSOURCE_URL=file://%s/\n' "$T/repo-needs" > "$W/update.conf"
+out=$(up apply 2>&1); rc=$?
+check needs-without-source-exit 1 "$rc"
+check needs-without-source-still-old 0.2.0 "$(installed)"
+check_has needs-without-source-says "$out" 'could not be installed\. This computer still has 0\.2\.0'
+check needs-without-source-saved-copy-back yes "$([ -f "$W/state/current/personal-os_0.2.0_all.deb" ] && [ ! -e "$W/state/previous/personal-os_0.2.0_all.deb" ] && echo yes || echo no)"
+check needs-without-source-program-old yes "$([ "$(cat "$A/usr/local/bin/hello")" = "$(printf '#!/bin/sh\necho 0.2.0')" ] && echo yes || echo no)"
+check_has needs-without-source-log "$(cat "$W/update.log")" 'unmet dependencies|Depends:'
+check_has needs-without-source-history "$(cat "$W/state/history")" '\|failed\|installing 0\.2\.3$'
+# only some of the tools can be had: still nothing is installed, not even the ones that could be
+new_world
+printf 'MODE=notify\nSECURITY=yes\nSOURCE_URL=file://%s/\n' "$T/repo-needs" > "$W/update.conf"
+_first=$(printf '%s' "$NEEDDEBS" | awk '{ print $1 }')
+make_base_repo "$T/repo-base-some" "$_first"
+base_source "$T/repo-base-some"
+out=$(up apply 2>&1); rc=$?
+check needs-some-exit 1 "$rc"
+check needs-some-still-old 0.2.0 "$(installed)"
+check needs-some-nothing-installed no "$([ -x "$A/usr/bin/${_first%%_*}" ] && echo yes || echo no)"
+# the computer has the tools already (an image that is new): the base source is not needed
+tools_in_world() { # the stand-ins for the tools, installed in the made-up PC
+  for _d in $NEEDDEBS; do
+    dpkg --root="$A" --force-not-root --force-script-chrootless --force-depends --force-unsafe-io -i "$T/debs/$_d" >/dev/null 2>&1
+  done
+}
+new_world
+printf 'MODE=notify\nSECURITY=yes\nSOURCE_URL=file://%s/\n' "$T/repo-needs" > "$W/update.conf"
+tools_in_world
+out=$(up apply 2>&1); rc=$?
+check needs-have-already-exit 0 "$rc"
+check needs-have-already-installed 0.2.3 "$(installed)"
 
 # ---- 9. a half-finished installation is repaired first -------------------------------------------------------------------------
 new_world
@@ -736,6 +806,7 @@ print(mode + ": " + ("ok" if not problems else "; ".join(problems)))
 PLAY
   for mode in normal wrong-key failing-install; do
     new_world
+    tools_in_world      # (the image has the tools; the boot test's own package asks for them, as the real one does)
     got=$(W=$W A=$A UPDATE=$UPDATE python3 -I "$T/play-e2e.py" "$BOOTTEST" "$mode" "$S" "$T/e2e" 2>&1 | tail -n 3)
     case $mode in
       normal) check "boot-update-$mode" "normal: ok" "$got" ;;

@@ -1,0 +1,31 @@
+# Every version of the desktop's own files that Personal OS has shipped, as the program
+# personal-os-look reads them (personal-os-look start): the SHA-256 of the file's text, without
+# the made part of rc.xml and without the menu's entry for the installer, and the file's name.
+# A copy in a person's home that is exactly one of these was never changed by the person and is
+# replaced by the file of the new version; any other copy is left alone. The list only grows.
+# Made and checked by image/update/skel-stock.py (do not edit by hand).
+6e9a8da5cc0e1a1288b564666a2e36d43da7cecd138db0dea99f7548578a14ba  rc.xml
+325d52e06671af7e506ed7ccff1d2a55859f5fe3c437c4147cb5370146edd03b  rc.xml
+5cdc1d8c4744a78520f4b13211a00ba21cee5c8d4af0f6cfd8dcff79256db2dd  rc.xml
+51467556e37f398e3fc35274497458fc237eaf2b16f4c32c8af5836787ca235c  rc.xml
+10e85a9ad48548f4d7a3b54387124f3ac7a9ede82ae876f2dd97a196f2e16e00  rc.xml
+458bce579af4446caa69c0fc48116df12341a3db239cea31e8c9b5fcb948d3c0  rc.xml
+fa6d89795c34f1780eb835269fcc2f7b123adac20b124be53b08c5f1ed92af16  rc.xml
+4be2b0491784bd31c495f07522b6f03e5320e444aba35956c9f15d5afcc2d908  rc.xml
+50c5a77693728661f29e692f12c7144cecbbecff6a8a17e2d852ef9d14e1b705  rc.xml
+3f9ebf6170bf73055343fe894cc5e7415d3d8d2b709da6b5f3914ad35cf6fe7e  menu.xml
+3b6e467cd670b40f70a2e0ac90350f37440e2e59962c8e827a1c3255d3999d13  menu.xml
+480f15a763a661a950657a364a70015d903fd20f11980020605c391c610d8dab  menu.xml
+1cfa8dd10061780ed63fa8f55909eaae7ae5befe496322378fa9c3b68cf980ab  menu.xml
+aa5470a1e4f61f3e624589de40ca8918890ea86075e4e6da28b351f051bcdc79  menu.xml
+6b4528923c9ddc6e0517d247a69ce794d5be0399bf4f36e020d4364d46d1b1ba  menu.xml
+9af0e8b0a5f09e6cce1658e5c0f9aa2dd8190dc17351fed6054f1864b7060e48  menu.xml
+02c6bd132752d3bf34aafe399a91e3354e6083aab127a7333242e05d165c20c9  autostart
+8c71947a4b0e0948c2f9abbcbe3631d669673f79ed47f0197a69605f5181663b  autostart
+15e10f6ed9dd5f8a15d8c721ee0dbaf1c3e3682c5241cb184a7a69a1efd9fe35  autostart
+7181cc6373855f151cab6e0312a2d6938e883bcc8230f66f25b251da484e7dd1  autostart
+c96e711118dfd7cd30c93de94f478c01d45d0f68760e122a7fcebc47decd0313  autostart
+c678d13a5b3971d4eb4f4962ddb5c9f4e072d7ee7c8833e422260cb70f87edea  autostart
+0235a02e520e3ebf817c5a7ede4c396fb83f6dcb1d23e0891d7e013b6553e60a  autostart
+396881300dc958f8ff25852edb3dbcb13a4aa81d637b87717a5d09540e1aedc9  environment
+63447a0175bdee846da9074c39523f77cfd042166de42d60c892102545ee405b  environment
