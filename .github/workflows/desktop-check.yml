@@ -45,7 +45,7 @@ jobs:
             sh -ec '
               apt-get -o Acquire::Retries=5 update
               apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-                labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon \
+                labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon cage \
                 python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core adwaita-icon-theme \
                 procps ca-certificates chromium
               status=0
@@ -214,7 +214,7 @@ jobs:
             sh -ec '
               apt-get -o Acquire::Retries=5 update >/dev/null
               apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
-              sh desktop/tests/exe-check.sh --out /tmp/exe-check --recommends
+              sh desktop/tests/exe-check.sh --out /tmp/exe-check
             ' 2>&1 | tee out/exe.txt
 
       - name: Keep what was found
