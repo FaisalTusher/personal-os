@@ -310,6 +310,31 @@ css: True window { background-image: linear-gradient(red, blue); } window { back
 mark: True 0
 mark without a folder: False
 demo: (True, '') (False, 'wrong')" "$got"
+# the login screen asks the screen program for a roomy size before its window is made (a virtual PC's small, squarish screen)
+got=$(python3 - "$BIN/personal-os-greeter" "$T" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("greeter", sys.argv[1])
+spec = importlib.util.spec_from_loader("greeter", loader)
+g = importlib.util.module_from_spec(spec)
+loader.exec_module(g)
+tmp = sys.argv[2]
+stub = os.path.join(tmp, "screen-stub")
+with open(stub, "w") as handle:
+    handle.write('#!/bin/sh\necho "$*" > "%s/screen-stub.log"\n' % tmp)
+os.chmod(stub, 0o755)
+os.environ["PERSONAL_OS_SCREEN"] = stub
+g.make_screen_roomy()
+print(open(os.path.join(tmp, "screen-stub.log")).read().strip())
+os.environ["PERSONAL_OS_SCREEN"] = os.path.join(tmp, "not-there")
+g.make_screen_roomy()
+print("survived a missing program")
+EOF
+)
+check greeter-asks-the-screen-program "start
+survived a missing program" "$got"
+check greeter-resizes-before-the-window-and-not-in-the-demo 1 "$(awk '/^    if not demo:$/ {getline nxt; if (nxt ~ /make_screen_roomy\(\)/) n++} END {print n+0}' "$BIN/personal-os-greeter")"
+check greeter-resizes-before-the-toolkit 1 "$(awk '/make_screen_roomy\(\)  / {a = NR} /import gi$/ {b = NR} END {print (a && b && a < b) ? 1 : 0}' "$BIN/personal-os-greeter")"
 out=$(python3 "$BIN/personal-os-greeter" --nonsense 2>&1); check greeter-bad-option 2 "$?"
 out=$(env -u GREETD_SOCK python3 "$BIN/personal-os-greeter" 2>&1); check greeter-needs-greetd 3 "$?"
 check_has greeter-needs-greetd-says "$out" 'GREETD_SOCK is not set'
@@ -589,6 +614,8 @@ print("arguments:", s.parse_arguments([])["page"], s.parse_arguments(["network"]
       "|", s.parse_arguments(["apps", "--want", "exe", "--file", "/a b/x.exe"])["file"],
       "|", s.parse_arguments(["ask", "--text", "T", "--ok", "Go", "--warning"])["ok"], s.parse_arguments(["ask"]),
       "|", s.parse_arguments(["apps", "--sideways"]), "|", s.parse_arguments(["apps", "--want"]))
+print("extra:", s.parse_arguments(["ask", "--text", "T", "--extra", "Never"])["extra"], s.parse_arguments(["ask", "--text", "T"])["extra"] == "",
+      s.parse_arguments(["ask", "--text", "T", "--extra"]), s.EXTRA_RESPONSE)
 pages = ('{"keys": [{"name": "a", "kind": "color", "value": "#fff", "group": "g1"}, {"name": "b", "kind": "int", "value": "3", "group": "g2"}, '
          '{"name": "c", "kind": "int", "value": "3", "group": "login"}], "groups": [{"id": "g1", "title": "One", "about": ""}, '
          '{"id": "g2", "title": "Two", "about": ""}, {"id": "login", "title": "Login", "about": ""}, {"id": "g3", "title": "Empty", "about": ""}]}')
@@ -634,6 +661,7 @@ brightness: 50 None None
 screen: 1920 × 1080 (16:9) | 1280 × 800 (16:10), recommended | 1366 × 768 (16:9) | 1000 × 1000 | big | ''
 screens: None None [] [('VGA-1', '1024x768', ['1024x768', '800x600'], [True, False])]
 arguments: apps network there is no page called 'nowhere' | /a b/x.exe | Go ask needs --text | unknown option: --sideways | --want needs a value
+extra: Never True --extra needs a value 4
 look state: None None None True
 look groups: [('g1', ['a']), ('g2', ['b']), ('login', ['c'])] ['g2', 'login']
 no login screen: ['g1', 'g2']

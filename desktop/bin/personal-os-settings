@@ -2,7 +2,7 @@
 """personal-os-settings - the Settings window of Personal OS.
 
 Usage: personal-os-settings [PAGE] [options]
-       personal-os-settings ask --title TEXT --text TEXT [--ok TEXT] [--cancel TEXT] [--warning]
+       personal-os-settings ask --title TEXT --text TEXT [--ok TEXT] [--cancel TEXT] [--extra TEXT] [--warning]
 
 Pages: apps (which kinds of apps the computer can run), pcs (virtual PCs: another
 system on a disc image), network (Wi-Fi),
@@ -13,7 +13,8 @@ back), about (this computer, and a check of its security settings).
   --want LAYER    with the apps page: say that a file needs this kind of app
   --file FILE     ... and which file it was
   ask             no Settings window: one question in a small window, for
-                  other programs. Exit status 0 for the first button, 1 else.
+                  other programs. Exit status 0 for the first button, 1 else;
+                  with --extra, a button of its own in the middle (exit status 4).
   -h, --help
 
 There is one Settings window at a time. Started again while it is open, this program asks the open one to
@@ -37,7 +38,7 @@ in ~/.config/personal-os/custom/settings.css (personal-os-look custom).
 
 Exit codes: 0 closed (or, for "ask", the first button), 1 "ask": the other
 button or the window was closed, 2 bad usage, 3 the window toolkit or the
-screen is missing.
+screen is missing, 4 "ask": the --extra button.
 """
 import fcntl
 import json
@@ -54,6 +55,7 @@ import threading
 import time
 
 PROG = "personal-os-settings"
+EXTRA_RESPONSE = 4                   # the answer of the "ask" window's button of its own (--extra)
 SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
 MODULE = os.environ.get("PERSONAL_OS_MODULE", "personal-os-module")
 LOOK = os.environ.get("PERSONAL_OS_LOOK", "personal-os-look")
@@ -587,7 +589,7 @@ def read_request(path, pages):
 def parse_arguments(arguments):
     """-> a dict, or a string that says what is wrong"""
     wanted = {"page": "apps", "ask": False, "busy": False, "title": "", "text": "", "ok": "OK", "cancel": "Cancel",
-              "warning": False, "want": "", "file": "", "seconds": "120", "help": False}
+              "extra": "", "warning": False, "want": "", "file": "", "seconds": "120", "help": False}
     words = list(arguments)
     if words and words[0] in ("ask", "busy"):
         wanted[words.pop(0)] = True
@@ -601,7 +603,7 @@ def parse_arguments(arguments):
             wanted["help"] = True
         elif word == "--warning":
             wanted["warning"] = True
-        elif word in ("--title", "--text", "--ok", "--cancel", "--want", "--file", "--seconds"):
+        elif word in ("--title", "--text", "--ok", "--cancel", "--extra", "--want", "--file", "--seconds"):
             if not words:
                 return "%s needs a value" % word
             wanted[word[2:]] = words.pop(0)
@@ -2312,6 +2314,8 @@ def ask_only(gi_modules, wanted):
     dialog.set_title(wanted["title"] or "Personal OS")
     dialog.set_icon_name("personal-os")
     dialog.format_secondary_text(wanted["text"])
+    if wanted["extra"]:
+        dialog.add_button(wanted["extra"], EXTRA_RESPONSE)
     if wanted["cancel"]:
         dialog.add_button(wanted["cancel"], Gtk.ResponseType.CANCEL)
     button = dialog.add_button(wanted["ok"], Gtk.ResponseType.OK)
@@ -2320,7 +2324,9 @@ def ask_only(gi_modules, wanted):
         dialog.set_default_response(Gtk.ResponseType.OK)
     answer = dialog.run()
     dialog.destroy()
-    return 0 if answer == Gtk.ResponseType.OK else 1
+    if answer == Gtk.ResponseType.OK:
+        return 0
+    return 4 if answer == EXTRA_RESPONSE else 1
 
 
 def busy_only(gi_modules, wanted):

@@ -286,6 +286,7 @@ echo "an automatic clean-up would remove: $(apt-get -s autoremove 2>/dev/null | 
 echo "start-up files: $(stat -c '%n %s' /boot/vmlinuz-* /boot/initrd.img-* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
 echo "boot menu settings: $(grep -h -E '^GRUB_(TIMEOUT|TIMEOUT_STYLE|DISTRIBUTOR|CMDLINE_LINUX_DEFAULT|TERMINAL_OUTPUT|DEFAULT)=' /etc/default/grub /etc/default/grub.d/*.cfg 2>/dev/null | tr '\n' ' ')"
 echo "boot menu: $(grep -c '^menuentry\|^submenu' /boot/grub/grub.cfg 2>/dev/null) entries, the first: $(sed -n "s/^menuentry '\([^']*\)'.*/\1/p" /boot/grub/grub.cfg 2>/dev/null | head -n 1)"
+echo "boot menu words on the black screen: $(grep -c -i -E '^[[:space:]]*echo[[:space:]].*(Loading|ramdisk)' /boot/grub/grub.cfg 2>/dev/null) lines that say Loading; lines with the base system's long name: $(grep -c 'GNU/Linux' /boot/grub/grub.cfg 2>/dev/null)"
 echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
 echo "login manager: $(systemctl is-active greetd 2>&1); its screen still running: $(pgrep -c -f personal-os-greeter); text login on the first console: $(systemctl is-active getty@tty1 2>&1)"
 journalctl -b -t personal-os-login --no-pager -o cat 2>&1 | tail -n 12 | cut -c 1-220 | sed 's/^/login screen: /'
