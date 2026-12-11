@@ -1,9 +1,10 @@
-- The Start menu (the list of programs that opens from the round button at
-  the top of the rail, or with the logo key and D) now opens at the bottom
-  of the screen, beside the rail, and is about half as big as before: six
-  programs show at once and typing finds the rest. Where it opens, how big
-  it is and how far from the edge of the screen it keeps are settings, in
-  Settings, Look, Launcher. The short list of the power button (Ctrl + Alt +
-  Delete) stays in the middle of the screen.
+- Wallpaper has a page of its own in Settings, and "Change wallpaper" is in
+  the menu that opens when you right-click the desktop. The page shows the
+  picture in use, and twelve pictures to press: the one that came with the
+  system and eleven new ones (Dusk, Midnight, Forest, Ocean, Daylight,
+  Dunes, Graphite, Aurora, Peaks, Rose, Ember). A picture you press is on
+  the desktop and on the lock screen at once. A picture of your own, from
+  this computer or from a stick, is one button away; the colour behind the
+  picture and the way it fills the screen are on the same page.
 
-Log out and in once for the new Start menu.
+Log out and in once for the new item in the desktop's menu.

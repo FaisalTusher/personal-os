@@ -773,6 +773,23 @@ asuser personal-os-settings look >/dev/null 2>&1 &
 sleep 7
 shot apps-7-look
 pkill -f bin/personal-os-settings
+# The Wallpaper page of Settings (the pictures that came with the system, the one in use marked), then a ready-made
+# picture chosen the way the page chooses it (personal-os-look wallpaper FILE): the picture of the desktop changes and
+# the program that shows it (swaybg) is the one for the new picture; then back to the picture that came with the system.
+asuser personal-os-settings wallpaper >/dev/null 2>&1 &
+sleep 8
+shot apps-8-wallpaper
+pkill -f bin/personal-os-settings
+echo "wallpapers that came with the system: $(find /usr/share/personal-os/wallpapers -name '*.jpg' 2>/dev/null | wc -l); the list: $(grep -vc '^#' /usr/share/personal-os/wallpapers/index.txt 2>&1)"
+asuser personal-os-look wallpaper /usr/share/personal-os/wallpapers/ember.jpg >/tmp/wallpaper-set.log 2>&1
+echo "wallpaper set to a ready-made picture: exit status $?; $(tr '\n' ' ' < /tmp/wallpaper-set.log | cut -c 1-120)"
+sleep 4
+echo "the wallpaper program now: $(pgrep -c -x swaybg) running; $(pgrep -a -x swaybg | cut -d' ' -f2- | tr '\n' ';' | cut -c 1-200)"
+shot wallpaper-changed
+asuser personal-os-look wallpaper default >/tmp/wallpaper-set.log 2>&1
+echo "wallpaper back to the picture that came with the system: exit status $?"
+sleep 3
+echo "the wallpaper program then: $(pgrep -c -x swaybg) running; $(pgrep -a -x swaybg | cut -d' ' -f2- | tr '\n' ';' | cut -c 1-200)"
 echo "the look helper: $(asuser personal-os-look show 2>&1 | tr '\n' ' ' | cut -c 1-200)"
 # The Start menu, the launcher that the round button at the top of the rail opens, as the person gets it: the picture
 # shows where it opens (the bottom, beside the rail) and how big it is (about half of what it was).

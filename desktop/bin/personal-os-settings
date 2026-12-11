@@ -65,10 +65,15 @@ UPDATE_NOW = os.environ.get("PERSONAL_OS_UPDATE_NOW_PROGRAM", "personal-os-updat
 UPDATE_STATE = os.environ.get("PERSONAL_OS_UPDATE_STATE", "/var/lib/personal-os/update")
 SCREEN = os.environ.get("PERSONAL_OS_SCREEN", "personal-os-screen")
 PKEXEC = os.environ.get("PERSONAL_OS_PKEXEC", "pkexec")
+WALLPAPERS = os.environ.get("PERSONAL_OS_WALLPAPERS", os.path.join(SHARE, "wallpapers"))   # the ready-made pictures
+WALLPAPER_KEYS = ("wallpaper", "wallpaper.color", "wallpaper.mode")      # the look settings of the Wallpaper page
+WALLPAPER_PREVIEW = (320, 180)      # the picture in use, as shown on the page (largest width, height in px)
+WALLPAPER_TILE = (176, 99)          # one of the ready-made pictures
 RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
 POWER = shlex.split(os.environ.get("PERSONAL_OS_POWER", "personal-os-power"))
 PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
-         ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"), ("about", "About", "about"))
+         ("wallpaper", "Wallpaper", "wallpaper"), ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"),
+         ("about", "About", "about"))
 UPDATE_MODES = (("notify", "Tell me", "Every night at 3, and soon after the computer starts, Personal OS looks for updates "
                                        "and tells you when something is ready. You press Update now to install."),
                 ("auto", "Install by themselves", "Every night at 3, and soon after the computer starts, Personal OS "
@@ -656,6 +661,44 @@ def look_groups(state, leave_out=()):
             if group["id"] not in skip and by_group.get(group["id"])]
 
 
+def wallpaper_list(folder=None):
+    """-> [(file, title, one line)] of the ready-made pictures, in the order of the folder's index.txt
+    ("file.jpg|Title|one line" a line; a line that is not like that is left out, and so is a picture that is
+    not there). Without an index every JPEG or PNG of the folder is listed by its name."""
+    folder = WALLPAPERS if folder is None else folder
+    name = r"[A-Za-z0-9_-]{1,40}\.(jpg|png)"
+    found = []
+    try:
+        with open(os.path.join(folder, "index.txt"), encoding="utf-8") as handle:
+            lines = handle.read(20000).splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+    for line in lines:
+        parts = line.split("|")
+        if line.startswith("#") or len(parts) != 3 or not re.fullmatch(name, parts[0]):
+            continue
+        path = os.path.join(folder, parts[0])
+        if os.path.isfile(path) and not os.path.islink(path):
+            found.append((path, parts[1].strip()[:30] or parts[0], parts[2].strip()[:80]))
+    if not lines:
+        try:
+            names = sorted(n for n in os.listdir(folder) if re.fullmatch(name, n))
+        except OSError:
+            names = []
+        found = [(os.path.join(folder, n), n.rsplit(".", 1)[0].capitalize(), "") for n in names
+                 if os.path.isfile(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))]
+    return found
+
+
+def wallpaper_words(value, pictures):
+    """-> (title, one line) for the picture in use. value: what the look tool says ("" is the picture that
+    came with the system, which is the first of the pictures)"""
+    for path, title, about in pictures:
+        if path == (value or pictures[0][0]):
+            return title, about
+    return os.path.basename(value), "A picture of your own, from %s" % (os.path.dirname(value) or "/")
+
+
 def rail_order(items, everything):
     """-> [(name, on)]: what is on the rail in its order, then what could be"""
     chosen = [name for name in items if name in everything]
@@ -753,6 +796,8 @@ class Settings:
         self.look_timer = None
         self.look_working = False
         self.look_presets = {}
+        self.wallpaper_parts = None     # what the Wallpaper page is made of while it is on show (see fill_wallpaper)
+        self.wallpaper_tiles = {}       # picture file -> its small picture, kept while the window is open
         facts = look_facts()
         self.icons = icons_folder(facts)
         self.side_icons = []            # (picture, file name) of the icons of the side list
@@ -822,11 +867,14 @@ class Settings:
 
     def picture(self, name, size, folder=None):
         Gtk = self.Gtk
-        path = os.path.join(folder or self.icons, name)
-        try:
-            return Gtk.Image.new_from_pixbuf(self.Pixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True))
-        except self.GLib.Error:
-            return Gtk.Image()
+        # the icon in the folder of the look in use, else (an icon that an update brought and the look has not
+        # made its own copy of yet) the one that came with the system
+        for where in ([folder] if folder else [self.icons, os.path.join(SHARE, "shell")]):
+            try:
+                return Gtk.Image.new_from_pixbuf(self.Pixbuf.Pixbuf.new_from_file_at_scale(os.path.join(where, name), size, size, True))
+            except self.GLib.Error:
+                continue
+        return Gtk.Image()
 
     def restyle(self):
         """(Re)load the style sheet: the look in use decides its colours"""
@@ -1677,7 +1725,8 @@ class Settings:
     def fill_look(self, box):
         self.clear(box)
         Gtk = self.Gtk
-        self.look_widgets, self.look_presets = {}, {}
+        self.look_widgets = {n: w for n, w in self.look_widgets.items() if n in WALLPAPER_KEYS}     # the Wallpaper page's stay
+        self.look_presets = {}
         self.heading(box, "Look", "Every colour, typeface, size, corner, place and text of the desktop and of this window. "
                                   "A change shows at once; programs that are already open take it when they are started again.")
         state = self.look_load()
@@ -1720,12 +1769,11 @@ class Settings:
             actions.pack_start(button, False, False, 0)
         self.row(card, "Your changes", "Take back the last change, go back to the original look, or keep this "
                                        "look in a file to share, or use one somebody shared.", actions)
+        change = Gtk.Button(label="Change the wallpaper")
+        change.connect("clicked", lambda *_: self.go_to("wallpaper"))
+        self.row(card, "Wallpaper", "The picture behind the windows has a page of its own, with pictures to choose from.", change)
 
-        # the wallpaper, then one fold-out for each part of the look
-        for group, keys in look_groups(state):
-            if group["id"] == "desktop":
-                self.heading_small(box, group["title"], group["about"])
-                self.look_card(box, keys)
+        # one fold-out for each part of the look
         for group, keys in look_groups(state, leave_out=("desktop",)):
             fold = Gtk.Expander(label=group["title"])
             fold.set_name("fold")
@@ -2041,6 +2089,146 @@ class Settings:
         chooser.destroy()
         if answer == Gtk.ResponseType.OK and path:
             self.look_run(["wallpaper", path])
+
+    # ---- Wallpaper -----------------------------------------------------------------
+
+    def go_to(self, page):
+        """show another page of this window"""
+        for entry in self.menu.get_children():
+            if entry.page == page:
+                self.menu.select_row(entry)
+
+    def wallpaper_pixbuf(self, path, width, height):
+        """-> the picture scaled to fit in width x height (in proportion), or None when it cannot be read;
+        also fine to call away from the window's own thread"""
+        try:
+            return self.Pixbuf.Pixbuf.new_from_file_at_scale(path, width, height, True)
+        except self.GLib.Error:
+            return None
+
+    def fill_wallpaper(self, box):
+        self.clear(box)
+        Gtk = self.Gtk
+        self.look_widgets = {n: w for n, w in self.look_widgets.items() if n not in WALLPAPER_KEYS}
+        self.wallpaper_parts = None
+        self.heading(box, "Wallpaper", "The picture behind your windows. The lock screen shows it too. "
+                                       "Press a picture to use it: it changes at once.")
+        state = self.look_load()
+        if state is None:
+            box.pack_start(self.label("The look could not be read (%s list --json)." % LOOK, "notice"), False, False, 0)
+            return
+        self.look_state = state
+        default = state.get("default_wallpaper") or os.path.join(SHARE, "wallpaper.jpg")
+        pictures = [(default, "Personal OS", "The picture that came with the system")] + wallpaper_list()
+        parts = {"default": default, "pictures": pictures, "tiles": [], "loaded": None}
+
+        # the picture in use, and the way to a picture of your own
+        card = self.card(box)
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        line.get_style_context().add_class("row")
+        preview = Gtk.Image()
+        preview.set_size_request(WALLPAPER_PREVIEW[0], WALLPAPER_PREVIEW[1])
+        line.pack_start(preview, False, False, 0)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        words.set_valign(Gtk.Align.CENTER)
+        words.pack_start(self.label("In use now", "muted"), False, False, 0)
+        parts["title"] = self.label("", "name")
+        parts["about"] = self.label("", "muted")
+        words.pack_start(parts["title"], False, False, 0)
+        words.pack_start(parts["about"], False, False, 0)
+        own = Gtk.Button(label="Choose a picture of your own...")
+        own.set_tooltip_text("A JPEG or PNG picture from this computer or from a stick")
+        own.set_halign(Gtk.Align.START)
+        own.set_margin_top(10)
+        own.connect("clicked", self.on_wallpaper)
+        words.pack_start(own, False, False, 0)
+        line.pack_start(words, True, True, 0)
+        card.pack_start(line, False, False, 0)
+        parts["preview"] = preview
+
+        # the ready-made pictures
+        self.heading_small(box, "Ready-made pictures", "Drawn for Personal OS.")
+        card = self.card(box)
+        line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        line.get_style_context().add_class("row")
+        flow = Gtk.FlowBox()
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_homogeneous(True)
+        flow.set_min_children_per_line(2)
+        flow.set_max_children_per_line(4)
+        flow.set_column_spacing(8)
+        flow.set_row_spacing(8)
+        for number, (path, title, about) in enumerate(pictures):
+            tile = Gtk.Button()
+            tile.get_style_context().add_class("picture")
+            tile.set_tooltip_text(about or title)
+            inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            image = Gtk.Image()
+            image.set_size_request(WALLPAPER_TILE[0], WALLPAPER_TILE[1])
+            if path in self.wallpaper_tiles:
+                image.set_from_pixbuf(self.wallpaper_tiles[path])
+            inside.pack_start(image, False, False, 0)
+            name = Gtk.Label(label=title)
+            inside.pack_start(name, False, False, 0)
+            tile.add(inside)
+            tile.connect("clicked", self.on_wallpaper_pick, path, number == 0)
+            flow.add(tile)
+            parts["tiles"].append((tile, path, image))
+        line.pack_start(flow, False, False, 0)
+        card.pack_start(line, False, False, 0)
+
+        # the rest of what the look says about the wallpaper
+        self.heading_small(box, "The picture and the screen", "")
+        rest = [key for group, keys in look_groups(state) if group["id"] == "desktop" for key in keys
+                if key["name"] in ("wallpaper.color", "wallpaper.mode")]
+        self.look_card(box, rest)
+
+        # the look tool's "wallpaper" setting is this page's list of pictures: it is brought up to date like the
+        # controls of the Look page are (a button that is never shown stands in for "Reset")
+        self.wallpaper_parts = parts
+        self.look_widgets["wallpaper"] = {"put": self.wallpaper_put, "reset": Gtk.Button(), "hint": Gtk.Label(), "follows": ""}
+        self.look_apply(state)
+        missing = [path for path, _title, _about in pictures if path not in self.wallpaper_tiles]
+        if missing:
+            def load():
+                return {path: self.wallpaper_pixbuf(path, WALLPAPER_TILE[0], WALLPAPER_TILE[1]) for path in missing}
+
+            def show(made):
+                for path, pixbuf in made.items():
+                    if pixbuf is not None:
+                        self.wallpaper_tiles[path] = pixbuf
+                if parts is self.wallpaper_parts:
+                    for _tile, path, image in parts["tiles"]:
+                        if self.wallpaper_tiles.get(path) is not None:
+                            image.set_from_pixbuf(self.wallpaper_tiles[path])
+            self.background(load, show)
+
+    def wallpaper_put(self, value):
+        """show the picture in use: its small picture and its name, and which of the pictures is the chosen one"""
+        parts = self.wallpaper_parts
+        if parts is None:
+            return
+        path = value or parts["default"]
+        title, about = wallpaper_words(value, parts["pictures"])
+        parts["title"].set_text(title)
+        parts["about"].set_text(about)
+        for tile, tile_path, _image in parts["tiles"]:
+            context = tile.get_style_context()
+            if tile_path == path:
+                context.add_class("chosen")
+            else:
+                context.remove_class("chosen")
+        if parts["loaded"] != path:
+            parts["loaded"] = path
+
+            def show(pixbuf):
+                if parts is self.wallpaper_parts and parts["loaded"] == path and pixbuf is not None:
+                    parts["preview"].set_from_pixbuf(pixbuf)
+            self.background(lambda: self.wallpaper_pixbuf(path, WALLPAPER_PREVIEW[0], WALLPAPER_PREVIEW[1]), show)
+
+    def on_wallpaper_pick(self, _button, path, original):
+        if not self.look_loading:
+            self.look_run(["wallpaper", "default" if original else path])
 
     # ---- Updates -------------------------------------------------------------------
 

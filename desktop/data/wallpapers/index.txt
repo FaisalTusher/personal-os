@@ -1,0 +1,12 @@
+# Made by desktop/tools/make-wallpapers.py: file|title|one line. The Wallpaper page of Settings reads it.
+dusk.jpg|Dusk|Purple sky, a peach sun low at the left
+midnight.jpg|Midnight|Deep blue night, a pale moon and a few stars
+forest.jpg|Forest|Green hills in the haze of the morning
+ocean.jpg|Ocean|Layers of waves under a bright sky
+daylight.jpg|Daylight|A light sky, for the light look
+dunes.jpg|Dunes|Warm sand dunes and a low red sun
+graphite.jpg|Graphite|Quiet dark grey with a soft silver circle
+aurora.jpg|Aurora|Northern lights over dark hills
+peaks.jpg|Peaks|Misty mountains under a pale moon
+rose.jpg|Rose|A soft pink dawn
+ember.jpg|Ember|A deep red sky and a glowing sun

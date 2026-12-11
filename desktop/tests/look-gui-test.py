@@ -164,7 +164,10 @@ check("look-in-use-is-marked", ["dawn"], [n for n, b in app.look_presets.items()
 folds = [part.get_label() for part in walk(page) if isinstance(part, Gtk.Expander)]
 want = [g["title"] for g in state["groups"] if g["id"] != "desktop" and any(k["group"] == g["id"] for k in state["keys"])]
 check("a-fold-for-every-part", want + ["Your own additions"], folds)
-check("every-setting-has-a-control", sorted(k["name"] for k in state["keys"]), sorted(app.look_widgets))
+check("every-setting-has-a-control", sorted(k["name"] for k in state["keys"] if k["name"] not in s.WALLPAPER_KEYS), sorted(app.look_widgets))
+check("the-wallpaper-has-a-page-of-its-own", [], [row for row in ("Picture (JPEG or PNG)", "How the picture fills the screen")
+                                                  if row_of(page, row) is not None])
+check("the-look-page-has-the-button-to-it", True, button(page, "Change the wallpaper") is not None)
 check("clock-colours-are-there", [True] * 5, [row_of(page, n) is not None for n in (
     "Colour of the hour", "Colour of the minutes", "Colour of the seconds", "Colour of the date", "Colour of AM or PM")])
 check("hour-colour-shown", "#eef3fa", hexed(control("Colour of the hour", Gtk.ColorButton).get_rgba()))
@@ -299,3 +302,5 @@ check("own-additions-folder-is-told", True, len(told) == 1 and told[0][0] == "Yo
 check("own-additions-folder-exists", True, os.path.isdir(os.path.join(home, ".config", "personal-os", "custom")))
 settle()
 check("nothing-was-left-undone", False, app.look_working or bool(app.look_pending))
+button(page, "Change the wallpaper").clicked()
+check("the-button-opens-the-wallpaper-page", True, until(lambda: app.stack.get_visible_child_name() == "wallpaper"))
