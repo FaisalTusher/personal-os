@@ -188,7 +188,9 @@ done
 
 # ---- 2. the settings file --------------------------------------------------------------------------
 new_world
-check mode-default notify "$(PERSONAL_OS_UPDATE_CONF=$W/none up status 2>&1 | sed -n 's/^Mode: \([a-z]*\)\..*/\1/p')"
+check mode-default auto "$(PERSONAL_OS_UPDATE_CONF=$W/none up status 2>&1 | sed -n 's/^Mode: \([a-z]*\)\..*/\1/p')"
+printf 'SECURITY=yes\n' > "$W/update.conf"
+check mode-no-line-is-auto auto "$(up status 2>&1 | sed -n 's/^Mode: \([a-z]*\)\..*/\1/p')"
 for m in off auto notify; do
   printf 'MODE=%s\nSECURITY=yes\n' "$m" > "$W/update.conf"
   check "mode-$m" "$m" "$(up status 2>&1 | sed -n 's/^Mode: \([a-z]*\)\..*/\1/p')"
@@ -571,6 +573,18 @@ printf 'Charging\n' > "$W/power/BAT0/status"
 up run >/dev/null 2>&1
 check run-charging-installs 0.2.1 "$(installed)"
 
+# no MODE line at all: the way Personal OS is delivered, it installs by itself
+new_world
+printf 'SOURCE_URL=file://%s/\n' "$T/repo" > "$W/update.conf"
+up run >/dev/null 2>&1
+check run-without-a-mode-line-installs 0.2.1 "$(installed)"
+# a mode that is none of the three: the careful one, it only looks
+new_world
+printf 'MODE=whenever\nSOURCE_URL=file://%s/\n' "$T/repo" > "$W/update.conf"
+up run >/dev/null 2>&1
+check run-with-a-strange-mode-only-looks 0.2.0 "$(installed)"
+check run-with-a-strange-mode-still-looks 1 "$(st os_update)"
+
 # ---- 14. two at once -------------------------------------------------------------------------------------------------------------------------
 new_world
 mkdir -p "$W/state"
@@ -646,6 +660,17 @@ up apply >/dev/null 2>&1
 up notify
 check_has notify-auto-done "$(cat "$W/notify.log")" 'Your computer was updated'
 check_has notify-auto-done-text "$(cat "$W/notify.log")" 'Personal OS is at version 0\.2\.1'
+check_has notify-auto-done-says-log-out "$(cat "$W/notify.log")" 'Log out and in again to use everything that is new'
+# an update of the other programs only: nothing about logging out
+new_world
+make_base_repo "$T/repo-base" utility_1.1_all.deb
+base_source "$T/repo-base"
+printf 'MODE=auto\nSOURCE_URL=\n' > "$W/update.conf"
+up apply >/dev/null 2>&1
+check notify-others-only-was-installed 1.1 "$(cat "$A/usr/share/utility/version" 2>/dev/null)"
+up notify
+check_has notify-others-only-says-updated "$(cat "$W/notify.log" 2>/dev/null)" 'Your computer was updated'
+check_lacks notify-others-only-no-log-out "$(cat "$W/notify.log" 2>/dev/null)" 'Log out and in again'
 # off: nothing
 new_world
 up check >/dev/null 2>&1
@@ -798,6 +823,8 @@ finally:
 with open(out + ".%s.txt" % mode, "w") as fh:
     fh.write(done.stdout + "\n--- errors:\n" + done.stderr)
 static = ("update timer: enabled active\nupdate notice unit: enabled\nnotices program running: 1\n"
+          "update settings of the image: MODE=auto SECURITY=yes \n"
+          "update timer times: { OnCalendar=*-*-* 03:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }\n"
           "update package: installed %s\nupdate client says: No check has been made yet.\n"
           'update client badge: {"text":"","class":"none","tooltip":""}\n'
           "update version kept for going back: personal-os_%s_all.deb \n" % (old, old))
@@ -820,6 +847,118 @@ PLAY
 else
   echo "(python3 is missing: the update part of the boot test was not played)"
 fi
+
+# ---- 21. personal-os-update-now: the one way to update without a password ----------------------------------------------------------------------
+# It runs as the administrator without a question (the system's password window says yes to a person who sits at the computer), so
+# it must do nothing but start the update program with one of two words, and nothing of the caller's may reach it.
+NOWPROG=$REPO/launcher/bin/personal-os-update-now
+N=$T/now
+rm -rf "$N"; mkdir -p "$N/bin" "$N/evil" "$N/alone"
+cp "$NOWPROG" "$N/bin/personal-os-update-now"
+cp "$NOWPROG" "$N/alone/personal-os-update-now"
+cat > "$N/bin/personal-os-update" <<'STANDIN'
+#!/bin/sh
+# a made-up update program: writes down how it was started, and ends with the number in the file "rc"
+here=$(dirname "$0")
+{
+  printf 'args:'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'
+  printf 'umask: %s\n' "$(umask)"
+  printf 'cwd: %s\n' "$(pwd)"
+  env | sort
+} > "$here/seen.txt"
+exit "$(cat "$here/rc" 2>/dev/null || echo 0)"
+STANDIN
+for _n in id dirname env; do
+  printf '#!/bin/sh\necho %s >> "%s/evil-called"\nexit 9\n' "$_n" "$N" > "$N/evil/$_n"
+done
+printf '#!/bin/sh\necho update >> "%s/evil-called"\nexit 9\n' "$N" > "$N/evil/personal-os-update"
+printf '#!/bin/sh\nfor a in "$@"; do printf "[%%s] " "$a"; done > "%s/pk.txt"\nexit 0\n' "$N" > "$N/fakepk"
+chmod 0755 "$N"/bin/* "$N"/alone/* "$N"/evil/* "$N/fakepk"
+now() { rm -f "$N/bin/seen.txt" "$N/evil-called"; sh "$N/bin/personal-os-update-now" "$@"; }
+seen() { cat "$N/bin/seen.txt" 2>/dev/null; }
+
+now apply >/dev/null 2>&1; rc=$?
+check now-apply-exit 0 "$rc"
+check now-apply-asks-for-apply "args: [apply]" "$(seen | sed -n 1p)"
+now >/dev/null 2>&1
+check now-default-is-apply "args: [apply]" "$(seen | sed -n 1p)"
+now check >/dev/null 2>&1
+check now-check-asks-for-check "args: [check]" "$(seen | sed -n 1p)"
+for r in 1 4 75; do
+  echo "$r" > "$N/bin/rc"
+  now apply >/dev/null 2>&1; rc=$?
+  check "now-passes-on-exit-$r" "$r" "$rc"
+done
+rm -f "$N/bin/rc"
+
+# only the two words
+for w in rollback set run notify status 'apply; id' 'check apply' -- -x '' APPLY /bin/sh '$(id)'; do
+  out=$(now "$w" 2>&1); rc=$?
+  check "now-refuses-[$w]-exit" 2 "$rc"
+  check "now-refuses-[$w]-starts-nothing" no "$([ -e "$N/bin/seen.txt" ] && echo yes || echo no)"
+done
+for pair in "apply check" "check extra" "apply apply" "set mode off"; do
+  # shellcheck disable=SC2086  # two words on purpose
+  out=$(now $pair 2>&1); rc=$?
+  check "now-refuses-two-words-[$pair]-exit" 2 "$rc"
+  check "now-refuses-two-words-[$pair]-starts-nothing" no "$([ -e "$N/bin/seen.txt" ] && echo yes || echo no)"
+done
+check_has now-refusal-says "$(now rollback 2>&1)" 'unknown word: rollback \(apply or check\)'
+out=$(now --help 2>&1); rc=$?
+check now-help-exit 0 "$rc"
+check_has now-help-says "$out" 'Usage: personal-os-update-now \[apply \| check\]'
+check now-help-starts-nothing no "$([ -e "$N/bin/seen.txt" ] && echo yes || echo no)"
+
+# nothing of the caller's reaches the update program, whatever the caller set
+rm -f "$N/bin/seen.txt" "$N/evil-called"
+(umask 077
+ env PERSONAL_OS_UPDATE_AS_ROOT=1 PERSONAL_OS_UPDATE_CONF=/x PERSONAL_OS_UPDATE_STATE=/x PERSONAL_OS_UPDATE_APT_GET=/evil/apt-get \
+   PERSONAL_OS_UPDATE_KEY=/x PERSONAL_OS_UPDATE_SOURCES=/x PERSONAL_OS_UPDATE_ALLOW_ANY_URL=1 PERSONAL_OS_UPDATE_NOW=1 \
+   PERSONAL_OS_PKEXEC=/x LD_PRELOAD=/x/evil.so LD_LIBRARY_PATH=/x BASH_ENV=/x ENV=/x IFS=x HOME=/x LANG=xx LC_ALL=xx \
+   PATH="$N/evil:$PATH" sh "$N/bin/personal-os-update-now" apply) >/dev/null 2>&1
+check now-env-ran-the-update-program yes "$([ -s "$N/bin/seen.txt" ] && echo yes || echo no)"
+check now-env-no-test-variables 0 "$(seen | grep -c '^PERSONAL_OS_')"
+check now-env-no-loader-or-shell-variables 0 "$(seen | grep -cE '^(LD_[A-Z_]*|BASH_ENV|ENV|IFS|HOME|LC_ALL)=')"
+check now-env-lang C.UTF-8 "$(seen | sed -n 's/^LANG=//p')"
+check now-env-path /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$(seen | sed -n 's/^PATH=//p')"
+check now-env-only-these "LANG PATH" "$(seen | sed -n '/^[A-Z_]*=/s/=.*//p' | grep -v '^PWD$' | tr '\n' ' ' | sed 's/ $//')"
+check now-umask 0022 "$(seen | sed -n 's/^umask: //p')"
+check now-works-from-the-root-folder / "$(seen | sed -n 's/^cwd: //p')"
+check now-no-program-of-the-callers-was-run no "$([ -e "$N/evil-called" ] && echo yes || echo no)"
+# the update program is the one next to it, not one that is found in the caller's path
+rm -f "$N/bin/seen.txt" "$N/evil-called"
+PATH="$N/evil:$PATH" sh "$N/bin/personal-os-update-now" check >/dev/null 2>&1
+check now-uses-the-one-next-to-it "args: [check]" "$(seen | sed -n 1p)"
+check now-did-not-run-the-other no no "$([ -e "$N/evil-called" ] && echo yes || echo no)"
+out=$(sh "$N/alone/personal-os-update-now" apply 2>&1); rc=$?
+check now-alone-exit 1 "$rc"
+check_has now-alone-says "$out" 'personal-os-update is not next to this program'
+# the root folder's own ownership is not looked at here (the audit looks at who may change the files)
+
+# started by a person in a terminal (not the administrator): it asks the system's password window, for this same program
+if command -v setpriv >/dev/null 2>&1 && setpriv --reuid=65534 --regid=65534 --clear-groups true 2>/dev/null; then
+  chmod 0711 "$T"; chmod -R a+rX "$N"; chmod 0777 "$N"
+  rm -f "$N/bin/seen.txt" "$N/pk.txt"
+  setpriv --reuid=65534 --regid=65534 --clear-groups env PERSONAL_OS_PKEXEC="$N/fakepk" sh "$N/bin/personal-os-update-now" check >/dev/null 2>&1; rc=$?
+  check now-person-exit 0 "$rc"
+  check now-person-asks-the-password-window-for-itself "[$N/bin/personal-os-update-now] [check] " "$(cat "$N/pk.txt" 2>/dev/null)"
+  check now-person-starts-no-update-itself no "$([ -e "$N/bin/seen.txt" ] && echo yes || echo no)"
+  out=$(setpriv --reuid=65534 --regid=65534 --clear-groups env PERSONAL_OS_PKEXEC="$N/no-such-program" sh "$N/bin/personal-os-update-now" 2>&1); rc=$?
+  check now-person-without-pkexec-exit 3 "$rc"
+  check_has now-person-without-pkexec-says "$out" 'pkexec is not installed'
+  chmod 0700 "$T"
+else
+  echo "(setpriv is missing, or cannot change user here: the terminal case of personal-os-update-now was not played)"
+fi
+# as the administrator the name of the program that asks is not looked at
+rm -f "$N/bin/seen.txt" "$N/pk.txt"
+PERSONAL_OS_PKEXEC="$N/fakepk" sh "$N/bin/personal-os-update-now" apply >/dev/null 2>&1
+check now-administrator-does-not-ask-anybody no "$([ -e "$N/pk.txt" ] && echo yes || echo no)"
+check now-administrator-runs-the-update "args: [apply]" "$(seen | sed -n 1p)"
+# the password window's policy names exactly this program, and it is one the build installs
+_polpath=$(sed -n '/<action id="org.personal-os.update-now">/,/<\/action>/ s#.*exec.path">\(.*\)</annotate>#\1#p' "$REPO/desktop/data/org.personal-os.policy")
+check now-policy-program /usr/local/bin/personal-os-update-now "$_polpath"
+check now-policy-program-is-in-the-launcher-folder yes "$([ -x "$REPO/launcher/bin/${_polpath##*/}" ] && echo yes || echo no)"
 
 echo "update tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

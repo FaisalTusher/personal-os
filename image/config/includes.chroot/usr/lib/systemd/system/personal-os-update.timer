@@ -1,14 +1,15 @@
-# Personal OS: when to look for updates. A quarter of an hour after the computer
-# has started, and once a day in the small hours (at a random minute, so that
-# not every computer asks at the same moment). A look that was missed because the
-# computer was off happens when it is next on.
+# Personal OS: when to look for updates (and, in the mode "Install by themselves", to
+# install them). Every night at 3 o'clock (the computer's own clock), a little later at
+# a random minute so that not every computer asks at the same moment; and a quarter of an
+# hour after the computer has started, for a computer that is not on at night. A look that
+# was missed because the computer was off happens when it is next on.
 [Unit]
-Description=Look for Personal OS updates every day
+Description=Look for Personal OS updates every night
 
 [Timer]
 OnBootSec=15min
-OnCalendar=*-*-* 03:30
-RandomizedDelaySec=2h
+OnCalendar=*-*-* 03:00
+RandomizedDelaySec=10min
 Persistent=true
 
 [Install]

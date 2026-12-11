@@ -1,3 +1,9 @@
+- Updates install by themselves, every night at 3 (and soon after the
+  computer starts, if it was off at night). No password is asked for them.
+  The button "Update now" in Settings, Updates, does it at once, also
+  without a password. "Tell me" and "Off" are still there.
+- The web browser's add-on now loads for an ordinary user (it showed an
+  "Error Loading Extension" window at every start).
 - Screen size: in Settings, Sound and screen. A size you try goes back
   by itself after 15 seconds unless you keep it.
 - The screen no longer locks while a song or a video plays.

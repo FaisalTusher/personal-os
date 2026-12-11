@@ -2,9 +2,12 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- Personal OS: what the password window says when Settings asks for the
-     administrator's rights, and for which programs it may ask. Both always
-     need the password of an administrator (auth_admin); nothing here is
-     allowed without it. -->
+     administrator's rights, and for which programs it may ask. They always
+     need the password of an administrator (auth_admin), with one exception:
+     org.personal-os.update-now, the button "Update now", which a person who is
+     sitting at this computer (a local session that is active) may use without
+     a password. Its program, personal-os-update-now, can do nothing but start
+     the update program with the word "apply" or "check" (see that program). -->
 <policyconfig>
   <vendor>Personal OS</vendor>
   <action id="org.personal-os.module">
@@ -28,14 +31,24 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/sbin/personal-os-audit</annotate>
   </action>
   <action id="org.personal-os.update">
-    <description>Look for updates, install them, or change how they are handled</description>
-    <message>Your password is needed to install updates or to change how updates are handled</message>
+    <description>Put an earlier version back, or change how updates are handled</description>
+    <message>Your password is needed to put an earlier version back or to change how updates are handled</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-update</annotate>
+  </action>
+  <action id="org.personal-os.update-now">
+    <description>Look for updates and install them now</description>
+    <message>Updates are installed without asking for a password</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-update-now</annotate>
   </action>
   <action id="org.personal-os.look">
     <description>Change how the login screen looks</description>

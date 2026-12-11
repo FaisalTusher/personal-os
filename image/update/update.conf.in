@@ -2,12 +2,13 @@
 # Settings, under Updates, changes MODE and SECURITY; the rest is for people who
 # know what they are doing. One KEY=VALUE per line, no spaces around the =.
 #
-# MODE      off: never look. notify: look every day and tell (default).
-#           auto: look every day and install by themselves.
+# MODE      auto: look every night at 3 (and soon after the computer starts) and
+#           install by themselves (default). notify: look and tell, and install
+#           when the person presses Update now. off: never look.
 # SECURITY  yes: security fixes of the base system are installed by themselves
 #           (this does not need the mode "auto"). no: they are not.
 # SOURCE_URL  where Personal OS's own updates come from: a package source signed
 #           with the key /usr/share/keyrings/personal-os-archive.asc. Empty: nowhere.
-MODE=notify
+MODE=auto
 SECURITY=yes
 SOURCE_URL=@SOURCE_URL@

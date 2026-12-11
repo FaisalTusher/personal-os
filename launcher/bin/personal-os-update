@@ -17,14 +17,17 @@
 #                       (administrator)
 #   set KEY VALUE       change a setting (administrator): mode off|notify|auto,
 #                       security yes|no
-#   run                 what the daily timer does: check, and install too when the
+#   run                 what the timer does (every night at 3, and a quarter of an hour
+#                       after the computer is started): check, and install too when the
 #                       mode is "auto" and the time is right (administrator)
 #   notify              tell the person who is logged in, once, what is new
 #   badge               one line for the panel (the little mark that says "updates")
 #   after-install       what the package does when it has been installed
 #
 # The settings are in /etc/personal-os/update.conf:
-#   MODE=notify       off: never look; notify: look and tell; auto: look and install
+#   MODE=auto         off: never look; notify: look and tell; auto: look and install
+#                     (the default, also when there is no MODE line; a word that is none
+#                     of these counts as notify, the careful one)
 #   SECURITY=yes      security fixes of the base system install by themselves (yes/no)
 #   SOURCE_URL=...    where Personal OS's own updates come from (empty: nowhere)
 #
@@ -70,7 +73,7 @@ is_root() {
   [ "$(id -u)" = 0 ]
 }
 need_root() {
-  is_root || die 3 "this needs the administrator (Settings, under Updates, asks for the password)"
+  is_root || die 3 "this needs the administrator (Settings, under Updates, has the button Update now, which asks for no password)"
 }
 
 # ---- settings -------------------------------------------------------------------------------
@@ -84,8 +87,9 @@ conf_get() {
 mode() {
   case $(conf_get MODE) in
     off) echo off ;;
-    auto) echo auto ;;
-    *) echo notify ;;
+    notify) echo notify ;;
+    auto|'') echo auto ;;       # no line at all: what Personal OS is meant to do, install by itself
+    *) echo notify ;;           # something that is not a mode: the careful one
   esac
 }
 security_auto() {
@@ -625,6 +629,10 @@ cmd_notify() {
     _key="done-$_la"
     _title="Your computer was updated"
     _text="Personal OS is at version $_inst."
+    # a new version of Personal OS itself: the desktop takes its new keys, menu and rail when it starts again
+    if [ -n "$(status_get last_from)" ] && [ "$(status_get last_from)" != "$(status_get last_to)" ]; then
+      _text="$_text Log out and in again to use everything that is new."
+    fi
   elif [ "$_os" = 1 ] || [ "${_base:-0}" -gt 0 ]; then
     _key="ready-$(status_get candidate)-${_base:-0}"
     _title="Updates are ready"

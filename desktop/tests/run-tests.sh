@@ -657,7 +657,10 @@ view-skipped: Version 0.2.1. Version 0.2.2 was taken away on purpose, and is not
 view-broken-numbers: 1 update for the programs of this computer. The last look did not work. Not yet. False ''
 modes: ['notify', 'auto', 'off'] ['look', 'updates', 'about']
 arguments: updates" "$got"
-check settings-update-pkexec-fixed-program 1 "$(grep -c '\[PKEXEC, shutil.which(UPDATE) or UPDATE\] + command' "$BIN/personal-os-settings")"
+# looking and installing go through the program that asks for no password, everything else through the update program
+check settings-update-pkexec-fixed-program 1 "$(grep -c '\[PKEXEC, shutil.which(program) or program\] + command' "$BIN/personal-os-settings")"
+check settings-update-program-by-word 1 "$(grep -c '^        program = UPDATE_NOW if command\[:1\] in (\["check"\], \["apply"\]) else UPDATE$' "$BIN/personal-os-settings")"
+check settings-update-now-program-is-fixed 1 "$(grep -c '^UPDATE_NOW = os.environ.get("PERSONAL_OS_UPDATE_NOW_PROGRAM", "personal-os-update-now")$' "$BIN/personal-os-settings")"
 check settings-update-pkexec-is-the-systems 1 "$(grep -c '^PKEXEC = os.environ.get("PERSONAL_OS_PKEXEC", "pkexec")$' "$BIN/personal-os-settings")"
 S=$BIN/personal-os-settings
 # a Wi-Fi password is written into a file for NetworkManager and nowhere else:
@@ -677,9 +680,18 @@ check policy-wellformed ok "$(python3 -c '
 import sys, xml.dom.minidom
 doc = xml.dom.minidom.parse(sys.argv[1])
 actions = doc.getElementsByTagName("action")
-paths = sorted(a.getElementsByTagName("annotate")[0].firstChild.data for a in actions)
-allows = {n.firstChild.data for a in actions for d in a.getElementsByTagName("defaults") for n in d.childNodes if n.nodeType == 1}
-print("ok" if paths == ["/usr/local/bin/personal-os-look", "/usr/local/bin/personal-os-module", "/usr/local/bin/personal-os-update", "/usr/local/sbin/personal-os-audit"] and allows == {"auth_admin"} else (paths, allows))' "$POL" 2>&1)"
+found = {}
+for a in actions:
+    path = a.getElementsByTagName("annotate")[0].firstChild.data
+    defaults = {n.tagName: n.firstChild.data for d in a.getElementsByTagName("defaults") for n in d.childNodes if n.nodeType == 1}
+    found[a.getAttribute("id")] = (path, defaults)
+every = {"allow_any": "auth_admin", "allow_inactive": "auth_admin", "allow_active": "auth_admin"}
+wanted = {"org.personal-os.module": "/usr/local/bin/personal-os-module", "org.personal-os.audit": "/usr/local/sbin/personal-os-audit",
+          "org.personal-os.update": "/usr/local/bin/personal-os-update", "org.personal-os.look": "/usr/local/bin/personal-os-look",
+          "org.personal-os.update-now": "/usr/local/bin/personal-os-update-now"}
+now = dict(every, allow_active="yes")                 # the one thing that needs no password: a person at this computer
+ok = {k: v[0] for k, v in found.items()} == wanted and all(v[1] == (now if k == "org.personal-os.update-now" else every) for k, v in found.items())
+print("ok" if ok else found)' "$POL" 2>&1)"
 D=$REPO/desktop/data/personal-os-settings.desktop
 check_has settings-entry-exec "$(cat "$D")" '^Exec=personal-os-settings$'
 check_has settings-entry-icon "$(cat "$D")" '^Icon=personal-os-settings$'
@@ -756,6 +768,16 @@ if [ -e "$UPDATE_GUI_LOG.fail" ]; then echo "personal-os-update: made-up failure
 echo "Done."
 exit 0
 MADEUP
+  # what Update now runs (personal-os-update-now): it only looks for updates and installs them, so it writes down
+  # that it was the one that was asked, and what for
+  cat > "$G/bin/the-update-now" <<'MADEUP'
+#!/bin/sh
+echo "now $*" >> "$UPDATE_GUI_LOG"
+if [ -e "$UPDATE_GUI_LOG.slow" ]; then echo "Looking..."; sleep 2; fi
+if [ -e "$UPDATE_GUI_LOG.fail" ]; then echo "personal-os-update-now: made-up failure: $1 did not work" >&2; exit 1; fi
+echo "Done."
+exit 0
+MADEUP
   cat > "$G/bin/the-pkexec" <<'MADEUP'
 #!/bin/sh
 if [ -e "$UPDATE_GUI_LOG.dismissed" ]; then
@@ -769,9 +791,10 @@ MADEUP
 #!/bin/sh
 echo restart >> "$UPDATE_GUI_LOG"
 MADEUP
-  chmod +x "$G/bin/the-update" "$G/bin/the-pkexec" "$G/bin/the-restart"
+  chmod +x "$G/bin/the-update" "$G/bin/the-update-now" "$G/bin/the-pkexec" "$G/bin/the-restart"
   gui=$(PERSONAL_OS_MODULE="$G/bin/the-module" PERSONAL_OS_LOOK="$G/bin/the-look" PERSONAL_OS_VM="$G/bin/personal-os-vm" \
-    PERSONAL_OS_UPDATE="$G/bin/the-update" PERSONAL_OS_PKEXEC="$G/bin/the-pkexec" PERSONAL_OS_RESTART="$G/bin/the-restart" \
+    PERSONAL_OS_UPDATE="$G/bin/the-update" PERSONAL_OS_UPDATE_NOW_PROGRAM="$G/bin/the-update-now" \
+    PERSONAL_OS_PKEXEC="$G/bin/the-pkexec" PERSONAL_OS_RESTART="$G/bin/the-restart" \
     PERSONAL_OS_UPDATE_STATE="$G/upd/state" UPDATE_GUI_LOG="$G/upd/update.log" \
     PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
     timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/updates-gui-test.py" "$BIN/personal-os-settings" "$G/upd" 2>&1)
@@ -781,7 +804,7 @@ MADEUP
     FAIL=$((FAIL + 1))
     printf 'FAIL settings-gui-updates\n%s\n' "$gui_bad"
   fi
-  check settings-gui-updates-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 45 ] && echo yes || echo no)"
+  check settings-gui-updates-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 60 ] && echo yes || echo no)"
 
   # ---- 7d. Settings: the Look page, with the real look tool working in a home folder of its own ----
   mkdir -p "$G/look"
@@ -1567,12 +1590,15 @@ check shot-no-clipboard-file-made 1 "$(find "$SHD/home/Pictures/Screenshots" -ty
 out=$(shot env -u WAYLAND_DISPLAY sh "$SHOT" 2>&1); rc=$?
 check shot-no-desktop-exit 1 "$rc"
 check_has shot-no-desktop-says "$out" 'no desktop here'
-# without the clipboard program the notice says only where it is
-shot_reset; rm -f "$SHD/bin/wl-copy.keep"; mv "$SHD/bin/wl-copy" "$SHD/wl-copy.away"
-shot sh "$SHOT" >/dev/null 2>&1
+# without the clipboard program the notice says only where it is (a path of its own, in which there is no clipboard program at
+# all, whatever this computer has installed)
+shot_reset
+mkdir -p "$SHD/nowl"; for _c in sh cat date mkdir stat; do ln -sf "$(command -v "$_c")" "$SHD/nowl/$_c"; done
+cp "$SHD/bin/grim" "$SHD/bin/notify-send" "$SHD/nowl/"      # (only names that are not links: a copy over a link would change what it points to)
+check shot-no-wl-copy-really-absent no "$(env -i PATH="$SHD/nowl" sh -c 'command -v wl-copy >/dev/null 2>&1 && echo yes || echo no')"
+env -i HOME="$SHD/home" PATH="$SHD/nowl" WAYLAND_DISPLAY=wayland-test SHOT_LOG="$SHD/log" sh "$SHOT" >/dev/null 2>&1
 check_has shot-no-wl-copy-notice "$(cat "$SHD/log")" '^notify-send .*Picture taken It is in '
 check shot-no-wl-copy-says-nothing-about-the-clipboard 0 "$(grep -c 'clipboard' "$SHD/log")"
-mv "$SHD/wl-copy.away" "$SHD/bin/wl-copy"
 # usage
 out=$(shot sh "$SHOT" nonsense 2>&1); rc=$?
 check shot-bad-word-exit 2 "$rc"

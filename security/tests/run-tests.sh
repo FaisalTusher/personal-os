@@ -208,7 +208,11 @@ printf '{ "value": "\\"Windows\\"" }\n' > "$AD/rules.json"; printf 'var NAME = "
 sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-allows-the-quoted-word-in-the-add-on-rules 0 "$?"
 printf '{ "description": "for a Windows PC" }\n' > "$AD/manifest.json"
 sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-add-on-manifest-allows-no-bare-word 1 "$?"
-rm -f "$AD/manifest.json" "$AD/rules.json" "$AD/platform.js"
+printf 'var RULE = { value: "\\"Windows\\"" };\n' > "$AD/background.js"; rm -f "$AD/manifest.json"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-allows-the-quoted-word-in-the-add-on-background-script 0 "$?"
+printf 'var RULE = { value: "\\"Windows\\"" };\n// the rule for a Windows site\n' > "$AD/background.js"
+sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-add-on-background-script-allows-only-the-quoted-word 1 "$?"
+rm -f "$AD/manifest.json" "$AD/rules.json" "$AD/platform.js" "$AD/background.js"
 printf 'var NAME = "Windows";\n' > "$BR/usr/bin/x"
 sh "$NAMES" --root "$BR" >/dev/null 2>&1; check names-the-quoted-word-is-allowed-nowhere-else 1 "$?"
 mkdir -p "$BR/usr/share/chromium/extensions/other"
@@ -238,14 +242,36 @@ check chromium-add-on-manifest-is-json "" "$(python3 -c 'import json, sys; json.
 check chromium-add-on-manifest-version 3 "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifest_version"])' "$CHX/manifest.json" 2>&1)"
 check chromium-add-on-asks-for-one-permission "['declarativeNetRequest']" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["permissions"])' "$CHX/manifest.json" 2>&1)"
 check chromium-add-on-reaches-every-page "['<all_urls>']" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["host_permissions"])' "$CHX/manifest.json" 2>&1)"
-check chromium-add-on-has-no-background-program 0 "$(grep -c '"background"' "$CHX/manifest.json")"
+check chromium-add-on-background-is-one-service-worker "{'service_worker': 'background.js'}" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["background"])' "$CHX/manifest.json" 2>&1)"
 check chromium-add-on-needs-no-storage-or-tabs-or-cookies 0 "$(grep -cE '"(storage|tabs|cookies|history|webRequest|downloads|nativeMessaging|scripting)"' "$CHX/manifest.json")"
 check chromium-add-on-script-runs-in-the-page-before-the-page "main document_start" "$(python3 -c 'import json, sys; c = json.load(open(sys.argv[1]))["content_scripts"][0]; print(c["world"].lower(), c["run_at"])' "$CHX/manifest.json" 2>&1)"
-check chromium-add-on-rules-are-json "" "$(python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$CHX/rules.json" 2>&1 | tail -n 1)"
-check chromium-add-on-one-rule-one-header "1 ['sec-ch-ua-platform'] ['set']" "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); h = r[0]["action"]["requestHeaders"]; print(len(r), [x["header"] for x in h], [x["operation"] for x in h])' "$CHX/rules.json" 2>&1)"
-check chromium-add-on-script-sends-nothing 0 "$(grep -cE 'fetch|XMLHttpRequest|WebSocket|sendBeacon|eval\(|new Function|importScripts|document\.write|localStorage|cookie' "$CHX/platform.js")"
-check chromium-add-on-script-compiles-as-plain-code "" "$(command -v node >/dev/null 2>&1 && node --check "$CHX/platform.js" 2>&1 | head -n 2 || true)"
-check chromium-add-on-only-these-files "manifest.json platform.js rules.json" "$(find "$CHX" -type f -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+# The rule must not be written in a file of the add-on (a "static rule"): the browser then writes an index of it into
+# the add-on's own folder, which belongs to the administrator and cannot be written by the person using the browser,
+# and the add-on does not load at all (the fault of 0.2.2; desktop/tests/chromium-addon-check.sh shows it in the cloud).
+check chromium-add-on-keeps-no-rule-file no "$([ -e "$CHX/rules.json" ] && echo yes || echo no)"
+check chromium-add-on-names-no-rule-resources 0 "$(grep -c 'declarative_net_request\|rule_resources' "$CHX/manifest.json")"
+check chromium-add-on-rule-is-a-session-rule 1 "$(grep -c 'updateSessionRules' "$CHX/background.js")"
+check chromium-add-on-rule-is-not-kept-in-the-profile 0 "$(grep -c 'updateDynamicRules\|updateEnabledRulesets' "$CHX/background.js")"
+check chromium-add-on-scripts-send-nothing 0 "$(grep -cE 'fetch|XMLHttpRequest|WebSocket|sendBeacon|eval\(|new Function|importScripts|document\.write|localStorage|cookie' "$CHX/platform.js" "$CHX/background.js" | awk -F: '{ n += $NF } END { print n + 0 }')"
+check chromium-add-on-scripts-compile-as-plain-code "" "$(command -v node >/dev/null 2>&1 && { node --check "$CHX/platform.js" 2>&1 | head -n 2; node --check "$CHX/background.js" 2>&1 | head -n 2; } || true)"
+check chromium-add-on-only-these-files "background.js manifest.json platform.js" "$(find "$CHX" -type f -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+# What the background script does when the browser runs it: one rule, one header, set again at each start.
+if command -v node >/dev/null 2>&1; then
+  check chromium-add-on-background-does-what-it-says "calls=1 remove=[1] add=1 header=sec-ch-ua-platform op=set after-start=2 after-install=3" "$(node -e '
+    const fs = require("fs");
+    let calls = [], onStart = null, onInstall = null;
+    global.chrome = {
+      declarativeNetRequest: { updateSessionRules: (o, cb) => { calls.push(o); if (cb) cb(); } },
+      runtime: { lastError: undefined, onStartup: { addListener: f => { onStart = f; } }, onInstalled: { addListener: f => { onInstall = f; } } },
+    };
+    eval(fs.readFileSync(process.argv[1], "utf8"));
+    const first = calls[0], h = first.addRules[0].action.requestHeaders[0];
+    const out = ["calls=" + calls.length, "remove=" + JSON.stringify(first.removeRuleIds), "add=" + first.addRules.length, "header=" + h.header, "op=" + h.operation];
+    onStart(); out.push("after-start=" + calls.length);
+    onInstall(); out.push("after-install=" + calls.length);
+    console.log(out.join(" "));
+  ' "$CHX/background.js" 2>&1 | tail -n 1)"
+fi
 
 # ---- 2. breaking the overlay -------------------------------------------------
 # mutated NAME ID REGEX FUNCTION [PROFILE]: copy the tree, break it with
@@ -458,15 +484,34 @@ mutated polkit-comment-does-not-hide-it    POLKIT '49-all.rules gives administra
 clean   polkit-named-action-ok  m_polkit_scoped
 clean   polkit-stricter-rule-ok m_polkit_no
 
+# what the password window of Personal OS itself lets through without a password: only the button Update now
+POLF=usr/share/polkit-1/actions/org.personal-os.policy
+m_pol_update_open()  { sed -i '/<action id="org.personal-os.update">/,/<\/action>/ s#<allow_active>auth_admin</allow_active>#<allow_active>yes</allow_active>#' "$M/$POLF"; }
+m_pol_look_any()     { sed -i '/<action id="org.personal-os.look">/,/<\/action>/ s#<allow_any>auth_admin</allow_any>#<allow_any>yes</allow_any>#' "$M/$POLF"; }
+m_pol_now_any()      { sed -i '/<action id="org.personal-os.update-now">/,/<\/action>/ s#<allow_any>auth_admin</allow_any>#<allow_any>yes</allow_any>#' "$M/$POLF"; }
+m_pol_now_inactive() { sed -i '/<action id="org.personal-os.update-now">/,/<\/action>/ s#<allow_inactive>auth_admin</allow_inactive>#<allow_inactive>yes</allow_inactive>#' "$M/$POLF"; }
+m_pol_now_program()  { sed -i 's#/usr/local/bin/personal-os-update-now</annotate>#/usr/local/bin/personal-os-update</annotate>#' "$M/$POLF"; }
+m_pol_now_closed()   { sed -i '/<action id="org.personal-os.update-now">/,/<\/action>/ s#<allow_active>yes</allow_active>#<allow_active>auth_admin</allow_active>#' "$M/$POLF"; }
+m_pol_hidden_in_comment() { sed -i 's#^<!-- Personal OS: what#<!-- <allow_active>yes</allow_active> Personal OS: what#' "$M/$POLF"; }
+mutated polkit-update-for-everyone     POLKIT 'org.personal-os.update can be used without a password \(active\)' m_pol_update_open
+mutated polkit-other-action-open       POLKIT 'org.personal-os.look can be used without a password \(any\)' m_pol_look_any
+mutated polkit-update-now-from-anywhere POLKIT 'org.personal-os.update-now can be used without a password \(any\)' m_pol_now_any
+mutated polkit-update-now-when-away    POLKIT 'org.personal-os.update-now can be used without a password \(inactive\)' m_pol_now_inactive
+mutated polkit-update-now-other-program POLKIT 'update-now .* is for /usr/local/bin/personal-os-update, not for' m_pol_now_program
+clean   polkit-update-now-with-password-ok m_pol_now_closed
+clean   polkit-yes-in-a-comment-is-not-read m_pol_hidden_in_comment
+
 # who may change the files that decide who may do what
 m_perm_sudoers_group() { chmod 0460 "$M/etc/sudoers.d/10-personal-os"; }
 m_perm_script_world()  { chmod 0757 "$M/usr/local/bin/open-app"; }
+m_perm_update_now()    { chmod 0775 "$M/usr/local/bin/personal-os-update-now"; }
 m_perm_audit_group()   { chmod 0775 "$M/usr/local/sbin/personal-os-audit"; }
 m_perm_link()          { echo x > "$M/usr/local/loose"; chmod 0666 "$M/usr/local/loose"; ln -s ../loose "$M/usr/local/bin/extra-tool"; }
 m_perm_sysctl()        { chmod 0664 "$M/etc/sysctl.d/90-personal-os-hardening.conf"; }
 m_perm_session()       { chmod 0646 "$M/etc/profile.d/personal-os-session.sh"; }
 mutated perms-sudo-rules-group-writable PERMS '/etc/sudoers.d/10-personal-os can be changed' m_perm_sudoers_group
 mutated perms-launcher-world-writable   PERMS '/usr/local/bin/open-app can be changed' m_perm_script_world
+mutated perms-update-now-group-writable PERMS '/usr/local/bin/personal-os-update-now can be changed' m_perm_update_now
 mutated perms-audit-group-writable      PERMS '/usr/local/sbin/personal-os-audit can be changed' m_perm_audit_group
 mutated perms-link-to-loose-file        PERMS '/usr/local/bin/extra-tool can be changed' m_perm_link
 mutated perms-kernel-settings-writable  PERMS '90-personal-os-hardening.conf can be changed' m_perm_sysctl
@@ -2903,6 +2948,8 @@ picture of the screen: exit status 0; 89504e470d0a1a0a; 51234 bytes
 locking while something plays, with nothing playing: exit status 1 (1 means that nothing plays)
 update timer: enabled active
 update notice unit: enabled
+update settings of the image: MODE=auto SECURITY=yes 
+update timer times: { OnCalendar=*-*-* 03:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }
 notices program running: 1
 update package: installed 0.2.0
 update client says: No check has been made yet.
@@ -2945,6 +2992,8 @@ for what, report, uefi, with_chrome, finished in (
         ("picture gives way to text", good.replace("screen draws: 1", "screen draws: 0"), True, False, True),
         ("no start-up picture program", good.replace("start-up picture: active", "start-up picture: inactive"), True, False, True),
         ("update timer off", good.replace("update timer: enabled active", "update timer: disabled inactive"), True, False, True),
+        ("updates not set to install by themselves", good.replace("MODE=auto", "MODE=notify"), True, False, True),
+        ("update timer not at three", good.replace("03:00:00", "04:00:00"), True, False, True),
         ("no update notice unit", good.replace("update notice unit: enabled", "update notice unit: disabled"), True, False, True),
         ("no notices program", good.replace("notices program running: 1", "notices program running: 0"), True, False, True),
         ("no update package", good.replace("update package: installed 0.2.0", "update package: not-installed "), True, False, True),
@@ -3006,6 +3055,8 @@ big drivers in the start-up files: not seen: start-up files hold: our picture 1,
 picture gives way to text: not seen: start-up picture: active; it stays until the next screen draws: 1
 no start-up picture program: not seen: start-up picture: active; it stays until the next screen draws: 1
 update timer off: not seen: update timer: enabled active
+updates not set to install by themselves: updates are not set to install by themselves on the image: update settings of the image: MODE=notify SECURITY=yes 
+update timer not at three: the update timer does not look at 3 at night: update timer times: { OnCalendar=*-*-* 04:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }
 no update notice unit: not seen: update notice unit: enabled
 no notices program: not seen: notices program running: 1
 no update package: the package personal-os is not installed
@@ -3188,6 +3239,9 @@ screen locked: 0 after 85 seconds of checks
 password window open (a request is waiting): 1
 update timer: enabled active
 update notice unit: enabled
+update settings of the image: MODE=auto SECURITY=yes 
+update timer times: { OnCalendar=*-*-* 03:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }
+polkit, for the person at the screen: Update now exit 0; changing the update settings exit 3; session: Active=yes Remote=no Type=wayland 
 notices program running: 1
 update package: installed 0.2.0
 update client says: No check has been made yet.
@@ -3230,6 +3284,10 @@ for what, old, new in (
         ("big drivers in the start-up files", "should stay out 0", "should stay out 14"),
         ("audit", "WARN  DISK", "FAIL  DISK"),
         ("update timer off", "update timer: enabled active", "update timer: disabled inactive"),
+        ("updates not set to install by themselves", "MODE=auto", "MODE=notify"),
+        ("Update now asks for a password", "Update now exit 0;", "Update now exit 3;"),
+        ("the update settings need no password", "update settings exit 3;", "update settings exit 0;"),
+        ("polkit not tried", "polkit, for the person at the screen: Update now exit 0; changing the update settings exit 3; session: Active=yes Remote=no Type=wayland \n", "polkit, for the person at the screen: not tried (no pkcheck, or no desktop)\n"),
         ("no notices program", "notices program running: 1", "notices program running: 0"),
         ("no version kept for going back", "personal-os_0.2.0_all.deb\n", "\n"),
         ("installer back after an update", "the installer after the install: files back: 0", "the installer after the install: files back: 3"),
@@ -3347,6 +3405,10 @@ picture not in the start-up files: not seen: start-up files hold: our picture 1,
 big drivers in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
 audit: audit: FAIL DISK the system disk is not encrypted
 update timer off: not seen: update timer: enabled active
+updates not set to install by themselves: updates are not set to install by themselves on the image: update settings of the image: MODE=notify SECURITY=
+Update now asks for a password: polkit does not let the person at the screen press Update now without a password: polkit, for the person at th
+the update settings need no password: polkit lets the person at the screen change the update settings without a password: polkit, for the person at 
+polkit not tried: polkit does not let the person at the screen press Update now without a password: polkit, for the person at th
 no notices program: not seen: notices program running: 1
 no version kept for going back: the version of Personal OS that came with the image is not kept for going back
 installer back after an update: update: after the installation the installer's files, or its entry in the menu, are back: update test, the ins
@@ -3374,6 +3436,8 @@ os.environ.pop("GITHUB_ACTIONS", None)      # these checks do not depend on wher
 spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
 static = """update timer: enabled active
 update notice unit: enabled
+update settings of the image: MODE=auto SECURITY=yes 
+update timer times: { OnCalendar=*-*-* 03:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }
 notices program running: 1
 update package: installed 0.2.0
 update client says: No check has been made yet.

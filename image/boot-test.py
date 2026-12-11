@@ -1572,6 +1572,20 @@ exit 0
 UPDATE_STATIC = r"""echo "--- Personal OS updates"
 echo "update timer: $(systemctl is-enabled personal-os-update.timer 2>&1) $(systemctl is-active personal-os-update.timer 2>&1)"
 echo "update notice unit: $(systemctl --global is-enabled personal-os-update-notify.path 2>&1)"
+echo "update settings of the image: $(grep -E '^(MODE|SECURITY)=' /etc/personal-os/update.conf 2>/dev/null | tr '\n' ' ')"
+echo "update timer times: $(systemctl show personal-os-update.timer -p TimersCalendar --value 2>/dev/null | tr -s ' ' | cut -c 1-120); after the start: $(systemctl show personal-os-update.timer -p TimersMonotonic --value 2>/dev/null | cut -c 1-100)"
+# What polkit answers for the person at the screen (the desktop's own program belongs to their session): Update now
+# must need no password, and everything else that changes the update settings must still need one.
+_pk=$(pgrep -x labwc | head -n 1)
+if [ -n "$_pk" ] && command -v pkcheck >/dev/null 2>&1; then
+  pkcheck --action-id org.personal-os.update-now --process "$_pk" >/dev/null 2>&1; _a=$?
+  pkcheck --action-id org.personal-os.update --process "$_pk" >/dev/null 2>&1; _b=$?
+  _s=$(sed -n 's|.*/session-\([0-9a-z]*\)\.scope.*|\1|p' "/proc/$_pk/cgroup" 2>/dev/null | head -n 1)
+  if [ -n "$_s" ]; then _si=$(loginctl show-session "$_s" -p Active -p Remote -p Type -p Class 2>&1 | tr '\n' ' '); else _si="the desktop is in no session (its group: $(head -n 1 "/proc/$_pk/cgroup" | cut -c 1-80))"; fi
+  echo "polkit, for the person at the screen: Update now exit $_a; changing the update settings exit $_b; session: $_si"
+else
+  echo "polkit, for the person at the screen: not tried (no pkcheck, or no desktop)"
+fi
 echo "notices program running: $(pgrep -c -x mako)"
 echo "rail program: $(waybar --version 2>&1 | head -n 1 | cut -c 1-80); the mark for updates is hidden while there is nothing to tell: $(grep -c '"hide-empty-text": true' "/home/${U:-user}/.config/waybar/config" 2>/dev/null)"
 echo "update package: $(dpkg-query -W -f='${db:Status-Status} ${Version}' personal-os 2>&1)"
@@ -1625,7 +1639,9 @@ UPDATE_TEST_KEY
   sleep 2
   asuser env PERSONAL_OS_UPDATE_CONF="$UD/update.conf" personal-os-update notify
   sleep 3
-  echo "update test, notices shown by the notices program: $(asuser makoctl list 2>&1 | grep -c 'Updates are ready')"
+  # an update notice stays on the screen for 20 seconds, and the look at the page above took longer: what was shown
+  # and is gone is in the history of the notices program
+  echo "update test, notices shown by the notices program: $( (asuser makoctl list 2>&1; asuser makoctl history 2>&1) | grep -c 'Updates are ready')"
   out=$(timeout 900 personal-os-update apply 2>&1); rc=$?
   echo "update test, install: exit status $rc; now installed: $(dpkg-query -W -f='${Version}' personal-os 2>&1); marker of the new version: $(here "$MARK"); last result: $(st last_result); can go back: $(st can_rollback); restart needed: $(st reboot)"
   echo "update test, install said: $(printf '%s' "$out" | head -n 3 | tr '\n' ';' | cut -c 1-200)"
@@ -2251,6 +2267,16 @@ def judge_updates(report, whole=False):
         problems.append("the update client does not answer for the rail's mark: " + line_of("update client badge: "))
     if not re.search(r"update version kept for going back: personal-os_\S+_all\.deb", report):
         problems.append("the version of Personal OS that came with the image is not kept for going back")
+    if "MODE=auto" not in line_of("update settings of the image: "):
+        problems.append("updates are not set to install by themselves on the image: " + line_of("update settings of the image: "))
+    if "03:00" not in line_of("update timer times: "):
+        problems.append("the update timer does not look at 3 at night: " + line_of("update timer times: "))
+    if whole:
+        polkit = line_of("polkit, for the person at the screen: ")
+        if "Update now exit 0;" not in polkit:
+            problems.append("polkit does not let the person at the screen press Update now without a password: " + polkit)
+        if not re.search(r"changing the update settings exit [1-9]", polkit):
+            problems.append("polkit lets the person at the screen change the update settings without a password: " + polkit)
     skipped = line_of("update test: not run")
     if skipped:
         if os.environ.get("GITHUB_ACTIONS"):
@@ -2627,7 +2653,7 @@ def click_switch(machine, title, password, slow, warning=False):
     words = read_twice(*asked, folder=machine.out)
     # the question's own button has dark letters on the bright colour, which
     # the reader often misses: its heading and the other button are enough
-    if not (find_text(words, "Cancel") and find_text(words, "Turn")):
+    if not (find_text(words, "Turn") and (find_text(words, "Cancel") or find_text(words, "anyway") or find_text(words, "memory"))):
         show_text("the screen after the click", words, most=60)
         return "a click on the switch of '%s' brought no question" % title
     if warning:
