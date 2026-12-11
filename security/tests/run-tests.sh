@@ -3625,6 +3625,7 @@ sound cards in the kernel: 1
 a .exe program plays a tone: PROBE-SOUND devices=1 open=0 prepare=0 write=0 played=yes asked_ms=8000 took_ms=8030
 a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown
 a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003
+a .NET program with a window, tries: 1; the first try had it in the desktop's list at 9 of 10 looks
 switched off: exit status 0; exe|off|light|PC programs (.exe); open-app then says: open-app: the .exe layer is switched off. Turn it on in Settings, under
 switched on again: exit status 0; exe|on|light|PC programs (.exe)
 look check: Nothing wrong with the look.
@@ -3683,6 +3684,20 @@ for what, old, new in (
         ("tone not played", "played=yes asked_ms=8000", "played=no asked_ms=8000"),
         ("no .NET window", "PROBE-WINDOW closed", "PROBE-WINDOW failed"),
         ("window not in the list", "windows: 9 of 10 looks", "windows: 0 of 10 looks"),
+        ("window at a later try", "a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown\na .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\na .NET program with a window, tries: 1; the first try had it in the desktop's list at 9 of 10 looks",
+         "try 1, a .NET program with a window, in the desktop's list of windows: 0 of 10 looks: \ntry 1, the desktop's list of windows at that time: foot|front \n"
+         "try 1, a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\n"
+         "a .NET program with a window, in the desktop's list of windows: 10 of 10 looks: personal-os-probe-window.exe|front \n"
+         "a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\n"
+         "a .NET program with a window, tries: 2; the first try had it in the desktop's list at 0 of 10 looks"),
+        ("window in no try", "a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown\na .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\na .NET program with a window, tries: 1; the first try had it in the desktop's list at 9 of 10 looks",
+         "a .NET program with a window, in the desktop's list of windows: 0 of 10 looks: \n"
+         "a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\n"
+         "a .NET program with a window, tries: 3; the first try had it in the desktop's list at 0 of 10 looks"),
+        ("window of a failed try only", "a .NET program with a window, in the desktop's list of windows: 9 of 10 looks: personal-os-probe-window.exe|shown\na .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\na .NET program with a window, tries: 1; the first try had it in the desktop's list at 9 of 10 looks",
+         "try 1, a .NET program with a window, in the desktop's list of windows: 0 of 10 looks: \n"
+         "try 1, a .NET program with a window says: PROBE-WINDOW shown at 420,320 size 456x199 on a screen of 1280x800 PROBE-WINDOW closed after_ms=25003\n"
+         "a .NET program with a window, tries: 2; the first try had it in the desktop's list at 0 of 10 looks"),
         ("test program not built", "extras on the disk:",
          "the .NET test program: was not built on the test computer, so this part was not tried\nextras on the disk:"),
         ("Wi-Fi password left", "left behind: 0", "left behind: 1"),
@@ -3747,6 +3762,9 @@ no sound devices: a .exe program could not play a sound
 tone not played: a .exe program could not play a sound
 no .NET window: a .NET program could not show a window and close it
 window not in the list: the window of a .NET program was never in the desktop's list of windows
+window at a later try: 
+window in no try: the window of a .NET program was never in the desktop's list of windows, in any of the 3 tries
+window of a failed try only: a .NET program could not show a window and close it
 the Windows extras: the .NET test program was not built on the test computer, so .NET and sound were not tried
 test program not built: 
 Wi-Fi password left: the Wi-Fi password was left behind in a file
