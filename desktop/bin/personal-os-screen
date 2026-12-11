@@ -459,8 +459,9 @@ def drm_event(data):
 def follow_step(seen):
     """Look at the screens once. A screen of which the recommended size is not the one of the look before (the window
     of the virtual PC was made bigger or smaller) is given that size, unless a size was chosen for it in Settings or a
-    size is waiting to be kept. The first look only notes the sizes, so what "start" did stays. `seen` is the sizes of the
-    look before, by the name of the screen -> how many screens were changed, or -1 when the desktop did not answer"""
+    size is waiting to be kept. The first look compares with what the compositor lists as the screen's own size, so what
+    "start" did stays unless the kernel has a window size that is newer. `seen` is the sizes of the look before, by the
+    name of the screen -> how many screens were changed, or -1 when the desktop did not answer"""
     try:
         found = outputs()
     except Bad:
@@ -475,7 +476,11 @@ def follow_step(seen):
         if not wish:
             continue
         before = seen.get(name)
-        if before is None or wish == before:
+        if before is None:
+            # the first look: what the compositor lists as the screen's own size is what it knew when it found the screen;
+            # a different size in the kernel's list is a window size that came after that
+            before = preferred_size(output) or wish
+        if wish == before:
             seen[name] = wish
             continue
         mine = chosen.get(name)
