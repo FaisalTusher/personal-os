@@ -1,16 +1,9 @@
-- A virtual PC's screen takes the size of the window that shows it each
-  time that window is made bigger or smaller, so the letters are not
-  stretched and blurred. This works when the virtual PC tells the size of
-  its window (VirtualBox with the graphics controller VBoxSVGA and View,
-  Auto-resize Guest Display on; QEMU with virtio-gpu). A size that you
-  choose in Settings, Sound and screen, stays; "Use the screen's own size"
-  lets the screen follow the window again. Tip for VirtualBox: with the
-  virtual PC shut down, Settings, Display, Video Memory 128 MB; the bigger
-  the picture that fits, the sharper the letters.
-- The message of a PC program that stops at once no longer says "-21585
-  seconds" when the clock of a virtual PC is put right just after the
-  start.
-- The file manager names the kinds of files in Personal OS's own words
-  ("PC program", "PC installer package", "Phone app package", ...).
+- The Start menu (the list of programs that opens from the round button at
+  the top of the rail, or with the logo key and D) now opens at the bottom
+  of the screen, beside the rail, and is about half as big as before: six
+  programs show at once and typing finds the rest. Where it opens, how big
+  it is and how far from the edge of the screen it keeps are settings, in
+  Settings, Look, Launcher. The short list of the power button (Ctrl + Alt +
+  Delete) stays in the middle of the screen.
 
-Log out and in once for the screen to follow the window.
+Log out and in once for the new Start menu.

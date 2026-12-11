@@ -774,6 +774,13 @@ sleep 7
 shot apps-7-look
 pkill -f bin/personal-os-settings
 echo "the look helper: $(asuser personal-os-look show 2>&1 | tr '\n' ' ' | cut -c 1-200)"
+# The Start menu, the launcher that the round button at the top of the rail opens, as the person gets it: the picture
+# shows where it opens (the bottom, beside the rail) and how big it is (about half of what it was).
+asuser fuzzel >/dev/null 2>&1 &
+sleep 5
+shot start-menu-open
+pkill -x fuzzel
+sleep 1
 # The look, changed the way a person (or a script) changes it: the settings are checked, a clock colour
 # reaches the rail that is running, a whole other look is taken and given back. The pictures show it.
 echo "--- the look: a change reaches the running desktop"
