@@ -64,6 +64,18 @@ def leave_mark():
             pass
 
 
+def make_screen_roomy():
+    """A virtual PC that does not know the size of its window starts its screen small and squarish, and whatever
+    shows the virtual PC stretches that picture to its window: the login screen would look flat and blurred. The
+    screen program (personal-os-screen start) gives such a screen a roomy wide size; on any other computer it does
+    nothing. Nothing here may stop the login screen."""
+    try:
+        subprocess.run([os.environ.get("PERSONAL_OS_SCREEN", "personal-os-screen"), "start"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def read_conf(path=None):
     """-> the settings: the defaults, changed by plain name=value lines"""
     conf = dict(DEFAULTS)
@@ -570,6 +582,8 @@ def main(arguments):
     if not demo and not where:
         print("%s: GREETD_SOCK is not set: this program is started by greetd (or with --demo)" % PROG, file=sys.stderr)
         return 3
+    if not demo:
+        make_screen_roomy()                 # before the window is made, so that it opens at the size it keeps
     try:
         import gi
         gi.require_version("Gtk", "3.0")

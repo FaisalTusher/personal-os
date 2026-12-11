@@ -68,7 +68,8 @@ WATCHER = "personal-os-tasks-watch.service"
 PHONE = os.environ.get("PERSONAL_OS_PHONE_CGROUP", "/sys/fs/cgroup/lxc.payload.waydroid")
 
 # Names people know for the programs the desktop itself starts.
-TITLES = {"chromium": "Web browser", "google_chrome": "Google Chrome", "foot": "Terminal", "pcmanfm": "Files",
+TITLES = {"chromium": "Web browser", "google_chrome": "Web browser", "google_chrome_stable": "Web browser",
+          "personal_os_browser": "Web browser", "foot": "Terminal", "pcmanfm": "Files",
           "personal_os_settings": "Settings", "personal_os_tasks": "Apps and memory",
           "personal_os_install": "Install Personal OS"}
 # The phone system's own helpers on this side (its session, the commands

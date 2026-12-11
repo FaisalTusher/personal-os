@@ -38,6 +38,37 @@ cursor_now() {
 }
 # cursor-end
 
+# grub-begin
+# The start-up menu of an installed system is made from the programs in /etc/grub.d, and a menu that exists was made
+# by an older set of them. The one that stands in for the base system's own (10_linux there) says nothing on the
+# black screen before the start-up picture; this makes the menu again, so that this shows at the next start and not
+# only after the next kernel. Only where there is a menu to make (an installed system: the live image has none) and
+# where the wrapper's original is in place (the wrapper stops without it, and a menu without its entries must not be
+# made).
+grub_now() {
+  _cfg=${PERSONAL_OS_GRUB_CFG:-/boot/grub/grub.cfg}
+  _orig=${PERSONAL_OS_GRUB_ORIGINAL:-/usr/share/personal-os/diverted/etc/grub.d/10_linux}
+  _wrapper=${PERSONAL_OS_GRUB_WRAPPER:-/etc/grub.d/10_linux}
+  [ -f "$_cfg" ] || return 0
+  [ -x "$_orig" ] || return 0
+  [ -x "$_wrapper" ] || return 0
+  command -v update-grub >/dev/null 2>&1 || return 0
+  update-grub
+}
+# grub-end
+
+# addon-begin
+# The small add-on that tells web sites this is a PC (the one in /usr/share/chromium/extensions/personal-os-platform)
+# is packed for Google Chrome once, when Chrome is added (personal-os-browser-install). An update that brings a newer
+# add-on packs it again, so that Chrome loads the new one; the helper keeps the add-on's name, does nothing when the
+# file is up to date and nothing at all when Chrome is not on the computer. It never installs or removes anything.
+addon_now() {
+  _helper=${PERSONAL_OS_BROWSER_INSTALL:-/usr/local/bin/personal-os-browser-install}
+  [ -x "$_helper" ] || return 0
+  "$_helper" --addon-only
+}
+# addon-end
+
 case "$1" in
   configure)
     # the settings files: the part that must not fail
@@ -54,6 +85,8 @@ case "$1" in
       fi
       binfmt_now >/dev/null 2>&1 || true
       cursor_now >/dev/null 2>&1 || true
+      grub_now >/dev/null 2>&1 || true
+      addon_now >/dev/null 2>&1 || true
       quiet systemctl enable personal-os-update.timer
       quiet systemctl --global enable personal-os-update-notify.path
       if [ -d /run/systemd/system ]; then

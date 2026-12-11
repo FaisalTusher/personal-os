@@ -403,6 +403,22 @@ ensure_mono() {
   return 0
 }
 
+# quick_stop CODE SECONDS: a PC program that ends in its first seconds with a failure code has most likely not been
+# able to run here. Say so in plain words: on the terminal that it was started from, or, when there is none (the
+# file manager started it), in a small window. A program that was ended by a signal (code 129 to 159: the person
+# closed it, the computer is shutting down) did not fail, and one that ran for a while is left alone.
+quick_stop() {
+  [ "$1" -ne 0 ] || return 0
+  if [ "$1" -gt 128 ] && [ "$1" -le 159 ]; then return 0; fi
+  [ "$2" -le "${PERSONAL_OS_QUICK_STOP_SECONDS:-20}" ] || return 0
+  _qs_name=${ABS##*/}
+  _qs_text="$_qs_name ended after $2 second(s), with the code $1. If you did not close it yourself, it could not work here. Some PC programs cannot: mostly those that need to reach the computer's disks, USB sticks or other devices (a program that writes USB sticks, for example) or that need a driver of their own. A virtual PC (Settings, Virtual PCs) can run a whole other system for them."
+  say "$_qs_text"
+  if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
+    personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" >/dev/null 2>&1 || true
+  fi
+}
+
 # Free-memory floor per layer, in MB. Rough starting values, to be measured.
 min_mb() {
   case $1 in
@@ -772,6 +788,12 @@ if [ "$LAYER" = wine ]; then
   # every program; ask for them with WINEDEBUG when something does not work.
   : "${WINEDEBUG:=-all}"
   export WINEDEBUG
+  # Wine's own windows for a program that crashes ("Wine Debugger", then "Program Error ... Application
+  # Database") say nothing a person can use. They come from Wine's debugger, the program winedbg.exe; with
+  # that switched off a program that cannot go on simply ends, and this program says so in its own words
+  # (see quick_stop below). Checked in the cloud with a program that always crashes (desktop/tests/exe-check.sh).
+  WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d"
+  export WINEDLLOVERRIDES
   if [ "$NOSANDBOX" -eq 0 ]; then
     prepare_exe || stop 5
     if needs_dotnet "$ABS"; then ensure_mono; fi
@@ -792,6 +814,16 @@ fi
 RUNNER=
 if [ "${PERSONAL_OS_NO_RUNNER:-0}" != 1 ] && [ "$LAYER" != qemu ] && command -v personal-os-run >/dev/null 2>&1; then
   RUNNER="personal-os-run "
+fi
+
+if [ "$LAYER" = wine ]; then
+  # Not "exec": this program waits, to be able to say so when a PC program stops at once.
+  _started=$(date +%s)
+  # shellcheck disable=SC2086
+  eval "$RUNNER$CMDSTR"
+  _code=$?
+  quick_stop "$_code" $(( $(date +%s) - _started ))
+  exit "$_code"
 fi
 
 # shellcheck disable=SC2086

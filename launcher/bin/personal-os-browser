@@ -1,0 +1,270 @@
+#!/bin/sh
+# personal-os-browser - start the web browser of this computer.
+#
+# Google Chrome is the web browser here once it has been added. Until then it is the browser that comes with Personal
+# OS, so that there is always one that works, with no network too. This is what the Web button of the rail, the menu
+# entry "Web" and every web address that another program opens (xdg-open) start.
+#
+# Usage: personal-os-browser [WORDS...]   start the browser; the WORDS (web addresses, --new-window, ...) go on to it
+#        personal-os-browser --which      say which one starts: chrome, chromium or none
+#        personal-os-browser --offer      when Chrome is not here yet: ask, once in a while, whether to add it
+#        personal-os-browser --install    add Google Chrome now (asks for the administrator's password)
+#        personal-os-browser -h, --help
+#
+# What Chrome is started with:
+#   - the words that tell web sites that this is a PC that runs .exe programs, so that a download page offers the
+#     .exe first. They come from /etc/chromium.d/personal-os-windows, the same file that does it for the browser that
+#     comes with the system (delete that file and neither says it). A --user-agent of yours, put after, wins.
+#   - --no-first-run and --no-default-browser-check: no questions at the first start, and no "make me the default".
+#   - --ozone-platform-hint=auto: a window of the desktop's own kind. Programs on the old window system can watch
+#     each other's keys and windows; the browser must not be one of them.
+#
+# The offer (--offer). The desktop starts it at every login, in the background. It does nothing on the live session,
+# when Chrome is here already, when you said "Never ask again", when you said "Not now" less than a week ago, and
+# when the computer has no network (it waits up to three minutes for one). Otherwise it asks, in a small window, and
+# on "Add Chrome" it does what --install does: asks for the administrator's password, downloads Chrome from Google's
+# package source (personal-os-add-chrome compares Google's key with a fingerprint written into it) and takes the old
+# browser away. Your answer is kept in ~/.config/personal-os/browser-offer ("never", or "until=" and a time).
+# Nothing is ever downloaded or installed without that "Add Chrome".
+#
+# Exit codes: the browser's own; 2 bad usage, 3 no browser here and none could be added, 4 --install: Chrome could
+# not be added, 5 --install: the old browser was open and you did not close it. --offer ends with 0 whatever you answer.
+#
+# The variables PERSONAL_OS_ROOT, PERSONAL_OS_NOW, PERSONAL_OS_OFFER_DELAY and PERSONAL_OS_NETWORK_WAIT exist for the
+# tests (move the files, say what time it is, and shorten the waits); PERSONAL_OS_SETTINGS, PERSONAL_OS_PKEXEC and
+# PERSONAL_OS_INSTALLER name other programs for the three that this one asks. They are only read when
+# PERSONAL_OS_ROOT is set, so that a run on the real computer takes nothing from the environment.
+
+set -u
+
+PROG=personal-os-browser
+ROOT=${PERSONAL_OS_ROOT:-}
+CHROME=$ROOT/usr/bin/google-chrome-stable
+CHROMIUM=$ROOT/usr/bin/chromium
+START_FILE=$ROOT/etc/chromium.d/personal-os-windows
+CMDLINE=$ROOT/proc/cmdline
+ROUTES=$ROOT/proc/net/route
+ROUTES6=$ROOT/proc/net/ipv6_route
+if [ -z "$ROOT" ]; then
+  CMDLINE=/proc/cmdline
+  ROUTES=/proc/net/route
+  ROUTES6=/proc/net/ipv6_route
+fi
+SETTINGS=personal-os-settings
+PKEXEC=pkexec
+INSTALLER=/usr/local/bin/personal-os-browser-install
+OFFER_DELAY=90
+NETWORK_WAIT=180
+SNOOZE_DAYS=7
+FAKE_NOW=
+if [ -n "$ROOT" ]; then
+  # the tests (see above): nothing is taken from the environment on the real computer
+  SETTINGS=${PERSONAL_OS_SETTINGS:-$SETTINGS}
+  PKEXEC=${PERSONAL_OS_PKEXEC:-$PKEXEC}
+  INSTALLER=${PERSONAL_OS_INSTALLER:-$INSTALLER}
+  OFFER_DELAY=${PERSONAL_OS_OFFER_DELAY:-$OFFER_DELAY}
+  NETWORK_WAIT=${PERSONAL_OS_NETWORK_WAIT:-$NETWORK_WAIT}
+  FAKE_NOW=${PERSONAL_OS_NOW:-}
+fi
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+now() { if [ -n "$FAKE_NOW" ]; then printf '%s\n' "$FAKE_NOW"; else date +%s; fi; }
+
+# a window to say something or to ask, when there is a screen and a program to draw it (otherwise: nothing)
+has_window() {
+  [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && command -v "$SETTINGS" >/dev/null 2>&1
+}
+
+have_chrome() { [ -x "$CHROME" ]; }
+have_chromium() { [ -x "$CHROMIUM" ]; }
+
+# ---- starting the browser -------------------------------------------------------------------------------------------
+
+start_chrome() {
+  # the words that name the kind of computer (sets the first of the words of this program); a file that is not there
+  # or that says nothing leaves the words as they are
+  if [ -r "$START_FILE" ]; then
+    # shellcheck disable=SC2034  # read by the file that is sourced next
+    PERSONAL_OS_BROWSER_PACKAGE=google-chrome-stable
+    # shellcheck source=/dev/null
+    . "$START_FILE"
+    unset PERSONAL_OS_BROWSER_PACKAGE
+  fi
+  exec "$CHROME" --no-first-run --no-default-browser-check --ozone-platform-hint=auto "$@"
+}
+
+start_browser() {
+  if have_chrome; then
+    start_chrome "$@"
+  fi
+  if have_chromium; then
+    exec "$CHROMIUM" "$@"
+  fi
+  say "there is no web browser on this computer"
+  if has_window; then
+    if "$SETTINGS" ask --title "No web browser" --ok "Add Chrome" --cancel "Not now" \
+        --text "There is no web browser on this computer. Google Chrome can be added: about 150 MB to download, about 5 minutes. Your password is asked once." >/dev/null 2>&1; then
+      if install_chrome && have_chrome; then
+        start_chrome "$@"
+      fi
+    fi
+  fi
+  exit 3
+}
+
+# ---- the answer that is kept ----------------------------------------------------------------------------------------
+
+state_folder() { printf '%s\n' "${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/personal-os"; }
+state_file() { printf '%s/browser-offer\n' "$(state_folder)"; }
+
+# snoozed: true while the offer has to wait ("never", or "until=SECONDS" that has not come yet)
+snoozed() {
+  _first=$(sed -n '1p' "$(state_file)" 2>/dev/null)
+  case $_first in
+    never) return 0 ;;
+    until=*)
+      _until=${_first#until=}
+      case $_until in ''|*[!0-9]*) return 1 ;; esac
+      if [ "$(now)" -lt "$_until" ]; then return 0; fi ;;
+  esac
+  return 1
+}
+
+keep_answer() { # never | until=SECONDS
+  _folder=$(state_folder)
+  mkdir -p "$_folder" 2>/dev/null || return 0
+  printf '%s\n' "$1" > "$_folder/browser-offer.$$" 2>/dev/null && mv -f "$_folder/browser-offer.$$" "$_folder/browser-offer" 2>/dev/null
+  rm -f "$_folder/browser-offer.$$" 2>/dev/null
+  return 0
+}
+
+# ---- adding Chrome ----------------------------------------------------------------------------------------------------
+
+old_browser_open() { pgrep -u "$(id -u)" -x chromium >/dev/null 2>&1; }
+
+# install_chrome: close-the-old-browser question, the password window, the work, and what to say at the end
+install_chrome() {
+  _window=0
+  if [ ! -t 2 ] && has_window; then _window=1; fi
+  _tries=0
+  while old_browser_open; do
+    _tries=$((_tries + 1))
+    if [ "$_window" = 0 ] || [ "$_tries" -gt 5 ]; then
+      say "close the web browser first; it is replaced by Chrome"
+      return 5
+    fi
+    "$SETTINGS" ask --title "Close the browser first" --ok "I closed it" --cancel "Cancel" \
+      --text "The browser that came with Personal OS is open. It is replaced by Google Chrome, so close it, then press the button." >/dev/null 2>&1 || return 5
+  done
+  _log=$(mktemp "${TMPDIR:-/tmp}/personal-os-browser.XXXXXX" 2>/dev/null) || _log=/dev/null
+  _busy=
+  if [ "$_window" = 1 ]; then
+    "$SETTINGS" busy --title "Adding Google Chrome" --seconds 1800 \
+      --text "First your password, then Google Chrome is downloaded and set up. This takes a few minutes; you can go on working." >/dev/null 2>&1 &
+    _busy=$!
+  fi
+  if [ -t 2 ]; then
+    "$PKEXEC" "$INSTALLER"
+  else
+    "$PKEXEC" "$INSTALLER" > "$_log" 2>&1
+  fi
+  _rc=$?
+  [ -z "$_busy" ] || kill "$_busy" 2>/dev/null
+  if [ "$_rc" -eq 0 ]; then
+    if [ "$_window" = 1 ]; then
+      if command -v notify-send >/dev/null 2>&1; then
+        notify-send "Google Chrome is ready" "The Web button opens it now." >/dev/null 2>&1 || true
+      fi
+    else
+      say "Google Chrome is ready"
+    fi
+    rm -f "$_log" 2>/dev/null
+    return 0
+  fi
+  _why=$(grep -E '^personal-os-(browser-install|add-chrome):' "$_log" 2>/dev/null | tail -n 3 | sed 's/^[^:]*: //' | tr '\n' ' ' | sed 's/ *$//')
+  [ -n "$_why" ] || _why="the password was not given, or the change did not work (status $_rc)"
+  say "Google Chrome could not be added: $_why"
+  if [ "$_window" = 1 ]; then
+    "$SETTINGS" ask --title "Google Chrome could not be added" --ok OK --cancel "" \
+      --text "Nothing was taken away; the browser that came with Personal OS still works. $_why" >/dev/null 2>&1 || true
+  fi
+  rm -f "$_log" 2>/dev/null
+  return 4
+}
+
+# ---- the offer --------------------------------------------------------------------------------------------------------
+
+live_session() { grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; }
+
+# a way out: true when the computer has a default route (IPv4 or IPv6), without asking the network anything
+network_up() {
+  awk '$2 == "00000000" && $8 == "00000000" { found = 1 } END { exit !found }' "$ROUTES" 2>/dev/null && return 0
+  awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "lo" { found = 1 } END { exit !found }' "$ROUTES6" 2>/dev/null
+}
+
+wait_for_network() {
+  _waited=0
+  while ! network_up; do
+    [ "$_waited" -lt "$NETWORK_WAIT" ] || return 1
+    sleep 5
+    _waited=$((_waited + 5))
+  done
+  return 0
+}
+
+offer() {
+  live_session && return 0
+  have_chrome && return 0
+  has_window || return 0
+  snoozed && return 0
+  # one offer at a time (a login in a hurry, twice)
+  _folder=$(state_folder)
+  mkdir -p "$_folder" 2>/dev/null || return 0
+  _lock=$_folder/browser-offer.lock
+  if ! mkdir "$_lock" 2>/dev/null; then
+    _owner=$(cat "$_lock/pid" 2>/dev/null)
+    if [ -n "$_owner" ] && kill -0 "$_owner" 2>/dev/null; then return 0; fi
+    rm -rf "${_lock:?}"
+    mkdir "$_lock" 2>/dev/null || return 0
+  fi
+  printf '%s\n' "$$" > "$_lock/pid"
+  trap 'rm -rf "$_lock"' EXIT
+  trap 'exit 1' HUP INT TERM
+  sleep "$OFFER_DELAY"
+  wait_for_network || return 0
+  # a second look, after the waiting: Chrome may have been added meanwhile (from Settings, from another login), or
+  # the answer "never" given somewhere else
+  have_chrome && return 0
+  snoozed && return 0
+  "$SETTINGS" ask --title "Add Google Chrome?" --ok "Add Chrome" --cancel "Not now" --extra "Never ask again" \
+    --text "Google Chrome is the browser that most web sites are made for, and Google keeps it up to date. Add it to this computer? It is about 150 MB to download and takes about 5 minutes. It replaces the browser that came with Personal OS (its bookmarks are not moved), and your password is asked once for the change." >/dev/null 2>&1
+  case $? in
+    0) install_chrome || true ;;
+    4) keep_answer never ;;
+    1) keep_answer "until=$(( $(now) + SNOOZE_DAYS * 86400 ))" ;;
+  esac
+  return 0
+}
+
+# ---- what was asked -----------------------------------------------------------------------------------------------------
+
+case ${1-} in
+  -h|--help) usage; exit 0 ;;
+  --which)
+    [ $# -eq 1 ] || { say "--which takes nothing after it"; exit 2; }
+    if have_chrome; then echo chrome; elif have_chromium; then echo chromium; else echo none; fi
+    exit 0 ;;
+  --offer)
+    [ $# -eq 1 ] || { say "--offer takes nothing after it"; exit 2; }
+    offer
+    exit 0 ;;
+  --install)
+    [ $# -eq 1 ] || { say "--install takes nothing after it"; exit 2; }
+    install_chrome
+    exit $? ;;
+  --) shift ;;
+esac
+
+start_browser "$@"

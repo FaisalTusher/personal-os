@@ -407,5 +407,84 @@ check cursor-prerm-only-in-remove 1 "$(awk '/^  remove\|deconfigure\)/ {inside=1
 check cursor-prerm-real-system-only 1 "$(grep -c '^    if \[ -z "\$ROOT" \] && command -v update-alternatives' "$UPD/prerm")"
 check cursor-prerm-still-syntax-ok "" "$(sh -n "$UPD/prerm" 2>&1)"
 
+# ---- 9. the start-up menu is made again (grub_now in the postinst) ---------------------------------------------------
+# Cut out of the postinst between its marks and run with a stand-in for update-grub that writes down that it was asked.
+sed -n '/^# grub-begin/,/^# grub-end/p' "$UPD/postinst" > "$T/grub-fn.sh"
+check_has grub-function-cut-out "$(cat "$T/grub-fn.sh")" '^grub_now\(\) \{'
+GR="$T/grubnow"
+mkdir -p "$GR/bin" "$GR/empty" "$GR/boot"
+cat > "$GR/bin/update-grub" <<'STUB'
+#!/bin/sh
+echo "update-grub" >> "$GR_LOG"
+exit "${GR_EXIT:-0}"
+STUB
+chmod +x "$GR/bin/update-grub"
+: > "$GR/boot/grub.cfg"
+printf '#!/bin/sh\n' > "$GR/original"; printf '#!/bin/sh\n' > "$GR/wrapper"; chmod +x "$GR/original" "$GR/wrapper"
+gr_run() { # CFG ORIGINAL WRAPPER [PATH]
+  : > "$GR/log"
+  GR_LOG="$GR/log" PATH="${4:-$GR/bin:/usr/bin:/bin}" PERSONAL_OS_GRUB_CFG="$1" PERSONAL_OS_GRUB_ORIGINAL="$2" PERSONAL_OS_GRUB_WRAPPER="$3" \
+    /bin/sh -c '. "$1"; grub_now' sh "$T/grub-fn.sh"
+}
+gr_run "$GR/boot/grub.cfg" "$GR/original" "$GR/wrapper"; rc=$?
+check grub-installed-exit 0 "$rc"
+check grub-installed-makes-the-menu-again 1 "$(grep -c '^update-grub$' "$GR/log")"
+gr_run "$GR/boot/none.cfg" "$GR/original" "$GR/wrapper"; rc=$?
+check grub-live-image-no-menu-exit 0 "$rc"
+check grub-live-image-no-menu-asks-nothing "" "$(cat "$GR/log")"
+gr_run "$GR/boot/grub.cfg" "$GR/none" "$GR/wrapper"; rc=$?
+check grub-no-original-exit 0 "$rc"
+check grub-no-original-asks-nothing "" "$(cat "$GR/log")"
+printf '#!/bin/sh\n' > "$GR/original-not-runnable"
+gr_run "$GR/boot/grub.cfg" "$GR/original-not-runnable" "$GR/wrapper"
+check grub-original-not-runnable-asks-nothing "" "$(cat "$GR/log")"
+gr_run "$GR/boot/grub.cfg" "$GR/original" "$GR/none"; rc=$?
+check grub-no-wrapper-exit 0 "$rc"
+check grub-no-wrapper-asks-nothing "" "$(cat "$GR/log")"
+gr_run "$GR/boot/grub.cfg" "$GR/original" "$GR/wrapper" "$GR/empty"; rc=$?
+check grub-no-tool-exit 0 "$rc"
+# a menu that cannot be made does not stop the update (the postinst calls it with "|| true")
+GR_EXIT=1 gr_run "$GR/boot/grub.cfg" "$GR/original" "$GR/wrapper"; rc=$?
+check grub-tool-fails-is-passed-on-to-the-postinst 1 "$rc"
+check_has grub-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'grub_now >/dev/null 2>&1 \|\| true'
+check grub-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /grub_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check grub-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /grub_now >/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
+check grub-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+
+# ---- 10. the add-on for Google Chrome is packed again (addon_now in the postinst) -------------------------------------
+sed -n '/^# addon-begin/,/^# addon-end/p' "$UPD/postinst" > "$T/addon-fn.sh"
+check_has addon-function-cut-out "$(cat "$T/addon-fn.sh")" '^addon_now\(\) \{'
+AD="$T/addonnow"
+mkdir -p "$AD"
+cat > "$AD/helper" <<'STUB'
+#!/bin/sh
+echo "helper $*" >> "$AD_LOG"
+exit "${AD_EXIT:-0}"
+STUB
+chmod +x "$AD/helper"
+printf '#!/bin/sh\necho "not to be run" >> "$AD_LOG"\n' > "$AD/helper-not-runnable"
+ad_run() { # HELPER
+  : > "$AD/log"
+  AD_LOG="$AD/log" PERSONAL_OS_BROWSER_INSTALL="$1" /bin/sh -c '. "$1"; addon_now' sh "$T/addon-fn.sh"
+}
+ad_run "$AD/helper"; rc=$?
+check addon-exit 0 "$rc"
+check addon-asks-the-helper-for-the-add-on-only "helper --addon-only" "$(cat "$AD/log")"
+ad_run "$AD/none"; rc=$?
+check addon-no-helper-exit 0 "$rc"
+check addon-no-helper-asks-nothing "" "$(cat "$AD/log")"
+ad_run "$AD/helper-not-runnable"; rc=$?
+check addon-helper-not-runnable-exit 0 "$rc"
+check addon-helper-not-runnable-runs-nothing "" "$(cat "$AD/log")"
+# a helper that fails does not stop the update (the postinst calls it with "|| true")
+AD_EXIT=3 ad_run "$AD/helper"; rc=$?
+check addon-helper-fails-is-passed-on-to-the-postinst 3 "$rc"
+check_has addon-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'addon_now >/dev/null 2>&1 \|\| true'
+check addon-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /addon_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check addon-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /addon_now >/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
+check addon-the-update-only-ever-asks-for-the-add-on 1 "$(grep -c '^  "\$_helper" --addon-only$' "$UPD/postinst")"
+check addon-postinst-never-asks-for-more-than-the-add-on "" "$(grep -n 'personal-os-browser-install' "$UPD/postinst" | grep -v -e 'addon-only' -e '^[0-9]*:#' -e 'PERSONAL_OS_BROWSER_INSTALL' )"
+check addon-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+
 echo "package tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

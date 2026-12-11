@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chromium
+Comment=The web browser that comes with Personal OS (the Web entry starts it)
+Exec=chromium %U
+Icon=personal-os-web
+Terminal=false
+NoDisplay=true
+StartupWMClass=chromium

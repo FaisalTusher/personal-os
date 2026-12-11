@@ -21,6 +21,11 @@
 #                  policy itself works when the file: address does not)
 #   external       the add-on as an "external extension" file in /opt/google/chrome/extensions
 #
+# The last two runs are the way Personal OS does it: personal-os-browser-install --addon-only packs the add-on and names
+# it in /opt/google/chrome/extensions, and personal-os-browser starts Chrome (twice, with the same profile). For each run
+# the check also prints what Chrome wrote down about the add-on in the profile's Preferences (its state, and whether it
+# was switched off until somebody agrees).
+#
 # It also reports what Chrome's own package leaves behind (its files, the settings it reads, and what its daily
 # job does to the package source that personal-os-add-chrome wrote).
 #
@@ -75,10 +80,10 @@ sh "$REPO/launcher/bin/personal-os-add-chrome" --check 2>&1 | head -n 20
 echo "--- would apt complain about the sources?"
 apt-get update 2>&1 | grep -Ei 'google|configured multiple|^W:|^E:' | head -n 10
 
-exec /usr/bin/python3 - "$ADDON" "$OUT" <<'PYEOF'
+exec /usr/bin/python3 - "$ADDON" "$OUT" "$REPO" <<'PYEOF'
 import hashlib, http.server, json, os, pwd, re, shutil, signal, struct, subprocess, sys, threading, time, zipfile
 
-addon_src, out = sys.argv[1], sys.argv[2]
+addon_src, out, repo = sys.argv[1], sys.argv[2], sys.argv[3]
 USER = "tester"
 BROWSER = "/usr/bin/google-chrome-stable"
 POLICY_DIR = "/etc/opt/chrome/policies/managed"
@@ -227,15 +232,16 @@ def stop(proc):
             continue
 
 
-def run(label, args, note=""):
-    """Start Chrome as the ordinary user with these words; print what the page and the server saw."""
+def run(label, args, note="", program=BROWSER, profile=None):
+    """Start Chrome (or the program that starts it) as the ordinary user with these words; print what the page and
+    the server saw, and what Chrome wrote down about the add-on."""
     seen.clear()
     reports.clear()
     counter[0] += 1
-    profile = os.path.join(HOME, "profile-%d" % counter[0])
+    profile = profile or os.path.join(HOME, "profile-%d" % counter[0])
     cmd = ["setpriv", "--reuid=%d" % UID, "--regid=%d" % GID, "--clear-groups",
            "env", "HOME=" + HOME, "USER=" + USER, "LOGNAME=" + USER,
-           BROWSER, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
+           program, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
            "--no-default-browser-check", "--enable-logging=stderr", "--user-data-dir=" + profile] + args + \
           ["http://127.0.0.1:%d/?n=1" % port]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -265,6 +271,14 @@ def run(label, args, note=""):
     lines = [l.strip() for l in (err or "").splitlines() if re.search(r"(?i)extension|crx|policy|force|install", l)]
     for l in lines[:8]:
         print("   browser says:", l[:240])
+    try:
+        with open(os.path.join(profile, "Default", "Preferences"), encoding="utf-8") as fh:
+            saved = json.load(fh)
+        for found_id, record in sorted(saved.get("extensions", {}).get("settings", {}).items()):
+            if (record.get("manifest") or {}).get("name") == "PC platform":
+                print("   Chrome wrote down: %s %s" % (found_id, json.dumps({k: v for k, v in record.items() if k != "manifest"})[:700]))
+    except (OSError, ValueError):
+        print("   (no Preferences file to read)")
     full = second is not None and second.get("uach_platform") == "Windows" and later.get("sec-ch-ua-platform") == '"Windows"'
     line_only = second is not None and "Windows" in second.get("ua", "")
     print("   => %s" % ("THE ADD-ON WORKED" if full else ("only the User-Agent line says Windows" if line_only else "the line does not say Windows either")))
@@ -345,6 +359,35 @@ try:
     with open(os.path.join(EXTERNAL_DIR, ext_id + ".json"), "w") as fh:
         json.dump({"external_crx": crx, "external_version": "1.1", "personal-os": True}, fh)
     results["external"] = run("external: a file in /opt/google/chrome/extensions", ua)
+
+    # ---- the way Personal OS does it: the files that ship. The administrator's program packs the add-on and names it in
+    # /opt/google/chrome/extensions; the start program starts Chrome with the line that names the kind of computer.
+    clean()
+    shutil.rmtree("/var/lib/personal-os", ignore_errors=True)
+    shutil.rmtree("/usr/share/personal-os/chrome", ignore_errors=True)
+    os.makedirs("/usr/share/chromium/extensions", exist_ok=True)
+    shutil.rmtree("/usr/share/chromium/extensions/personal-os-platform", ignore_errors=True)
+    shutil.copytree(addon_src, "/usr/share/chromium/extensions/personal-os-platform")
+    os.makedirs("/etc/chromium.d", exist_ok=True)
+    shutil.copy(os.path.join(repo, "image/config/includes.chroot/etc/chromium.d/personal-os-windows"), "/etc/chromium.d/personal-os-windows")
+    for tool in ("personal-os-browser", "personal-os-browser-install"):
+        shutil.copy(os.path.join(repo, "launcher/bin", tool), "/usr/local/bin/" + tool)
+        os.chmod("/usr/local/bin/" + tool, 0o755)
+    print("--- personal-os-browser-install --addon-only")
+    done = subprocess.run(["/usr/local/bin/personal-os-browser-install", "--addon-only"], capture_output=True, text=True)
+    print("   status %d; %s %s" % (done.returncode, done.stdout.strip(), done.stderr.strip()))
+    for folder in ("/opt/google/chrome/extensions", "/usr/share/personal-os/chrome", "/var/lib/personal-os"):
+        print("   %s: %s" % (folder, " ".join(sorted(os.listdir(folder))) if os.path.isdir(folder) else "(not there)"))
+    for name in sorted(os.listdir(EXTERNAL_DIR)) if os.path.isdir(EXTERNAL_DIR) else []:
+        if name.endswith(".json"):
+            with open(os.path.join(EXTERNAL_DIR, name)) as fh:
+                print("   %s: %s" % (name, fh.read().replace("\n", " ")))
+    same_profile = os.path.join(HOME, "profile-personal-os")
+    results["personal-os"] = run("personal-os: the shipped files, started by personal-os-browser", [], program="/usr/local/bin/personal-os-browser",
+                                 profile=same_profile)
+    results["personal-os-again"] = run("personal-os: the same profile started a second time", [], program="/usr/local/bin/personal-os-browser",
+                                       profile=same_profile)
+    print("--- what personal-os-browser --which says now: %s" % subprocess.run(["/usr/local/bin/personal-os-browser", "--which"], capture_output=True, text=True).stdout.strip())
 finally:
     clean()
     shutil.rmtree(os.path.join(HOME), ignore_errors=True) if False else None

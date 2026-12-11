@@ -60,4 +60,14 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-look</annotate>
   </action>
+  <action id="org.personal-os.browser-install">
+    <description>Add Google Chrome as this computer's web browser</description>
+    <message>Your password is needed to add Google Chrome and to take the browser that came with Personal OS away</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-browser-install</annotate>
+  </action>
 </policyconfig>

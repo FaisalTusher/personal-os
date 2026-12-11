@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Google Chrome
+Comment=Google's web browser (the Web entry starts it)
+Exec=personal-os-browser %U
+Icon=personal-os-web
+Terminal=false
+NoDisplay=true
+StartupWMClass=Google-chrome

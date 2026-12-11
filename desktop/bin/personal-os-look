@@ -395,7 +395,7 @@ number("gtk.cursor.size", 0, 0, 128, "Mouse pointer size (0 is the system's own)
 group("apps", "Programs the rail starts", "Which program a button starts.", theme=False)
 add("app.launcher", "command", "fuzzel", "Launcher (the round button at the top)")
 add("app.files", "command", "pcmanfm", "Files")
-add("app.web", "command", "chromium", "Web")
+add("app.web", "command", "personal-os-browser", "Web")
 add("app.terminal", "command", "foot", "Terminal")
 
 group("texts", "Texts on the rail", "What the pointer resting on a button says. Words in [brackets] are filled in "
@@ -1352,6 +1352,15 @@ def start_screen():
     quiet(["personal-os-screen", "start"])
 
 
+def start_browser_offer():
+    """The offer to add Google Chrome (personal-os-browser --offer): it waits for the network and a quiet moment, asks
+    once, and asks again after a week when the answer was "Not now". It does nothing in the live session, on a computer
+    that has Chrome already, or after "Never ask again". Started in the background; this program does not wait for it."""
+    if live_session() or not in_session():
+        return
+    quiet(["personal-os-browser", "--offer"], wait=False)
+
+
 def start_idle(v):
     if live_session() or not in_session() or not shutil.which("swayidle"):
         return
@@ -1784,6 +1793,7 @@ def cmd_start(_args):
             quiet(["labwc", "--reconfigure"])
     show_wallpaper(values)
     start_idle(values)
+    start_browser_offer()
     return 0
 
 

@@ -121,7 +121,7 @@ grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
 @UPDATE_STATIC@echo "--- browser"
 echo "chromium: $(asuser chromium --version 2>&1 | head -n 1)"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
-echo "--- app sandbox"
+@WEB_LINES@echo "--- app sandbox"
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e /home/user/.config ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "--- may the administrator open a window? (what the installer needs)"
 echo "before: $(DISPLAY="${X:-:0}" xhost 2>&1 | head -n 1)"
@@ -268,6 +268,10 @@ if grep -qw 'boot=live' /proc/cmdline; then
 fi
 echo PERSONAL-OS-TEST-BEGIN
 began=$(date +%s)
+# The offer to add Google Chrome comes some time after the login (personal-os-browser --offer) and would open a window in
+# the middle of the checks that read windows by picture; the answer "never" is kept first of all.
+# shellcheck disable=SC2016  # $HOME is for the shell that is started here
+asuser sh -c 'mkdir -p "$HOME/.config/personal-os" && echo never > "$HOME/.config/personal-os/browser-offer"'
 echo "kernel: $(uname -r)  firmware: $([ -d /sys/firmware/efi ] && echo uefi || echo bios)"
 echo "command line: $(cat /proc/cmdline)"
 echo "started from: $(findmnt -no SOURCE,FSTYPE / | tr -s ' ')  live words on the command line: $(grep -c 'boot=live' /proc/cmdline)"
@@ -286,6 +290,7 @@ echo "an automatic clean-up would remove: $(apt-get -s autoremove 2>/dev/null | 
 echo "start-up files: $(stat -c '%n %s' /boot/vmlinuz-* /boot/initrd.img-* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
 echo "boot menu settings: $(grep -h -E '^GRUB_(TIMEOUT|TIMEOUT_STYLE|DISTRIBUTOR|CMDLINE_LINUX_DEFAULT|TERMINAL_OUTPUT|DEFAULT)=' /etc/default/grub /etc/default/grub.d/*.cfg 2>/dev/null | tr '\n' ' ')"
 echo "boot menu: $(grep -c '^menuentry\|^submenu' /boot/grub/grub.cfg 2>/dev/null) entries, the first: $(sed -n "s/^menuentry '\([^']*\)'.*/\1/p" /boot/grub/grub.cfg 2>/dev/null | head -n 1)"
+echo "boot menu words on the black screen: $(grep -c -i -E '^[[:space:]]*echo[[:space:]].*(Loading|ramdisk)' /boot/grub/grub.cfg 2>/dev/null) lines that say Loading; lines with the base system's long name: $(grep -c 'GNU/Linux' /boot/grub/grub.cfg 2>/dev/null)"
 echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
 echo "login manager: $(systemctl is-active greetd 2>&1); its screen still running: $(pgrep -c -f personal-os-greeter); text login on the first console: $(systemctl is-active getty@tty1 2>&1)"
 journalctl -b -t personal-os-login --no-pager -o cat 2>&1 | tail -n 12 | cut -c 1-220 | sed 's/^/login screen: /'
@@ -366,7 +371,7 @@ echo "apt-get update: exit status $rc after $n tries"
 grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
 @UPDATE_STATIC@@UPDATE_END_TO_END@echo "--- browser"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
-echo "--- app sandbox"
+@WEB_LINES@echo "--- app sandbox"
 # shellcheck disable=SC2016  # $HOME is for the shell inside the sandbox
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e "$HOME/.config" ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "screen locked: $(pgrep -c -x swaylock) after $(($(date +%s) - began)) seconds of checks"
@@ -1582,6 +1587,14 @@ exit 0
 
 # The disk the checks script comes on. It holds the script, which has the test
 # program of the .exe layer inside it (as text), so it has room to spare.
+WEB_LINES = r"""echo "web browser program says: $(asuser personal-os-browser --which 2>&1 | head -n 1)"
+echo "web addresses open with: $(asuser xdg-mime query default x-scheme-handler/https 2>&1 | head -n 1); web pages: $(asuser xdg-mime query default text/html 2>&1 | head -n 1)"
+echo "the Web entry starts: $(sed -n 's/^Exec=//p' /usr/share/applications/personal-os-browser.desktop 2>&1 | head -n 1); the browsers' own entries are out of the menu: $(grep -l '^NoDisplay=true' /usr/local/share/applications/chromium.desktop /usr/local/share/applications/google-chrome.desktop 2>/dev/null | wc -l) of 2"
+echo "the Web button of the rail: $(grep -o 'personal-os-run personal-os-[a-z]*' "/home/${U:-user}/.config/waybar/config" 2>/dev/null | sort -u | tr '\n' ' ')"
+echo "adding Chrome needs the administrator: $(asuser personal-os-browser-install 2>&1 | head -n 1 | cut -c 1-90); the password action: $(pkaction --action-id org.personal-os.browser-install 2>&1 | head -n 1); the add-on for Chrome: $(find /usr/share/chromium/extensions/personal-os-platform -maxdepth 1 -type f -printf '%f ' 2>/dev/null)"
+echo "the offer to add Chrome, in the live session or after an answer: status $(asuser personal-os-browser --offer >/dev/null 2>&1; echo $?)"
+"""
+
 UPDATE_STATIC = r"""echo "--- Personal OS updates"
 echo "update timer: $(systemctl is-enabled personal-os-update.timer 2>&1) $(systemctl is-active personal-os-update.timer 2>&1)"
 echo "update notice unit: $(systemctl --global is-enabled personal-os-update-notify.path 2>&1)"
@@ -1696,7 +1709,8 @@ KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "
 
 
 def guest_script(with_chrome):
-    return GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no").replace("@UPDATE_STATIC@", UPDATE_STATIC)
+    return (GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no").replace("@UPDATE_STATIC@", UPDATE_STATIC)
+            .replace("@WEB_LINES@", WEB_LINES))
 
 
 def build_probe(out):
@@ -1817,7 +1831,7 @@ def install_script(out, update=None, why=""):
     text, said = build_probe(out)
     print(said, flush=True)
     static, whole = update_parts(update, why)
-    script = INSTALL_SCRIPT.replace("@UPDATE_STATIC@", static).replace("@UPDATE_END_TO_END@", whole)
+    script = INSTALL_SCRIPT.replace("@UPDATE_STATIC@", static).replace("@UPDATE_END_TO_END@", whole).replace("@WEB_LINES@", WEB_LINES)
     return script.replace("@PROBE_EXE@", text.strip())
 
 
@@ -2392,7 +2406,26 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("not seen: add-chrome: exit status 0")
         if not page_shown("chrome"):
             problems.append("Google Chrome did not show a test page")
-    return problems + judge_updates(report)
+    return problems + judge_browser(report) + judge_updates(report)
+
+
+def judge_browser(report):
+    """-> what is wrong with the web browser's wiring: the Web entry and the file types that go to it, the rail's button,
+    the password action for adding Google Chrome, and the offer to add it that stays quiet where it must"""
+    problems = []
+    for pattern, what in (
+            (r"^web browser program says: chromium$", "the web browser program does not find the browser that comes with the system"),
+            (r"^web addresses open with: personal-os-browser\.desktop; web pages: personal-os-browser\.desktop$",
+             "web addresses and web pages do not open with the Web entry"),
+            (r"^the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2$",
+             "the Web entry or the hiding of the browsers' own entries is wrong"),
+            (r"^the Web button of the rail: personal-os-run personal-os-browser\s*$", "the rail's Web button does not start the web browser program"),
+            (r"^adding Chrome needs the administrator: personal-os-browser-install: this changes the system.*; the password action: "
+             r"org\.personal-os\.browser-install; the add-on for Chrome: .*manifest\.json", "adding Chrome is not set up (password action or add-on missing)"),
+            (r"^the offer to add Chrome, in the live session or after an answer: status 0$", "the offer to add Chrome did not stay quiet")):
+        if not re.search(pattern, report, re.M):
+            problems.append("web browser: " + what)
+    return problems
 
 
 def judge_look(report):
@@ -3487,7 +3520,7 @@ def judge_installed(report, finished):
                        "cryptsetup", "cryptsetup-initramfs", "labwc", "systemd-sysv", "udev", "kmod"}
     if needed:
         problems.append("an automatic clean-up would remove needed packages: " + " ".join(sorted(needed)))
-    return problems + judge_updates(report, True)
+    return problems + judge_browser(report) + judge_updates(report, True)
 
 
 def install(iso, out):

@@ -239,3 +239,28 @@ for word, title, button in (("logout", "Log out", "Log out"), ("restart", "Resta
     check("%s-asks-the-program" % word, True, wait_for_power(word))
 check("power-page-asked-nothing-else", ["lock", "logout", "restart", "shutdown"], power_calls())
 
+
+# ---- the "ask" window with a button of its own (--extra): exit status 0, 4 and 1 -------------------------------------------
+def click_in_ask(label):
+    """find the question window that is open and press the button with this label"""
+    for top in Gtk.Window.list_toplevels():
+        if isinstance(top, Gtk.MessageDialog) and top.get_visible():
+            for part in walk(top):
+                if isinstance(part, Gtk.Button) and part.get_label() == label:
+                    part.clicked()
+                    return True
+    return False
+
+
+def ask_with(extra, press_label):
+    wanted = s.parse_arguments(["ask", "--title", "Use it?", "--text", "A question.", "--ok", "Yes", "--cancel", "Not now"] +
+                               (["--extra", extra] if extra else []))
+    GLib.timeout_add(500, lambda: (click_in_ask(press_label), False)[1])
+    return s.ask_only((Gtk, GLib, Gdk, GdkPixbuf, Pango), wanted)
+
+
+check("ask-first-button-exit-0", 0, ask_with("Never", "Yes"))
+check("ask-extra-button-exit-4", 4, ask_with("Never", "Never"))
+check("ask-other-button-exit-1", 1, ask_with("Never", "Not now"))
+check("ask-without-extra-still-0", 0, ask_with("", "Yes"))
+check("ask-without-extra-still-1", 1, ask_with("", "Not now"))

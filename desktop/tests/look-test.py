@@ -415,7 +415,7 @@ def resolution_tests():
                 "rail.gap": "6", "rail.spacing": "4", "ui.transition": "160",
                 "terminal.bg": "#0f1826", "terminal.fg": "#e8eef8", "launcher.opacity": "0.97", "window.shadow.opacity": "0.44",
                 "gtk.font.size": "10.5", "clock.hours": "24", "clock.seconds": "no", "clock.date": "no", "clock.layout": "stacked",
-                "app.launcher": "fuzzel", "app.web": "chromium", "text.orb": "All programs", "lock.ring.wrong": "#ff5c5c",
+                "app.launcher": "fuzzel", "app.web": "personal-os-browser", "text.orb": "All programs", "lock.ring.wrong": "#ff5c5c",
                 "notices.urgent.border": "#ff5c5c", "wallpaper": "", "wallpaper.mode": "fill", "gtk.dark": "yes"}
     for name, want in expected.items():
         eq("original-" + name, want, v[name])
@@ -1459,6 +1459,28 @@ def start_tests():
     time.sleep(0.3)
     lacks("start-without-a-desktop-no-size", calls(), r"personal-os-screen")
     os.unlink(cfg(home, "personal-os", "screen.conf"))
+    # the offer to add Google Chrome is started in the background in a desktop session (the program itself decides
+    # whether to ask: it does nothing in the live session, when Chrome is there, after "never", without a network)
+    offerbin = os.path.join(TMP, "offerbin")
+    os.makedirs(offerbin, exist_ok=True)
+    write(os.path.join(offerbin, "personal-os-browser"), '#!/bin/sh\necho "personal-os-browser $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(offerbin, "personal-os-browser"), 0o755)
+    with_offer = {"PATH": offerbin + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_offer)
+    ok("start-offers-chrome-in-a-session", wait_for_call(r"^personal-os-browser --offer$"), calls())
+    clear_calls()
+    run(home, "start", extra=with_offer)
+    time.sleep(0.3)
+    lacks("start-without-a-desktop-no-chrome-offer", calls(), r"personal-os-browser")
+    clear_calls()
+    run(home, "start", session=True, extra={"PERSONAL_OS_CMDLINE": live, **with_offer})
+    time.sleep(0.3)
+    lacks("start-live-no-chrome-offer", calls(), r"personal-os-browser")
+    clear_calls()
+    run(home, "start", session=True)
+    time.sleep(0.3)
+    lacks("start-without-the-browser-program-no-offer", calls(), r"personal-os-browser")
     # a wallpaper chosen is the one shown
     setup(home, "reset", "lock.timeout")
     setup(home, "wallpaper", MINE_PNG)

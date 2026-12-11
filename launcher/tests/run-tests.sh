@@ -281,6 +281,50 @@ PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
 check wine-quiet-by-default "-all" "$(cat "$T/winedebug.log")"
 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo WINEDEBUG=+relay "$OA" "$T/app.exe"
 check wine-notes-when-asked "+relay" "$(cat "$T/winedebug.log")"
+# Wine's own crash windows are switched off (its debugger, winedbg.exe), whatever else is said about overrides
+printf '#!/bin/sh\nprintf "%%s" "${WINEDLLOVERRIDES:-unset}" > "%s/overrides.log"\n' "$T" > "$FAKE/wine"
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
+check wine-debugger-off "winedbg.exe=d" "$(cat "$T/overrides.log")"
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo WINEDLLOVERRIDES='dxgi=n' "$OA" "$T/app.exe"
+check wine-debugger-off-keeps-the-persons-overrides "dxgi=n;winedbg.exe=d" "$(cat "$T/overrides.log")"
+# a program that stops at once with a failure code: the person is told, in words, and the code is passed on
+printf '#!/bin/sh\nexit "${FAKE_WINE_EXIT:-0}"\n' > "$FAKE/wine"
+out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+check quick-stop-code-is-passed-on 5 "$rc"
+case $out in *"app.exe ended after "*" second(s), with the code 5. If you did not close it yourself, it could not work here."*"disks, USB sticks"*"Virtual PCs"*) check quick-stop-says ok ok ;; *) check quick-stop-says "the program ended, and why it may not work here" "$out" ;; esac
+case $out in *indows*|*Wine*) check quick-stop-names-no-other-system "no name" "$out" ;; *) check quick-stop-names-no-other-system ok ok ;; esac
+out=$(FAKE_WINE_EXIT=0 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+check quick-stop-success-exit 0 "$rc"
+check quick-stop-success-says-nothing "" "$out"
+for sig in 129 143 159; do
+  out=$(FAKE_WINE_EXIT=$sig PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check "quick-stop-signal-$sig-is-passed-on" "$sig" "$rc"
+  check "quick-stop-signal-$sig-says-nothing" "" "$out"
+done
+out=$(FAKE_WINE_EXIT=160 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+check quick-stop-160-is-a-failure-code "160" "$rc"
+case $out in *"with the code 160"*) check quick-stop-160-says ok ok ;; *) check quick-stop-160-says "a note" "$out" ;; esac
+# one that ran for a while is left alone
+printf '#!/bin/sh\nsleep 2\nexit 3\n' > "$FAKE/wine"
+out=$(PERSONAL_OS_QUICK_STOP_SECONDS=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+check quick-stop-long-run-code-is-passed-on 3 "$rc"
+check quick-stop-long-run-says-nothing "" "$out"
+out=$(PERSONAL_OS_QUICK_STOP_SECONDS=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+case $out in *"with the code 3"*) check quick-stop-within-the-time-says ok ok ;; *) check quick-stop-within-the-time-says "a note" "$out" ;; esac
+# with a window to show it in and no terminal, a small window says it (a stand-in for the Settings program records the call)
+mkdir -p "$T/fake-window"
+printf '#!/bin/sh\nprintf "%%s|" "$@" > "%s/window.log"\n' "$T" > "$T/fake-window/personal-os-settings"
+chmod +x "$T/fake-window/personal-os-settings"
+rm -f "$T/window.log"
+printf '#!/bin/sh\nexit 5\n' > "$FAKE/wine"
+WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+case $(cat "$T/window.log" 2>/dev/null) in
+  "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||") check quick-stop-window ok ok ;;
+  *) check quick-stop-window "a window that says why" "$(cat "$T/window.log" 2>/dev/null)" ;;
+esac
+rm -f "$T/window.log"
+PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo env -u WAYLAND_DISPLAY -u DISPLAY "$OA" "$T/app.exe" >/dev/null 2>&1
+check quick-stop-no-window-without-a-screen no "$([ -e "$T/window.log" ] && echo yes || echo no)"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/wine.log"\n' "$T" > "$FAKE/wine"
 
 # ---- a kind of app that is switched off is not used -----------------------------
