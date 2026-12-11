@@ -254,10 +254,14 @@ stage() {
   mkdir -p "$inc/usr/share/personal-os/look" "$inc/usr/share/personal-os/themes"
   cp "$REPO"/desktop/data/look/*.in "$inc/usr/share/personal-os/look/"
   cp "$REPO"/desktop/data/themes/*.theme "$inc/usr/share/personal-os/themes/"
+  # The wallpapers that come with the system (drawn by desktop/tools/make-wallpapers.py) and the
+  # list that names them, for the Wallpaper page of Settings.
+  mkdir -p "$inc/usr/share/personal-os/wallpapers"
+  cp "$REPO"/desktop/data/wallpapers/*.jpg "$REPO/desktop/data/wallpapers/index.txt" "$inc/usr/share/personal-os/wallpapers/"
   # The Settings window: its entry in the list of programs, and what the
   # password window says when it asks for the administrator.
   cp "$REPO/desktop/data/personal-os-settings.desktop" "$REPO/desktop/data/personal-os-tasks.desktop" \
-    "$inc/usr/share/applications/"
+    "$REPO/desktop/data/personal-os-wallpaper.desktop" "$inc/usr/share/applications/"
   mkdir -p "$inc/usr/share/polkit-1/actions"
   cp "$REPO/desktop/data/org.personal-os.policy" "$inc/usr/share/polkit-1/actions/org.personal-os.policy"
   mkdir -p "$inc/etc/personal-os"

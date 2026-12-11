@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper
+Comment=Change the picture behind the windows
+Exec=personal-os-settings wallpaper
+Icon=personal-os-settings
+Terminal=false
+Categories=Settings;
+Keywords=wallpaper;background;picture;image;desktop;
+StartupWMClass=personal-os-settings

@@ -11,6 +11,9 @@
     <item label="Settings">
       <action name="Execute"><command>personal-os-run personal-os-settings</command></action>
     </item>
+    <item label="Change wallpaper">
+      <action name="Execute"><command>personal-os-run personal-os-settings wallpaper</command></action>
+    </item>
     <item label="Apps and memory">
       <action name="Execute"><command>personal-os-run personal-os-tasks</command></action>
     </item>

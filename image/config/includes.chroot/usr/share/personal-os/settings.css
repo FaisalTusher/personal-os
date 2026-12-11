@@ -38,6 +38,12 @@ button.colour-coral { background-color: #ff6f5e; }
 button.colour-mint { background-color: #5fd38d; }
 button.colour-violet { background-color: #b18cff; }
 button.colour-rose { background-color: #ff8fb3; }
+button.picture { padding: 8px; border: 2px solid transparent; border-radius: 14px; background-image: none; background-color: transparent; box-shadow: none; }
+button.picture:hover { background-color: #243249; }
+button.picture.chosen { border-color: #6cc4ff; background-color: #243249; }
+button.picture label { color: #cdd8e8; font-size: 13px; text-shadow: none; }
+button.picture.chosen label { color: #eef3fa; }
+button.picture image { -gtk-icon-shadow: none; }
 levelbar trough { background-color: transparent; border: none; padding: 0; box-shadow: none; }
 levelbar block { min-width: 8px; min-height: 8px; border-radius: 2px; border: none; margin: 0 1px; }
 levelbar block.filled { background-color: #cdd8e8; }
@@ -47,4 +53,4 @@ scale highlight { background-color: #6cc4ff; border: none; border-radius: 4px; }
 scale slider { background-image: none; background-color: #eef3fa; border: none; border-radius: 9px; min-width: 18px; min-height: 18px; box-shadow: none; }
 messagedialog .titlebar, dialog .titlebar { background-color: #131d2d; }
 /* gentle changes: the list at the left, the switches, the chips and the colour buttons fade between their states */
-#menu row, switch, scale slider, scale highlight, .chip, .chip-off, .chip-ready, button.colour { transition: all 160ms ease; }
+#menu row, switch, scale slider, scale highlight, .chip, .chip-off, .chip-ready, button.colour, button.picture { transition: all 160ms ease; }

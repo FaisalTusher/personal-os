@@ -751,13 +751,38 @@ check_has settings-entry-exec "$(cat "$D")" '^Exec=personal-os-settings$'
 check_has settings-entry-icon "$(cat "$D")" '^Icon=personal-os-settings$'
 check settings-entry-icon-exists yes "$([ -s "$INC/usr/share/icons/hicolor/64x64/apps/personal-os-settings.png" ] && echo yes || echo no)"
 missing=
-for i in apps net-wifi vol look about lock-small settings updates update update-restart; do [ -s "$INC/usr/share/personal-os/shell/$i.png" ] || missing="$missing $i"; done
+for i in apps net-wifi vol look wallpaper about lock-small settings updates update update-restart; do [ -s "$INC/usr/share/personal-os/shell/$i.png" ] || missing="$missing $i"; done
 check settings-page-icons "" "$missing"
 # the rail and the desktop menu lead to it
 RAIL=$T/made/.config/waybar/config
 check_has rail-settings-button "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings",?$'
 check_has rail-network-opens-settings "$(cat "$RAIL")" '^    "on-click": "personal-os-run personal-os-settings network",?$'
 check rail-no-text-tool-left 0 "$(grep -c 'nmtui' "$RAIL" "$INC/etc/skel/.config/labwc/menu.xml" | awk -F: '{n += $2} END {print n}')"
+# the wallpaper: a page of its own, reached from the desktop's menu and from the list of programs
+check_has menu-change-wallpaper "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/menu.xml")" '<item label="Change wallpaper"> *<action name="Execute"><command>personal-os-run personal-os-settings wallpaper</command>'
+check menu-wallpaper-page-exists wallpaper "$(python3 -c 'import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("settings", sys.argv[1])
+spec = importlib.util.spec_from_loader("settings", loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+print(m.parse_arguments(["wallpaper"])["page"])' "$BIN/personal-os-settings" 2>&1)"
+WALLENTRY=$REPO/desktop/data/personal-os-wallpaper.desktop
+check_has wallpaper-entry-exec "$(cat "$WALLENTRY")" '^Exec=personal-os-settings wallpaper$'
+check_has wallpaper-entry-name "$(cat "$WALLENTRY")" '^Name=Wallpaper$'
+check_has wallpaper-entry-icon "$(cat "$WALLENTRY")" '^Icon=personal-os-settings$'
+check wallpaper-entry-is-copied 1 "$(grep -c 'personal-os-wallpaper.desktop' "$REPO/image/build.sh")"
+check wallpapers-are-copied 1 "$(grep -c 'desktop/data/wallpapers/\*.jpg' "$REPO/image/build.sh")"
+check_has wallpapers-are-checked-by-the-image-hook "$(cat "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot")" '^done < /usr/share/personal-os/wallpapers/index\.txt$'
+# the ready-made wallpapers: every picture the list names is there and is a picture, and no picture is left out of the list
+WP=$REPO/desktop/data/wallpapers
+check wallpaper-list-and-folder-agree "" "$(
+  { grep -v '^#' "$WP/index.txt" | cut -d'|' -f1; } | sort > "$T/wp-listed"
+  for f in "$WP"/*; do [ "${f##*/}" = index.txt ] || printf '%s\n' "${f##*/}"; done | sort > "$T/wp-files"
+  diff "$T/wp-listed" "$T/wp-files" 2>&1 | head -n 5)"
+check wallpaper-list-has-three-fields "" "$(grep -v '^#' "$WP/index.txt" | grep -v -E '^[A-Za-z0-9_-]+\.jpg\|[^|]+\|[^|]+$' | head -n 3)"
+check wallpapers-are-jpeg-files "" "$(for f in "$WP"/*.jpg; do [ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' ')" = ffd8ff ] || echo "$f"; done)"
+check wallpapers-are-twelve-with-the-original 12 "$(( $(find "$WP" -name '*.jpg' | wc -l) + 1 ))"
 check_has menu-settings "$(cat "$INC/etc/skel/.config/labwc/menu.xml")" '<command>personal-os-run personal-os-settings</command>'
 
 # ---- 7b. Settings: the Virtual PCs page, in a real window on a virtual screen -----------------------
@@ -911,6 +936,23 @@ MADEUP
     printf 'FAIL settings-gui-screen-size\n%s\n' "$gui_bad"
   fi
   check settings-gui-screen-size-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 55 ] && echo yes || echo no)"
+
+  # ---- 7g. Settings: the Wallpaper page, with the real look tool working in a home folder of its own ----
+  mkdir -p "$G/wallpaper"
+  lookhome "$G/wallpaper/home"
+  cp "$INC/usr/share/personal-os/wallpaper.jpg" "$G/wallpaper/default.jpg"          # a real picture: the page shows it
+  printf '#!/bin/sh\nexec env -i HOME="%s" PATH="%s/lookbin:/usr/bin:/bin" LANG=C.UTF-8 PERSONAL_OS_LOOK_ALLOW_ROOT=1 PERSONAL_OS_LOOK_TEMPLATES="%s/desktop/data/look" PERSONAL_OS_LOOK_THEMES="%s/desktop/data/themes" PERSONAL_OS_DEFAULT_WALLPAPER="%s/default.jpg" PERSONAL_OS_CMDLINE="%s/cmdline" "%s" "%s" "$@"\n' \
+    "$G/wallpaper/home" "$T" "$REPO" "$REPO" "$G/wallpaper" "$T" "$PY" "$L" > "$G/bin/the-look-wallpaper"
+  chmod +x "$G/bin/the-look-wallpaper"
+  gui=$(PERSONAL_OS_LOOK="$G/bin/the-look-wallpaper" PERSONAL_OS_SHARE="$INC/usr/share/personal-os" PERSONAL_OS_WALLPAPERS="$WP" \
+    XDG_CONFIG_HOME="$G/cfg" timeout 240 xvfb-run -a -s "-screen 0 1280x1000x24" "$GUIPY" "$HERE/wallpaper-gui-test.py" "$BIN/personal-os-settings" "$G/wallpaper" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-wallpaper\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-wallpaper-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 90 ] && echo yes || echo no)"
 else
   printf 'skipped: the Virtual PCs and Updates pages in a window (needs GTK for Python and xvfb-run)\n'
 fi
@@ -1046,7 +1088,7 @@ check apps-conf-values "55 65 15 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/
 # the desktop starts its apps through it, and is not itself among them
 check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$T/made/.config/fuzzel/fuzzel.ini")"
 check rail-uses-the-runner 8 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$T/made/.config/waybar/config")"
-check menu-uses-the-runner 4 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
+check menu-uses-the-runner 5 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
 check desktop-itself-not-an-app 0 "$(grep -c 'personal-os-run' "$INC/etc/skel/.config/labwc/autostart" "$BIN/personal-os-desktop" | awk -F: '{s += $2} END {print s}')"
 check session-manager-may-share-out-the-processor 1 "$(grep -c '^Delegate=pids memory cpu$' "$INC/etc/systemd/system/user@.service.d/10-personal-os-apps.conf")"
 check desktop-memory-kept 1 "$(grep -c '^MemoryLow=300M$' "$INC/etc/systemd/system/session-.scope.d/10-personal-os-desktop.conf")"
@@ -1463,6 +1505,7 @@ for f in menu-active.png menu-inactive.png menu_hover-active.png menu_hover-inac
 check dial-pictures "" "$missing"
 if command -v desktop-file-validate >/dev/null 2>&1; then
   check tasks-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-tasks.desktop" 2>&1)"
+  check wallpaper-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-wallpaper.desktop" 2>&1)"
 fi
 
 # ---- 8d. the screen is not locked while a song or a video plays: personal-os-idle ---------------------
@@ -1777,12 +1820,13 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
+  check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/look-gui-test.py" 2>&1 | head -n 6)"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

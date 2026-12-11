@@ -14,9 +14,15 @@ for f in personal-os-desktop personal-os-settings personal-os-look personal-os-m
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
          /etc/personal-os/apps.conf /usr/lib/personal-os/patient-desktop.so \
-         /usr/share/applications/personal-os-settings.desktop /usr/share/personal-os/mark.png; do
+         /usr/share/applications/personal-os-settings.desktop /usr/share/applications/personal-os-wallpaper.desktop \
+         /usr/share/personal-os/mark.png /usr/share/personal-os/wallpapers/index.txt; do
   [ -s "$f" ] || stop "$f is not in the image."
 done
+# The wallpapers that come with the system: every picture the list names is there.
+while IFS='|' read -r file _rest; do
+  case $file in '#'*|'') continue ;; esac
+  [ -s "/usr/share/personal-os/wallpapers/$file" ] || stop "the wallpaper $file is not in the image."
+done < /usr/share/personal-os/wallpapers/index.txt
 
 # Settings is a Python program that uses the GTK toolkit.
 python3 -c 'import gi
