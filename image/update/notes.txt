@@ -1,21 +1,16 @@
-- Google Chrome becomes the web browser. About a minute and a half after
-  you log in, once, Personal OS asks whether to add it ("Add Chrome", "Not
-  now", "Never ask again"). Only on "Add Chrome" is anything downloaded, and
-  your password is asked once. The browser that came with Personal OS is
-  taken away after Chrome is in; the Web entry, the rail and every web
-  address then open Chrome.
-- New mouse pointers: a 3D set, "PersonalOS", for the whole desktop.
-- Less lag: the system's own background jobs (updates of the package lists,
-  clean-up of logs and disk) now work only when you are not.
-- Lock screen, Log out, Restart and Shut down are on a new Power page in
-  Settings (each asks once more); the rail has no power button.
-- A virtual PC's small screen gets a roomy wide size by itself, also on the
-  login screen; if the screen refuses a size, the next smaller is tried.
-  Settings says why a size was refused. Tip for VirtualBox: Settings of the
-  virtual PC, Display, Video Memory 128 MB.
-- The start-up menu no longer writes text lines before the start-up picture.
-- A PC program that stops at once says so in one message (and no longer opens
-  Wine's crash windows). Programs that need the computer's disks or USB
-  sticks cannot work in Wine; a virtual PC can run them.
+- A virtual PC's screen takes the size of the window that shows it each
+  time that window is made bigger or smaller, so the letters are not
+  stretched and blurred. This works when the virtual PC tells the size of
+  its window (VirtualBox with the graphics controller VBoxSVGA and View,
+  Auto-resize Guest Display on; QEMU with virtio-gpu). A size that you
+  choose in Settings, Sound and screen, stays; "Use the screen's own size"
+  lets the screen follow the window again. Tip for VirtualBox: with the
+  virtual PC shut down, Settings, Display, Video Memory 128 MB; the bigger
+  the picture that fits, the sharper the letters.
+- The message of a PC program that stops at once no longer says "-21585
+  seconds" when the clock of a virtual PC is put right just after the
+  start.
+- The file manager names the kinds of files in Personal OS's own words
+  ("PC program", "PC installer package", "Phone app package", ...).
 
-Log out and in once to see the pointers and the new rail.
+Log out and in once for the screen to follow the window.

@@ -337,6 +337,8 @@ pump(1.5)
 page = app.page_boxes["sound"]
 check("virtual-pc-says-it-stretches", True, any(t.startswith("This is a virtual PC: the program that shows it stretches the picture") for t in texts(page)))
 check("virtual-pc-says-the-shape-to-choose", True, any("16:9 fills a full screen on most monitors" in t for t in texts(page)))
+check("virtual-pc-says-the-screen-follows-the-window", True, any("the screen takes that size by itself, unless you choose one here" in t for t in texts(page)))
+check("virtual-pc-says-that-a-stretched-picture-is-blurred", True, any("a stretched picture looks blurred" in t for t in texts(page)))
 check("virtual-pc-still-lists-the-sizes", 4, len(entries(combo(page)[0])))
 new_state()
 app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])

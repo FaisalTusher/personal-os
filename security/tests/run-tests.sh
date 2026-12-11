@@ -2972,6 +2972,7 @@ web browser program says: chromium
 web addresses open with: personal-os-browser.desktop; web pages: personal-os-browser.desktop
 the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2
 the Web button of the rail: personal-os-run personal-os-browser
+words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; kinds that name another system: 0 of 971
 adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
 the offer to add Chrome, in the live session or after an answer: status 0
 running calamares: 1
@@ -3024,6 +3025,8 @@ for what, report, uefi, with_chrome, finished in (
         ("the rail's Web button starts Chromium itself", good.replace("the Web button of the rail: personal-os-run personal-os-browser", "the Web button of the rail: personal-os-run chromium"), True, False, True),
         ("no password action for adding Chrome", good.replace("the password action: org.personal-os.browser-install", "the password action: "), True, False, True),
         ("the offer to add Chrome speaks in the live session", good.replace("after an answer: status 0", "after an answer: status 1"), True, False, True),
+        ("the file manager says another word for a program", good.replace("words for kinds of files: PC program /", "words for kinds of files: Windows or DOS program /"), True, False, True),
+        ("a kind of file still names another system", good.replace("name another system: 0 of 971", "name another system: 3 of 971 (application/x-ms-ne-executable, message/x-gnu-rmail)"), True, False, True),
         ("no picture of the screen", good.replace("exit status 0; 89504e470d0a1a0a;", "exit status 1; ;"), True, False, True),
         ("a picture that is not a PNG", good.replace("89504e470d0a1a0a", "ffd8ffe000104a46"), True, False, True),
         ("the lock thinks that something plays", good.replace("with nothing playing: exit status 1", "with nothing playing: exit status 0"), True, False, True),
@@ -3094,6 +3097,8 @@ a browser's own entry stays in the menu: web browser: the Web entry or the hidin
 the rail's Web button starts Chromium itself: web browser: the rail's Web button does not start the web browser program
 no password action for adding Chrome: web browser: adding Chrome is not set up (password action or add-on missing)
 the offer to add Chrome speaks in the live session: web browser: the offer to add Chrome did not stay quiet
+the file manager says another word for a program: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
+a kind of file still names another system: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
 no picture of the screen: the program for a picture of the screen made no picture
 a picture that is not a PNG: the program for a picture of the screen made no picture
 the lock thinks that something plays: the lock thinks that something plays when nothing does
@@ -3286,6 +3291,7 @@ web browser program says: chromium
 web addresses open with: personal-os-browser.desktop; web pages: personal-os-browser.desktop
 the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2
 the Web button of the rail: personal-os-run personal-os-browser
+words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; kinds that name another system: 0 of 971
 adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
 the offer to add Chrome, in the live session or after an answer: status 0
 login manager: active; its screen still running: 0; text login on the first console: inactive

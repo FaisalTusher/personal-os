@@ -403,6 +403,24 @@ ensure_mono() {
   return 0
 }
 
+# up_seconds: whole seconds since this computer started, from the kernel's own count. The clock is not used to
+# measure how long a program ran: a virtual PC starts with the time of the computer it runs on, and a few seconds
+# later the network sets the clock right, a jump of hours either way (a program was once said to have ended after
+# -21585 seconds). The kernel's count does not jump. Where it cannot be read, the clock is used.
+up_seconds() {
+  _up_file=${PERSONAL_OS_UPTIME_FILE:-/proc/uptime}
+  if [ -r "$_up_file" ]; then
+    _up_first=
+    IFS=' ' read -r _up_first _ < "$_up_file" || true
+    _up_first=${_up_first%%.*}
+    case $_up_first in
+      ''|*[!0-9]*) ;;
+      *) printf '%s\n' "$_up_first"; return 0 ;;
+    esac
+  fi
+  date +%s
+}
+
 # quick_stop CODE SECONDS: a PC program that ends in its first seconds with a failure code has most likely not been
 # able to run here. Say so in plain words: on the terminal that it was started from, or, when there is none (the
 # file manager started it), in a small window. A program that was ended by a signal (code 129 to 159: the person
@@ -410,6 +428,8 @@ ensure_mono() {
 quick_stop() {
   [ "$1" -ne 0 ] || return 0
   if [ "$1" -gt 128 ] && [ "$1" -le 159 ]; then return 0; fi
+  # the clock can have been set during the run (see up_seconds), and a duration below nothing is nonsense
+  if [ "$2" -lt 0 ]; then set -- "$1" 0; fi
   [ "$2" -le "${PERSONAL_OS_QUICK_STOP_SECONDS:-20}" ] || return 0
   _qs_name=${ABS##*/}
   _qs_text="$_qs_name ended after $2 second(s), with the code $1. If you did not close it yourself, it could not work here. Some PC programs cannot: mostly those that need to reach the computer's disks, USB sticks or other devices (a program that writes USB sticks, for example) or that need a driver of their own. A virtual PC (Settings, Virtual PCs) can run a whole other system for them."
@@ -818,11 +838,11 @@ fi
 
 if [ "$LAYER" = wine ]; then
   # Not "exec": this program waits, to be able to say so when a PC program stops at once.
-  _started=$(date +%s)
+  _started=$(up_seconds)
   # shellcheck disable=SC2086
   eval "$RUNNER$CMDSTR"
   _code=$?
-  quick_stop "$_code" $(( $(date +%s) - _started ))
+  quick_stop "$_code" $(( $(up_seconds) - _started ))
   exit "$_code"
 fi
 

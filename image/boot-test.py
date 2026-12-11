@@ -1706,6 +1706,15 @@ try:
     print(json.load(open(sys.argv[1]))["custom/web"]["on-click"])
 except Exception as error:
     print("unreadable:", error)' "/home/${U:-user}/.config/waybar/config" 2>&1 | head -n 1 | cut -c 1-160)"
+echo "words for kinds of files: $(python3 -c 'import re
+try:
+    from gi.repository import Gio
+    said = [Gio.content_type_get_description(Gio.content_type_guess(name, None)[0]) for name in ("x.exe", "x.msi", "x.apk", "x.deb", "x.lnk")]
+    every = Gio.content_types_get_registered()
+    named = [kind for kind in every if re.search(r"(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|MacOS|iOS|iPadOS|iPhone|Fedora|openSUSE|FreeBSD|OpenBSD|NetBSD|ChromeOS|CentOS|LineageOS|Mac OS|OS X|Red Hat|Chrome OS)([^A-Za-z0-9_]|$)", Gio.content_type_get_description(kind) or "")]
+    print(" / ".join(said) + "; kinds that name another system: %d of %d" % (len(named), len(every)) + ((" (" + ", ".join(named[:4]) + ")") if named else ""))
+except Exception as error:
+    print("unreadable:", error)' 2>&1 | head -n 1 | cut -c 1-300)"
 echo "adding Chrome needs the administrator: $(asuser personal-os-browser-install 2>&1 | head -n 1 | cut -c 1-90); the password action: $(pkaction --action-id org.personal-os.browser-install 2>&1 | head -n 1); the add-on for Chrome: $(find /usr/share/chromium/extensions/personal-os-platform -maxdepth 1 -type f -printf '%f ' 2>/dev/null)"
 echo "the offer to add Chrome, in the live session or after an answer: status $(asuser personal-os-browser --offer >/dev/null 2>&1; echo $?)"
 """
@@ -2540,6 +2549,9 @@ def judge_browser(report):
             (r"^the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2$",
              "the Web entry or the hiding of the browsers' own entries is wrong"),
             (r"^the Web button of the rail: personal-os-run personal-os-browser\s*$", "the rail's Web button does not start the web browser program"),
+            (r"^words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; "
+             r"kinds that name another system: 0 of [1-9][0-9]*$",
+             "the file manager's words for kinds of files are not Personal OS's, or a kind still names another system"),
             (r"^adding Chrome needs the administrator: personal-os-browser-install: this changes the system.*; the password action: "
              r"org\.personal-os\.browser-install; the add-on for Chrome: .*manifest\.json", "adding Chrome is not set up (password action or add-on missing)"),
             (r"^the offer to add Chrome, in the live session or after an answer: status 0$", "the offer to add Chrome did not stay quiet")):

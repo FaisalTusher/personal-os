@@ -1346,10 +1346,13 @@ def start_screen():
     """The size of the picture on the screen that was chosen in Settings (Sound and screen), put back; and in a
     virtual PC, a small squarish screen made roomy and wide (personal-os-screen start says when, and does nothing
     at all on other computers when no size was chosen). It is done first of all, so that everything that starts
-    after it (the rail, the picture) starts at the size it keeps."""
+    after it (the rail, the picture) starts at the size it keeps. Then, in the background, the program that gives the
+    screen of a virtual PC the size of the window that shows it each time that window changes (personal-os-screen
+    follow ends at once on any other computer)."""
     if not in_session() or not shutil.which("personal-os-screen"):
         return
     quiet(["personal-os-screen", "start"])
+    quiet(["personal-os-screen", "follow"], wait=False)
 
 
 def start_browser_offer():

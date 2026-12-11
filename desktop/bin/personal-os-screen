@@ -9,6 +9,8 @@ Usage: personal-os-screen list                  the screens, the sizes each one 
        personal-os-screen start                 what the desktop does when it starts: puts the chosen sizes back, and in a
                                                 virtual PC gives a small, squarish screen a roomy wide size
        personal-os-screen reset [OUTPUT]        forget the chosen size: the screen goes back to its own
+       personal-os-screen follow                stays (in a virtual PC only) and gives the screen the size of the window
+                                                of the virtual PC each time that window is made bigger or smaller
 
 SIZE is WIDTHxHEIGHT (1280x720) or WIDTHxHEIGHT@HERTZ (1920x1080@60), or "auto" for the size the screen itself
 recommends. A size that the screen does not list is tried as it is: a virtual screen often takes any size.
@@ -26,11 +28,22 @@ pixels of the squarish one: a smaller picture of the right shape looks better th
 A screen that is already roomy or already wide, a real computer's screen, and every size that was chosen are left
 alone. The pick is not written to the file: it is made again each time.
 
+A virtual PC that knows the size of its window (VirtualBox with the graphics controller VBoxSVGA and "Auto-resize Guest
+Display" on in its View menu, QEMU with virtio-gpu) tells the kernel that size as the one it recommends, and says so again
+each time the window is made bigger or smaller. The desktop's compositor reads that size once, when the screen is found,
+so "follow" reads it from the kernel each time the kernel says that a screen changed, and gives the screen that size: the
+picture then is as big as the window, with nothing stretched. A screen that has a size chosen in Settings stays at that
+size; "follow" does nothing on a real computer, and it ends by itself when the desktop is gone.
+
 Exit codes: 0 done, 1 the screen did not take it or nothing to do, 2 bad usage, 3 no desktop or no wlr-randr.
 """
+import fcntl
+import glob
 import json
 import os
 import re
+import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -49,6 +62,9 @@ MIN_SHARE = 0.5                       # a wide size needs at least this share of
 WIDE_SHAPES = ((1.7, 1.85), (1.55, 1.65))    # 16:9, then 16:10: the shapes of nearly every window and screen
 TRY_AT_MOST = 6                       # sizes that are tried, one after the other, when the screen refuses some
 TRY_SECONDS = 40                      # and the time they may take altogether
+DRM_DIR = os.environ.get("PERSONAL_OS_DRM_DIR", "/sys/class/drm")     # where the kernel lists the sizes of each screen
+FOLLOW_QUIET = 0.5                    # seconds without a new message of the kernel before "follow" looks at the screens
+FOLLOW_ALIVE = 30.0                   # seconds between two looks at whether the desktop is still there
 
 
 class Bad(Exception):
@@ -407,6 +423,166 @@ def cmd_start():
     return 0
 
 
+def kernel_size(name):
+    """The size that the kernel lists first for a screen, which is the one that it recommends: in a virtual PC that knows
+    the size of its window, that size. The compositor keeps the list that it read when the screen was found, so this is
+    read from the kernel again -> "WIDTHxHEIGHT", or "" when it cannot be read"""
+    for path in sorted(glob.glob(os.path.join(glob.escape(DRM_DIR), "card*-" + glob.escape(name), "modes"))):
+        try:
+            with open(path, encoding="ascii", errors="replace") as handle:
+                first = handle.readline().strip()
+        except OSError:
+            continue
+        found = re.fullmatch(r"([0-9]{3,5})x([0-9]{3,5})[a-z]?", first)
+        if found:
+            try:
+                return check_size("%sx%s" % (found.group(1), found.group(2)))[0]
+            except Bad:
+                return ""
+    return ""
+
+
+def preferred_size(output):
+    """the size that the compositor lists as the screen's own, or "" """
+    for mode in output["modes"]:
+        if mode["preferred"]:
+            return mode["size"]
+    return ""
+
+
+def drm_event(data):
+    """true when a message of the kernel (bytes) says that something about a screen changed"""
+    fields = data.split(b"\0")
+    return b"SUBSYSTEM=drm" in fields and (b"ACTION=change" in fields or b"ACTION=add" in fields)
+
+
+def follow_step(seen):
+    """Look at the screens once. A screen of which the recommended size is not the one of the look before (the window
+    of the virtual PC was made bigger or smaller) is given that size, unless a size was chosen for it in Settings or a
+    size is waiting to be kept. The first look only notes the sizes, so what "start" did stays. `seen` is the sizes of the
+    look before, by the name of the screen -> how many screens were changed, or -1 when the desktop did not answer"""
+    try:
+        found = outputs()
+    except Bad:
+        return -1
+    chosen = read_conf()
+    changed = 0
+    for output in found:
+        if not output["enabled"]:
+            continue
+        name = output["name"]
+        wish = kernel_size(name) or preferred_size(output)
+        if not wish:
+            continue
+        before = seen.get(name)
+        if before is None or wish == before:
+            seen[name] = wish
+            continue
+        mine = chosen.get(name)
+        if mine and mine != "auto":
+            seen[name] = wish          # a chosen size stays; a later "use the screen's own size" starts from this one
+            continue
+        if os.path.exists(pending_path()):
+            continue                   # a size that is being tried is not touched; the next message of the kernel is looked at again
+        seen[name] = wish
+        now = current(output)
+        if now and now["size"] == wish:
+            continue
+        worked, _text = apply_size(output, wish)
+        if worked:
+            changed += 1
+    return changed
+
+
+def follow_lock():
+    """one of these at a time for each person -> the open lock file (keep it open), or None when another one holds it"""
+    folder = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not folder or not os.path.isdir(folder):
+        folder = tempfile.gettempdir()
+    try:
+        handle = open(os.path.join(folder, "personal-os-screen-follow-%d.lock" % os.getuid()), "a", encoding="ascii")
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return None
+    return handle
+
+
+def desktop_alive():
+    """false when the desktop that this was started in is gone (its socket is not there any more)"""
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    if not display:
+        return True
+    path = display if os.path.isabs(display) else os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), display)
+    return os.path.exists(path)
+
+
+def open_kernel_messages():
+    """the kernel's own messages about devices, which anybody may read -> a socket, or None when this computer has none"""
+    try:
+        sock = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 15)       # 15: NETLINK_KOBJECT_UEVENT
+        sock.bind((0, 1))                                                    # group 1: the kernel's own
+        sock.setblocking(False)
+        return sock
+    except (OSError, AttributeError):
+        return None
+
+
+def drain(sock):
+    """read everything that waits on the socket -> true when any of it was about a screen"""
+    about_screens = False
+    while True:
+        try:
+            data = sock.recv(16384)
+        except (BlockingIOError, InterruptedError):
+            return about_screens
+        except OSError:
+            return about_screens
+        if not data:
+            return about_screens
+        if drm_event(data):
+            about_screens = True
+
+
+def cmd_follow():
+    if not in_virtual_pc():
+        return 0
+    lock = follow_lock()
+    if lock is None:
+        return 0
+    try:
+        poll = float(os.environ.get("PERSONAL_OS_SCREEN_POLL", "0") or 0)
+        limit = int(os.environ.get("PERSONAL_OS_SCREEN_FOLLOW_STEPS", "0") or 0)
+    except ValueError:
+        poll, limit = 0.0, 0
+    sock = None if poll > 0 else open_kernel_messages()
+    if sock is None and poll <= 0:
+        poll = 2.0                     # no messages from the kernel to wait for: look every two seconds
+    seen = {}
+    if follow_step(seen) < 0:
+        return 0                       # no desktop to follow
+    steps, silent = 0, 0
+    while True:
+        if sock is not None:
+            if not select.select([sock], [], [], FOLLOW_ALIVE)[0]:
+                if not desktop_alive():
+                    return 0
+                continue
+            if not drain(sock):
+                continue
+            time.sleep(FOLLOW_QUIET)   # a resize comes as several messages
+            drain(sock)
+        else:
+            time.sleep(poll)
+            if not desktop_alive():
+                return 0
+        silent = silent + 1 if follow_step(seen) < 0 else 0
+        steps += 1
+        if silent >= 3 and not desktop_alive():
+            return 0
+        if limit and steps >= limit:
+            return 0
+
+
 def cmd_reset(name):
     found = outputs()
     chosen = read_conf()
@@ -445,6 +621,8 @@ def main(arguments):
             return cmd_revert_after(rest[0], rest[1])
         if command == "start" and not rest:
             return cmd_start()
+        if command == "follow" and not rest:
+            return cmd_follow()
         if command == "reset" and len(rest) <= 1:
             if rest and not NAME_RE.fullmatch(rest[0]):
                 raise Bad("'%s' is not the name of a screen" % rest[0], 2)
