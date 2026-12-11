@@ -360,6 +360,8 @@ def value_tests():
         ("rail.items", "orb,clock", "orb,clock"), ("rail.items", " ORB , clock ", "orb,clock"), ("rail.items", "", ""),
         ("launcher.icons", "Papirus-Dark", "Papirus-Dark"), ("gtk.cursor", "", ""), ("gtk.cursor", "Bibata-Modern", "Bibata-Modern"),
         ("wallpaper.mode", "Fit", "fit"),
+        ("launcher.margin", "0", "0"), ("launcher.margin", "12px", "12"), ("launcher.margin", " 300 ", "300"),
+        ("launcher.anchor", "Top-Right", "top-right"), ("launcher.anchor", "bottom", "bottom"), ("launcher.anchor", "center", "center"),
     ]
     for at, (name, text, want) in enumerate(good):
         eq("accepts-%s-%d" % (name, at), want, val(name, text))
@@ -384,7 +386,9 @@ def value_tests():
            ("app.web", ""), ("app.web", "a;b"), ("app.web", "$(touch x)"), ("app.web", "`id`"), ("app.web", "'unclosed"),
            ("app.web", "x" * 201), ("app.web", "|cat"), ("app.web", "a\nb"),
            ("rail.items", "orb,evil"), ("rail.items", "orb,orb"), ("rail.items", "orb;clock"), ("rail.items", "ORB,orb"),
-           ("launcher.icons", "a;b"), ("launcher.icons", "../x"), ("gtk.cursor", "a b;c")]
+           ("launcher.icons", "a;b"), ("launcher.icons", "../x"), ("gtk.cursor", "a b;c"),
+           ("launcher.margin", "-1"), ("launcher.margin", "301"), ("launcher.margin", "abc"), ("launcher.margin", ""),
+           ("launcher.anchor", "middle"), ("launcher.anchor", "bottom left"), ("launcher.anchor", ""), ("launcher.anchor", "bottom-left; x")]
     for at, (name, text) in enumerate(bad):
         ok("refuses-%s-%d" % (name, at), refuses(name, text), repr(text))
     ok("refuses-something-that-is-not-text", refuses("rail.button", 5) and refuses("color.accent", None) and refuses("rail.items", ["orb"]))
@@ -1055,6 +1059,32 @@ def program_tests():
     has("launcher-opacity", fuzzel, r"^background=[0-9a-f]{6}cc$")
     has("launcher-font", fuzzel, r"^font=Noto Sans:size=15$")
     setup(home, "reset", "launcher")
+    # the launcher as it comes (the Start menu): small, at the bottom of the screen, beside the rail, an entry measured in pixels
+    fuzzel = read(cfg(home, "fuzzel", "fuzzel.ini"))
+    has("launcher-original-place", fuzzel, r"^anchor=bottom-left$")
+    has("launcher-original-distance-x", fuzzel, r"^x-margin=6$")
+    has("launcher-original-distance-y", fuzzel, r"^y-margin=6$")
+    has("launcher-original-entry-height-is-in-pixels", fuzzel, r"^line-height=24px$")
+    has("launcher-original-width", fuzzel, r"^width=24$")
+    has("launcher-original-lines", fuzzel, r"^lines=6$")
+    has("launcher-original-text", fuzzel, r"^font=Inter Variable:size=11$")
+    has("launcher-original-pads", fuzzel, r"^horizontal-pad=12$")
+    has("launcher-original-corners", fuzzel, r"^radius=12$")
+    # about half of what it was (40 letters, 8 entries of 30 points, text of 13 points, pads of 22 and 18 px)
+    width, lines, line = (int(M.KEYS[n].default) for n in ("launcher.width", "launcher.lines", "launcher.line"))
+    ok("launcher-is-about-half-as-wide-as-before", 40 * 0.55 <= width <= 40 * 0.65, width)
+    ok("launcher-entries-take-about-half-the-height-of-before", 8 * 40 * 0.4 <= lines * line <= 8 * 40 * 0.55, lines * line)
+    # a place and a distance of your own; the entry stays measured in pixels
+    setup(home, "set", "launcher.anchor", "top-right", "launcher.margin", "30", "launcher.line", "40")
+    fuzzel = read(cfg(home, "fuzzel", "fuzzel.ini"))
+    has("launcher-place-of-your-own", fuzzel, r"^anchor=top-right$")
+    has("launcher-distance-of-your-own-x", fuzzel, r"^x-margin=30$")
+    has("launcher-distance-of-your-own-y", fuzzel, r"^y-margin=30$")
+    has("launcher-entry-height-of-your-own-in-pixels", fuzzel, r"^line-height=40px$")
+    setup(home, "set", "launcher.anchor", "center")
+    has("launcher-in-the-middle-when-you-ask", read(cfg(home, "fuzzel", "fuzzel.ini")), r"^anchor=center$")
+    setup(home, "reset", "launcher")
+    has("launcher-back-at-the-bottom-after-a-reset", read(cfg(home, "fuzzel", "fuzzel.ini")), r"^anchor=bottom-left$")
     # the notices
     setup(home, "set", "notices.anchor", "bottom-left", "notices.width", "400", "notices.timeout", "0")
     mako = read(cfg(home, "mako", "config"))

@@ -11,13 +11,16 @@ lines=@launcher.lines@
 horizontal-pad=@launcher.pad.x@
 vertical-pad=@launcher.pad.y@
 inner-pad=@launcher.pad.inner@
-line-height=@launcher.line@
+line-height=@launcher.line@px
 terminal=@app.terminal@ -e
 # every program started from here gets a compartment of its own, so that one
 # greedy app cannot take the whole computer (see personal-os-run)
 launch-prefix=personal-os-run
 layer=overlay
 anchor=@launcher.anchor@
+# how far from the edge of the screen (px); the room that the rail keeps is not part of the screen here, so the list never covers the rail
+x-margin=@launcher.margin@
+y-margin=@launcher.margin@
 
 [colors]
 background=@launcher.bg:hex@@launcher.opacity:alpha@

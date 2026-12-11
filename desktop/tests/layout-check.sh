@@ -13,8 +13,11 @@
 #   --browser   also: the web browser's own window, started in the ways a person starts it
 #   --screen    also: the program that changes the size of the screen (personal-os-screen), with the real wlr-randr
 #   --buttons   also: does the web browser draw the window buttons that the look asks for? (needs --browser)
+#   --launcher  also: the Start menu, with the real launcher (fuzzel): is its window about half as big as the one of
+#               before version 0.2.6, at the bottom of the screen, beside the rail and not on it, and does the
+#               power button's short list stay in the middle? (also: does the launcher accept the file the look makes?)
 #
-# Needs: labwc waybar grim wlr-randr dbus-run-session python3 with gi (Gtk 3) and PIL (--browser: chromium).
+# Needs: labwc waybar grim wlr-randr dbus-run-session python3 with gi (Gtk 3) and PIL (--browser: chromium; --launcher: fuzzel).
 # --install-share puts the pictures and themes of the image into /usr/share (for a throw-away machine only).
 # Changes nothing else outside the --out folder (a new temporary folder when not given); stops only the
 # programs it started.
@@ -33,6 +36,7 @@ RESTART=0
 BROWSER=0
 SCREEN=0
 BUTTONS=0
+LAUNCHER=0
 while [ $# -gt 0 ]; do
   case $1 in
     --variants) VARIANTS=$2; shift ;;
@@ -43,6 +47,7 @@ while [ $# -gt 0 ]; do
     --browser) BROWSER=1 ;;
     --screen) SCREEN=1 ;;
     --buttons) BUTTONS=1 ;;
+    --launcher) LAUNCHER=1 ;;
     *) echo "layout-check.sh: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -357,6 +362,83 @@ screen_check() {
   set_size "$_v" "$SIZE"
 }
 
+# launcher_say NAME EXPECTED ACTUAL: one line, and a bad one is counted
+launcher_say() {
+  if [ "$2" = "$3" ]; then printf 'launcher  %-34s ok (%s)\n' "$1" "$3"
+  else printf 'launcher  %-34s WRONG: wanted %s, got %s\n' "$1" "$2" "$3"; BAD=$((BAD + 1)); fi
+}
+
+# launcher_check NAME HOME: the Start menu, with the real launcher. Four pictures of the same screen: nothing open; the
+# launcher as it was before version 0.2.6 (written out here: a big window in the middle); the launcher as the look
+# makes it now (the file in HOME); the short list of the power button. layout-probe.py says what the pictures show.
+launcher_check() {
+  _v=$1; _home=$2
+  if ! command -v fuzzel >/dev/null 2>&1; then echo "launcher  fuzzel is not installed here"; BAD=$((BAD + 1)); return; fi
+  echo "launcher  version: $(fuzzel --version 2>&1 | head -n 1)"
+  _ini=$_home/.config/fuzzel/fuzzel.ini
+  if [ ! -f "$_ini" ]; then echo "launcher  no fuzzel/fuzzel.ini in the home folder of this desktop"; BAD=$((BAD + 1)); return; fi
+  echo "launcher  the made file says: $(grep -E '^(font|width|lines|line-height|anchor|x-margin|y-margin|horizontal-pad|vertical-pad|inner-pad)=' "$_ini" | tr '\n' ' ')"
+  # does the launcher itself take the file (every line a line that it knows)?
+  fuzzel --check-config --config="$_ini" >"$OUT/launcher-check-config.log" 2>&1; launcher_say check-config-exit 0 $?
+  head -n 6 "$OUT/launcher-check-config.log" | cut -c 1-200 | sed 's/^/launcher  said: /'
+  # a list of programs of our own, so that the list is full in a container that has few
+  _apps=$SCRATCH/launcher-apps
+  rm -rf "$_apps"; mkdir -p "$_apps/applications"
+  _n=1
+  while [ "$_n" -le 14 ]; do
+    printf '[Desktop Entry]\nType=Application\nName=Test program %02d\nExec=true\n' "$_n" > "$_apps/applications/test-$_n.desktop"
+    _n=$((_n + 1))
+  done
+  # the launcher of before: in the middle, 40 letters wide, 8 entries, text of 13 points, an entry of 30 points
+  # (that is how the launcher reads the number: 40 pixels)
+  _old=$SCRATCH/launcher-before.ini
+  cat > "$_old" <<EOT
+[main]
+font=Inter Variable:size=13
+width=40
+lines=8
+horizontal-pad=22
+vertical-pad=18
+inner-pad=10
+line-height=30
+layer=overlay
+anchor=center
+
+[colors]
+background=131d2df7
+text=eef3faff
+match=f2d48aff
+selection=243249ff
+selection-text=ffffffff
+border=6cc4ffff
+
+[border]
+width=2
+radius=18
+EOT
+  grim "$OUT/$_v-launcher-before.png" 2>/dev/null
+  for _case in old new power; do
+    case $_case in
+      old)   XDG_DATA_DIRS="$_apps:/usr/share" fuzzel --config="$_old" >"$OUT/launcher-$_case.log" 2>&1 & ;;
+      new)   XDG_DATA_DIRS="$_apps:/usr/share" fuzzel --config="$_ini" >"$OUT/launcher-$_case.log" 2>&1 & ;;
+      power) printf 'Lock\nLog out\nRestart\nShut down\n' | XDG_DATA_DIRS="$_apps:/usr/share" fuzzel --config="$_ini" --dmenu --lines 4 --width 18 --prompt '' --anchor center >"$OUT/launcher-$_case.log" 2>&1 & ;;
+    esac
+    _fz=$!
+    sleep 5
+    grim "$OUT/$_v-launcher-$_case.png" 2>/dev/null
+    kill "$_fz" 2>/dev/null; wait "$_fz" 2>/dev/null
+    sleep 2
+  done
+  "$MEASURE_PYTHON" "$PROBE" launcher "$OUT/$_v-launcher-before.png" "$OUT/$_v-launcher-old.png" "$OUT/$_v-launcher-new.png" \
+    "$OUT/$_v-launcher-power.png" > "$OUT/launcher-measure.txt" 2>&1
+  _rc=$?
+  cat "$OUT/launcher-measure.txt"
+  if [ "$_rc" -ne 0 ]; then BAD=$((BAD + 1)); fi
+  for _case in old new power; do
+    echo "launcher  what the launcher said ($_case): $(head -n 3 "$OUT/launcher-$_case.log" | tr '\n' '|' | cut -c 1-300)"
+  done
+}
+
 # buttons_check NAME HOME: does the web browser draw the window buttons that the look asks for? Two pictures of the
 # same browser window: the layout of the buttons in the files of the look is "only the close button", then
 # "put away, full size, close". Where the two pictures differ is where the buttons are.
@@ -428,6 +510,10 @@ for V in $VARIANTS; do
   if [ "$SCREEN" -eq 1 ] && [ -z "${SCREEN_DONE:-}" ]; then
     SCREEN_DONE=1
     screen_check "$V" "$H"
+  fi
+  if [ "$LAUNCHER" -eq 1 ] && [ -z "${LAUNCHER_DONE:-}" ]; then
+    LAUNCHER_DONE=1
+    launcher_check "$V" "$H"
   fi
   if [ "$RESTART" -eq 1 ]; then
     after_rail_change "$V" "$H" reconfigure
