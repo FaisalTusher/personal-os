@@ -1018,6 +1018,16 @@ while True:
     size += 32
     print("%d MB after %.1f s" % (size, time.time() - start), flush=True)
 EOF
+# What is busy while nothing is asked of the computer: watched for ten seconds (the second picture
+# of "top" covers the whole ten seconds), the programs that took the processor most, and the
+# plain total. Only reported: a list like this shows what makes a quiet computer feel busy.
+sleep 5
+top -b -n 2 -d 10 -w 200 2>/dev/null | awk '
+  /^top - /          { n++ }
+  n == 2 && /^%Cpu/  { sub(/^%Cpu[(]s[)]: */, ""); print "at rest: the processor: " $0 }
+  n == 2 && $1 ~ /^[0-9]+$/ && $9 + 0 >= 0.5 { c++; if (c <= 6) printf "at rest: busy: %s%% of one processor, %s\n", $9, $12 }
+  END { if (n == 2 && !c) print "at rest: busy: nothing takes as much as half a percent of a processor" }'
+echo "at rest: memory: $(free -m | sed -n 2p | tr -s ' ')  swap in use: $(free -m | sed -n 3p | awk '{print $3}') MB"
 # probe: how long a small window program takes to open and close, in ms
 probe() { _t=$(date +%s%N); asuser timeout 120 foot -e true >/dev/null 2>&1; echo $(( ($(date +%s%N) - _t) / 1000000 )); }
 # longest_pause FILE: the longest wait between two ticks of the clock, beyond its own 100 ms

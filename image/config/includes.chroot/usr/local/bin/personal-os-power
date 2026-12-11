@@ -1,13 +1,33 @@
 #!/bin/sh
-# personal-os-power - the power button of the panel: a short list to lock the
-# screen, log out, restart or shut down.
+# personal-os-power - lock the screen, log out, restart or shut down.
+#
+# Without a word it shows a short list (Ctrl + Alt + Delete brings it). The rail has no
+# button for it from the start: these four are kept out of the front, in Settings, under
+# Power, where each of them asks once more before it does anything.
 #
 # The list is shown with the launcher (fuzzel), so it looks like the rest of
 # the desktop. Closing it without choosing does nothing.
 #
-# Exit codes: 0 done or nothing chosen, 3 the launcher is not installed.
+# With a word it does that one thing at once, without a list: lock, logout, restart or
+# shutdown. (Settings calls it this way, after its own question.)
+#
+# Exit codes: 0 done or nothing chosen, 2 a word that is none of the four (or more than
+# one word), 3 the launcher is not installed.
 
 PROG=personal-os-power
+
+if [ "$#" -gt 0 ]; then
+  if [ "$#" -eq 1 ]; then
+    case $1 in
+      lock)     exec swaylock -f ;;
+      logout)   exec labwc --exit ;;
+      restart)  exec systemctl reboot ;;
+      shutdown) exec systemctl poweroff ;;
+    esac
+  fi
+  printf '%s: say one of: lock, logout, restart, shutdown (or nothing, for the list)\n' "$PROG" >&2
+  exit 2
+fi
 
 if ! command -v fuzzel >/dev/null 2>&1; then
   printf '%s: the launcher (fuzzel) is not installed\n' "$PROG" >&2

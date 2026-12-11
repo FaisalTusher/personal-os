@@ -1,0 +1,220 @@
+#!/bin/sh
+# exe-check.sh - do well-known .exe programs start under Debian 13's Wine, the way the .exe layer sets it up?
+#
+# People try the same few programs first: a small tool they have downloaded, a text editor, an SSH client, a USB writer.
+# This script puts the packages of the .exe layer on a throw-away Debian 13 as the switch program does (no recommended
+# packages, the 32-bit side added), makes a ".exe drive" the way open-app does (wineboot --init, with the .NET and
+# web-page add-ons off) and starts each program for a while on a screen that is only in memory (Xvfb): first plainly, then
+# in this system's sandbox (when the container lets the sandbox be made). Of each it prints whether it was still running,
+# the titles of the windows it opened and what Wine said about it. A picture of the screen is printed (as text) for the
+# ones that did not show a window of their own, so that a crash message can be read.
+#
+# It changes nothing in the project. It is meant for a container that is thrown away, as administrator, with a network;
+# the programs are downloaded from their makers' own pages and run only there.
+#
+# Usage (inside the container):  sh desktop/tests/exe-check.sh [--out DIR] [--recommends]
+#   --recommends  also run again with Wine's recommended packages installed (what a plain "apt install wine" brings)
+set -u
+
+OUT=/tmp/exe-check
+RECOMMENDS=0
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --out) OUT=${2:?}; shift 2 ;;
+    --recommends) RECOMMENDS=1; shift ;;
+    *) echo "exe-check: unknown word $1" >&2; exit 2 ;;
+  esac
+done
+[ "$(id -u)" = 0 ] || { echo "exe-check: run it as administrator, in a container made to be thrown away" >&2; exit 2; }
+REPO=$(cd "$(dirname "$0")/../.." && pwd -P)
+MODULE=$REPO/desktop/modules/exe.module
+SANDBOX=$REPO/launcher/bin/personal-os-sandbox
+PACKAGES=$(sed -n 's/^PACKAGES="\(.*\)"$/\1/p' "$MODULE" | head -n 1)
+[ -n "$PACKAGES" ] || { echo "exe-check: no PACKAGES line in $MODULE" >&2; exit 2; }
+mkdir -p "$OUT/dl" "$OUT/pics"
+DL=$OUT/dl
+
+export DEBIAN_FRONTEND=noninteractive
+dpkg --add-architecture i386
+apt-get -o Acquire::Retries=5 update >/dev/null 2>&1 || { echo "apt-get update failed"; exit 1; }
+echo "--- the packages of the .exe layer: $PACKAGES"
+# shellcheck disable=SC2086  # the list is words on purpose
+apt-get -o Acquire::Retries=5 install -y --no-install-recommends $PACKAGES >/tmp/layer.log 2>&1 \
+  || { echo "install of the layer FAILED"; tail -n 10 /tmp/layer.log | cut -c 1-200; exit 1; }
+apt-get -o Acquire::Retries=5 install -y --no-install-recommends xvfb xauth x11-utils x11-apps xdotool imagemagick \
+  bubblewrap curl ca-certificates unzip python3 procps gcc-mingw-w64-x86-64 >/tmp/tools.log 2>&1 \
+  || { echo "install of the tools FAILED"; tail -n 10 /tmp/tools.log | cut -c 1-200; exit 1; }
+echo "wine: $(wine --version 2>&1 | head -n 1)   bubblewrap: $(bwrap --version 2>&1 | head -n 1)"
+
+# an ordinary user runs the programs, as on the real system (the sandbox and Wine refuse to run as administrator)
+if ! id tester >/dev/null 2>&1; then useradd -m -s /bin/sh tester; fi
+chown -R tester "$OUT"
+
+# ---- the programs ----------------------------------------------------------------------------------------------
+echo "--- getting the programs from their makers' pages"
+latest_tag() { # PROJECT-PAGE -> its latest tag, from the redirect of ".../releases/latest"
+  curl -fsSL --retry 3 --max-time 60 -o /dev/null -w '%{url_effective}' "$1/releases/latest" 2>/dev/null | sed 's|.*/tag/||'
+}
+get() { # NAME URL -> $DL/NAME (or nothing)
+  if curl -fsSL --retry 3 --max-time 180 -o "$DL/$1" "$2" 2>/dev/null && [ -s "$DL/$1" ]; then
+    echo "  got $1: $(wc -c < "$DL/$1") bytes, sha256 $(sha256sum "$DL/$1" | cut -c 1-16)..."
+  else
+    rm -f "$DL/$1"; echo "  NOT got $1 ($2)"
+  fi
+}
+RUFUS=https://github.com/pbatard/rufus
+get rufus-4.16.exe "$RUFUS/releases/download/v4.16/rufus-4.16.exe"
+tag=$(latest_tag "$RUFUS")
+if [ -n "$tag" ] && [ "$tag" != v4.16 ]; then get "rufus-${tag#v}.exe" "$RUFUS/releases/download/$tag/rufus-${tag#v}.exe"; fi
+NPP=https://github.com/notepad-plus-plus/notepad-plus-plus
+tag=$(latest_tag "$NPP")
+if [ -n "$tag" ]; then
+  get npp.zip "$NPP/releases/download/$tag/npp.${tag#v}.portable.x64.zip"
+  if [ -s "$DL/npp.zip" ]; then mkdir -p "$DL/npp" && unzip -q -o "$DL/npp.zip" -d "$DL/npp" && cp "$DL/npp/notepad++.exe" "$DL/notepad-plus-plus.exe" 2>/dev/null; fi
+fi
+get putty.exe https://the.earth.li/~sgtatham/putty/latest/w64/putty.exe
+get 7zr.exe https://www.7-zip.org/a/7zr.exe
+
+# a plain window program, made here: if even this one shows no window, the problem is the test setup, not the programs
+cat > "$DL/window.c" <<'EOF'
+#include <windows.h>
+static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
+  if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+  return DefWindowProc(w, m, a, b);
+}
+int WINAPI WinMain(HINSTANCE i, HINSTANCE p, LPSTR c, int n) {
+  WNDCLASS k = {0};
+  k.lpfnWndProc = proc; k.hInstance = i; k.lpszClassName = "probe"; k.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+  RegisterClass(&k);
+  HWND w = CreateWindow("probe", "Plain window probe", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 400, 300, 0, 0, i, 0);
+  if (!w) return 3;
+  MSG m;
+  while (GetMessage(&m, 0, 0, 0)) { TranslateMessage(&m); DispatchMessage(&m); }
+  return 0;
+}
+EOF
+if x86_64-w64-mingw32-gcc -mwindows -O1 -o "$DL/plain-window.exe" "$DL/window.c" 2>/tmp/mingw.log; then
+  echo "  made plain-window.exe"
+else
+  echo "  plain-window.exe was NOT made"; head -n 5 /tmp/mingw.log
+fi
+chown -R tester "$OUT"
+
+# ---- one run -----------------------------------------------------------------------------------------------------
+SANDBOX_WORKS=no
+run_one() { # LABEL FILE MODE(plain|sandbox) SECONDS -> prints what happened
+  label=$1; file=$2; mode=$3; secs=$4
+  work=$OUT/run-$$-$label-$mode
+  mkdir -p "$work/home" "$work/drive"
+  chown -R tester "$work"
+  cat > "$work/go.sh" <<EOF
+#!/bin/sh
+export HOME=$work/home XDG_RUNTIME_DIR=$work/run DISPLAY=:77 WINEDEBUG=err+all,fixme-all
+mkdir -p "\$XDG_RUNTIME_DIR"; chmod 700 "\$XDG_RUNTIME_DIR"
+cd "\$HOME"
+if [ "$mode" = sandbox ]; then
+  exec sh "$SANDBOX" --wineprefix "$work/drive" --ro "$file" -- wine "$file"
+else
+  export WINEPREFIX=$work/drive
+  exec wine "$file"
+fi
+EOF
+  chmod +x "$work/go.sh"
+  # the .exe drive, made the way open-app makes it (the add-ons for .NET and for web pages off, nothing said)
+  if [ "$mode" = sandbox ]; then
+    su tester -c "HOME=$work/home XDG_RUNTIME_DIR=$work/run DISPLAY=:77 WINEDLLOVERRIDES='mscoree=d;mshtml=d' WINEDEBUG=-all timeout 180 sh $SANDBOX --wineprefix $work/drive -- wineboot --init" >/dev/null 2>&1
+  else
+    su tester -c "HOME=$work/home WINEPREFIX=$work/drive DISPLAY=:77 WINEDLLOVERRIDES='mscoree=d;mshtml=d' WINEDEBUG=-all timeout 180 wineboot --init" >/dev/null 2>&1
+  fi
+  su tester -c "timeout $((secs + 20)) sh $work/go.sh" >"$work/wine.log" 2>&1 &
+  runner=$!
+  sleep "$secs"
+  ended=
+  if kill -0 "$runner" 2>/dev/null; then
+    alive=yes
+  else
+    alive=no
+    wait "$runner" 2>/dev/null; ended=" (ended with status $?)"
+  fi
+  windows=$(DISPLAY=:77 xdotool search --onlyvisible --name '.' 2>/dev/null | while read -r w; do
+    printf '[%s] ' "$(DISPLAY=:77 xdotool getwindowname "$w" 2>/dev/null | cut -c 1-50)"; done)
+  crashed=no
+  case $windows in *"Program Error"*|*"Wine Debugger"*|*"serious problem"*) crashed=YES ;; esac
+  echo "RESULT $label ($mode): still running after $secs s: $alive$ended; crash window: $crashed; windows: ${windows:-none}"
+  grep -E 'err:|Unhandled|page fault|exception' "$work/wine.log" 2>/dev/null | cut -c 1-190 | head -n 6 | sed 's/^/    wine said: /'
+  if { [ "$crashed" = YES ] || [ -z "$windows" ]; } && [ "$PICS" -lt 5 ] && [ "$label" != 7zr ]; then
+    PICS=$((PICS + 1))
+    DISPLAY=:77 import -window root -resize 640x480 "$OUT/pics/$label-$mode.png" 2>/dev/null
+    echo "PICTURE-BEGIN $label-$mode"
+    base64 "$OUT/pics/$label-$mode.png" 2>/dev/null
+    echo "PICTURE-END $label-$mode"
+  fi
+  pkill -u tester >/dev/null 2>&1
+  wait "$runner" 2>/dev/null
+  sleep 1
+}
+PICS=0
+
+# a screen in memory for all runs
+Xvfb :77 -screen 0 1024x768x24 >/tmp/xvfb.log 2>&1 &
+XVFB=$!
+sleep 3
+
+# does the sandbox work in this container at all? (it needs the kernel's user namespaces)
+if su tester -c "sh $SANDBOX -- /bin/true" >/tmp/sandbox-try.log 2>&1; then SANDBOX_WORKS=yes; fi
+echo "the sandbox works in this container: $SANDBOX_WORKS"
+[ "$SANDBOX_WORKS" = yes ] || head -n 3 /tmp/sandbox-try.log | sed 's/^/    sandbox said: /'
+
+# the first look: every program plainly; and in the sandbox the plain window, the USB writer and the editor
+matrix_layer() {
+  for f in plain-window rufus-4.16 notepad-plus-plus putty 7zr; do
+    [ -s "$DL/$f.exe" ] && run_one "$f" "$DL/$f.exe" plain 14
+  done
+  for f in "$DL"/rufus-*.exe; do
+    [ -s "$f" ] || continue
+    case ${f##*/} in rufus-4.16.exe) continue ;; esac
+    run_one "$(basename "${f%.exe}")" "$f" plain 14
+  done
+  if [ "$SANDBOX_WORKS" = yes ]; then
+    for f in plain-window rufus-4.16 notepad-plus-plus; do
+      [ -s "$DL/$f.exe" ] && run_one "$f" "$DL/$f.exe" sandbox 18
+    done
+  fi
+}
+echo "--- the programs, with the packages of the layer only"
+matrix_layer
+
+# what Wine itself says when the USB writer stops: no debugger is called (it is taken out of the .exe drive), so the
+# exception and the places it came from are written where this script can read them
+if [ -s "$DL/rufus-4.16.exe" ]; then
+  echo "--- the USB writer once more, with Wine's debugger taken out and more of what Wine says about it"
+  work=$OUT/diag
+  mkdir -p "$work/home" "$work/drive" && chown -R tester "$work"
+  su tester -c "HOME=$work/home WINEPREFIX=$work/drive DISPLAY=:77 WINEDLLOVERRIDES='mscoree=d;mshtml=d' WINEDEBUG=-all timeout 180 wineboot --init" >/dev/null 2>&1
+  su tester -c "HOME=$work/home WINEPREFIX=$work/drive DISPLAY=:77 WINEDEBUG=-all wine reg delete 'HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AeDebug' /f" >/dev/null 2>&1
+  su tester -c "HOME=$work/home WINEPREFIX=$work/drive DISPLAY=:77 WINEDEBUG=err+all,fixme+all,+seh,+loaddll timeout 25 wine $DL/rufus-4.16.exe" >"$work/diag.log" 2>&1
+  echo "lines in the log: $(wc -l < "$work/diag.log")"
+  echo "the Windows version this drive says it is: $(su tester -c "HOME=$work/home WINEPREFIX=$work/drive WINEDEBUG=-all wine winecfg -v 2>&1" | head -n 1)"
+  echo "libraries that were not found or could not be loaded:"
+  grep -E "not found|Failed to load|failed to load|could not load|import_dll" "$work/diag.log" | cut -c 1-200 | sort -u | head -n 12
+  echo "what Wine said about the exception:"
+  grep -E "Unhandled|exception|page fault|Backtrace|=>[0-9]" "$work/diag.log" | cut -c 1-200 | head -n 24
+  echo "the last 25 lines of err: and fixme: only:"
+  grep -E "^[0-9a-f]+:(err|fixme):" "$work/diag.log" | cut -c 1-200 | tail -n 25
+  echo "the last 12 libraries loaded:"
+  grep "loaddll:build_module\|Loaded " "$work/diag.log" | cut -c 1-160 | tail -n 12
+fi
+
+if [ "$RECOMMENDS" = 1 ]; then
+  echo "--- the same, with the packages that Wine recommends"
+  if apt-get -o Acquire::Retries=5 install -y wine wine64 libwine wine32:i386 >/tmp/rec.log 2>&1; then
+    echo "recommended packages installed: $(grep -c '^Setting up ' /tmp/rec.log) set up"
+  else
+    echo "recommends install FAILED"; tail -n 5 /tmp/rec.log
+  fi
+  for f in plain-window rufus-4.16 putty; do
+    [ -s "$DL/$f.exe" ] && run_one "$f-recommends" "$DL/$f.exe" plain 14
+  done
+fi
+kill "$XVFB" 2>/dev/null
+echo "finished"

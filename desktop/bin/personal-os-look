@@ -114,6 +114,7 @@ class Key:
         self.places = opts.get("places", ())         # [name] words a text may hold
         self.unit = opts.get("unit", "")
         self.help = opts.get("help", "")
+        self.blank = opts.get("blank", False)        # a name may be left empty (then it is the system's own)
 
     @property
     def ref(self):
@@ -169,8 +170,12 @@ def words(name, default, label, places=(), **kw):
     add(name, "text", default, label, places=tuple(places), **kw)
 
 
-RAIL_ITEMS = ("orb", "files", "web", "terminal", "taskbar", "network", "sound", "battery", "updates", "dial",
-              "settings", "clock", "power")
+# What can be on the rail, and what is on it from the start. The power button is not: Lock, log out, restart and
+# shut down are one deliberate step away (Settings, Power; Ctrl + Alt + Delete; Win + L for the lock) and not in front,
+# where one slip of the pointer could end the work. A person who wants the button back adds "power" to the list.
+RAIL_CHOICES = ("orb", "files", "web", "terminal", "taskbar", "network", "sound", "battery", "updates", "dial",
+                "settings", "clock", "power")
+RAIL_ITEMS = tuple(item for item in RAIL_CHOICES if item != "power")
 SIDES = ("left", "right", "top", "bottom")
 MODES = ("fill", "fit", "stretch", "center", "tile")
 CORNERS = ("center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right")
@@ -214,7 +219,7 @@ colour("wallpaper.color", "=color.ink0", "Colour behind the picture", theme=True
 choose("wallpaper.mode", "fill", MODES, "How the picture fills the screen")
 
 group("rail", "Rail", "The bar with the launcher, the open windows, the network, the sound and the clock.")
-add("rail.items", "list", ",".join(RAIL_ITEMS), "What is on the rail, in this order", choices=RAIL_ITEMS, theme=False)
+add("rail.items", "list", ",".join(RAIL_ITEMS), "What is on the rail, in this order", choices=RAIL_CHOICES, theme=False)
 choose("rail.position", "left", SIDES, "Edge of the screen", theme=False)
 number("rail.gap", 6, 0, 300, "Distance from the edge (px)")
 number("rail.button", 34, 24, 96, "Size of a button (px)")
@@ -384,7 +389,7 @@ typeface("gtk.font", "=font.ui", "Typeface")
 fraction("gtk.font.size", 10.5, 6, 32, "Text size (pt)")
 themename("gtk.icons", "Adwaita", "Icon set")
 yesno("gtk.dark", "yes", "Dark look for programs that ask for it")
-themename("gtk.cursor", "", "Mouse pointer set (empty is the system's own)", theme=False)
+themename("gtk.cursor", "PersonalOS", "Mouse pointer set (empty is the system's own)", theme=False, blank=True)
 number("gtk.cursor.size", 0, 0, 128, "Mouse pointer size (0 is the system's own)", theme=False)
 
 group("apps", "Programs the rail starts", "Which program a button starts.", theme=False)
@@ -542,7 +547,7 @@ def clean_value(key, text):
         return word
     if kind in ("font", "name"):
         word = text.strip()
-        if word == "" and key.default == "":
+        if word == "" and (key.default == "" or key.blank):
             return ""
         if not FONT_RE.fullmatch(word):
             raise Bad("a %s name is letters, digits, spaces and . _ + -, not '%s'" % ("typeface" if kind == "font" else "theme", text))
