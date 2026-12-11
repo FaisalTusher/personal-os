@@ -1,6 +1,9 @@
 #!/bin/sh
 # Personal OS: the entries of the start-up menu say "Personal OS", without the
-# base system's long name behind it. The menu's own program is
+# base system's long name behind it, and the start-up shows nothing but the
+# start-up picture: the two lines that the base system prints on the black
+# screen before it ("Loading ... ", "Loading initial ramdisk ...") are left
+# out. The menu's own program is
 # /usr/share/personal-os/diverted/etc/grub.d/10_linux (put aside there by the
 # package personal-os); this wrapper runs it and tidies its words.
 set -u
@@ -9,5 +12,24 @@ if [ ! -x "$orig" ]; then
   echo "personal-os: $orig is missing" >&2
   exit 1
 fi
+
+# tidy: what the menu's program wrote, in the words of this system.
+#  - the long name of the base system goes, and "with Linux x" says "with kernel x";
+#  - a line that says something on the screen (an "echo" line, in whatever
+#    language it was made in) right before the line that loads the kernel or the
+#    ramdisk is not kept. Any other "echo" line is.
+tidy() {
+  sed -e 's| GNU/Linux||g' -e 's|with Linux |with kernel |g' | awk '
+    /^[[:space:]]*echo([[:space:]]|$)/ { if (held != "") print held; held = $0; next }
+    {
+      if (held != "") {
+        if ($0 !~ /^[[:space:]]*(linux|linuxefi|linux16|initrd|initrdefi|initrd16)[[:space:]]/) print held
+        held = ""
+      }
+      print
+    }
+    END { if (held != "") print held }'
+}
+
 out=$("$orig" "$@") || exit $?
-printf '%s\n' "$out" | sed -e 's| GNU/Linux||g' -e 's|with Linux |with kernel |g'
+printf '%s\n' "$out" | tidy

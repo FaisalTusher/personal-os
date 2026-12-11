@@ -310,10 +310,11 @@ def size_label(size, preferred=False):
 
 
 def screen_state(text):
-    """The answer of personal-os-screen list -> [{"name", "title", "current", "chosen", "sizes": [{"size", "preferred"}]}],
-    only the screens that are switched on; None when the answer cannot be read."""
+    """The answer of personal-os-screen list -> [{"name", "title", "current", "chosen", "virtual", "sizes": [{"size",
+    "preferred"}]}], only the screens that are switched on; None when the answer cannot be read."""
     try:
         data = json.loads(text)
+        virtual = data.get("virtual") is True
         found = []
         for out in data["outputs"]:
             if not out.get("enabled", True):
@@ -329,7 +330,7 @@ def screen_state(text):
             current = str(out.get("current") or "")
             found.append({"name": name, "title": str(out.get("title") or ""),
                           "current": current if re.fullmatch(r"[0-9]{3,5}x[0-9]{3,5}", current) else "",
-                          "chosen": str(out.get("chosen") or ""), "sizes": sizes})
+                          "chosen": str(out.get("chosen") or ""), "virtual": virtual, "sizes": sizes})
         return found
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -1529,6 +1530,9 @@ class Settings:
             right.pack_start(apply, False, False, 0)
             below = ("A bigger size shows more on the screen, smaller; a smaller size shows less, bigger. "
                      "Choose the one that is the screen's own shape to keep the picture from looking squeezed.")
+            if screen["virtual"]:
+                below = ("This is a virtual PC: the program that shows it stretches the picture to its own window. "
+                         "A size with the shape of that window looks right (16:9 fills a full screen on most monitors).")
             if len(sizes) <= 1:
                 below = ("This screen lists one size only. In a virtual PC the size usually follows the window "
                          "of the virtual PC; or try another size by hand below.")

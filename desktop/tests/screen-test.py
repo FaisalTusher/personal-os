@@ -99,7 +99,9 @@ def new_state(outputs=None):
 def env(**more):
     base = {"HOME": HOME, "XDG_CONFIG_HOME": os.path.join(HOME, ".config"), "XDG_RUNTIME_DIR": RUN,
             "PATH": BIN + ":/usr/bin:/bin", "FAKE_STATE": STATE, "FAKE_LOG": LOG, "LANG": "C.UTF-8",
-            "PERSONAL_OS_SCREEN_SECONDS": "2"}
+            "PERSONAL_OS_SCREEN_SECONDS": "2",
+            # these checks do not depend on the computer they run on; the virtual PC has its own checks below
+            "PERSONAL_OS_VIRTUAL": "no"}
     base.update(more)
     return base
 
@@ -348,3 +350,110 @@ check("list-two-screens-and-the-one-that-is-off", ["OFF-1", "HDMI-A-1", "DP-2"],
 check("list-says-which-is-off", [False, True, True], [o["enabled"] for o in data["outputs"]])
 rc, out, err = screen("set", "auto", "DP-2")
 check("auto-is-the-screens-own", True, "--output DP-2 --mode 2560x1440@60" in log() or "--output DP-2 --mode 2560x1440" in log())
+
+
+# ---- a virtual PC: a screen that fell back to a small, squarish size is given a roomy wide one -------------------------
+def virtual_screen(current_size, sizes, name="VGA-1", enabled=True):
+    """one made-up screen: the current size is the preferred one, the others are only offered"""
+    modes = []
+    for text in sizes:
+        w, h = (int(n) for n in text.split("x"))
+        mode = {"w": w, "h": h, "hz": 60.0}
+        if text == current_size:
+            mode["preferred"] = mode["current"] = True
+        modes.append(mode)
+    return {"name": name, "title": "Virtual screen", "enabled": enabled, "modes": modes}
+
+
+def started(outputs, conf_text=None, **more):
+    new_state(outputs)
+    if conf_text is not None:
+        os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)
+        open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write(conf_text)
+    open(LOG, "w").close()
+    return screen("start", **more)
+
+
+WIDE = ["1920x1080", "1680x1050", "1280x800", "1280x720", "1024x768", "800x600", "640x480"]
+for label, now in (("1024x768", "1024x768"), ("800x600", "800x600"), ("640x480", "640x480")):
+    rc, out, err = started([virtual_screen(now, WIDE)], PERSONAL_OS_VIRTUAL="yes")
+    check("virtual-%s-exit" % label, 0, rc)
+    check("virtual-%s-is-given-1920x1080" % label, ("1920x1080", 60.0), current())
+    check("virtual-%s-asks-for-a-listed-mode" % label, True, "--output VGA-1 --mode 1920x1080" in log() and "--custom-mode" not in log())
+    check("virtual-%s-writes-no-choice" % label, None, conf())
+    check("virtual-%s-says-nothing" % label, "", out + err)
+# the first look of the same screen in the list: the program says whether the computer is a virtual one
+check("list-says-virtual", True, json.loads(screen("list", PERSONAL_OS_VIRTUAL="yes")[1])["virtual"])
+check("list-says-not-virtual", False, json.loads(screen("list")[1])["virtual"])
+# a real computer's screen is left alone, and the screen is not even asked
+rc, out, err = started([virtual_screen("1024x768", WIDE)])
+check("real-computer-keeps-its-size", ("1024x768", 60.0), current())
+check("real-computer-asks-nothing-of-the-screen", "", log())
+# 16:9 before 16:10, whatever the size; the most pixels up to 1920x1080
+rc, out, err = started([virtual_screen("1024x768", ["1920x1200", "1680x1050", "1440x900", "1280x800", "1024x768"])], PERSONAL_OS_VIRTUAL="yes")
+check("virtual-16-10-only-the-biggest-up-to-the-limit", ("1680x1050", 60.0), current())
+rc, out, err = started([virtual_screen("1024x768", ["1680x1050", "1280x720", "1024x768"])], PERSONAL_OS_VIRTUAL="yes")
+check("virtual-16-9-before-16-10", ("1280x720", 60.0), current())
+rc, out, err = started([virtual_screen("800x600", ["2560x1440", "1920x1080", "1600x900", "800x600"])], PERSONAL_OS_VIRTUAL="yes")
+check("virtual-never-above-1920x1080", ("1920x1080", 60.0), current())
+rc, out, err = started([virtual_screen("800x600", ["2560x1440", "1600x900", "1366x768", "800x600"])], PERSONAL_OS_VIRTUAL="yes")
+check("virtual-the-biggest-16-9-that-there-is", ("1600x900", 60.0), current())
+# nothing wide to pick, nothing bigger to pick: nothing is done
+rc, out, err = started([virtual_screen("800x600", ["1280x1024", "1024x768", "800x600", "640x480"])], PERSONAL_OS_VIRTUAL="yes")
+check("virtual-no-wide-size-listed-nothing-done", ("800x600", 60.0), current())
+check("virtual-no-wide-size-listed-no-mode-asked", False, "--mode" in log() or "--custom-mode" in log())
+rc, out, err = started([virtual_screen("800x600", ["3840x2160", "2560x1440", "800x600"])], PERSONAL_OS_VIRTUAL="yes")
+check("virtual-only-sizes-over-the-limit-nothing-done", ("800x600", 60.0), current())
+# a screen that is already roomy or already wide, or not squarish, is left alone
+for label, now, sizes in (("1280x720", "1280x720", WIDE), ("1366x768", "1366x768", WIDE + ["1366x768"]), ("1920x1080", "1920x1080", WIDE),
+                          ("1280x1024", "1280x1024", WIDE + ["1280x1024"]), ("1024x576-wide-but-small", "1024x576", WIDE + ["1024x576"]),
+                          ("2560x1440", "2560x1440", WIDE + ["2560x1440"])):
+    started([virtual_screen(now, sizes)], PERSONAL_OS_VIRTUAL="yes")
+    check("virtual-%s-left-alone" % label, (now, 60.0), current())
+    check("virtual-%s-asks-no-mode" % label, False, "--mode" in log() or "--custom-mode" in log())
+# a size that was chosen is the one that is used; "auto" is a choice too, and it is not made roomy
+rc, out, err = started([virtual_screen("1024x768", WIDE)], "VGA-1=800x600\n", PERSONAL_OS_VIRTUAL="yes")
+check("virtual-the-chosen-size-comes-first", ("800x600", 60.0), current())
+rc, out, err = started([virtual_screen("1024x768", WIDE)], "VGA-1=auto\n", PERSONAL_OS_VIRTUAL="yes")
+check("virtual-auto-chosen-is-the-screens-own", ("1024x768", 60.0), current())
+# two screens: each on its own; one that is off is not touched; a choice for one leaves the other to the automatic pick
+rc, out, err = started([virtual_screen("1024x768", WIDE, "VGA-1"), virtual_screen("800x600", WIDE, "VGA-2", enabled=False),
+                        virtual_screen("800x600", WIDE, "VGA-3")], "VGA-1=1280x720\n", PERSONAL_OS_VIRTUAL="yes")
+data = {o["name"]: [m for m in o["modes"] if m.get("current")] for o in json.load(open(STATE))["outputs"]}
+check("virtual-two-screens-the-chosen-one", [(1280, 720)], [(m["w"], m["h"]) for m in data["VGA-1"]])
+check("virtual-two-screens-the-one-that-is-off-is-not-touched", [(800, 600)], [(m["w"], m["h"]) for m in data["VGA-2"]])
+check("virtual-two-screens-the-other-one-is-picked", [(1920, 1080)], [(m["w"], m["h"]) for m in data["VGA-3"]])
+# the screen does not take it: nothing is said, nothing is kept, the size stays
+new_state([virtual_screen("1024x768", WIDE)])
+st = json.load(open(STATE))
+json.dump(st, open(STATE, "w"))
+fussy = os.path.join(BIN, "wlr-randr-fussy")
+with open(fussy, "w") as handle:
+    handle.write("#!/bin/sh\nif [ \"$#\" -gt 0 ]; then echo 'failed to apply the mode' >&2; exit 1; fi\nexec " + os.path.join(BIN, "wlr-randr") + "\n")
+os.chmod(fussy, 0o755)
+rc, out, err = screen("start", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_RANDR=fussy)
+check("virtual-screen-refuses-exit", 0, rc)
+check("virtual-screen-refuses-size-stays", ("1024x768", 60.0), current())
+check("virtual-screen-refuses-nothing-kept", None, conf())
+# the desktop does not answer: the same word as before, and nothing else
+new_state([virtual_screen("1024x768", WIDE)])
+open(STATE + ".down", "w").close()
+rc, out, err = screen("start", PERSONAL_OS_VIRTUAL="yes")
+check("virtual-no-desktop-exit", 3, rc)
+# "the screen's own size" in a virtual PC is the roomy one (the desktop does the same when it starts)
+new_state([virtual_screen("1024x768", WIDE)])
+screen("set", "1280x720")
+check("virtual-reset-setup-chosen", ("1280x720", 60.0), current())
+rc, out, err = screen("reset", PERSONAL_OS_VIRTUAL="yes")
+check("virtual-reset-exit", 0, rc)
+check("virtual-reset-gives-the-roomy-size", ("1920x1080", 60.0), current())
+check("virtual-reset-forgets-the-choice", False, "VGA-1" in (conf() or ""))
+check("virtual-reset-says-the-same", "the screen's own size is back", out)
+new_state([virtual_screen("1024x768", WIDE)])
+screen("set", "1280x720")
+rc, out, err = screen("reset")
+check("real-reset-gives-the-screens-own-size", ("1024x768", 60.0), current())
+# the way a computer says that it is a virtual one (this computer's own answer is not used when a check says it)
+for word, expected in (("yes", True), ("no", False)):
+    check("virtual-word-%s" % word, expected, json.loads(screen("list", PERSONAL_OS_VIRTUAL=word)[1])["virtual"])
+

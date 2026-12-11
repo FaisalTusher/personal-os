@@ -1437,7 +1437,8 @@ def start_tests():
     ok("start-live-still-shows-the-wallpaper", wait_for_call(r"^swaybg "), calls())
     time.sleep(0.2)
     lacks("start-live-has-no-lock-timer", calls(), r"swayidle")
-    # the size of the screen that was chosen in Settings is put back first of all, and only when one was chosen
+    # the size of the screen that was chosen in Settings is put back first of all; the screen program is asked in every
+    # session (it does nothing on a real computer that has no chosen size, and gives a virtual PC's small screen room)
     sizebin = os.path.join(TMP, "sizebin")
     os.makedirs(sizebin, exist_ok=True)
     write(os.path.join(sizebin, "personal-os-screen"), '#!/bin/sh\necho "personal-os-screen $*" >> "%s"\nexit 0\n' % CALLS)
@@ -1446,7 +1447,7 @@ def start_tests():
     clear_calls()
     run(home, "start", session=True, extra=with_size)
     time.sleep(0.3)
-    lacks("start-no-chosen-size-asks-nothing-of-the-screen", calls(), r"personal-os-screen")
+    ok("start-with-no-chosen-size-still-asks-the-screen-program", wait_for_call(r"^personal-os-screen start$"), calls())
     write(cfg(home, "personal-os", "screen.conf"), "VGA-1=1280x720\n")
     clear_calls()
     run(home, "start", session=True, extra=with_size)

@@ -1343,11 +1343,11 @@ def show_wallpaper(v):
 
 
 def start_screen():
-    """The size of the picture on the screen that was chosen in Settings (Sound and screen), put back. It is done
-    first of all, so that everything that starts after it (the rail, the picture) starts at the size it keeps."""
+    """The size of the picture on the screen that was chosen in Settings (Sound and screen), put back; and in a
+    virtual PC, a small squarish screen made roomy and wide (personal-os-screen start says when, and does nothing
+    at all on other computers when no size was chosen). It is done first of all, so that everything that starts
+    after it (the rail, the picture) starts at the size it keeps."""
     if not in_session() or not shutil.which("personal-os-screen"):
-        return
-    if not os.path.exists(os.path.join(config_home(), "personal-os", "screen.conf")):
         return
     quiet(["personal-os-screen", "start"])
 
