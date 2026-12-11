@@ -1590,7 +1590,11 @@ exit 0
 WEB_LINES = r"""echo "web browser program says: $(asuser personal-os-browser --which 2>&1 | head -n 1)"
 echo "web addresses open with: $(asuser xdg-mime query default x-scheme-handler/https 2>&1 | head -n 1); web pages: $(asuser xdg-mime query default text/html 2>&1 | head -n 1)"
 echo "the Web entry starts: $(sed -n 's/^Exec=//p' /usr/share/applications/personal-os-browser.desktop 2>&1 | head -n 1); the browsers' own entries are out of the menu: $(grep -l '^NoDisplay=true' /usr/local/share/applications/chromium.desktop /usr/local/share/applications/google-chrome.desktop 2>/dev/null | wc -l) of 2"
-echo "the Web button of the rail: $(grep -o 'personal-os-run personal-os-[a-z]*' "/home/${U:-user}/.config/waybar/config" 2>/dev/null | sort -u | tr '\n' ' ')"
+echo "the Web button of the rail: $(python3 -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1]))["custom/web"]["on-click"])
+except Exception as error:
+    print("unreadable:", error)' "/home/${U:-user}/.config/waybar/config" 2>&1 | head -n 1 | cut -c 1-160)"
 echo "adding Chrome needs the administrator: $(asuser personal-os-browser-install 2>&1 | head -n 1 | cut -c 1-90); the password action: $(pkaction --action-id org.personal-os.browser-install 2>&1 | head -n 1); the add-on for Chrome: $(find /usr/share/chromium/extensions/personal-os-platform -maxdepth 1 -type f -printf '%f ' 2>/dev/null)"
 echo "the offer to add Chrome, in the live session or after an answer: status $(asuser personal-os-browser --offer >/dev/null 2>&1; echo $?)"
 """
@@ -2394,9 +2398,14 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("the rail cannot show its part \"%s\"" % failed.group(1))
     if "screen locked: 0" not in report:
         problems.append("the live session locked its screen, and its password is public")
-    if not re.search(r"^screen size program: exit status 0; [1-9]\d* screen\(s\), the first now at \d+x\d+, offers [1-9]\d* size\(s\)$",
+    # "... 1 screen(s), the first now at 1280x800 (the screen itself asks for 1280x800), offers 13 size(s),
+    # says it is a virtual PC: True"; the test machine is a virtual PC, so the program has to know that
+    if not re.search(r"^screen size program: exit status 0; [1-9]\d* screen\(s\), the first now at \d+x\d+ "
+                     r"\(the screen itself asks for [^)]*\), offers [1-9]\d* size\(s\), says it is a virtual PC: (?:True|False|None)$",
                      report, re.M):
         problems.append("the program for the screen's size gave no list of sizes")
+    elif "says it is a virtual PC: True" not in report:
+        problems.append("the program for the screen's size does not know that this is a virtual PC")
     if "picture of the screen: exit status 0; 89504e470d0a1a0a;" not in report:
         problems.append("the program for a picture of the screen made no picture")
     if "locking while something plays, with nothing playing: exit status 1" not in report:
