@@ -1,10 +1,13 @@
 # Look at the desktop and the web browser with Debian 13's own programs, on GitHub's computers, in minutes
 # instead of the long image build: where windows go beside the rail (desktop/tests/layout-check.sh), and
 # what the web browser says about itself (desktop/tests/chromium-check.sh) and whether its add-on works for an ordinary user
-# (desktop/tests/chromium-addon-check.sh); with the real wlr-randr, the program that
+# (desktop/tests/chromium-addon-check.sh); how the same add-on can reach Google's own Chrome, which no longer
+# takes the add-on from the start-up line (desktop/tests/chrome-addon-check.sh); what the desktop and the browser cost on a computer
+# without a graphics card (desktop/tests/speed-check.sh); with the real wlr-randr, the program that
 # changes the size of the screen; whether the browser draws the window buttons that the look asks for; and what
-# Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh). It prints
-# what it finds and keeps the pictures; the image is not built here.
+# Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh); and whether well-known
+# .exe programs (a USB writer, a text editor, an SSH client) start in the .exe layer, with and without its sandbox
+# (desktop/tests/exe-check.sh). It prints what it finds and keeps the pictures; the image is not built here.
 #
 # Safety: only someone who may change the repository can start it (with the button, or by pushing to the branch
 # "desktop-check"), it can only read the repository, it uses no secrets, and it uses only actions published by
@@ -96,6 +99,71 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  chrome:
+    name: Google Chrome and the add-on
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Put Google Chrome on Debian 13 the way Personal OS does, and try the ways to load the add-on
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends python3 procps ca-certificates openssl util-linux
+              sh desktop/tests/chrome-addon-check.sh --out /work/out/chrome
+            ' 2>&1 | tee out/chrome.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chrome
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  speed:
+    name: Speed without a graphics card
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Measure what the desktop and Google Chrome cost on a computer without a graphics card
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                labwc grim dbus-bin dbus-daemon python3 procps ca-certificates util-linux fonts-dejavu-core
+              sh desktop/tests/speed-check.sh --out /work/out/speed
+            ' 2>&1 | tee out/speed.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: speed
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
   wine:
     name: Wine and the hook for .exe files
     runs-on: ubuntu-24.04
@@ -122,6 +190,38 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: wine
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  exe:
+    name: Well-known .exe programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Start well-known .exe programs the way the .exe layer does (the sandbox is tried too, where the container lets it)
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update >/dev/null
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
+              sh desktop/tests/exe-check.sh --out /tmp/exe-check --recommends
+            ' 2>&1 | tee out/exe.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: exe
           path: out/*.txt
           if-no-files-found: ignore
           retention-days: 14

@@ -792,6 +792,16 @@ def apply_tests():
     # the files are those of the original look, in the original look
     snapshot = json.load(open(SNAPSHOT))
     eq("original-rail-settings-are-the-snapshot", snapshot, json.load(open(cfg(home, "waybar", "config"))))
+    # the power button is not on the rail from the start (Lock, log out, restart and shut down are in Settings, under Power),
+    # and a person who wants it back adds "power" to the rail's list
+    ok("original-rail-has-no-power-button", "custom/power" not in snapshot["modules-center"] and "custom/power" not in snapshot)
+    eq("original-rail-list-has-no-power", False, "power" in run(home, "get", "rail.items")[1].strip().split(","))
+    with_power = fresh_home("with-power")
+    setup(with_power, "set", "rail.items", run(with_power, "get", "rail.items")[1].strip() + ",power")
+    setup(with_power, "apply")
+    brought_back = json.load(open(cfg(with_power, "waybar", "config")))
+    eq("power-can-be-added-to-the-rail", "custom/power", brought_back["modules-center"][-1])
+    eq("power-button-on-the-rail-opens-the-list", "personal-os-power", brought_back["custom/power"]["on-click"])
     # a file of the person's own in the place of a made one is kept next to it, once
     other = fresh_home("foreign")
     write(cfg(other, "foot", "foot.ini"), "# my own terminal\nfont=mono:size=9\n")

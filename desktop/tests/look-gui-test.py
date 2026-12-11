@@ -235,15 +235,17 @@ check("accent-is-on-the-rail", True, "#ff6f5e" in read("waybar", "style.css"))
 check("accent-shown-in-its-colour-button", "#ff6f5e", hexed(control("Accent colour (marks, chosen entries, buttons that confirm)", Gtk.ColorButton).get_rgba()))
 power = [part for part in walk(row_of(page, "What is on the rail, in this order")) if isinstance(part, Gtk.CheckButton) and part.get_label() == "power"]
 check("rail-list-has-the-power-button", 1, len(power))
-power[0].set_active(False)
-check("rail-list-reaches-the-settings-file", True, until(lambda: "power" not in chosen().get("rail.items", "power").split(",")))
-settle()
-check("rail-list-takes-it-off-the-rail", False, "custom/power" in json.dumps(json.loads(read("waybar", "config")).get("modules-left", [])))
-power = [part for part in walk(row_of(page, "What is on the rail, in this order")) if isinstance(part, Gtk.CheckButton) and part.get_label() == "power"]
-check("rail-list-shows-it-off", [False], [part.get_active() for part in power])
+check("rail-list-has-it-off-from-the-start", [False], [part.get_active() for part in power])
 power[0].set_active(True)
-check("rail-list-puts-it-back", True, until(lambda: "rail.items" not in chosen()))        # the look's own list again: nothing to keep
+check("rail-list-reaches-the-settings-file", True, until(lambda: "power" in chosen().get("rail.items", "").split(",")))
 settle()
+check("rail-list-puts-it-on-the-rail", True, "custom/power" in json.loads(read("waybar", "config")).get("modules-center", []))
+power = [part for part in walk(row_of(page, "What is on the rail, in this order")) if isinstance(part, Gtk.CheckButton) and part.get_label() == "power"]
+check("rail-list-shows-it-on", [True], [part.get_active() for part in power])
+power[0].set_active(False)
+check("rail-list-takes-it-off-again", True, until(lambda: "rail.items" not in chosen()))        # the look's own list again: nothing to keep
+settle()
+check("rail-list-takes-it-off-the-rail", False, "custom/power" in json.loads(read("waybar", "config")).get("modules-center", []))
 
 # ---- a look to choose, Undo, "Reset this part", "Original look" ---------------------------------------------------------------
 before = app.provider.to_string()

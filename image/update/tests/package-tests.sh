@@ -367,5 +367,45 @@ check_has binfmt-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'binfmt_now 
 check binfmt-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /binfmt_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
 check binfmt-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
 
+# ---- 8. the mouse pointers as the system's own (cursor_now in the postinst, the removal in the prerm) ----------
+# The function is cut out of the postinst between its marks and run with a stand-in for update-alternatives, which
+# writes down what it is asked and changes nothing.
+sed -n '/^# cursor-begin/,/^# cursor-end/p' "$UPD/postinst" > "$T/cursor-fn.sh"
+check_has cursor-function-cut-out "$(cat "$T/cursor-fn.sh")" '^cursor_now\(\) \{'
+CU="$T/cursor"
+mkdir -p "$CU/bin" "$CU/empty"
+cat > "$CU/bin/update-alternatives" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CU_LOG"
+STUB
+chmod +x "$CU/bin/update-alternatives"
+cu_run() { # THEME-FILE [PATH]
+  : > "$CU/log"
+  CU_LOG="$CU/log" PATH="${2:-$CU/bin:/usr/bin:/bin}" PERSONAL_OS_CURSOR_THEME="$1" /bin/sh -c '. "$1"; cursor_now' sh "$T/cursor-fn.sh"
+}
+printf '[Icon Theme]\nName=Personal OS\nInherits=PersonalOS\n' > "$CU/cursor.theme"
+cu_run "$CU/cursor.theme"; rc=$?
+check cursor-register-exit 0 "$rc"
+check cursor-register-asks "--install /usr/share/icons/default/index.theme x-cursor-theme $CU/cursor.theme 200" "$(cat "$CU/log")"
+# the file is not there (the update did not carry it): nothing is registered, the update goes on
+cu_run "$CU/not-there.theme"; rc=$?
+check cursor-no-file-exit 0 "$rc"
+check cursor-no-file-asks-nothing "" "$(cat "$CU/log")"
+# the system has no such tool: the update goes on
+cu_run "$CU/cursor.theme" "$CU/empty"; rc=$?
+check cursor-no-tool-exit 0 "$rc"
+# the priority is above the one of the plain set that came with the system (90)
+cu_run "$CU/cursor.theme"
+check cursor-priority-above-the-plain-set yes "$(awk '{ print ($NF + 0 > 90) ? "yes" : "no" }' "$CU/log")"
+# the postinst asks only on a real system (not into a folder for tests) and never lets it stop the update
+check_has cursor-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'cursor_now >/dev/null 2>&1 \|\| true'
+check cursor-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /cursor_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check cursor-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+# the prerm takes the pointers out of the choice when the package is removed (not for an update), on a real system only
+check_has cursor-prerm-removes-it "$(cat "$UPD/prerm")" 'update-alternatives --remove x-cursor-theme /usr/share/icons/PersonalOS/cursor\.theme'
+check cursor-prerm-only-in-remove 1 "$(awk '/^  remove\|deconfigure\)/ {inside=1} inside && /update-alternatives --remove/ {n++} /^esac/ {inside=0} END {print n+0}' "$UPD/prerm")"
+check cursor-prerm-real-system-only 1 "$(grep -c '^    if \[ -z "\$ROOT" \] && command -v update-alternatives' "$UPD/prerm")"
+check cursor-prerm-still-syntax-ok "" "$(sh -n "$UPD/prerm" 2>&1)"
+
 echo "package tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

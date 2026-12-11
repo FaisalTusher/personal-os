@@ -64,8 +64,9 @@ UPDATE_STATE = os.environ.get("PERSONAL_OS_UPDATE_STATE", "/var/lib/personal-os/
 SCREEN = os.environ.get("PERSONAL_OS_SCREEN", "personal-os-screen")
 PKEXEC = os.environ.get("PERSONAL_OS_PKEXEC", "pkexec")
 RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
+POWER = shlex.split(os.environ.get("PERSONAL_OS_POWER", "personal-os-power"))
 PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
-         ("look", "Look", "look"), ("updates", "Updates", "updates"), ("about", "About", "about"))
+         ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"), ("about", "About", "about"))
 UPDATE_MODES = (("notify", "Tell me", "Every night at 3, and soon after the computer starts, Personal OS looks for updates "
                                        "and tells you when something is ready. You press Update now to install."),
                 ("auto", "Install by themselves", "Every night at 3, and soon after the computer starts, Personal OS "
@@ -2197,6 +2198,51 @@ class Settings:
         if self.ask("Restart now?", "Save what you are working on first. The computer starts again in a few seconds.",
                     ok="Restart", warning=True):
             self.background(lambda: run(RESTART, timeout=30), lambda _result: None)
+
+    # ---- Power ------------------------------------------------------------------
+
+    # Lock, log out, restart and shut down are kept here, one deliberate step away, and not in front on the rail or in
+    # the desktop's menu, where one slip of the pointer could end the work. Each of the three that ends something asks
+    # once more.
+    POWER_WORDS = (
+        ("lock", "Lock screen", "Your windows stay as they are. Your password brings you back. (Also: Win + L.)",
+         "Lock screen", None),
+        ("logout", "Log out", "Ends this session and closes its windows. Save what you are working on first.",
+         "Log out", "Every window of this session is closed. Save what you are working on first."),
+        ("restart", "Restart", "Starts the computer again. Save what you are working on first.",
+         "Restart", "Save what you are working on first. The computer starts again in a few seconds."),
+        ("shutdown", "Shut down", "Switches the computer off. Save what you are working on first.",
+         "Shut down", "Save what you are working on first. The computer switches off."),
+    )
+
+    def fill_power(self, box):
+        self.clear(box)
+        Gtk = self.Gtk
+        self.heading(box, "Power", "Lock the screen, leave this session, or switch the computer off. They are kept here, "
+                                   "out of the way, so that one slip of the pointer cannot end your work. "
+                                   "Ctrl + Alt + Delete shows the same four in a short list.")
+        card = self.card(box)
+        for word, title, below, button_label, question in self.POWER_WORDS:
+            button = Gtk.Button(label=button_label)
+            button.connect("clicked", lambda _b, w=word: self.on_power(w))
+            self.row(card, title, below, button)
+
+    def on_power(self, word):
+        """One of the four: after a question when it ends something, then the program that does it"""
+        for name, title, _below, ok, question in self.POWER_WORDS:
+            if name == word:
+                if question and not self.ask(title + " now?", question, ok=ok, warning=True):
+                    return
+                break
+        else:
+            return
+        # started and let go, never waited for: the screen lock stays on this program's pipes for as long as the
+        # screen is locked, and the session that ends takes this window with it
+        try:
+            subprocess.Popen(POWER + [word], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as problem:
+            self.tell("That did not work", "%s could not be started: %s" % (POWER[0], problem), warning=True)
 
     # ---- About ------------------------------------------------------------------
 

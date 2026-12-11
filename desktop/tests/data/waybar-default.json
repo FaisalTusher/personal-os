@@ -19,8 +19,7 @@
     "memory",
     "custom/settings",
     "clock#hour",
-    "clock#minute",
-    "custom/power"
+    "clock#minute"
   ],
   "modules-right": [],
   "custom/orb": {
@@ -120,10 +119,5 @@
   "clock#minute": {
     "format": "{:%M}",
     "tooltip-format": "{:%A, %d %B %Y}"
-  },
-  "custom/power": {
-    "format": " ",
-    "on-click": "personal-os-power",
-    "tooltip-format": "Lock, log out, restart, shut down"
   }
 }

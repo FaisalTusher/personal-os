@@ -7,6 +7,10 @@ case "$1" in
     if [ -z "$ROOT" ] && [ -d /run/systemd/system ]; then
       systemctl disable --now personal-os-update.timer >/dev/null 2>&1 || true
     fi
+    # the mouse pointers are no longer the system's own (the plain set that came with the system is again)
+    if [ -z "$ROOT" ] && command -v update-alternatives >/dev/null 2>&1; then
+      update-alternatives --remove x-cursor-theme /usr/share/icons/PersonalOS/cursor.theme >/dev/null 2>&1 || true
+    fi
     "$ROOT/usr/share/personal-os/package-overrides" remove ;;
 esac
 exit 0

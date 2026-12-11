@@ -24,6 +24,20 @@ binfmt_now() {
 }
 # binfmt-end
 
+# cursor-begin
+# The mouse pointers of Personal OS (/usr/share/icons/PersonalOS) are the system's own ones: the set that a program
+# is given when it does not ask for one by name (the windows' borders, the desktop, Windows programs under Wine).
+# The system keeps that choice as an "alternative" (/usr/share/icons/default/index.theme points at it); this
+# registers the file that sends a program on to this set, with a higher priority than the plain set that came
+# with the system, so that this one is the one used. Asking again changes nothing.
+cursor_now() {
+  _theme=${PERSONAL_OS_CURSOR_THEME:-/usr/share/icons/PersonalOS/cursor.theme}
+  command -v update-alternatives >/dev/null 2>&1 || return 0
+  [ -f "$_theme" ] || return 0
+  update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme "$_theme" 200
+}
+# cursor-end
+
 case "$1" in
   configure)
     # the settings files: the part that must not fail
@@ -39,6 +53,7 @@ case "$1" in
         quiet systemctl daemon-reload
       fi
       binfmt_now >/dev/null 2>&1 || true
+      cursor_now >/dev/null 2>&1 || true
       quiet systemctl enable personal-os-update.timer
       quiet systemctl --global enable personal-os-update-notify.path
       if [ -d /run/systemd/system ]; then

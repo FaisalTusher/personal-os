@@ -746,7 +746,13 @@ case $1 in
 esac
 exit 0
 MADEUP
-  chmod +x "$G/bin/the-module" "$G/bin/the-look" "$G/bin/personal-os-vm"
+  # the program of the Power page: it only writes down the word it was given
+  cat > "$G/bin/personal-os-power" <<'MADEUP'
+#!/bin/sh
+echo "$*" >> "${0%/*}/../power.log"
+exit 0
+MADEUP
+  chmod +x "$G/bin/the-module" "$G/bin/the-look" "$G/bin/personal-os-vm" "$G/bin/personal-os-power"
   gui=$(PERSONAL_OS_MODULE="$G/bin/the-module" PERSONAL_OS_LOOK="$G/bin/the-look" PERSONAL_OS_VM="$G/bin/personal-os-vm" \
     PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
     timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/settings-gui-test.py" "$BIN/personal-os-settings" "$G" 2>&1)
@@ -994,6 +1000,14 @@ check thrash-guard 1 "$(grep -c '^w- /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1
 for p in labwc waybar Xwayland swaylock greetd pipewire NetworkManager; do
   check "never-closed-for-memory-$p" 1 "$(grep -c "[(|]${p}[|)]" "$INC/etc/default/earlyoom")"
 done
+# The system's own jobs in the background (package lists, trimming the disk, log rotation, ...) run at the
+# lowest priority, for the processor and for the disk, so they never slow down what a person is doing.
+for u in apt-daily apt-daily-upgrade dpkg-db-backup e2scrub_all fstrim logrotate man-db systemd-tmpfiles-clean; do
+  check "background-job-$u" "Nice=19 CPUSchedulingPolicy=idle IOSchedulingClass=idle CPUWeight=1 IOWeight=1" \
+    "$(sed -n '/^\[Service\]$/,$ { /^[A-Z]/p }' "$INC/etc/systemd/system/$u.service.d/10-personal-os-background.conf" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+done
+# ... and they are still switched on: only their priority was lowered
+check background-jobs-still-on 1 "$(grep -c '^  apt-daily-upgrade.timer \\$' "$REPO/image/config/hooks/live/5200-personal-os-services.hook.chroot")"
 
 # ---- 8c. "Apps and memory": what each app takes; sleep, wake, fast, close ---------
 
@@ -1374,7 +1388,7 @@ PY
 check rc-menus-only-on-right-click "Icon Right Click;Root Right Press;Title Right Click;WindowMenu Right Click;" "$(python3 "$T/rc-menus.py" "$INC/etc/skel/.config/labwc/rc.xml")"
 # the desktop's menu has no power entries; they are behind the rail's power button, Ctrl + Alt + Delete and Win + L
 check menu-has-no-power-entries 0 "$(grep -c -E 'swaylock|systemctl|<action name="Exit"' "$INC/etc/skel/.config/labwc/menu.xml")"
-check rail-has-the-power-button 1 "$(grep -c '"on-click": "personal-os-power"' "$T/made/.config/waybar/config")"
+check rail-has-no-power-button-from-the-start 0 "$(grep -c '"on-click": "personal-os-power"' "$T/made/.config/waybar/config")"
 check_has power-keys-ctrl-alt-delete "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="C-A-Delete"> *<action name="Execute"><command>personal-os-power</command>'
 check_has power-keys-win-l "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="W-l"> *<action name="Execute"><command>swaylock -f</command>'
 missing=
@@ -1656,6 +1670,22 @@ check wine-hook-check-needs-the-layer-file 2 "$(sh "$HERE/wine-hook-check.sh" /n
 check wine-hook-check-the-layer-lists-packages yes "$(grep -q '^PACKAGES=".\+"$' "$REPO/desktop/modules/exe.module" && echo yes || echo no)"
 check wine-hook-check-reads-the-layer-list yes "$(grep -q 'PACKAGES=\$(sed' "$HERE/wine-hook-check.sh" && echo yes || echo no)"
 
+# ---- 8g. the mouse pointers: a set of Personal OS's own, which is the system's own ------------------
+# (cursor-check.py reads every file the way the pointer library of the system does, and counts its own checks)
+CURSORS=$INC/usr/share/icons/PersonalOS
+cursor_out=$("$PY" "$HERE/cursor-check.py" "$CURSORS" 2>&1)
+check cursors-no-failure "" "$(printf '%s\n' "$cursor_out" | grep -v '^ok ' | grep -v '^skip ' | head -n 12)"
+check cursors-looked-at-everything yes "$([ "$(printf '%s\n' "$cursor_out" | grep -c '^ok ')" -ge 15 ] && echo yes || echo no)"
+# what is in the image is what the program makes (only where it can be run: it needs PIL and rsvg-convert)
+if "$PY" -c 'import PIL' >/dev/null 2>&1 && command -v rsvg-convert >/dev/null 2>&1; then
+  "$PY" "$REPO/desktop/tools/make-cursors.py" --theme "$T/cursors-now" >/dev/null 2>&1
+  check cursors-same-as-the-program-makes ok "$("$PY" "$HERE/cursor-check.py" "$CURSORS" --made-now "$T/cursors-now" 2>&1 | awk '/^ok made-now /{ print "ok"; exit } /^FAIL/{ print; exit }')"
+fi
+# the system's own set is this one (the package registers it, see image/update/postinst), and the settings name it
+check cursors-look-names-the-set yes "$(grep -q '^themename("gtk.cursor", "PersonalOS",' "$L" && echo yes || echo no)"
+check cursors-no-name-of-another-system "" "$(grep -rIlwE 'Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora' "$CURSORS" 2>/dev/null | head -n 3)"
+check cursors-generator-is-in-the-repo yes "$([ -f "$REPO/desktop/tools/make-cursors.py" ] && echo yes || echo no)"
+
 # ---- 9. everything is well-formed ------------------------------------------------
 
 for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
@@ -1667,11 +1697,12 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" 2>&1 | head -n 6)"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

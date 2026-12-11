@@ -14,6 +14,8 @@ sys.dont_write_bytecode = True
 settings_path, work = sys.argv[1:3]
 log = os.path.join(work, "vm.log")
 os.environ["VM_GUI_LOG"] = log
+power_log = os.path.join(work, "power.log")
+os.environ["PERSONAL_OS_POWER"] = os.path.join(work, "bin", "personal-os-power")      # a made-up one: it only writes down its word
 
 loader = importlib.machinery.SourceFileLoader("settings", settings_path)
 spec = importlib.util.spec_from_loader("settings", loader)
@@ -188,3 +190,52 @@ check("off-has-a-way-to-apps", 1, len(go))
 go[0].clicked()
 pump(0.5)
 check("open-apps-goes-there", "apps", app.stack.get_visible_child_name())
+
+# ---- the Power page: Lock screen, Log out, Restart, Shut down - out of the front, each one's own question -----------------
+for entry in app.menu.get_children():
+    if entry.page == "power":
+        app.menu.select_row(entry)
+pump(1.0)
+page = app.page_boxes["power"]
+check("power-is-a-page-of-settings", ["apps", "pcs", "network", "sound", "look", "updates", "power", "about"], [p[0] for p in s.PAGES])
+check("power-page-is-shown", "power", app.stack.get_visible_child_name())
+check("power-page-rows", ["Lock screen", "Log out", "Restart", "Shut down"], [words(r)[0] for r in rows(page)])
+check("power-page-buttons", ["[Lock screen]", "[Log out]", "[Restart]", "[Shut down]"],
+      [w for w in words(page) if w.startswith("[")])
+
+
+def power_calls():
+    try:
+        return open(power_log).read().splitlines()
+    except OSError:
+        return []
+
+
+def wait_for_power(line, seconds=6):
+    end = time.time() + seconds
+    while time.time() < end:
+        pump(0.1)
+        if line in power_calls():
+            return True
+    return False
+
+
+questions = []
+answer = [True]
+app.ask = lambda title, text, **more: (questions.append((title, text, more.get("ok"), more.get("warning"))), answer[0])[1]
+check("lock-pressed", True, press(page, "Lock screen", "Lock screen"))
+check("lock-asks-the-program-at-once", True, wait_for_power("lock"))
+check("lock-asks-no-question", [], questions)
+for word, title, button in (("logout", "Log out", "Log out"), ("restart", "Restart", "Restart"), ("shutdown", "Shut down", "Shut down")):
+    del questions[:]
+    answer[0] = False
+    check("%s-pressed" % word, True, press(page, title, button))
+    pump(0.6)
+    check("%s-asks-first" % word, [(title + " now?", button, True)], [(q[0], q[2], q[3]) for q in questions])
+    check("%s-refused-does-nothing" % word, False, word in power_calls())
+    answer[0] = True
+    del questions[:]
+    check("%s-pressed-again" % word, True, press(page, title, button))
+    check("%s-asks-the-program" % word, True, wait_for_power(word))
+check("power-page-asked-nothing-else", ["lock", "logout", "restart", "shutdown"], power_calls())
+
