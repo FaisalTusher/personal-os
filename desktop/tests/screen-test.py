@@ -651,6 +651,23 @@ check("follow-the-same-size-again-asks-nothing", before, asked_for_a_size())
 check("follow-keeps-running", True, process.poll() is None)
 stop(process)
 
+# a window size that the kernel knew only after the compositor found the screen is taken at the first look
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1752x902")
+process = follower()
+check("follow-a-newer-window-size-is-taken-at-the-first-look", True, wait_for(lambda: safe_current() == ("1752x902", 60.0)))
+stop(process)
+# the same when the screen of the first look is a roomy one that "start" gave it: the kernel's own list does not say a new size
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+screen("start", PERSONAL_OS_VIRTUAL="yes")
+check("follow-start-gave-a-roomy-size", ("1920x1080", 60.0), safe_current())
+process = follower()
+wait_for(listed_twice)
+time.sleep(1.0)
+check("follow-leaves-the-roomy-size-of-start-alone", ("1920x1080", 60.0), safe_current())
+stop(process)
+
 # a size that was chosen in Settings stays; "auto" follows
 new_state([virtual_screen("1024x768", WIDE)], )
 os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)

@@ -338,6 +338,21 @@ screen_check() {
   _after_reset=$(screen_now)
   screen_say reset-forgets-the-choice "chosen=" "chosen=${_after_reset#* chosen=}"
   echo "screen    after reset the screen is at: ${_after_reset%% *} (its own size)"
+  # the screen follows the size that the kernel lists first (a made-up list stands for the kernel's: the headless screen
+  # has no connector of the kernel); the program asks the real wlr-randr for a size that the screen does not list, and for one it lists
+  _drm=$SCRATCH/drm; rm -rf "$_drm"; mkdir -p "$_drm/card0-HEADLESS-1"
+  printf '%s\n1280x720\n' "${_after_reset%% *}" > "$_drm/card0-HEADLESS-1/modes"
+  PERSONAL_OS_VIRTUAL=yes PERSONAL_OS_DRM_DIR="$_drm" PERSONAL_OS_SCREEN_POLL=0.5 "$MEASURE_PYTHON" "$_prog" follow >"$OUT/screen-follow.log" 2>&1 &
+  _follow=$!
+  sleep 2
+  printf '1100x700\n1280x720\n' > "$_drm/card0-HEADLESS-1/modes"
+  sleep 3
+  screen_say follow-takes-a-size-the-screen-does-not-list "1100x700 chosen=" "$(screen_now)"
+  printf '1280x720\n1100x700\n' > "$_drm/card0-HEADLESS-1/modes"
+  sleep 3
+  screen_say follow-takes-a-size-the-screen-lists "1280x720 chosen=" "$(screen_now)"
+  kill "$_follow" 2>/dev/null; wait "$_follow" 2>/dev/null
+  echo "screen    what follow said: $(tr '\n' '|' < "$OUT/screen-follow.log" | cut -c 1-200)"
   unset PERSONAL_OS_SCREEN_SECONDS
   set_size "$_v" "$SIZE"
 }
