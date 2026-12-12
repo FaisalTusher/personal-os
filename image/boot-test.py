@@ -1823,28 +1823,52 @@ else
   echo "polkit, for the person at the screen: not tried (no pkcheck, or no desktop)"
 fi
 # What polkit answers for the account of the login screen, and for another account in the same place. The login
-# screen is part of nobody's session, so the questions are asked from short-lived services of the system, which are in
-# no session either. (A process of the person's own session is no use for this: for it restarting and shutting down need
-# no password whoever it belongs to, so it could not tell the two accounts apart.) The login screen's account may
-# restart the computer and shut it down, with others logged in or not, and nothing else: it may not suspend, may not
-# go on although something blocks it, may not manage services. Another account gets none of it without a password.
-if command -v pkcheck >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1 && id _greetd >/dev/null 2>&1 && id nobody >/dev/null 2>&1; then
-  _pkc=$(command -v pkcheck)
-  _asks() {
-    _who=$1; shift
-    # shellcheck disable=SC2016  # the shell that the service starts expands these, not this one
-    _said=$(systemd-run --quiet --wait --pipe --collect --uid="$(id -u "$_who")" --gid="$(id -g "$_who")" -- \
-      sh -c 'p=$1; shift; for q in "$@"; do "$p" --action-id "${q#*=}" --process $$ >/dev/null 2>&1; r=$?; printf "%s exit %s; " "${q%%=*}" "$r"; done; printf "asked from: %s" "$(cut -d: -f3- /proc/$$/cgroup | head -n 1)"' sh "$_pkc" "$@" </dev/null 2>/dev/null)
-    echo "${_said:-not tried (the question was not answered)}"
-  }
+# screen is part of nobody's session, so the questions are asked about test processes that are made as services of the
+# system, which are in no session either. (A process of the person's own session is no use for this: for it restarting
+# and shutting down need no password whoever it belongs to, so it could not tell the two accounts apart.) The login
+# screen's account may restart the computer and shut it down, with others logged in or not, and nothing else: it may
+# not suspend, may not go on although something blocks it, may not manage services. Another account gets none of it
+# without a password. (Nothing may be put on the command line of such a service that has a dollar sign or a percent
+# sign in it: the service manager takes those for its own.)
+if command -v pkcheck >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1 && id _greetd >/dev/null 2>&1 && id nobody >/dev/null 2>&1; then
   _ls="org.freedesktop.login1"
-  _greeter=$(_asks _greetd "restart=$_ls.reboot" "shut down=$_ls.power-off" "restart with others logged in=$_ls.reboot-multiple-sessions" \
-    "shut down with others logged in=$_ls.power-off-multiple-sessions" "managing the system's services=org.freedesktop.systemd1.manage-units" \
-    "suspending=$_ls.suspend" "restarting past what blocks it=$_ls.reboot-ignore-inhibit")
-  _other=$(_asks nobody "restart=$_ls.reboot" "shut down=$_ls.power-off" "restart with others logged in=$_ls.reboot-multiple-sessions" \
-    "shut down with others logged in=$_ls.power-off-multiple-sessions")
-  echo "polkit, for the login screen's account: $_greeter"
-  echo "polkit, for another account in the same place: $_other"
+  _procof() {
+    systemd-run --quiet --collect --unit="personal-os-test-$1" --uid="$(id -u "$1")" --gid="$(id -g "$1")" sleep 60 >/dev/null 2>&1
+    _n=0
+    while [ "$_n" -lt 50 ]; do
+      _p=$(systemctl show -p MainPID --value "personal-os-test-$1.service" 2>/dev/null)
+      if [ -n "$_p" ] && [ "$_p" != 0 ] && [ "$(awk '/^Uid:/ {print $2}' "/proc/$_p/status" 2>/dev/null)" = "$(id -u "$1")" ]; then
+        echo "$_p"
+        return 0
+      fi
+      _n=$((_n + 1))
+      sleep 0.2
+    done
+    return 1
+  }
+  _asks() {
+    _proc=$1; shift
+    _said=""
+    for _q in "$@"; do
+      pkcheck --action-id "${_q#*=}" --process "$_proc" >/dev/null 2>&1
+      _said="$_said${_q%%=*} exit $?; "
+    done
+    echo "${_said}asked from: $(cut -d: -f3- "/proc/$_proc/cgroup" 2>/dev/null | head -n 1)"
+  }
+  _greeter=$(_procof _greetd)
+  _other=$(_procof nobody)
+  if [ -n "$_greeter" ] && [ -n "$_other" ]; then
+    echo "polkit, for the login screen's account: $(_asks "$_greeter" "restart=$_ls.reboot" "shut down=$_ls.power-off" \
+      "restart with others logged in=$_ls.reboot-multiple-sessions" "shut down with others logged in=$_ls.power-off-multiple-sessions" \
+      "managing the system's services=org.freedesktop.systemd1.manage-units" "suspending=$_ls.suspend" \
+      "restarting past what blocks it=$_ls.reboot-ignore-inhibit")"
+    echo "polkit, for another account in the same place: $(_asks "$_other" "restart=$_ls.reboot" "shut down=$_ls.power-off" \
+      "restart with others logged in=$_ls.reboot-multiple-sessions" "shut down with others logged in=$_ls.power-off-multiple-sessions")"
+  else
+    echo "polkit, for the login screen's account: not tried (the test processes did not start: ${_greeter:-no} / ${_other:-no})"
+    echo "polkit, for another account in the same place: not tried (the test processes did not start)"
+  fi
+  systemctl stop personal-os-test-_greetd.service personal-os-test-nobody.service >/dev/null 2>&1
 else
   echo "polkit, for the login screen's account: not tried (no pkcheck, systemd-run or account)"
   echo "polkit, for another account in the same place: not tried (no pkcheck, systemd-run or account)"
@@ -2604,6 +2628,8 @@ def judge_updates(report, whole=False):
         other = line_of("polkit, for another account in the same place: ")
         if not power or "not tried" in power:
             problems.append("polkit was not asked what the account of the login screen may do: " + (power or "no answer"))
+        elif re.search(r"exit (?:126|127);", power):
+            problems.append("polkit's check program could not answer for the account of the login screen: " + power)
         else:
             if "session-" in power:
                 problems.append("polkit was asked from inside somebody's session, which says nothing about the login screen: " + power)
@@ -2620,6 +2646,8 @@ def judge_updates(report, whole=False):
                     problems.append("polkit lets the account of the login screen %s without a password: %s" % (wanted, power))
         if not other or "not tried" in other:
             problems.append("polkit was not asked what another account may do where the login screen is: " + (other or "no answer"))
+        elif re.search(r"exit (?:126|127);", other):
+            problems.append("polkit's check program could not answer for another account: " + other)
         else:
             if "session-" in other:
                 problems.append("polkit was asked from inside somebody's session, which says nothing about another account: " + other)

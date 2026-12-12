@@ -3513,8 +3513,8 @@ update notice unit: enabled
 update settings of the image: MODE=auto SECURITY=yes 
 update timer times: { OnCalendar=*-*-* 03:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }
 polkit, for the person at the screen: Update now exit 0; changing the update settings exit 3; session: Active=yes Remote=no Type=wayland 
-polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; shut down with others logged in exit 0; managing the system's services exit 3; suspending exit 3; restarting past what blocks it exit 3; asked from: /system.slice/run-u45.service
-polkit, for another account in the same place: restart exit 3; shut down exit 3; restart with others logged in exit 3; shut down with others logged in exit 3; asked from: /system.slice/run-u46.service
+polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; shut down with others logged in exit 0; managing the system's services exit 3; suspending exit 3; restarting past what blocks it exit 3; asked from: /system.slice/personal-os-test-_greetd.service
+polkit, for another account in the same place: restart exit 3; shut down exit 3; restart with others logged in exit 3; shut down with others logged in exit 3; asked from: /system.slice/personal-os-test-nobody.service
 notices program running: 1
 update package: installed 0.2.0
 update client says: No check has been made yet.
@@ -3600,12 +3600,14 @@ for what, old, new in (
         ("login screen manages the services", "services exit 3;", "services exit 0;"),
         ("login screen suspends", "suspending exit 3;", "suspending exit 0;"),
         ("login screen restarts past what blocks it", "blocks it exit 3;", "blocks it exit 0;"),
-        ("login screen asked from a session", "asked from: /system.slice/run-u45.service", "asked from: /user.slice/user-1000.slice/session-2.scope"),
+        ("login screen asked from a session", "asked from: /system.slice/personal-os-test-_greetd.service", "asked from: /user.slice/user-1000.slice/session-2.scope"),
+        ("pkcheck cannot run for the login screen", "suspending exit 3;", "suspending exit 126;"),
         ("another account restarts", "restart exit 3;", "restart exit 0;"),
         ("another account shuts down", "shut down exit 3;", "shut down exit 0;"),
         ("another account restarts with others logged in", "restart with others logged in exit 3;", "restart with others logged in exit 0;"),
         ("another account shuts down with others logged in", "shut down with others logged in exit 3;", "shut down with others logged in exit 0;"),
-        ("another account asked from a session", "asked from: /system.slice/run-u46.service", "asked from: /user.slice/user-1000.slice/session-2.scope"),
+        ("another account asked from a session", "asked from: /system.slice/personal-os-test-nobody.service", "asked from: /user.slice/user-1000.slice/session-2.scope"),
+        ("pkcheck cannot run for another account", "in the same place: restart exit 3;", "in the same place: restart exit 126;"),
         ("login screen's polkit not tried", login_line, "polkit, for the login screen's account: not tried (no pkcheck, systemd-run or account)\n"),
         ("login screen's polkit silent", login_line, ""),
         ("another account's polkit not tried", other_line, "polkit, for another account in the same place: not tried (no pkcheck, systemd-run or account)\n"),
@@ -3775,11 +3777,13 @@ login screen manages the services: polkit lets the account of the login screen m
 login screen suspends: polkit lets the account of the login screen suspend the computer without a password: polkit, for the login scr
 login screen restarts past what blocks it: polkit lets the account of the login screen restart the computer although something blocks it without a passwo
 login screen asked from a session: polkit was asked from inside somebody's session, which says nothing about the login screen: polkit, for the lo
+pkcheck cannot run for the login screen: polkit's check program could not answer for the account of the login screen: polkit, for the login screen's ac
 another account restarts: polkit lets an account that is not the login screen's restart the computer without a password: polkit, for ano
 another account shuts down: polkit lets an account that is not the login screen's shut the computer down without a password: polkit, for a
 another account restarts with others logged in: polkit lets an account that is not the login screen's restart the computer with others logged in without a pas
 another account shuts down with others logged in: polkit lets an account that is not the login screen's shut the computer down with others logged in without a p
 another account asked from a session: polkit was asked from inside somebody's session, which says nothing about another account: polkit, for another
+pkcheck cannot run for another account: polkit's check program could not answer for another account: polkit, for another account in the same place: re
 login screen's polkit not tried: polkit was not asked what the account of the login screen may do: polkit, for the login screen's account: not 
 login screen's polkit silent: polkit was not asked what the account of the login screen may do: no answer
 another account's polkit not tried: polkit was not asked what another account may do where the login screen is: polkit, for another account in the
