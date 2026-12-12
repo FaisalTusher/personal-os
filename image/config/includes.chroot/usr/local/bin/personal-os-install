@@ -6,7 +6,8 @@
 # window on your desktop unless you allow it. So this program does what
 # the installer's own launcher in the base system does:
 #   0. writes the list of the computer's disks where the installer's page
-#      about drives reads it (that page cannot ask the computer itself),
+#      about drives reads it (that page cannot ask the computer itself), and
+#      takes away a choice that page may have made in an earlier try,
 #   1. moves the live session's /etc/fstab out of the way (it holds lines of
 #      the live session that confuse the disk step),
 #   2. lets the administrator account open a window on your desktop (xhost),
@@ -64,7 +65,9 @@ if ! python3 "$DISK_STEP" --qml > "$list" 2>/dev/null; then
   say "could not read the list of disks of this computer."
   exit 3
 fi
-if ! sudo -n install -d -m 0755 "$RUN_DIR" || ! sudo -n install -m 0644 "$list" "$RUN_DIR/disks.qml"; then
+# (An earlier choice of the page, if this is a second try, is taken away: only what is chosen now counts.)
+if ! sudo -n install -d -m 0755 "$RUN_DIR" || ! sudo -n rm -f -- "$RUN_DIR/choice.ini" ||
+   ! sudo -n install -m 0644 "$list" "$RUN_DIR/disks.qml"; then
   rm -f "$list"
   say "could not write the list of disks for the installer."
   exit 3

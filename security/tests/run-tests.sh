@@ -2286,9 +2286,18 @@ fi
 INST=$ALL/usr/local/bin/personal-os-install
 IB=$T/instbin
 mkdir -p "$IB" "$T/instbase"
-for c in grep sh mv cat printf env; do
+for c in grep sh mv cat printf env mktemp rm install python3; do
   p=$(command -v "$c") && ln -sf "$p" "$T/instbase/$c"
 done
+# the disk step's program (a stand-in: it prints a small data file, or fails when it is told to)
+cat > "$T/disk-step.py" <<'EOF'
+import os, sys
+if os.environ.get("FAKE_DISKS_FAIL") == "1":
+    sys.exit(1)
+if sys.argv[1:] != ["--qml"]:
+    sys.exit(2)
+print("import QtQuick\nQtObject { property string firmware: \"efi\"; property var disks: [] }")
+EOF
 cat > "$IB/sudo" <<'EOF'
 #!/bin/sh
 echo "sudo $*" >> "$INST_LOG"
@@ -2316,11 +2325,18 @@ inst() { # runs the launcher; extra environment comes first, then its arguments
   : > "$T/inst.log"
   printf 'overlay / overlay rw 0 0\n' > "$T/fstab"
   rm -f "$T/fstab.orig.calamares"
-  OUT_I=$(env INST_LOG="$T/inst.log" PATH="$IB:$T/instbase" DISPLAY=:0 \
-    PERSONAL_OS_CMDLINE="$T/cmdline.live" PERSONAL_OS_FSTAB="$T/fstab" "$@" 2>&1)
+  [ -n "${INST_KEEP_RUN:-}" ] || rm -rf "$T/run"
+  rm -rf "$T/inst-tmp"
+  mkdir -p "$T/inst-tmp"
+  OUT_I=$(env INST_LOG="$T/inst.log" PATH="$IB:$T/instbase" DISPLAY=:0 TMPDIR="$T/inst-tmp" \
+    PERSONAL_OS_CMDLINE="$T/cmdline.live" PERSONAL_OS_FSTAB="$T/fstab" \
+    PERSONAL_OS_DISK_STEP="$T/disk-step.py" PERSONAL_OS_RUN_DIR="$T/run" "$@" 2>&1)
   RC_I=$?
 }
-instlog() { tr '\n' '|' < "$T/inst.log"; }
+# what the launcher asked of sudo and the others, one line each, without the two lines that write the disks' data file
+# (their temporary file name is not the same each time; the tests below look at those lines on their own)
+instlog() { tr '\n' '|' < "$T/inst.log" | sed 's#^sudo -n install -d -m 0755 [^|]*|sudo -n rm -f -- [^|]*|sudo -n install -m 0644 [^|]*|##'; }
+instlog_all() { tr '\n' '|' < "$T/inst.log"; }
 
 inst sh "$INST"
 check install-exit 0 "$RC_I"
@@ -2329,6 +2345,20 @@ check install-steps-in-order \
   "$(instlog)"
 check install-fstab-back "overlay / overlay rw 0 0" "$(cat "$T/fstab")"
 check install-no-fstab-copy-left no "$([ -e "$T/fstab.orig.calamares" ] && echo yes || echo no)"
+# the disks' data file for the page about drives: written first, by the administrator's sudo, where only that account can change it
+check_has install-disk-list-lines "$(instlog_all)" "^sudo -n install -d -m 0755 $T/run\|sudo -n rm -f -- $T/run/choice\.ini\|sudo -n install -m 0644 [^|]* $T/run/disks\.qml\|sudo -n mv"
+check install-disk-list-written "import QtQuick
+QtObject { property string firmware: \"efi\"; property var disks: [] }" "$(cat "$T/run/disks.qml")"
+# a choice that the page made in an earlier try is taken away before the installer starts
+INST_KEEP_RUN=1
+mkdir -p "$T/run" && echo "[drives]" > "$T/run/choice.ini"
+inst sh "$INST"
+INST_KEEP_RUN=
+check install-old-choice-taken-away no "$([ -e "$T/run/choice.ini" ] && echo yes || echo no)"
+check install-old-choice-taken-away-and-goes-on 0 "$RC_I"
+check install-disk-list-folder-mode 755 "$(stat -c %a "$T/run")"
+check install-disk-list-file-mode 644 "$(stat -c %a "$T/run/disks.qml")"
+check install-disk-list-no-temporary-left 0 "$(find "$T/inst-tmp" -type f | wc -l)"
 inst FAKE_PKEXEC_RC=7 sh "$INST"
 check install-passes-installer-status 7 "$RC_I"
 check_has install-still-undoes-after-failure "$(instlog)" 'xhost -si:localuser:root\|sudo -n mv -- .*fstab\.orig\.calamares .*fstab\|$'
@@ -2350,10 +2380,23 @@ check install-xhost-fails 3 "$RC_I"
 check_lacks install-xhost-fails-no-installer "$(instlog)" 'pkexec'
 check install-xhost-fails-fstab-back "overlay / overlay rw 0 0" "$(cat "$T/fstab")"
 check_lacks install-xhost-fails-no-revoke "$(instlog)" 'xhost -si'
-# sudo refuses (should not happen in the live session): the installer still starts
+# sudo refuses (should not happen in the live session): the page would have no disks, so the installer does not start
 inst FAKE_SUDO_FAILS=1 sh "$INST"
-check install-sudo-refused-still-runs 0 "$RC_I"
-check_has install-sudo-refused-fstab-stays "$(instlog)" 'pkexec calamares fstab=there'
+check install-sudo-refused 3 "$RC_I"
+check_has install-sudo-refused-says "$OUT_I" 'could not write the list of disks'
+check_lacks install-sudo-refused-no-installer "$(instlog_all)" 'pkexec'
+check_lacks install-sudo-refused-no-xhost "$(instlog_all)" 'xhost'
+check install-sudo-refused-no-temporary-left 0 "$(find "$T/inst-tmp" -type f | wc -l)"
+# the program that lists the disks fails, or is not there
+inst FAKE_DISKS_FAIL=1 sh "$INST"
+check install-disk-program-fails 3 "$RC_I"
+check_has install-disk-program-fails-says "$OUT_I" 'could not read the list of disks'
+check install-disk-program-fails-untouched "" "$(instlog_all)"
+check install-disk-program-fails-no-temporary-left 0 "$(find "$T/inst-tmp" -type f | wc -l)"
+inst PERSONAL_OS_DISK_STEP="$T/not-there.py" sh "$INST"
+check install-disk-program-missing 3 "$RC_I"
+check_has install-disk-program-missing-says "$OUT_I" "disk step is missing"
+check install-disk-program-missing-untouched "" "$(instlog_all)"
 for missing in calamares pkexec xhost sudo; do
   mv "$IB/$missing" "$T/$missing.away"
   inst sh "$INST"
@@ -2361,6 +2404,11 @@ for missing in calamares pkexec xhost sudo; do
   check "install-missing-$missing" 3 "$RC_I"
   check_has "install-missing-$missing-says" "$OUT_I" "'$missing' is not on this image"
 done
+mv "$T/instbase/python3" "$T/python3.away"
+inst sh "$INST"
+mv "$T/python3.away" "$T/instbase/python3"
+check install-missing-python3 3 "$RC_I"
+check_has install-missing-python3-says "$OUT_I" "'python3' is not on this image"
 # the menu entry and the launcher agree on the name
 check install-menu-entry 1 "$(grep -c '<command>personal-os-install</command>' "$ALL/etc/skel/.config/labwc/menu.xml")"
 

@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import sys
+import tempfile
 import types
 from unittest import mock
 
@@ -140,17 +141,23 @@ class Computer:
 
 
 def run_step(computer, choice, firmware="efi"):
-    fake = fake_installer(Store(personalOsDisk=choice))
+    fake = fake_installer(Store())
     step = load(fake)
-    with mock.patch("subprocess.run", computer.run), mock.patch("time.sleep", lambda s: None), \
-         mock.patch.object(step.os.path, "exists", lambda p: True), \
-         mock.patch.object(step, "firmware_type", lambda: firmware):
-        result = step.run()
+    with tempfile.TemporaryDirectory() as folder:
+        step.CHOICE_FILE = os.path.join(folder, "choice.ini")
+        if choice is not None:
+            with open(step.CHOICE_FILE, "w", encoding="utf-8") as handle:
+                handle.write(choice)
+        with mock.patch("subprocess.run", computer.run), mock.patch("time.sleep", lambda s: None), \
+             mock.patch.object(step.os.path, "exists", lambda p: True), \
+             mock.patch.object(step, "firmware_type", lambda: firmware):
+            result = step.run()
     return result, fake
 
 
 def choice(device="/dev/sda", system=16, second=False):
-    return {"version": 1, "device": device, "systemGiB": system, "secondDrive": second}
+    """the file the page writes (Qt's settings form)"""
+    return "[drives]\ndevice=%s\nsecondDrive=%s\nsystemGiB=%d\n" % (device, "true" if second else "false", system)
 
 
 # ---- 1. the disks that are offered ----------------------------------------------------------------
@@ -316,7 +323,9 @@ same("run-bios-store-firmware", fake.globalstorage.value("firmwareType"), "bios"
 
 # refusals: none of them may touch the disk
 live = Computer(extra=[block("sdb", 32 * GIB, children=[block("sdb1", 3 * GIB, "part", mountpoints=["/run/live/medium"])])])
-for name, args in (("no-choice", None), ("wrong-version", {"version": 2, "device": "/dev/sda", "systemGiB": 16}),
+for name, args in (("no-choice", None), ("incomplete", "[drives]\ndevice=/dev/sda\n"), ("garbage", "not a settings file\n"),
+                   ("another-group", "[other]\ndevice=/dev/sda\nsystemGiB=16\n"), ("no-device", "[drives]\ndevice=\nsystemGiB=16\n"),
+                   ("not-a-number", "[drives]\ndevice=/dev/sda\nsystemGiB=big\n"),
                    ("not-a-disk", choice("/dev/sdz")), ("a-partition", choice("/dev/sda1")),
                    ("not-a-path", choice("sda; rm -rf /")), ("live-stick", choice("/dev/sdb")),
                    ("c-too-small", choice(system=4, second=True)), ("no-room-for-d", choice(system=23, second=True))):
@@ -337,6 +346,23 @@ pc.run_orig = pc.run
 pc.run = lambda command, **kw: (pc.commands.append(list(command)) or Done(0)) if command[0] == "umount" else pc.run_orig(command, **kw)
 result, _ = run_step(pc, choice())
 check("refuses-when-something-stays-mounted", isinstance(result, tuple) and "still in use" in result[1] and not pc.changed_the_disk(), repr(result))
+
+# reading the page's file (Qt's settings form)
+with tempfile.TemporaryDirectory() as folder:
+    def read(text):
+        path = os.path.join(folder, "c.ini")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return ds.read_choice(path)
+    same("choice-plain", read(choice("/dev/nvme0n1", 95, True)), ("/dev/nvme0n1", 95, True))
+    same("choice-false", read(choice("/dev/sda", 40, False)), ("/dev/sda", 40, False))
+    same("choice-quoted", read('[drives]\ndevice="/dev/sda"\nsystemGiB="30"\nsecondDrive="true"\n'), ("/dev/sda", 30, True))
+    same("choice-no-second-key", read("[drives]\ndevice=/dev/sda\nsystemGiB=30\n"), ("/dev/sda", 30, False))
+    same("choice-extra-keys-and-groups", read("[General]\nx=1\n[drives]\nfuture=2\ndevice=/dev/sda\nsystemGiB=30\n"), ("/dev/sda", 30, False))
+    same("choice-missing-file", ds.read_choice(os.path.join(folder, "nothing")), None)
+    same("choice-empty-file", read(""), None)
+    same("choice-binary-junk", read("\x00\x01\x02"), None)
+    same("choice-duplicate-keys-ok", read("[drives]\ndevice=/dev/sda\ndevice=/dev/sdb\nsystemGiB=30\n")[1], 30)
 
 # the launcher's way in
 sample = os.popen("%s %s --qml --sample" % (sys.executable, STEP)).read()
