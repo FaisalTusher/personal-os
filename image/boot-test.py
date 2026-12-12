@@ -813,14 +813,15 @@ shot look-1-clock-colours
 # The clock in each of its four designs (the Clock page of Settings), changed the way the page changes it (personal-os-look
 # set clock.layout NAME): the rail is stopped and started again, so one rail runs afterwards, it is a new one, and its list
 # of things says the new design; the pictures show it. The watch is a picture that a small program draws and the rail
-# shows: the toolkit has to be able to read such a picture (an SVG one).
+# shows: the toolkit has to be able to read such a picture (an SVG one). The watch's entry is counted where the rail's file
+# defines it (its name with a colon after it, one line); the list of things names it once more, without the colon.
 echo "the toolkit reads the watch's picture: $(personal-os-clockface svg --at 10:10:30 2>/dev/null | asuser python3 -c 'import sys, gi; gi.require_version("GdkPixbuf", "2.0"); from gi.repository import GdkPixbuf as G; l = G.PixbufLoader.new_with_type("svg"); l.write(sys.stdin.buffer.read()); l.close(); p = l.get_pixbuf(); sys.exit(0 if p and p.get_width() > 0 else 1)' 2>/dev/null && echo yes || echo no); the one that draws the watch: $(command -v personal-os-clockface)"
 for d in round card line stacked; do
   was=$(pgrep -x waybar | head -n 1)
   asuser personal-os-look set clock.layout "$d" >/tmp/clock-set.log 2>&1; rc=$?
   sleep 5
   now=$(pgrep -x waybar | head -n 1)
-  echo "clock design $d: exit status $rc; rails running: $(pgrep -c -x waybar); a new rail: $([ -n "$now" ] && [ "$now" != "$was" ] && echo yes || echo no); the watch is in the rail's list: $(grep -c 'image#face' "/home/$U/.config/waybar/config"); the picture of the watch: $([ -s "$RT/personal-os-clock-face.svg" ] && echo made || echo none)"
+  echo "clock design $d: exit status $rc; rails running: $(pgrep -c -x waybar); a new rail: $([ -n "$now" ] && [ "$now" != "$was" ] && echo yes || echo no); the watch is in the rail's list: $(grep -c '"image#face":' "/home/$U/.config/waybar/config"); the picture of the watch: $([ -s "$RT/personal-os-clock-face.svg" ] && echo made || echo none)"
   shot clock-design-$d
 done
 asuser personal-os-settings clock >/dev/null 2>&1 &
@@ -829,7 +830,7 @@ shot apps-9-clock
 pkill -f bin/personal-os-settings
 asuser personal-os-look reset clock.layout >/tmp/clock-set.log 2>&1
 sleep 5
-echo "the clock is back to the digits: exit status $?; rails running: $(pgrep -c -x waybar); the watch is in the rail's list: $(grep -c 'image#face' "/home/$U/.config/waybar/config")"
+echo "the clock is back to the digits: exit status $?; rails running: $(pgrep -c -x waybar); the watch is in the rail's list: $(grep -c '"image#face":' "/home/$U/.config/waybar/config")"
 asuser personal-os-look preset daylight >/tmp/look-preset.log 2>&1
 echo "look preset daylight: exit status $?; $(tr '\n' ' ' < /tmp/look-preset.log | cut -c 1-160)"
 sleep 4

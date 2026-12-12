@@ -1093,6 +1093,11 @@ def clock_design_tests():
     config, css = layout(), css_of()
     eq("clock-round-is-one-picture", ["image#face"], [m for m in config["modules-center"] if m.startswith(("clock", "image"))])
     face = config["image#face"]
+    # the image test counts the watch in the rail's file the way a person with a shell would: the file names it in the list of
+    # things and defines it once more, so "image#face" stands on two lines, and on one of them with a colon after it
+    text = read(cfg(home, "waybar", "config")) or ""
+    eq("clock-round-is-named-on-two-lines", 2, sum(1 for line in text.splitlines() if "image#face" in line))
+    eq("clock-round-is-defined-on-one-line", 1, sum(1 for line in text.splitlines() if '"image#face":' in line))
     eq("clock-round-exec", "'personal-os-clockface' 'face' '--size' '31' '--fill' '#102030' '--ring' '#405060' '--hour' '#eef3fa' "
        "'--minute' '#f2d48a' '--second' '#708090' '--seconds' 'no' '--tip' '%A, %d %B %Y'", face["exec"])
     eq("clock-round-size", (31, 5, True), (face["size"], face["interval"], face["tooltip"]))
