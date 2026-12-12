@@ -3608,6 +3608,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
     settings, so this is the installation a user gets with the default answers
     on the page about drives (the disk, all of it for drive C); with second_drive the
     switch for a drive D is pressed once. -> (problems, the seconds the copying took or None)"""
+    prefix = label                          # the names of the pictures (the loop over the buttons below uses "label" too)
     account = False
     switched = 0
     installing = finished = None
@@ -3627,9 +3628,9 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
             looks += 1
             last_flags, last_change, tries = flags, now, 0
             if looks <= 16:
-                machine.screen("%s-%02d" % (label, looks))
+                machine.screen("%s-%02d" % (prefix, looks))
                 show_text("installer, look %d" % looks, words)
-                print_picture("%s-%02d" % (label, looks), *shot, colour=True)
+                print_picture("%s-%02d" % (prefix, looks), *shot, colour=True)
         buttons = button_spots(words, shot[1])
         if on["failed"]:
             return ["the installer says: Installation Failed (its messages are in the report below)"], None
@@ -3667,7 +3668,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
             print("where its words are (x, y, width, height):")
             for word in words[:140]:
                 print("    %-24s %4d %4d %4d %3d" % (word[0][:24], word[1], word[2], word[3], word[4]))
-            print_picture(label + "-stuck", *shot)
+            print_picture(prefix + "-stuck", *shot)
             return ["the installer stayed on one page (its text is above)"], None
         if on["users"] and not account:
             # The name box has the cursor when this page opens. Tab goes on to
@@ -3676,7 +3677,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
             machine.type(TEST_USER + "\t\t\t" + TEST_PASSWORD + "\t" + TEST_PASSWORD)
             account = True
             time.sleep(2)
-            show_text("the account page after typing", read_screen(*machine.screen(label + "-account"),
+            show_text("the account page after typing", read_screen(*machine.screen(prefix + "-account"),
                                                                     folder=machine.out))
             continue
         if on["drives"] and second_drive and not any(find_text(words, DRIVE_D_IS_ON)):
@@ -3691,7 +3692,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
                 continue
             if switched >= 5:
                 show_text("the page about drives, where the switch for a drive D did not take", words, most=60)
-                print_picture(label + "-drives", *shot, colour=True)
+                print_picture(prefix + "-drives", *shot, colour=True)
                 return ["the switch for a drive D on the installer's page about drives could not be pressed"], None
             if spots or now - last_change < 60:
                 continue
