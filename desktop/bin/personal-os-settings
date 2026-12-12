@@ -309,6 +309,24 @@ def brightness_of(text):
 
 
 RATIOS = ((16, 9), (16, 10), (4, 3), (5, 4), (21, 9), (3, 2), (32, 9))
+SCALE_WORDS = ("1", "1.25", "1.5", "1.75", "2", "2.5", "3")      # the scales of personal-os-screen, as it says them
+
+
+def percent(scale):
+    """ "1.25" -> "125%" """
+    return "%d%%" % int(round(float(scale) * 100))
+
+
+def scale_words(recommended, dpi):
+    """What the row of the scale says under its name"""
+    text = ("Makes the text, buttons and windows bigger or smaller, and keeps them sharp (the size of the picture, "
+            "above, only changes how many dots it has). A small screen with many dots, a laptop's, looks cramped at "
+            "100%. ")
+    if dpi:
+        text += "This screen has about %d dots per inch; %s is recommended for it." % (dpi, percent(recommended))
+    else:
+        text += "This screen does not say how big it is, so 100% is recommended."
+    return text
 
 
 def size_label(size, preferred=False):
@@ -342,7 +360,8 @@ def refused_text(size, listed, virtual):
 
 def screen_state(text):
     """The answer of personal-os-screen list -> [{"name", "title", "current", "chosen", "virtual", "sizes": [{"size",
-    "preferred"}]}], only the screens that are switched on; None when the answer cannot be read."""
+    "preferred"}], "scale", "scale_chosen", "recommended_scale", "scales", "dpi"}], only the screens that are switched
+    on; None when the answer cannot be read."""
     try:
         data = json.loads(text)
         virtual = data.get("virtual") is True
@@ -359,9 +378,15 @@ def screen_state(text):
                 if re.fullmatch(r"[0-9]{3,5}x[0-9]{3,5}", size):
                     sizes.append({"size": size, "preferred": bool(entry.get("preferred"))})
             current = str(out.get("current") or "")
+            scales = [str(n) for n in out.get("scales", []) if str(n) in SCALE_WORDS]
+            recommended = out.get("recommended_scale")
             found.append({"name": name, "title": str(out.get("title") or ""),
                           "current": current if re.fullmatch(r"[0-9]{3,5}x[0-9]{3,5}", current) else "",
-                          "chosen": str(out.get("chosen") or ""), "virtual": virtual, "sizes": sizes})
+                          "chosen": str(out.get("chosen") or ""), "virtual": virtual, "sizes": sizes,
+                          "scales": scales or ["1"],
+                          "scale_chosen": str(out.get("scale_chosen") or ""),
+                          "recommended_scale": str(recommended) if str(recommended) in SCALE_WORDS else "1",
+                          "dpi": out.get("dpi") if isinstance(out.get("dpi"), int) and out.get("dpi") > 0 else 0})
         return found
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -1684,6 +1709,10 @@ class Settings:
             if len(sizes) <= 1:
                 below = ("This screen lists one size only. In a virtual PC the size usually follows the window "
                          "of the virtual PC; or try another size by hand below.")
+            if len(sizes) <= 1 and not screen["virtual"]:
+                below = "This screen lists one size only: its own."
+            elif not screen["virtual"]:
+                below += " This screen takes only the sizes in this list."
             self.row(card, title, below, right)
             choose.connect("changed", lambda widget, button=apply, now=screen["current"]:
                            button.set_sensitive(bool(widget.get_active_id()) and widget.get_active_id() != now))
@@ -1764,7 +1793,32 @@ class Settings:
 
             keep.connect("clicked", kept)
             back.connect("clicked", gone_back)
-            # another size, by hand: a virtual screen usually takes any size, a real one only what it lists
+            # the size of the text and buttons (the scale): one question, no trial, because it can never leave a screen
+            # that shows nothing (personal-os-screen does not take a scale that leaves the screen too small)
+            scale_title = "Size of text and buttons" if len(screens) == 1 else "Size of text and buttons: %s" % screen["name"]
+            scale_choose = Gtk.ComboBoxText()
+            scale_choose.append("auto", "Recommended (%s)" % percent(screen["recommended_scale"]))
+            for known in screen["scales"]:
+                scale_choose.append(known, percent(known))
+            scale_choose.set_active_id(screen["scale_chosen"] if screen["scale_chosen"] in screen["scales"] else "auto")
+            self.row(card, scale_title, scale_words(screen["recommended_scale"], screen["dpi"]), scale_choose)
+            scale_report = self.label("", "muted")
+            card.pack_start(scale_report, False, False, 0)
+
+            def scale_done(result, report=scale_report):
+                code, words_ = result
+                report.set_line_wrap(True)
+                report.set_text("" if code == 0 else (words_.splitlines()[0] if words_ else "The screen did not take that scale."))
+                report.show()
+
+            scale_choose.connect("changed", lambda widget, name=screen["name"], done=scale_done: (
+                self.background(lambda: run([SCREEN, "scale", widget.get_active_id(), name], timeout=20), done)
+                if widget.get_active_id() else None))
+            if not screen["virtual"]:
+                # a real screen takes only the sizes that it lists (a laptop's screen shows nothing at all at another size)
+                self.chosen_size_row(card, screen)
+                continue
+            # another size, by hand: a virtual screen usually takes any size
             own = Gtk.Expander(label="Another size, by hand")
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             line.get_style_context().add_class("row")
@@ -1785,15 +1839,28 @@ class Settings:
             go.connect("clicked", lambda _b, wide=wide, high=high, try_size=try_size:
                        try_size("%dx%d" % (int(wide.get_value()), int(high.get_value()))))
             card.pack_start(own, False, False, 0)
-            own_size = Gtk.Button(label="Use the screen's own size")
-            own_size.connect("clicked", lambda _b, name=screen["name"], refresh=refresh: self.background(
-                lambda: run([SCREEN, "reset", name], timeout=20), refresh))
-            if screen["chosen"]:
-                if screen["chosen"] == "auto":
-                    chosen_words = "The screen's own size is used each time the desktop starts."
-                else:
-                    chosen_words = "%s is used each time the desktop starts." % size_label(screen["chosen"].split("@")[0])
-                self.row(card, "Chosen size", chosen_words, own_size)
+            self.chosen_size_row(card, screen)
+
+    def chosen_size_row(self, card, screen):
+        """the row that says which size is used each time the desktop starts, with the button that goes back to the screen's own"""
+        if not screen["chosen"]:
+            return
+        Gtk = self.Gtk
+        own_size = Gtk.Button(label="Use the screen's own size")
+
+        def refresh(_ignored=None, box=None):
+            if self.stack.get_visible_child_name() == "sound":
+                self.fill_sound(self.page_boxes["sound"])
+                self.page_boxes["sound"].show_all()
+            return False
+
+        own_size.connect("clicked", lambda _b, name=screen["name"]: self.background(
+            lambda: run([SCREEN, "reset", name], timeout=20), refresh))
+        if screen["chosen"] == "auto":
+            chosen_words = "The screen's own size is used each time the desktop starts."
+        else:
+            chosen_words = "%s is used each time the desktop starts." % size_label(screen["chosen"].split("@")[0])
+        self.row(card, "Chosen size", chosen_words, own_size)
 
     # ---- Look -------------------------------------------------------------------
 
