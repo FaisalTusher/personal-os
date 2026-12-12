@@ -932,12 +932,18 @@ PROGRAM_NAMES = {
     "personal-os-loo": ("Look helper", "keeps the colours, the rail and the style in place"),
     "personal-os-bat": ("Battery watch", "tells you about the battery and the charger"),
     "personal-os-gre": ("Login screen", "the sign-in screen"),
+    "personal-os-scr": ("Screen size follower", "keeps the screen the size of this window when the computer is a virtual PC"),
+    "personal-os-idl": ("Idle watch", "notices when you are away, to dim and lock the screen"),
+    "lxpolkit": ("Password window", "asks for your password when a program needs permission"),
+    "waydroid": ("Phone system helper", "runs the phone-app system"),
+    "chromium": ("Web browser", "parts of the web browser that are not counted as an open app"),
 }
 # Whole families of programs: what the start of the name says
 PROGRAM_FAMILIES = (
     ("gvfs", ("File helpers", "let the file manager open drives and network folders")),
     ("xdg-", ("Desktop helpers", "let apps show file choosers and share the screen")),
     ("at-spi", ("Accessibility helper", "tells screen readers what is on the screen")),
+    ("personal-os-", ("Personal OS helper", "one of this system's own small helper programs")),
 )
 # What the folders that live in memory are, by name.
 FOLDER_NAMES = {
