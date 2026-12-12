@@ -12,6 +12,11 @@
 #      the disks of a made-up computer: the page is looked at (pictures), its controls are clicked, and the
 #      installer's own log says what the page chose and what the step did with it.
 #
+# The page is shown a made-up computer whose disks have names that no real computer has (a cloud machine has a
+# disk called nvme0n1 or sda of its own, which the step would find in its list of the real disks). Nothing is ever
+# written to a disk: the container has no device files, the test refuses to press Install when the disk it
+# chose exists on this machine, and the step has to say that the disk is not there.
+#
 # Output: lines that start with "PASS" or "FAIL", the pictures (PICTURE-BEGIN ... PICTURE-END, see
 # desktop/tests/layout-check.sh), and the installer's log lines. Exit status 1 when a check failed.
 set -u
@@ -35,6 +40,10 @@ picture() { # NAME FILE
 shot() { # NAME
   DISPLAY=:99 import -window root "/tmp/$1.png" 2>/dev/null && picture "$1" "/tmp/$1.png"
 }
+
+# the made-up computer's disks, as the page offers them: a name for each that no real computer has
+PRETEND_BEST=/dev/nvme7n7
+PRETEND_NAMES='s#/dev/nvme0n1#/dev/nvme7n7#g; s#/dev/sda#/dev/sdy#g; s#/dev/sdb#/dev/sdz#g'
 
 ORIGIN_X=0
 ORIGIN_Y=0
@@ -111,7 +120,7 @@ text = text.replace("prompt-install: true", "prompt-install: false")
 open("/etc/calamares/settings.conf", "w", encoding="utf-8").write(text)
 PY
 mkdir -p /run/personal-os-install
-python3 "$STEP/main.py" --qml --sample > /run/personal-os-install/disks.qml
+python3 "$STEP/main.py" --qml --sample | sed "$PRETEND_NAMES" > /run/personal-os-install/disks.qml
 if head -n 3 /run/personal-os-install/disks.qml | grep -q 'import QtQuick'; then pass "the disks' data file was written"; else fail "the disks' data file"; fi
 
 Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
@@ -139,12 +148,12 @@ else
   pass "the installer made no complaint about the page"
 fi
 case $(last_choice) in
-  *"/dev/nvme0n1"*"D 1"*) pass "the best disk is chosen at first, with a drive D" ;;
+  *"$PRETEND_BEST"*"D 1"*) pass "the best disk is chosen at first, with a drive D" ;;
   *) fail "the first choice is not the internal disk with a drive D: $(last_choice)" ;;
 esac
 echo "--- the file the page left for the step: $(choice_file)"
 case $(choice_file) in
-  *"[drives]"*"device=/dev/nvme0n1"*"secondDrive=true"*) pass "the page left its first choice in the file" ;;
+  *"[drives]"*"device=$PRETEND_BEST"*"diskSize=256060514304"*"secondDrive=true"*) pass "the page left its first choice in the file (with the disk's size)" ;;
   *) fail "the page left no usable choice in the file: $(choice_file)" ;;
 esac
 click toggle; shot installer-2-without-d
@@ -170,29 +179,40 @@ step "the installer's own window and buttons"
 xdotool search --onlyvisible --name '.' 2>/dev/null | while read -r w; do echo "$w $(xdotool getwindowname "$w" 2>/dev/null) $(xdotool getwindowgeometry "$w" 2>/dev/null | tr '\n' ' ')"; done | head -n 12
 
 step "pressing Install (the step must say that the disk it was told about is not there)"
-WIN=$(xdotool search --onlyvisible --class calamares 2>/dev/null | head -n 1)
-echo "the installer's window: ${WIN:-none}"
-if [ -n "$WIN" ]; then xdotool windowfocus "$WIN" 2>/dev/null; fi
-xdotool key alt+i
-i=0
-while [ "$i" -lt 10 ] && ! grep -q 'disk step:' "$LOG"; do sleep 1; i=$((i + 1)); done
-if ! grep -q 'disk step:' "$LOG" && [ -n "$WIN" ]; then
-  # the key did not do it: press the button that is at the lower right of the window
-  eval "$(xdotool getwindowgeometry --shell "$WIN")"
-  echo "the key did not start the work; pressing the button at the window's lower right ($X,$Y $WIDTH x $HEIGHT)"
-  DISPLAY=:99 xdotool mousemove $((X + WIDTH - 127)) $((Y + HEIGHT - 19)) click 1
+# Never on a disk that exists: the made-up disk must be the one in the page's file and must not be on this machine.
+CHOSEN=$(sed -n 's/^device=//p' /run/personal-os-install/choice.ini 2>/dev/null | head -n 1)
+if [ "$CHOSEN" != "$PRETEND_BEST" ] || [ -e "$CHOSEN" ] || [ -e "/sys/block/${CHOSEN#/dev/}" ]; then
+  fail "Install is not pressed: the disk in the page's file (${CHOSEN:-none}) is not the made-up one, or it exists on this machine"
+else
+  WIN=$(xdotool search --onlyvisible --class calamares 2>/dev/null | head -n 1)
+  echo "the installer's window: ${WIN:-none}"
+  if [ -n "$WIN" ]; then xdotool windowfocus "$WIN" 2>/dev/null; fi
+  xdotool key alt+i
   i=0
   while [ "$i" -lt 10 ] && ! grep -q 'disk step:' "$LOG"; do sleep 1; i=$((i + 1)); done
-fi
-sleep 2
-shot installer-5-after-install
-grep -E 'disk step|Starting job|personal-os-disk|ERROR|Installation' "$LOG" | tail -n 20 | cut -c 1-300
-if grep -q 'disk step: The disk you chose' "$LOG" || grep -q 'is not in this computer' "$LOG"; then
-  pass "the step ran, read the page's choice and refused a disk that is not there"
-elif grep -q 'disk step: The page about drives was not filled in' "$LOG"; then
-  fail "the step ran but found no choice in the page's file"
-else
-  fail "the step did not run (or did not say what it should)"
+  if ! grep -q 'disk step:' "$LOG" && [ -n "$WIN" ]; then
+    # the key did not do it: press the button that is at the lower right of the window
+    eval "$(xdotool getwindowgeometry --shell "$WIN")"
+    echo "the key did not start the work; pressing the button at the window's lower right ($X,$Y $WIDTH x $HEIGHT)"
+    DISPLAY=:99 xdotool mousemove $((X + WIDTH - 127)) $((Y + HEIGHT - 19)) click 1
+    i=0
+    while [ "$i" -lt 10 ] && ! grep -q 'disk step:' "$LOG"; do sleep 1; i=$((i + 1)); done
+  fi
+  sleep 2
+  shot installer-5-after-install
+  grep -E 'disk step|Starting job|personal-os-disk|ERROR|Installation' "$LOG" | tail -n 20 | cut -c 1-300
+  if grep -q "disk step: The disk you chose ($CHOSEN) is not in this computer any more" "$LOG"; then
+    pass "the step ran, read the page's choice and refused a disk that is not there"
+  elif grep -q 'disk step: The page about drives was not filled in' "$LOG"; then
+    fail "the step ran but found no choice in the page's file"
+  else
+    fail "the step did not run (or did not say what it should)"
+  fi
+  if grep -E 'disk step: (wipefs|sfdisk|mkfs|umount|swapoff|mdadm|dmsetup)' "$LOG" >/dev/null; then
+    fail "the step started to work on a disk that is not there"
+  else
+    pass "the step did not start any work on the disk that is not there"
+  fi
 fi
 
 kill "$CAL" 2>/dev/null

@@ -155,9 +155,9 @@ def run_step(computer, choice, firmware="efi"):
     return result, fake
 
 
-def choice(device="/dev/sda", system=16, second=False):
-    """the file the page writes (Qt's settings form)"""
-    return "[drives]\ndevice=%s\nsecondDrive=%s\nsystemGiB=%d\n" % (device, "true" if second else "false", system)
+def choice(device="/dev/sda", system=16, second=False, size=24 * GIB):
+    """the file the page writes (Qt's settings form): the disk, the size the page showed for it, drive C and D"""
+    return "[drives]\ndevice=%s\ndiskSize=%d\nsecondDrive=%s\nsystemGiB=%d\n" % (device, size, "true" if second else "false", system)
 
 
 # ---- 1. the disks that are offered ----------------------------------------------------------------
@@ -315,7 +315,7 @@ check("run-unmounts-before-writing", [c[0] for c in pc.commands if c[0] in ("umo
       ["swapoff", "umount", "wipefs"], str([c[0] for c in pc.commands]))
 
 pc = Computer(size=30 * GIB, sector=4096)
-result, fake = run_step(pc, choice(system=20, second=True), firmware="bios")
+result, fake = run_step(pc, choice(system=20, second=True, size=30 * GIB), firmware="bios")
 same("run-bios-works", result, None)
 check("run-bios-no-boot-partition", len(fake.globalstorage.value("partitions")) == 2 and pc.table.startswith("label: dos"), pc.table)
 same("run-bios-store-loader", fake.globalstorage.value("bootLoader"), {"installPath": "/dev/sda"})
@@ -324,16 +324,24 @@ same("run-bios-store-firmware", fake.globalstorage.value("firmwareType"), "bios"
 # refusals: none of them may touch the disk
 live = Computer(extra=[block("sdb", 32 * GIB, children=[block("sdb1", 3 * GIB, "part", mountpoints=["/run/live/medium"])])])
 for name, args in (("no-choice", None), ("incomplete", "[drives]\ndevice=/dev/sda\n"), ("garbage", "not a settings file\n"),
-                   ("another-group", "[other]\ndevice=/dev/sda\nsystemGiB=16\n"), ("no-device", "[drives]\ndevice=\nsystemGiB=16\n"),
-                   ("not-a-number", "[drives]\ndevice=/dev/sda\nsystemGiB=big\n"),
+                   ("another-group", "[other]\ndevice=/dev/sda\ndiskSize=%d\nsystemGiB=16\n" % (24 * GIB)),
+                   ("no-device", "[drives]\ndevice=\ndiskSize=%d\nsystemGiB=16\n" % (24 * GIB)),
+                   ("not-a-number", "[drives]\ndevice=/dev/sda\ndiskSize=%d\nsystemGiB=big\n" % (24 * GIB)),
+                   ("no-size", "[drives]\ndevice=/dev/sda\nsystemGiB=16\n"),
+                   ("size-not-a-number", "[drives]\ndevice=/dev/sda\ndiskSize=big\nsystemGiB=16\n"),
+                   ("size-empty", "[drives]\ndevice=/dev/sda\ndiskSize=\nsystemGiB=16\n"),
+                   ("size-zero", choice(size=0)), ("size-negative", "[drives]\ndevice=/dev/sda\ndiskSize=-5\nsystemGiB=16\n"),
+                   ("disk-is-another-size", choice(size=25 * GIB)), ("disk-is-a-little-smaller", choice(size=24 * GIB - 1)),
                    ("not-a-disk", choice("/dev/sdz")), ("a-partition", choice("/dev/sda1")),
-                   ("not-a-path", choice("sda; rm -rf /")), ("live-stick", choice("/dev/sdb")),
+                   ("not-a-path", choice("sda; rm -rf /")), ("live-stick", choice("/dev/sdb", size=32 * GIB)),
                    ("c-too-small", choice(system=4, second=True)), ("no-room-for-d", choice(system=23, second=True))):
     pc = Computer(extra=live.extra)
     result, fake = run_step(pc, args)
     check("refuses-" + name, isinstance(result, tuple) and len(result) == 2 and not pc.changed_the_disk()
           and fake.globalstorage.value("partitions") is None, "result %r, commands %r" % (result, [c[0] for c in pc.commands]))
-check("refuses-live-stick-says-why", "installer is running" in run_step(Computer(extra=live.extra), choice("/dev/sdb"))[0][1])
+check("refuses-live-stick-says-why", "installer is running" in run_step(Computer(extra=live.extra), choice("/dev/sdb", size=32 * GIB))[0][1])
+result, _ = run_step(Computer(), choice(size=48 * GIB))
+check("refuses-another-size-says-why", isinstance(result, tuple) and "not the disk you chose" in result[1] and "Nothing was changed" in result[1], repr(result))
 
 for tool in ("sfdisk", "mkfs.ext4", "mkfs.fat"):
     pc = Computer()
@@ -354,15 +362,20 @@ with tempfile.TemporaryDirectory() as folder:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
         return ds.read_choice(path)
-    same("choice-plain", read(choice("/dev/nvme0n1", 95, True)), ("/dev/nvme0n1", 95, True))
-    same("choice-false", read(choice("/dev/sda", 40, False)), ("/dev/sda", 40, False))
-    same("choice-quoted", read('[drives]\ndevice="/dev/sda"\nsystemGiB="30"\nsecondDrive="true"\n'), ("/dev/sda", 30, True))
-    same("choice-no-second-key", read("[drives]\ndevice=/dev/sda\nsystemGiB=30\n"), ("/dev/sda", 30, False))
-    same("choice-extra-keys-and-groups", read("[General]\nx=1\n[drives]\nfuture=2\ndevice=/dev/sda\nsystemGiB=30\n"), ("/dev/sda", 30, False))
+    same("choice-plain", read(choice("/dev/nvme0n1", 95, True, 256060514304)), ("/dev/nvme0n1", 95, True, 256060514304))
+    same("choice-false", read(choice("/dev/sda", 40, False)), ("/dev/sda", 40, False, 24 * GIB))
+    same("choice-quoted", read('[drives]\ndevice="/dev/sda"\ndiskSize="512110190592"\nsystemGiB="30"\nsecondDrive="true"\n'),
+         ("/dev/sda", 30, True, 512110190592))
+    same("choice-no-second-key", read("[drives]\ndevice=/dev/sda\ndiskSize=1000\nsystemGiB=30\n"), ("/dev/sda", 30, False, 1000))
+    same("choice-extra-keys-and-groups", read("[General]\nx=1\n[drives]\nfuture=2\ndevice=/dev/sda\ndiskSize=7\nsystemGiB=30\n"),
+         ("/dev/sda", 30, False, 7))
+    same("choice-no-size", read("[drives]\ndevice=/dev/sda\nsystemGiB=30\n"), None)
+    same("choice-size-with-point", read("[drives]\ndevice=/dev/sda\ndiskSize=5.12e+11\nsystemGiB=30\n"), None)
+    same("choice-size-not-ascii-digits", read("[drives]\ndevice=/dev/sda\ndiskSize=\u0665\u0665\nsystemGiB=30\n"), None)
     same("choice-missing-file", ds.read_choice(os.path.join(folder, "nothing")), None)
     same("choice-empty-file", read(""), None)
     same("choice-binary-junk", read("\x00\x01\x02"), None)
-    same("choice-duplicate-keys-ok", read("[drives]\ndevice=/dev/sda\ndevice=/dev/sdb\nsystemGiB=30\n")[1], 30)
+    same("choice-duplicate-keys-ok", read("[drives]\ndevice=/dev/sda\ndevice=/dev/sdb\ndiskSize=9\nsystemGiB=30\n")[1], 30)
 
 # the installer runs the file as a script called "__main__" with libcalamares in place: that must not act as the program
 fake = fake_installer(Store())

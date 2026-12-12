@@ -387,9 +387,11 @@ def partition_paths(disk, count, do, wait=60):
 
 
 def read_choice(path):
-    """-> (device, system GB, second drive?) from the file the page writes, or None when the file is missing
-    or does not say all three. (Qt writes it in the usual settings form: [drives] device=... systemGiB=...
-    secondDrive=true; a word may be in quotation marks.)"""
+    """-> (device, system GB, second drive?, the disk's size in bytes) from the file the page writes, or None
+    when the file is missing or does not say them. (Qt writes it in the usual settings form: [drives]
+    device=... diskSize=... systemGiB=... secondDrive=true; a word may be in quotation marks. The size is what the
+    page showed for that disk: the step refuses a disk that is not that size now, so that a disk which got
+    another name since the page was shown is never taken for the one that was chosen.)"""
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read(20000)
@@ -407,7 +409,10 @@ def read_choice(path):
     device = values.get("device", "")
     if not device or not values.get("systemgib", "").strip().lstrip("-").isdigit():
         return None
-    return device, int(values["systemgib"]), values.get("seconddrive", "").lower() in ("true", "1", "yes")
+    size = values.get("disksize", "").strip()
+    if not size.isascii() or not size.isdigit() or int(size) <= 0:
+        return None
+    return device, int(values["systemgib"]), values.get("seconddrive", "").lower() in ("true", "1", "yes"), int(size)
 
 
 def run():
@@ -419,11 +424,16 @@ def run():
         if choice is None:
             raise DiskError("No disk was chosen", "The page about drives was not filled in, so nothing was changed. "
                             "Go back to the page about drives and choose a disk.")
-        device, system_gib, second = choice
+        device, system_gib, second, chosen_bytes = choice
         disks = {d["path"]: d for d in list_disks(read_blocks())}
         disk = disks.get(device)
         if disk is None:
             raise DiskError("The disk is not there", "The disk you chose (%s) is not in this computer any more." % _text(device))
+        if disk["size"] != chosen_bytes:
+            raise DiskError("The disk is not the one you chose",
+                            "%s is not the disk you chose: it is %s now, and the page showed %s. Nothing was changed. "
+                            "Go back to the page about drives and choose the disk again."
+                            % (_text(device), gib_text(disk["size"]), gib_text(chosen_bytes)))
         if not disk["ok"]:
             raise DiskError("This disk cannot be used", "%s cannot be used: %s." % (device, disk["why"]))
         firmware = firmware_type()

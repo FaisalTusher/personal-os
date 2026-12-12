@@ -1195,8 +1195,9 @@ mkfirst() { # DIR
   printf '<openbox_menu><menu id="root-menu"><item label="Mine"><action name="Exit" /></item></menu></openbox_menu>\n' > "$1/home/bob/.config/labwc/menu.xml"
   printf '[Service]\nEnvironment=KEEP=me\n' > "$1/etc/systemd/system/getty@tty1.service.d/other.conf"
   # what this image added for the installer (the installer's own package is gone by now)
-  mkdir -p "$1/etc/calamares/branding/personal-os" "$1/etc/calamares/modules" "$1/usr/share/calamares/helpers" "$1/usr/local/share/applications" "$1/usr/bin"
+  mkdir -p "$1/etc/calamares/branding/personal-os" "$1/etc/calamares/modules" "$1/usr/share/calamares/helpers" "$1/usr/lib/calamares/modules/personal-os-disk" "$1/usr/local/share/applications" "$1/usr/bin"
   : > "$1/etc/calamares/modules/users.conf"; : > "$1/etc/calamares/branding/personal-os/logo.png"
+  : > "$1/usr/lib/calamares/modules/personal-os-disk/main.py"
   : > "$1/usr/share/calamares/helpers/calamares-sources-final"
   : > "$1/usr/local/share/applications/calamares-install-debian.desktop"; : > "$1/usr/local/share/applications/foot.desktop"
   echo "LIVE_USERNAME=user" > "$1/etc/live/config.conf"
@@ -1217,13 +1218,14 @@ check first-other-polkit-rule-kept yes "$([ -e "$F/usr/share/polkit-1/rules.d/50
 check first-own-autologin-kept yes "$([ -e "$F/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && echo yes || echo no)"
 check first-installer-entries-removed "no no" "$([ -e "$F/usr/share/applications/personal-os-install.desktop" ] && echo yes || echo no) $([ -e "$F/usr/local/bin/personal-os-install" ] && echo yes || echo no)"
 check first-other-programs-kept "yes yes" "$([ -e "$F/usr/share/applications/other.desktop" ] && echo yes || echo no) $([ -e "$F/usr/local/bin/open-app" ] && echo yes || echo no)"
-check first-installer-settings-removed "no no no" "$([ -e "$F/etc/calamares" ] && echo yes || echo no) $([ -e "$F/usr/share/calamares" ] && echo yes || echo no) $([ -e "$F/usr/local/share/applications/calamares-install-debian.desktop" ] && echo yes || echo no)"
+check first-installer-settings-removed "no no no no" "$([ -e "$F/etc/calamares" ] && echo yes || echo no) $([ -e "$F/usr/share/calamares" ] && echo yes || echo no) $([ -e "$F/usr/lib/calamares" ] && echo yes || echo no) $([ -e "$F/usr/local/share/applications/calamares-install-debian.desktop" ] && echo yes || echo no)"
 check first-other-launcher-entries-kept yes "$([ -e "$F/usr/local/share/applications/foot.desktop" ] && echo yes || echo no)"
 check_has first-says-installer-settings "$out" 'removed /etc/calamares$'
+check_has first-says-installer-disk-step "$out" 'removed /usr/lib/calamares$'
 # ... but while the installer itself is still there, its settings stay with it
 mkfirst "$T/first-kept"; : > "$T/first-kept/usr/bin/calamares"
 PERSONAL_OS_AUDIT="$AUDIT" sh "$FIRST" --root "$T/first-kept" >/dev/null 2>&1
-check first-installer-settings-kept-with-installer "yes yes" "$([ -e "$T/first-kept/etc/calamares/modules/users.conf" ] && echo yes || echo no) $([ -e "$T/first-kept/usr/share/calamares/helpers/calamares-sources-final" ] && echo yes || echo no)"
+check first-installer-settings-kept-with-installer "yes yes yes" "$([ -e "$T/first-kept/etc/calamares/modules/users.conf" ] && echo yes || echo no) $([ -e "$T/first-kept/usr/share/calamares/helpers/calamares-sources-final" ] && echo yes || echo no) $([ -e "$T/first-kept/usr/lib/calamares/modules/personal-os-disk/main.py" ] && echo yes || echo no)"
 for m in "$F/etc/skel/.config/labwc/menu.xml" "$F/home/alice/.config/labwc/menu.xml"; do
   check "first-menu-installer-gone-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" 0 "$(grep -c 'Install Personal OS\|personal-os-install' "$m")"
   check "first-menu-rest-kept-$(basename "$(dirname "$(dirname "$(dirname "$m")")")")" "6 0" "$(grep -c '<item ' "$m") $(grep -c '<separator' "$m")"
@@ -2286,8 +2288,11 @@ fi
 INST=$ALL/usr/local/bin/personal-os-install
 IB=$T/instbin
 mkdir -p "$IB" "$T/instbase"
+# (looked for in the usual folders, not with "command -v": that can answer with a shell's own word or with a wrapper)
 for c in grep sh mv cat printf env mktemp rm install python3; do
-  p=$(command -v "$c") && ln -sf "$p" "$T/instbase/$c"
+  for d in /usr/bin /bin /usr/local/bin; do
+    if [ -x "$d/$c" ]; then ln -sf "$d/$c" "$T/instbase/$c"; break; fi
+  done
 done
 # the disk step's program (a stand-in: it prints a small data file, or fails when it is told to)
 cat > "$T/disk-step.py" <<'EOF'
@@ -2426,7 +2431,7 @@ keys = sorted(k for op in ops for k in op)
 names = [n for op in ops for v in op.values() for n in v]
 print(d["backend"], ",".join(keys), " ".join(names))' "$PKGCONF" 2>&1)
   check installer-removal-list \
-    "apt try_remove live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares-settings-debian calamares qml6-module-qtquick-window qml6-module-qtquick x11-xserver-utils cpp cpp-14 cpp-x86-64-linux-gnu cpp-14-x86-64-linux-gnu" \
+    "apt try_remove live-boot live-boot-initramfs-tools live-config live-config-systemd live-tools user-setup calamares-settings-debian calamares qml6-module-qtquick-window qml6-module-qtquick qml6-module-qtcore x11-xserver-utils cpp cpp-14 cpp-x86-64-linux-gnu cpp-14-x86-64-linux-gnu" \
     "$got"
   # Qt parts the package list names for the installer alone leave with it:
   # named packages are not cleaned up by themselves.
@@ -2436,7 +2441,7 @@ print(d["backend"], ",".join(keys), " ".join(names))' "$PKGCONF" 2>&1)
     case " $got " in *" $p "*) ;; *) missing="$missing $p" ;; esac
   done < "$T/qt-parts"
   check installer-takes-its-qt-parts-along "" "$missing"
-  check installer-qt-parts-listed 3 "$(wc -l < "$T/qt-parts" | tr -d ' ')"
+  check installer-qt-parts-listed 4 "$(wc -l < "$T/qt-parts" | tr -d ' ')"
 else
   echo "SKIP installer removal list: python3 with PyYAML is not available"
 fi

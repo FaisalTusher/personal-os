@@ -70,10 +70,11 @@ for f in "$(p /usr/share/applications/personal-os-install.desktop)" \
   fi
 done
 # The installer removes its own package at the end of an installation. Its
-# settings, pictures and helper, which this image added, are of no use then.
-# (If the installer is somehow still there, they are left alone with it.)
+# settings, pictures, helper and the disk step of its own (a folder of
+# modules), which this image added, are of no use then. (If the installer is
+# somehow still there, they are left alone with it.)
 if [ ! -e "$(p /usr/bin/calamares)" ]; then
-  for f in "$(p /etc/calamares)" "$(p /usr/share/calamares)" \
+  for f in "$(p /etc/calamares)" "$(p /usr/lib/calamares)" "$(p /usr/share/calamares)" \
            "$(p /usr/local/share/applications/calamares-install-debian.desktop)"; do
     if [ -e "$f" ] && [ ! -L "$f" ]; then
       rm -rf "$f"
