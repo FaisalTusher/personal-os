@@ -28,6 +28,16 @@
     <font place="MenuItem"><name>Inter Variable</name><size>11</size></font>
     <font place="OnScreenDisplay"><name>Inter Variable</name><size>11</size></font>
   </theme>
+  <!-- How fast the pointer follows the hand, from -1 (slowest) to 1 (fastest); 0 is what the device itself
+       suggests (Settings, Mouse and touchpad). The touchpad has its own, the default is for every other device. -->
+  <libinput>
+    <device category="default">
+      <pointerSpeed>0</pointerSpeed>
+    </device>
+    <device category="touchpad">
+      <pointerSpeed>0</pointerSpeed>
+    </device>
+  </libinput>
   <!-- personal-os-look: end -->
   <windowRules>
     <!-- .exe programs ask to be put in the top left corner of the screen.
@@ -92,11 +102,14 @@
     <keybind key="XF86_AudioMicMute">
       <action name="Execute"><command>wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle</command></action>
     </keybind>
+    <!-- The brightness keys use personal-os-brightness, which sets every backlight the laptop
+         lists (one of them can be a decoy that does nothing), checks the number was taken, and
+         says in a notice when it was not. -->
     <keybind key="XF86_MonBrightnessUp">
-      <action name="Execute"><command>brightnessctl set +10%</command></action>
+      <action name="Execute"><command>personal-os-brightness up --notify</command></action>
     </keybind>
     <keybind key="XF86_MonBrightnessDown">
-      <action name="Execute"><command>brightnessctl set 10%-</command></action>
+      <action name="Execute"><command>personal-os-brightness down --notify</command></action>
     </keybind>
     <!-- Ctrl + Alt + Delete: lock, log out, restart, shut down -->
     <keybind key="C-A-Delete">

@@ -3,6 +3,7 @@
 
 Usage: personal-os-tasks                 the window "Apps and memory"
        personal-os-tasks --list          the same list as text
+       personal-os-tasks --memory        all of the memory, in parts that add up to 100 %
        personal-os-tasks --sleep APP     put an app to sleep
        personal-os-tasks --wake APP      wake it (--wake-all: every sleeping app)
        personal-os-tasks --fast APP      give it first call on the processor and memory
@@ -21,6 +22,13 @@ compartment of its own, see personal-os-run), with the memory and the share
 of the processor it takes. APP is the compartment's name as --list prints
 it first on each line. While the phone system runs it has a line of its
 own (all phone apps together): it can be stopped, not put to sleep.
+
+All of the memory: the window also says where the rest of the memory is, the part that is no app's: the desktop and
+its helpers, the system's background programs, files that are kept in memory (temporary folders, and in the live
+session everything that is written), copies of files kept for speed, the compressed store, the system's core and the
+drivers, what is free, and what the computer sets aside before the system starts. The parts add up to the whole
+(100 %), and each says what it is for. --memory prints the same as text, one line for each part:
+KEY|NAME|MB|PERCENT, and under it (two spaces in front) what it is made of: NAME|MB.
 
 Sleep: the app's windows are put away, the app stops where it is, and its
 memory is squeezed into the compressed store, which gives most of it back
@@ -44,8 +52,10 @@ Exit codes: 0 done, 1 no such app or it did not work, 2 bad usage, 3 the
 window toolkit is missing or there is no screen.
 
 For the tests: PERSONAL_OS_CGROUP, PERSONAL_OS_PHONE_CGROUP,
-PERSONAL_OS_MEMINFO and PERSONAL_OS_PROC point at made-up copies of the
-kernel's files, PERSONAL_OS_APPLICATIONS at folders of menu entries.
+PERSONAL_OS_MEMINFO, PERSONAL_OS_PROC, PERSONAL_OS_ZRAM (the folder of the
+compressed memory devices), PERSONAL_OS_MEMORY_BLOCKS (the memory's pieces)
+and PERSONAL_OS_MOUNTS (the list of what is mounted) point at made-up copies
+of the kernel's files, PERSONAL_OS_APPLICATIONS at folders of menu entries.
 """
 
 import glob
@@ -58,11 +68,15 @@ import struct
 import subprocess
 import sys
 import time
+import types
 
 PROG = "personal-os-tasks"
 SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
 MEMINFO = os.environ.get("PERSONAL_OS_MEMINFO", "/proc/meminfo")
 PROC = os.environ.get("PERSONAL_OS_PROC", "/proc")
+ZRAM = os.environ.get("PERSONAL_OS_ZRAM", "/sys/block")
+MEMORY_BLOCKS = os.environ.get("PERSONAL_OS_MEMORY_BLOCKS", "/sys/devices/system/memory")
+MOUNTS = os.environ.get("PERSONAL_OS_MOUNTS", "/proc/self/mounts")
 WATCHER = "personal-os-tasks-watch.service"
 # Where the kernel counts the phone system (Waydroid's container) while it runs.
 PHONE = os.environ.get("PERSONAL_OS_PHONE_CGROUP", "/sys/fs/cgroup/lxc.payload.waydroid")
@@ -125,11 +139,10 @@ def megabytes(count):
     return int(count / 1048576 + 0.5)
 
 
-def taken(folder):
-    """-> the bytes of memory a compartment really takes: what the kernel
-    counts for it, less the copies of files it only keeps for speed and
-    lets go of the moment anything else needs the room. (Without those, a
-    terminal in which a big file was copied would read as hundreds of MB.)"""
+def usage(folder):
+    """-> (what a compartment really takes, the private part of that, the part it shares), in bytes: what the kernel
+    counts for it, less the copies of files it only keeps for speed and lets go of the moment anything else needs
+    the room. (Without those, a terminal in which a big file was copied would read as hundreds of MB.)"""
     current = read_number(os.path.join(folder, "memory.current"))
     stat = {}
     for line in read_text(os.path.join(folder, "memory.stat")).splitlines():
@@ -137,7 +150,12 @@ def taken(folder):
         if len(part) == 2 and part[1].isdigit():
             stat[part[0]] = int(part[1])
     copies = max(0, stat.get("file", 0) - stat.get("shmem", 0))
-    return max(0, current - copies)
+    return max(0, current - copies), stat.get("anon", 0), stat.get("shmem", 0)
+
+
+def taken(folder):
+    """-> the bytes of memory a compartment really takes (see usage)"""
+    return usage(folder)[0]
 
 
 def size_words(megs):
@@ -336,9 +354,10 @@ def apps():
             continue
         weight = read_number(os.path.join(folder, "cpu.weight"))
         sleeping = stat_value(os.path.join(folder, "cgroup.events"), "frozen") == 1
+        held, private, shared = usage(folder)
         found.append({
             "unit": unit, "name": name, "title": title_of(name, command_lines(pids, 12)),
-            "memory": megabytes(taken(folder)),
+            "memory": megabytes(held), "bytes": held, "anon": private, "shmem": shared,
             "stored": megabytes(read_number(os.path.join(folder, "memory.swap.current"))),
             "cpu_usec": stat_value(os.path.join(folder, "cpu.stat"), "usage_usec"),
             "sleeping": sleeping,
@@ -358,8 +377,10 @@ def phone():
     the list ({"unit": "phone", ...}, memory and stored in MB), or None"""
     if not read_number(os.path.join(PHONE, "memory.current")):
         return None
+    held, private, shared = usage(PHONE)
     return {"unit": "phone", "name": "phone", "title": "Phone system (with all its apps)",
-            "memory": megabytes(taken(PHONE)), "stored": megabytes(read_number(os.path.join(PHONE, "memory.swap.current"))),
+            "memory": megabytes(held), "bytes": held, "anon": private, "shmem": shared,
+            "stored": megabytes(read_number(os.path.join(PHONE, "memory.swap.current"))),
             "cpu_usec": stat_value(os.path.join(PHONE, "cpu.stat"), "usage_usec"),
             "sleeping": False, "resting": False, "fast": False, "own": False, "pids": []}
 
@@ -834,6 +855,358 @@ def windows_text():
     return "\n".join(lines)
 
 
+# ---- all of the memory: parts that add up to the whole ---------------------------------
+
+MB = 1048576
+
+# The parts, in the order they are shown, with what each is (what the memory in it is for).
+MEMORY_PARTS = (
+    ("apps", "Apps", "Programs you opened from the menu, the rail or by opening a file, and the phone system. Each is "
+                     "listed here."),
+    ("desktop", "Desktop and helpers", "What keeps your screen going: windows, the rail, notices, sound and the small "
+                                       "helpers of your session."),
+    ("services", "System background programs", "Programs that run for the whole computer: network, devices, logins, "
+                                               "logs and power."),
+    ("shared", "Shared memory and temporary files", "Temporary folders live in memory, and so do the pictures of windows "
+                                                    "and the sound that programs share. In the live session everything "
+                                                    "you write or install is kept here too, until you restart."),
+    ("cache", "Copies of files", "Kept for speed, and given back the moment a program needs the room."),
+    ("squeezed", "Compressed store", "Memory that sleeping or rarely used programs were squeezed into. It stays in "
+                                     "memory, in a smaller form."),
+    ("kernel", "System core and drivers", "The system's own tables and buffers, and the drivers of your screen, network, "
+                                          "disks and keys."),
+    ("free", "Free", "Not used by anything. The system keeps copies of files in free memory (see Copies of files), so a "
+                     "little free memory is normal."),
+    ("reserved", "Set aside at start-up", "Taken by the computer before the system starts: its firmware, the memory's "
+                                          "own bookkeeping and, on some computers, built-in graphics. Nothing can use it."),
+)
+# The parts that are no surprise when they are big, and the share of all the memory from which another part is opened at first
+BIG_AT_REST = ("apps", "free", "cache")
+BIG_PART = 20
+# What people call the programs of the desktop and of the system, and what each is for: name -> (title, what it is for).
+# (A program's own name is shown where it is not here. The names are the ones the system keeps for programs: 15 letters at most.)
+PROGRAM_NAMES = {
+    "labwc": ("Screen and windows", "draws every window and takes the mouse and the keys"),
+    "waybar": ("The rail", "the bar with the start button, the clock and the open apps"),
+    "mako": ("Notices", "shows the small messages that pop up"),
+    "swaybg": ("Wallpaper", "paints the picture behind the windows"),
+    "swayidle": ("Screen lock timer", "waits, and locks the screen when you are away"),
+    "swaylock": ("Screen lock", "the lock screen"),
+    "pipewire": ("Sound", "mixes the sound of all programs"),
+    "pipewire-pulse": ("Sound for programs", "lets programs play and record sound"),
+    "wireplumber": ("Sound routing", "chooses which speaker or microphone is used"),
+    "Xwayland": ("Old-style windows", "lets older programs draw their windows"),
+    "dbus-daemon": ("Message bus", "lets programs talk to each other"),
+    "dbus-broker": ("Message bus", "lets programs talk to each other"),
+    "systemd": ("System manager", "starts and watches all the other programs"),
+    "(sd-pam)": ("Session helper", "belongs to your sign-in"),
+    "NetworkManager": ("Network", "connects to Wi-Fi and to cables"),
+    "wpa_supplicant": ("Wi-Fi", "signs in to Wi-Fi networks"),
+    "nm-dhcp-client": ("Network address", "asks the network for this computer's address"),
+    "systemd-resolve": ("Names of sites", "turns the names of sites into addresses"),
+    "systemd-timesyn": ("Clock", "keeps the time right"),
+    "chronyd": ("Clock", "keeps the time right"),
+    "systemd-journal": ("System log", "keeps the record of what happened"),
+    "systemd-udevd": ("Devices", "notices when something is plugged in"),
+    "systemd-logind": ("Logins", "knows who is signed in and takes the power button"),
+    "polkitd": ("Permissions", "decides what a program may do"),
+    "greetd": ("Login screen", "starts the sign-in screen"),
+    "earlyoom": ("Low-memory guard", "closes a program before the memory runs out and the computer freezes"),
+    "udisksd": ("Disks", "opens USB sticks and drives"),
+    "upowerd": ("Power", "watches the battery and the charger"),
+    "bluetoothd": ("Bluetooth", "talks to Bluetooth devices"),
+    "rtkit-daemon": ("Sound priority", "gives sound the first turn so that it does not stutter"),
+    "agetty": ("Text login", "the sign-in prompt of the text screens"),
+    "cron": ("Timed jobs", "runs jobs at their time"),
+    "unattended-upgr": ("Update installer", "installs security updates by itself"),
+    "fwupd": ("Firmware updates", "keeps the firmware of devices up to date"),
+    "colord": ("Colours", "keeps the colour profiles of screens"),
+    "accounts-daemon": ("Accounts", "knows the people who use this computer"),
+    "packagekitd": ("Software installer", "installs and updates programs"),
+    "cupsd": ("Printing", "sends documents to printers"),
+    "avahi-daemon": ("Finding devices", "finds printers and other devices on the network"),
+    "ModemManager": ("Mobile modem", "talks to mobile broadband modems"),
+    "python3": ("Python programs", "small helper programs written in Python"),
+    "personal-os-set": ("Settings", "the Settings window"),
+    "personal-os-tas": ("Apps and memory", "this window"),
+    "personal-os-loo": ("Look helper", "keeps the colours, the rail and the style in place"),
+    "personal-os-bat": ("Battery watch", "tells you about the battery and the charger"),
+    "personal-os-gre": ("Login screen", "the sign-in screen"),
+    "personal-os-scr": ("Screen size follower", "keeps the screen the size of this window when the computer is a virtual PC"),
+    "personal-os-idl": ("Idle watch", "notices when you are away, to dim and lock the screen"),
+    "lxpolkit": ("Password window", "asks for your password when a program needs permission"),
+    "waydroid": ("Phone system helper", "runs the phone-app system"),
+    "chromium": ("Web browser", "parts of the web browser that are not counted as an open app"),
+}
+# Whole families of programs: what the start of the name says
+PROGRAM_FAMILIES = (
+    ("gvfs", ("File helpers", "let the file manager open drives and network folders")),
+    ("xdg-", ("Desktop helpers", "let apps show file choosers and share the screen")),
+    ("at-spi", ("Accessibility helper", "tells screen readers what is on the screen")),
+    ("personal-os-", ("Personal OS helper", "one of this system's own small helper programs")),
+)
+# What the folders that live in memory are, by name.
+FOLDER_NAMES = {
+    "/tmp": "Temporary files (/tmp): scratch files of programs, gone at restart",
+    "/dev/shm": "Memory that programs share (/dev/shm): how programs hand big pictures and sound to each other",
+    "/run": "Files of the running system (/run): its status and connections, gone at restart",
+    "/run/lock": "Locks (/run/lock): marks that stop two programs from using the same thing at once",
+    "/run/live/overlay": "Everything written in the live session (/run/live/overlay): files you save and programs you "
+                         "install, gone at restart",
+    "/lib/live/mount/overlay": "Everything written in the live session (/lib/live/mount/overlay): files you save and "
+                               "programs you install, gone at restart"}
+
+
+def split_exact(values, whole):
+    """-> these numbers as whole numbers out of WHOLE that add up to exactly WHOLE (100 for percentages): each is
+    rounded down and the ones with the biggest fractions get what is left. Numbers that add up to 0 give all zeros."""
+    together = sum(values)
+    if together <= 0:
+        return [0] * len(values)
+    exact = [value * whole / together for value in values]
+    shares = [int(part) for part in exact]
+    order = sorted(range(len(values)), key=lambda index: (-(exact[index] - shares[index]), index))
+    for index in order[:max(0, whole - sum(shares))]:
+        shares[index] += 1
+    return shares
+
+
+def meminfo_bytes():
+    """-> the kernel's facts about the memory in bytes, by name ("MemTotal", "Cached", ...); the counts that are no
+    sizes (HugePages_Total) are left out"""
+    values = {}
+    for line in read_text(MEMINFO).splitlines():
+        part = line.split()
+        if len(part) == 3 and part[2] == "kB" and part[1].isdigit():
+            values[part[0].rstrip(":")] = int(part[1]) * 1024
+    return values
+
+
+def installed_bytes(total):
+    """-> the memory the computer has, as far as the system can tell: the pieces of it that are in use (the kernel lists
+    them as equal blocks). That is more than the TOTAL that programs and the system can count (the firmware, the
+    memory's own bookkeeping and the system's start-up image come first). Where the pieces cannot be read, or what they
+    say is not credible: TOTAL."""
+    try:
+        size = int(read_text(os.path.join(MEMORY_BLOCKS, "block_size_bytes")).strip(), 16)
+        names = os.listdir(MEMORY_BLOCKS)
+    except (ValueError, OSError):
+        return total
+    if size <= 0 or size > 1 << 34:
+        return total
+    online = sum(1 for name in names if re.fullmatch(r"memory[0-9]+", name)
+                 and read_text(os.path.join(MEMORY_BLOCKS, name, "state")).strip() == "online")
+    found = online * size
+    return found if total <= found <= total + total // 4 else total
+
+
+def squeezed_bytes(facts):
+    """-> (what was squeezed, the memory the squeezed store takes), in bytes: compressed swap in memory (zram) and the
+    compressed cache in front of swap (zswap)"""
+    original = used = 0
+    try:
+        names = sorted(os.listdir(ZRAM))
+    except OSError:
+        names = []
+    for name in names:
+        part = read_text(os.path.join(ZRAM, name, "mm_stat")).split() if re.fullmatch(r"zram[0-9]+", name) else []
+        if len(part) >= 3 and part[0].isdigit() and part[2].isdigit():
+            original += int(part[0])
+            used += int(part[2])
+    return original + facts.get("Zswapped", 0), used + facts.get("Zswap", 0)
+
+
+def folder_pids(folder, depth=6):
+    """-> the numbers of the processes in a compartment, and in the compartments inside it"""
+    found = set()
+    for here, dirs, files in os.walk(folder):
+        if "cgroup.procs" in files:
+            found.update(int(word) for word in read_text(os.path.join(here, "cgroup.procs")).split() if word.isdigit())
+        if here[len(folder):].count(os.sep) >= depth:
+            dirs[:] = []
+    return found
+
+
+def process_memory(skip):
+    """-> (mine, others): what the programs that are no app of the list hold as their own (private) memory, by program
+    name: {name: [bytes, how many]}, for the programs of this person and for those of the system. SKIP: the numbers of
+    the processes that belong to the apps of the list (their memory is counted there). Programs that cannot be read
+    are left out (their memory is what is left over in the totals)."""
+    mine, others = {}, {}
+    uid = str(os.getuid())
+    try:
+        names = os.listdir(PROC)
+    except OSError:
+        return mine, others
+    for number in names:
+        if not number.isdigit() or int(number) in skip:
+            continue
+        fields = {}
+        for line in read_text(os.path.join(PROC, number, "status")).splitlines():
+            key, _colon, value = line.partition(":")
+            if key in ("Name", "Uid", "RssAnon"):
+                fields[key] = value.strip() if key == "Name" else value.split()
+        if not fields.get("Name") or not fields.get("Uid") or not fields.get("RssAnon") \
+                or not fields["RssAnon"][0].isdigit():
+            continue                    # a part of the system's core (no memory of its own), or gone since
+        where = mine if fields["Uid"][0] == uid else others
+        entry = where.setdefault(fields["Name"], [0, 0])
+        entry[0] += int(fields["RssAnon"][0]) * 1024
+        entry[1] += 1
+    return mine, others
+
+
+def known_program(name):
+    """-> (title, what it is for) of a program the system knows by its name, or None"""
+    found = PROGRAM_NAMES.get(name) or PROGRAM_NAMES.get(name[:15])
+    if found is None:
+        found = next((words for start, words in PROGRAM_FAMILIES if name.startswith(start)), None)
+    return found
+
+
+def program_title(name, count):
+    """-> what to call programs of this name in the parts of the memory"""
+    known = known_program(name)
+    title = known[0] if known else re.sub(r"[^A-Za-z0-9_.+() -]", "_", name)[:30]
+    return "%s (%d programs)" % (title, count) if count > 1 else title
+
+
+def program_label(name, count):
+    """-> the same, with what the program is for (where that is known): "System log: keeps the record of what happened" """
+    known = known_program(name)
+    return "%s: %s" % (program_title(name, count), known[1]) if known else program_title(name, count)
+
+
+def folders_in_memory(statvfs=None):
+    """-> the folders that live in memory (temporary folders; in the live session the one that holds everything that is
+    written) with what each holds, the biggest first: [(name, bytes), ...]; the ones under 1 MB are left out"""
+    statvfs = statvfs or os.statvfs
+    found = []
+    seen = set()
+    for line in read_text(MOUNTS).splitlines():
+        part = line.split()
+        if len(part) < 3 or part[2] != "tmpfs":
+            continue
+        path = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), part[1])
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            state = statvfs(path)
+        except OSError:
+            continue
+        used = max(0, state.f_blocks - state.f_bfree) * state.f_frsize
+        if used >= MB:
+            name = FOLDER_NAMES.get(path)
+            if name is None:            # (a folder that is not known by name: shown by its path, cut where it is very long)
+                name = re.sub(r"[|\n]", "/", "Live session (%s)" % path if path.startswith("/run/live") else path)[:80]
+            found.append((name, used))
+    found.sort(key=lambda item: (-item[1], item[0]))
+    return found
+
+
+def fit_parts(parts, whole, rest_title=None):
+    """-> PARTS, [(title, bytes), ...], made to fit in WHOLE: the empty ones are left out; when together they are more
+    than WHOLE each is made smaller by the same share; when they are less and there is a REST_TITLE, what is left over
+    is one more part"""
+    parts = [(title, max(0, int(size))) for title, size in parts]
+    together = sum(size for _title, size in parts)
+    if together > whole and together > 0:
+        parts = [(title, size * whole // together) for title, size in parts]
+        together = sum(size for _title, size in parts)
+    found = [(title, size) for title, size in parts if size > 0]
+    if rest_title and whole - together > 0:
+        found.append((rest_title, whole - together))
+    return found
+
+
+def program_parts(groups, whole, rest_title, most=7):
+    """-> the biggest programs of GROUPS ({name: [bytes, how many]}) as parts of WHOLE bytes"""
+    biggest = sorted(groups.items(), key=lambda item: (-item[1][0], item[0]))[:most]
+    return fit_parts([(program_label(name, entry[1]), entry[0]) for name, entry in biggest], whole, rest_title)
+
+
+def breakdown(listed=None, statvfs=None):
+    """-> all of the memory in parts that add up to the whole:
+    {"total": bytes, "available": bytes, "rows": [{"key", "title", "about", "bytes", "mb", "percent", "hidden", "parts"}, ...]}
+    where the parts are in MEMORY_PARTS' order, "mb" and "percent" are whole numbers that add up to the size in MB
+    and to 100, and "parts" what a row is made of ([(title, bytes), ...]); or None where the memory cannot be read.
+    LISTED: the apps and the phone system as everything() gives them. Every number is from the kernel's own
+    counts (what is not told apart ends up in "System core and drivers", never in nothing)."""
+    facts = meminfo_bytes()
+    memory = facts.get("MemTotal", 0)
+    if memory <= 0:
+        return None
+    listed = everything() if listed is None else listed
+    installed = installed_bytes(memory)
+    free = min(memory, facts.get("MemFree", 0))
+    used = memory - free
+    shmem = facts.get("Shmem", 0)
+    squeezed_from, squeezed = squeezed_bytes(facts)
+    skip = set()
+    for app in listed:
+        skip.update(app["pids"])
+        if app["unit"] == "phone":
+            skip.update(folder_pids(PHONE))
+    mine, others = process_memory(skip)
+    rest_private = max(0, facts.get("AnonPages", 0) - sum(app["anon"] for app in listed))
+    desktop = min(rest_private, sum(entry[0] for entry in mine.values()))
+    amounts = {"apps": sum(app["bytes"] for app in listed), "desktop": desktop, "services": rest_private - desktop,
+               "shared": max(0, shmem - sum(app["shmem"] for app in listed)),
+               "cache": facts.get("Buffers", 0) + max(0, facts.get("Cached", 0) - shmem), "squeezed": squeezed}
+    kernel = used - sum(amounts.values())
+    if kernel < 0:                      # the counts overlap a little: the ones that are only estimates give way
+        excess = -kernel
+        for key in ("cache", "shared", "services", "desktop", "squeezed", "apps"):
+            cut = min(amounts[key], excess)
+            amounts[key] -= cut
+            excess -= cut
+        kernel = 0
+    amounts.update({"kernel": kernel, "free": free, "reserved": installed - memory})
+    parts = {
+        "apps": [(app["title"], app["bytes"]) for app in sorted(listed, key=lambda one: (-one["bytes"], one["unit"]))],
+        "desktop": program_parts(mine, amounts["desktop"], "Smaller ones"),
+        "services": program_parts(others, amounts["services"], "Smaller ones, and what cannot be told apart"),
+        "shared": fit_parts(folders_in_memory(statvfs), amounts["shared"], "Shared between programs and the graphics chip "
+                                                                           "(pictures of windows, sound and the like)"),
+        "cache": fit_parts([("Copies of files that were read", max(0, facts.get("Cached", 0) - shmem)),
+                            ("Disk buffers", facts.get("Buffers", 0))], amounts["cache"]),
+        "kernel": fit_parts([("Data that the system keeps for itself", facts.get("SUnreclaim", 0)),
+                             ("Caches of file and folder names (given back when needed)", facts.get("SReclaimable", 0)),
+                             ("Stacks of the running programs", facts.get("KernelStack", 0)),
+                             ("Tables that say where each program's memory is",
+                              facts.get("PageTables", 0) + facts.get("SecPageTables", 0)),
+                             ("Data of each processor", facts.get("Percpu", 0)),
+                             ("Memory kept back as large pages", facts.get("Hugetlb", 0))], kernel,
+                            "Drivers (screen, network, disks) and what is not told apart"),
+    }
+    order = [key for key, _title, _about in MEMORY_PARTS]
+    percents = split_exact([amounts[key] for key in order], 100)
+    megs = split_exact([amounts[key] for key in order], megabytes(installed))
+    rows = []
+    for index, (key, title, about) in enumerate(MEMORY_PARTS):
+        rows.append({"key": key, "title": title, "about": about, "bytes": amounts[key], "mb": megs[index],
+                     "percent": percents[index], "hidden": key in ("squeezed", "reserved") and amounts[key] <= 0,
+                     "parts": parts.get(key, [])})
+    return {"total": installed, "available": facts.get("MemAvailable", 0), "squeezed_from": squeezed_from, "rows": rows}
+
+
+def memory_text():
+    """-> the parts of the memory as text, one line for each: KEY|NAME|MB|PERCENT, and under it (two spaces in front) the
+    parts it is made of: NAME|MB. The last line is the whole: total|NAME|MB|100."""
+    data = breakdown()
+    if data is None:
+        return None
+    lines = []
+    for row in data["rows"]:
+        if row["hidden"]:
+            continue
+        lines.append("%s|%s|%d|%d" % (row["key"], row["title"], row["mb"], row["percent"]))
+        lines.extend("  %s|%d" % (title.replace("|", "/"), megabytes(size)) for title, size in row["parts"])
+    lines.append("total|All of the memory|%d|%d" % (megabytes(data["total"]), sum(row["percent"] for row in data["rows"])))
+    return "\n".join(lines)
+
+
 # ---- the window ---------------------------------------------------------------
 
 def css_text():
@@ -860,6 +1233,7 @@ class Tasks:
         self.before = {}                # unit -> (cpu_usec, when) of the last look
         self.working = None             # this program again, doing what a button asked for
         self.asked = {}                 # unit -> when it was asked to close
+        self.opened_big = False         # the big parts of the memory were opened (once, at the first look)
         self.cores = os.cpu_count() or 1
         self.note_front()
         provider = Gtk.CssProvider()
@@ -872,15 +1246,16 @@ class Tasks:
         self.window = Gtk.Window(title="Apps and memory")
         self.window.set_name("settings")
         self.window.set_icon_name("personal-os-tasks")
-        self.window.set_default_size(760, 600)
+        self.window.set_default_size(780, 720)
         self.window.connect("destroy", Gtk.main_quit)
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         outer.set_border_width(22)
         heading = Gtk.Label(label="Apps and memory", xalign=0)
         heading.get_style_context().add_class("title")
         outer.pack_start(heading, False, False, 0)
-        about = Gtk.Label(xalign=0, label="What is using this computer. An app that sleeps is put away and gives most "
-                                          "of its memory to the apps you are using; call its window back to go on.")
+        about = Gtk.Label(xalign=0, label="What is using this computer: all of its memory, in parts that add up to 100 %, "
+                                          "and the apps one by one. An app that sleeps is put away and gives most of its "
+                                          "memory to the apps you are using; call its window back to go on.")
         about.set_line_wrap(True)
         about.get_style_context().add_class("muted")
         outer.pack_start(about, False, False, 0)
@@ -910,10 +1285,18 @@ class Tasks:
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.get_style_context().add_class("card")
+        self.memory_rows = {}
+        for key, title, words in MEMORY_PARTS:
+            self.memory_rows[key] = self.make_memory_row(key, title, words)
+            card.pack_start(self.memory_rows[key].box, False, False, 0)
         self.list = Gtk.ListBox()
         self.list.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.list.get_style_context().add_class("card")
-        scroller.add(self.list)
+        self.list.get_style_context().add_class("apps-list")
+        apps_row = self.memory_rows["apps"]
+        apps_row.parts_box.pack_start(self.list, False, False, 0)
+        scroller.add(card)
         outer.pack_start(scroller, True, True, 6)
         self.note = Gtk.Label(xalign=0)
         self.note.set_line_wrap(True)
@@ -921,7 +1304,10 @@ class Tasks:
         outer.pack_start(self.note, False, False, 0)
         self.window.add(outer)
         self.window.show_all()
-        self.say("Not in this list: the desktop itself and the system's own services.")
+        self.list.show()
+        apps_row.parts_box.show()
+        self.say("The parts add up to the whole: all of the memory is in the list. What a part holds is in memory now; "
+                 "parts that programs share are counted once.")
         self.refresh()
         self.GLib.timeout_add_seconds(2, self.refresh)
         if self.desk is not None:
@@ -956,6 +1342,102 @@ class Tasks:
         button.connect("clicked", handler, unit)
         return button
 
+    def make_memory_row(self, key, title, words):
+        """One part of the memory: its name, how much it is (size and share), what it is for, a bar, and - where
+        there is something to tell - the button that shows what it is made of."""
+        Gtk = self.Gtk
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.get_style_context().add_class("row")
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        name = Gtk.Label(label=title, xalign=0)
+        name.get_style_context().add_class("name")
+        size = Gtk.Label(xalign=1)
+        size.get_style_context().add_class("name")
+        head.pack_start(name, True, True, 0)
+        button = Gtk.Button(label="Hide" if key == "apps" else "Details")
+        button.set_valign(Gtk.Align.CENTER)
+        head.pack_end(button, False, False, 0)
+        head.pack_end(size, False, False, 0)
+        box.pack_start(head, False, False, 0)
+        about = Gtk.Label(label=words, xalign=0)
+        about.set_line_wrap(True)
+        about.get_style_context().add_class("muted")
+        box.pack_start(about, False, False, 0)
+        bar = Gtk.LevelBar.new_for_interval(0, 100)
+        box.pack_start(bar, False, False, 2)
+        parts_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.pack_start(parts_box, False, False, 0)
+        row = types.SimpleNamespace(box=box, size=size, about=about, bar=bar, parts_box=parts_box, button=button,
+                                    words=words, parts_key=None, key=key)
+        button.connect("clicked", self.on_details, row)
+        box.show_all()
+        # (shown or hidden from now on by the program itself: a show_all() of the window must not undo that)
+        box.set_no_show_all(True)
+        parts_box.set_visible(key == "apps")
+        parts_box.set_no_show_all(True)
+        return row
+
+    def on_details(self, _button, row):
+        show = not row.parts_box.get_visible()
+        row.parts_box.set_visible(show)
+        row.button.set_label("Hide" if show else "Details")
+
+    def show_parts(self, row, parts):
+        """What a part is made of: one line for each, only when something in it changed"""
+        Gtk = self.Gtk
+        key = tuple((title, megabytes(size)) for title, size in parts)
+        if key == row.parts_key:
+            return
+        row.parts_key = key
+        for child in row.parts_box.get_children():
+            row.parts_box.remove(child)
+        for title, size in parts:
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            left = Gtk.Label(label=title, xalign=0)
+            left.set_line_wrap(True)
+            left.get_style_context().add_class("muted")
+            right = Gtk.Label(label=size_words(megabytes(size)), xalign=1)
+            right.get_style_context().add_class("muted")
+            line.pack_start(left, True, True, 0)
+            line.pack_end(right, False, False, 0)
+            row.parts_box.pack_start(line, False, False, 0)
+            line.show_all()
+
+    def show_memory(self, data):
+        """Fill the parts of the memory from breakdown()'s answer (None: nothing can be said; only the apps stay)"""
+        if data is None:
+            for key, row in self.memory_rows.items():
+                row.box.set_visible(key == "apps")
+            self.memory_rows["apps"].size.set_text("")
+            return
+        for item in data["rows"]:
+            row = self.memory_rows[item["key"]]
+            row.box.set_visible(not item["hidden"])
+            share = "%d %%" % item["percent"] if item["percent"] or not item["bytes"] else "less than 1 %"
+            row.size.set_text("%s \u00b7 %s" % (size_words(item["mb"]), share))
+            row.bar.set_value(100.0 * item["bytes"] / data["total"] if data["total"] else 0)
+            words = row.words
+            if item["key"] == "squeezed" and data["squeezed_from"]:
+                words += " Right now it holds %s, squeezed into %s of memory." % (
+                    size_words(megabytes(data["squeezed_from"])), size_words(item["mb"]))
+            elif item["key"] == "free":
+                words += " Available to programs: %s (free memory plus copies of files that can be given back)." % size_words(
+                    megabytes(data["available"]))
+            if row.about.get_text() != words:
+                row.about.set_text(words)
+            if item["key"] != "apps":
+                row.button.set_visible(bool(item["parts"]))
+                self.show_parts(row, item["parts"])
+        if not self.opened_big:
+            # The first time: a part that holds a fifth of the memory or more (apart from the apps, which are open, and from
+            # free memory and copies of files, which are meant to be big) is open: that is what a person looks for.
+            self.opened_big = True
+            for item in data["rows"]:
+                row = self.memory_rows[item["key"]]
+                if item["key"] not in BIG_AT_REST and item["percent"] >= BIG_PART and item["parts"]:
+                    row.parts_box.set_visible(True)
+                    row.button.set_label("Hide")
+
     def make_row(self, app):
         Gtk = self.Gtk
         row = Gtk.ListBoxRow()
@@ -983,12 +1465,22 @@ class Tasks:
 
     def refresh(self):
         total, free, stored = meminfo()
+        listed = everything()
+        everyone = [app for app in listed if app["unit"] != "phone"]
+        try:
+            data = breakdown(listed)
+        except Exception as problem:    # pylint: disable=broad-except
+            # (a part of the memory that cannot be shown must not stop the list of apps, or the next look at them)
+            data = None
+            self.say("The parts of the memory could not be shown: %s" % problem)
+        if data is not None:
+            total = megabytes(data["total"])    # all of the memory the computer has, what is set aside at start-up too
         used = max(0, total - free)
         self.level.set_value(100.0 * used / total if total else 0)
-        self.summary.set_text("%s of %s of memory in use%s" % (
-            size_words(used), size_words(total),
+        self.summary.set_text("%s of %s of memory in use, %s available%s" % (
+            size_words(used), size_words(total), size_words(free),
             ", and %s squeezed into the compressed store" % size_words(stored) if stored > 0 else ""))
-        everyone = apps()
+        self.show_memory(data)
         self.front = None
         if self.front_window is not None:
             self.front = next((app for app in everyone
@@ -996,7 +1488,7 @@ class Tasks:
         now = time.monotonic()
         busy = self.working is not None
         seen = set()
-        for place, app in enumerate(everything()):
+        for place, app in enumerate(listed):
             unit = app["unit"]
             seen.add(unit)
             row = self.rows.get(unit)
@@ -1160,6 +1652,13 @@ def main(arguments):
     word = arguments[0]
     if word in ("-h", "--help"):
         print(__doc__.strip())
+        return 0
+    if len(arguments) == 1 and word == "--memory":
+        text = memory_text()
+        if text is None:
+            print("%s: the memory cannot be read here" % PROG, file=sys.stderr)
+            return 1
+        print(text)
         return 0
     if len(arguments) == 1 and word in ("--list", "--windows", "--watch", "--wake-all", "--stop-phone"):
         if word == "--watch":

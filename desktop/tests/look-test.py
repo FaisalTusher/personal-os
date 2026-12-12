@@ -234,7 +234,7 @@ def registry_tests():
     ok("registry-size", len(M.KEYS) >= 200, len(M.KEYS))
     groups = [g[0] for g in M.GROUPS]
     eq("registry-groups", ["colours", "fonts", "desktop", "rail", "clock", "windows", "launcher", "notices", "terminal",
-                           "lock", "programs", "apps", "texts", "login"], groups)
+                           "lock", "programs", "apps", "texts", "pointer", "login"], groups)
     ok("registry-every-setting-is-in-a-group", all(k.group in groups for k in M.KEYS.values()))
     ok("registry-no-group-is-empty", all(any(k.group == g for k in M.KEYS.values()) for g in groups))
     ok("registry-labels", all(k.label and len(k.label) < 110 and "@" not in k.label for k in M.KEYS.values()))
@@ -966,6 +966,30 @@ def rail_tests():
     config = json.load(open(cfg(home, "waybar", "config")))
     ok("tooltips-off", config["custom/orb"]["tooltip"] is False and "tooltip-format" not in config["custom/orb"] and
        config["network"]["tooltip"] is False)
+    # the battery button: a program of ours says what the battery and the charger do; the words of the tooltip are its own
+    # default (the whole sentence) unless a person wrote others, which the program is then given, quoted for the shell
+    setup(home, "reset", "all")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    eq("battery-button-is-the-program", {"format": " ", "exec": "personal-os-battery rail", "return-type": "json", "interval": 10, "signal": 9,
+                                         "tooltip": True, "hide-empty-text": True, "on-click": "personal-os-run personal-os-settings power"},
+       config["custom/battery"])
+    ok("battery-is-not-the-panels-own-module-any-more", "battery" not in config and "battery" not in things(config))
+    setup(home, "set", "text.battery", "It's [capacity]% ([state]) [time] - [summary]")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    eq("battery-words-are-given-to-the-program", "personal-os-battery rail --tip 'It'\\''s [capacity]% ([state]) [time] - [summary]'",
+       config["custom/battery"]["exec"])
+    setup(home, "set", "rail.tooltips", "no")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    ok("battery-without-tooltips-says-nothing-and-is-not-asked-for-words", config["custom/battery"]["tooltip"] is False and
+       "--tip" not in config["custom/battery"]["exec"], config["custom/battery"])
+    setup(home, "reset", "all")
+    css = read(cfg(home, "waybar", "style.css"))
+    for state in ("lvl-25", "lvl-50", "lvl-75", "lvl-100", "warning", "critical", "charging", "full", "hold", "weak", "none"):
+        ok("battery-style-for-%s" % state, "#custom-battery.%s" % state in css, state)
+    for picture in ("battery-25", "battery-50", "battery-75", "battery-100", "battery-warn", "battery-low", "battery-charging", "battery-full",
+                    "battery-hold", "battery-weak", "battery"):
+        ok("battery-picture-%s-is-there" % picture, os.path.isfile(os.path.join(ICONS, picture + ".png")), picture)
+        ok("battery-style-uses-picture-%s" % picture, "/%s.png" % picture in css, picture)
     # the memory dial's two levels
     setup(home, "reset", "all")
     setup(home, "set", "rail.dial.tight", "70", "rail.dial.full", "85")
@@ -985,7 +1009,7 @@ def bar_tests():
     eq("bar-touches-the-edge", 0, config["margin-bottom"])
     ok("bar-has-one-margin-only", [k for k in config if k.startswith("margin-")] == ["margin-bottom"], sorted(config))
     eq("bar-start", ["custom/orb", "custom/files", "custom/web", "custom/terminal", "wlr/taskbar"], config["modules-left"])
-    eq("bar-end", ["network", "pulseaudio", "battery", "custom/updates", "memory", "custom/settings", "clock#hour", "clock#minute"],
+    eq("bar-end", ["network", "pulseaudio", "custom/battery", "custom/updates", "memory", "custom/settings", "clock#hour", "clock#minute"],
        config["modules-right"])
     eq("bar-has-nothing-in-the-middle", [], config["modules-center"])
     css = read(cfg(home, "waybar", "style.css"))
@@ -1432,6 +1456,33 @@ def program_tests():
     clear_calls()
     setup(home, "set", "window.buttons", "menu:iconify,max,close", session=True)
     has("windows-manager-reads-its-files-again", calls(), r"^labwc --reconfigure$")
+    # the speed of the mouse and of the touchpad: made into the same block of rc.xml, one number for each kind of device
+    setup(home, "reset", "all")
+    rc = read(cfg(home, "labwc", "rc.xml"))
+    ok("pointer-speed-block-is-in-rc-xml", "<pointerSpeed>" in rc and rc.count("<pointerSpeed>") == 2, rc[:600])
+    speeds = lambda text: re.findall(r'<device category="(default|touchpad)">\s*<pointerSpeed>([^<]*)</pointerSpeed>', text)
+    eq("pointer-speed-starts-at-what-the-device-suggests", [("default", "0"), ("touchpad", "0")], speeds(rc))
+    setup(home, "set", "pointer.mouse.speed", "-0.5")
+    rc = read(cfg(home, "labwc", "rc.xml"))
+    eq("pointer-speed-of-a-mouse-only", [("default", "-0.5"), ("touchpad", "0")], speeds(rc))
+    setup(home, "set", "pointer.touchpad.speed", "0.75", "pointer.mouse.speed", "-1")
+    rc = read(cfg(home, "labwc", "rc.xml"))
+    eq("pointer-speed-of-both", [("default", "-1"), ("touchpad", "0.75")], speeds(rc))
+    try:
+        xml.dom.minidom.parseString(rc)
+        ok("pointer-speed-rc-xml-is-well-formed", True)
+    except Exception as why:
+        ok("pointer-speed-rc-xml-is-well-formed", False, why)
+    eq("pointer-speed-the-rest-of-rc-xml-is-untouched", outside(rc_before), outside(rc))
+    clear_calls()
+    setup(home, "set", "pointer.touchpad.speed", "0.25", session=True)
+    has("pointer-speed-manager-reads-its-files-again", calls(), r"^labwc --reconfigure$")
+    for name, word in (("too-fast", "1.5"), ("too-slow", "-1.01"), ("not-a-number", "fast"), ("nan", "nan"), ("empty", "")):
+        rc_, out_, err_ = run(home, "set", "pointer.mouse.speed", word)
+        eq("pointer-speed-%s-is-refused" % name, 2, rc_)         # (2 is "what you typed cannot be used")
+        eq("pointer-speed-%s-changes-nothing" % name, [("default", "-1"), ("touchpad", "0.25")], speeds(read(cfg(home, "labwc", "rc.xml"))))
+    setup(home, "reset", "pointer.mouse.speed", "pointer.touchpad.speed")
+    eq("pointer-speed-reset", [("default", "0"), ("touchpad", "0")], speeds(read(cfg(home, "labwc", "rc.xml"))))
     # rc.xml of the person's own, without the marked place: the theme file still changes, and the program says what it cannot do
     other = fresh_home("no-markers")
     write(cfg(other, "labwc", "rc.xml"), "<labwc_config>\n  <theme><name>Mine</name></theme>\n</labwc_config>\n")
@@ -1816,6 +1867,42 @@ def start_tests():
     run(home, "start", session=True)
     time.sleep(0.3)
     lacks("start-without-the-browser-program-no-offer", calls(), r"personal-os-browser")
+    # the notices about the charger and the battery are started in the background in a desktop session (the program ends at
+    # once on a computer without a battery, and runs once at a time)
+    watchbin = os.path.join(TMP, "watchbin")
+    os.makedirs(watchbin, exist_ok=True)
+    write(os.path.join(watchbin, "personal-os-battery"), '#!/bin/sh\necho "personal-os-battery $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(watchbin, "personal-os-battery"), 0o755)
+    with_watch = {"PATH": watchbin + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_watch)
+    ok("start-watches-the-battery-in-a-session", wait_for_call(r"^personal-os-battery watch$"), calls())
+    clear_calls()
+    run(home, "start", extra=with_watch)
+    time.sleep(0.3)
+    lacks("start-without-a-desktop-no-battery-watch", calls(), r"personal-os-battery")
+    clear_calls()
+    run(home, "start", session=True)
+    time.sleep(0.3)
+    lacks("start-without-the-battery-program-no-watch", calls(), r"personal-os-battery")
+    # Bluetooth is put back as it was chosen (off until it is switched on in Settings): the program is asked once at the start of
+    # a desktop session, in the background, and not in a console or where it is not installed
+    blue = os.path.join(TMP, "bluebin")
+    os.makedirs(blue, exist_ok=True)
+    write(os.path.join(blue, "personal-os-bluetooth"), '#!/bin/sh\necho "personal-os-bluetooth $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(blue, "personal-os-bluetooth"), 0o755)
+    with_blue = {"PATH": blue + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_blue)
+    ok("start-puts-bluetooth-back-in-a-session", wait_for_call(r"^personal-os-bluetooth restore$"), calls())
+    clear_calls()
+    run(home, "start", extra=with_blue)
+    time.sleep(0.3)
+    lacks("start-without-a-desktop-no-bluetooth", calls(), r"personal-os-bluetooth")
+    clear_calls()
+    run(home, "start", session=True)
+    time.sleep(0.3)
+    lacks("start-without-the-bluetooth-program-nothing", calls(), r"personal-os-bluetooth")
     # a wallpaper chosen is the one shown
     setup(home, "reset", "lock.timeout")
     setup(home, "wallpaper", MINE_PNG)

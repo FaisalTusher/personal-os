@@ -1,0 +1,236 @@
+#!/usr/bin/python3
+"""personal-os-brightness - the brightness of a laptop's screen, set the way that works on this laptop.
+
+Usage: personal-os-brightness status          what was found, as JSON
+       personal-os-brightness get             the brightness now, in percent
+       personal-os-brightness set PERCENT     1 to 100 (a screen at 0 can be black, so 1 is the lowest that is taken)
+       personal-os-brightness set +N | -N     brighter or darker by N percent
+       personal-os-brightness up [N]          brighter by N (10 if no number is given)
+       personal-os-brightness down [N]        darker by N (10); not below 5 (or below what it was), so that the keys
+                                              of the laptop never leave a screen too dark to find the keys again
+Options: --notify   also say the new brightness (or why it did not work) in a notice; what the laptop's keys use
+
+Why this program and not only brightnessctl: a laptop may list several "backlights" (one made by the firmware, one by the
+platform, and the real one of the graphics chip), and a program that picks one of them, as brightnessctl does, can pick one
+that does nothing on this laptop; the slider then moves and the screen stays as it was. This program sets every backlight
+the laptop lists to the same percentage, checks that the number was taken, tries other ways for one that refuses (the login
+service, then brightnessctl), and says plainly which one did what.
+
+Exit codes: 0 done (at least one backlight took it), 1 not done (nothing took it; the words say why), 2 bad usage, 3 this
+computer has no backlight (a desktop PC's monitor has its own buttons).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+PROG = "personal-os-brightness"
+DIR = os.environ.get("PERSONAL_OS_BACKLIGHT_DIR", "/sys/class/backlight")      # (the tests use another folder)
+NAME_RE = re.compile(r"[A-Za-z0-9_.:+-]{1,64}")
+STEP = 10
+DARKEST_BY_KEY = 5
+SETTLE = float(os.environ.get("PERSONAL_OS_BRIGHTNESS_SETTLE", "0.05"))     # seconds a backlight is given to take a number
+
+
+class Bad(Exception):
+    def __init__(self, text, code=2):
+        super().__init__(text)
+        self.code = code
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="ascii", errors="replace") as handle:
+            return handle.read(64).strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    text = read_text(path)
+    try:
+        return int(text) if text is not None else None
+    except ValueError:
+        return None
+
+
+def devices():
+    """the backlights of this computer -> [{"name", "type", "max", "value", "path"}]"""
+    found = []
+    try:
+        names = sorted(os.listdir(DIR))
+    except OSError:
+        return found
+    for name in names:
+        if not NAME_RE.fullmatch(name):
+            continue
+        base = os.path.join(DIR, name)
+        top, value = read_int(os.path.join(base, "max_brightness")), read_int(os.path.join(base, "brightness"))
+        if not top or top < 2 or value is None:
+            continue
+        shown = read_int(os.path.join(base, "actual_brightness"))
+        found.append({"name": name, "type": read_text(os.path.join(base, "type")) or "", "max": top,
+                      "value": value if shown is None else shown, "path": os.path.join(base, "brightness")})
+    return found
+
+
+def percent_of(device):
+    return max(0, min(100, int(round(100.0 * device["value"] / device["max"]))))
+
+
+def main_device(found):
+    """the backlight whose percentage is told: the one with the most steps (the real one of the graphics chip has
+    thousands, a firmware one a dozen or a hundred)"""
+    return max(found, key=lambda device: (device["max"], device["type"] == "raw"))
+
+
+def run(command):
+    """-> (exit status, text); 127 when the program is not there"""
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    except FileNotFoundError:
+        return 127, "%s is not installed" % command[0]
+    except (OSError, subprocess.SubprocessError) as problem:
+        return 126, str(problem)
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def write_direct(device, value):
+    try:
+        with open(device["path"], "w", encoding="ascii") as handle:
+            handle.write("%d\n" % value)
+    except OSError as problem:
+        return False, problem.strerror.lower() if problem.strerror else str(problem)
+    return True, ""
+
+
+def write_login_service(device, value):
+    """the login service may set the brightness of the screen of the person who is at the computer, without any rights"""
+    status, text = run(["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                        "org.freedesktop.login1.Session", "SetBrightness", "ssu", "backlight", device["name"], str(value)])
+    return status == 0, text.splitlines()[0] if text else "refused"
+
+
+def write_brightnessctl(device, value):
+    status, text = run(["brightnessctl", "-q", "-d", device["name"], "set", str(value)])
+    return status == 0, text.splitlines()[0] if text else "refused"
+
+
+METHODS = (("sysfs", write_direct), ("login service", write_login_service), ("brightnessctl", write_brightnessctl))
+
+
+def taken(device, value):
+    """did the backlight take the number? What the hardware shows (actual_brightness) is believed when the backlight has it:
+    the file that was written keeps whatever was written, also on a backlight that does nothing. It is given a moment."""
+    shown_path = os.path.join(os.path.dirname(device["path"]), "actual_brightness")
+    tolerance = max(1, int(device["max"] * 0.02))
+    end = time.time() + 10 * SETTLE
+    while True:
+        shown = read_int(shown_path)
+        seen = shown if shown is not None else read_int(device["path"])
+        if seen is not None and abs(seen - value) <= tolerance:
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(SETTLE)
+
+
+def set_percent(found, percent):
+    """put the same percentage on every backlight -> [(name, how it went: the way that worked, or why none did)]"""
+    out = []
+    for device in found:
+        value = max(1, min(device["max"], int(round(device["max"] * percent / 100.0))))
+        reasons = []
+        for label, method in METHODS:
+            worked, why = method(device, value)
+            if worked and taken(device, value):
+                out.append((device["name"], label, ""))
+                break
+            reasons.append("%s: %s" % (label, why if not worked else "it did not take the number"))
+        else:
+            out.append((device["name"], "", "; ".join(reasons)))
+    return out
+
+
+def status_json(found):
+    return json.dumps({"present": bool(found), "percent": percent_of(main_device(found)) if found else None,
+                       "devices": [{"name": d["name"], "type": d["type"], "max": d["max"], "percent": percent_of(d)}
+                                   for d in found]}, indent=1)
+
+
+def notify(title, text=""):
+    run(["notify-send", "-a", "Brightness", "-t", "1500", "-h", "string:x-canonical-private-synchronous:personal-os-brightness",
+         title] + ([text] if text else []))
+
+
+def wanted_percent(word, now):
+    """"40", "40%", "+10", "-10%" -> the percentage to set"""
+    found = re.fullmatch(r"([+-]?)([0-9]{1,3})%?", word)
+    if not found:
+        raise Bad("'%s' is not a percentage: 1 to 100, or +N or -N" % word)
+    number = int(found.group(2))
+    if found.group(1):
+        number = now + number if found.group(1) == "+" else now - number
+    elif not 1 <= number <= 100:
+        raise Bad("'%s' is not a percentage: 1 to 100 (0 could leave the screen black), or +N or -N" % word)
+    return max(1, min(100, number))
+
+
+def change(word, notice, key=None):
+    found = devices()
+    if not found:
+        raise Bad("this computer has no backlight to change (the buttons of a separate monitor change its own)", 3)
+    now = percent_of(main_device(found))
+    percent = wanted_percent(word, now)
+    if key == "down":
+        percent = max(percent, min(now, DARKEST_BY_KEY))       # the keys do not make a screen darker than 5% (or than it is)
+    results = set_percent(found, percent)
+    worked = [name for name, how, _why in results if how]
+    if not worked:
+        why = "; ".join("%s: %s" % (name, reason) for name, _how, reason in results)
+        if notice:
+            notify("The brightness could not be changed", why)
+        raise Bad("the brightness could not be changed (%s)" % why, 1)
+    how = sorted(set(how for _name, how, _why in results if how))
+    if notice:
+        notify("Brightness %d%%" % percent)
+    print("brightness is now %d%% (%s; %s)" % (percent, ", ".join(worked), ", ".join(how)))
+    return 0
+
+
+def main(arguments):
+    words = [word for word in arguments if word != "--notify"]
+    notice = len(words) != len(arguments)
+    if not words or words[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if words else 2
+    command, rest = words[0], words[1:]
+    try:
+        if command == "status" and not rest:
+            found = devices()
+            print(status_json(found))
+            return 0 if found else 3
+        if command == "get" and not rest:
+            found = devices()
+            if not found:
+                raise Bad("this computer has no backlight", 3)
+            print(percent_of(main_device(found)))
+            return 0
+        if command == "set" and len(rest) == 1:
+            return change(rest[0], notice)
+        if command in ("up", "down") and len(rest) <= 1:
+            amount = rest[0] if rest else str(STEP)
+            if not re.fullmatch(r"[0-9]{1,3}%?", amount):
+                raise Bad("'%s' is not a number of percent" % amount)
+            return change(("+" if command == "up" else "-") + amount, notice, command)
+    except Bad as problem:
+        print("%s: %s" % (PROG, problem), file=sys.stderr)
+        return problem.code
+    print("%s: not understood (see --help)" % PROG, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

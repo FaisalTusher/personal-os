@@ -1128,6 +1128,12 @@ echo "apps, as the program lists them:"
 tasks --list | cut -c 1-160 | sed 's/^/  /'
 echo "windows, and whose they are:"
 tasks --windows | cut -c 1-160 | sed 's/^/  /'
+# all of the memory in parts that add up to 100 %: the parts, as the program tells them from a terminal
+asuser personal-os-tasks --memory >/tmp/memory-parts.txt 2>&1; memory_status=$?
+echo "all of the memory, in parts:"
+cut -c 1-170 /tmp/memory-parts.txt | sed 's/^/  /'
+echo "all of the memory in parts: exit status $memory_status; $(grep -v '^  ' /tmp/memory-parts.txt | grep -v '^total|' | awk -F'|' '{ n++; p += $4; m += $3 } END { printf "%d parts, %d percent, %d MB", n, p, m }'); whole: $(grep '^total|' /tmp/memory-parts.txt | cut -d'|' -f3,4 | tr '|' ' ')"
+echo "this computer counts $(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo) MB for programs; the parts say the whole is $(grep '^total|' /tmp/memory-parts.txt | cut -d'|' -f3) MB"
 B=$(tasks --list | grep '|Web browser|' | head -n 1 | cut -d'|' -f1)
 F=$(tasks --list | grep '|Files|' | head -n 1 | cut -d'|' -f1)
 cg="/sys/fs/cgroup/user.slice/user-$(id -u "$U").slice/user@$(id -u "$U").service/app.slice"
@@ -3485,6 +3491,20 @@ def judge_smooth(report, finished):
     for what in ("greedy for memory, as an app", "greedy for memory, limits taken away"):
         if "%s: desktop still the same: yes" % what not in report:
             problems.append("the desktop did not come through a program that takes all the memory (%s)" % what)
+    # "all of the memory in parts: exit status 0; 8 parts, 100 percent, 4096 MB; whole: 4096 100": the parts add up
+    # to the whole and to 100 %, and the whole is what the computer has (a little more than the memory that programs can count)
+    memory = re.search(r"^all of the memory in parts: exit status (\d+); (\d+) parts, (\d+) percent, (\d+) MB; whole: (\d+) (\d+)$",
+                       report, re.M)
+    counted = re.search(r"^this computer counts (\d+) MB for programs; the parts say the whole is (\d+) MB$", report, re.M)
+    if not memory or not counted:
+        problems.append("Apps and memory did not tell all of the memory in parts")
+    else:
+        status, parts, percent, megabytes, whole_mb, whole_percent = (int(number) for number in memory.groups())
+        programs_mb, whole_again = (int(number) for number in counted.groups())
+        if status != 0 or parts < 7 or percent != 100 or whole_percent != 100 or megabytes != whole_mb:
+            problems.append("the parts of the memory in Apps and memory do not add up: " + memory.group(0)[:150])
+        if whole_again != whole_mb or not programs_mb - 1 <= whole_mb <= programs_mb + programs_mb // 4 + 1:
+            problems.append("the whole of the memory in Apps and memory is not what this computer has: " + counted.group(0)[:150])
     return problems
 
 

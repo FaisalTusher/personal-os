@@ -38,6 +38,8 @@ if not args:
     for out in state["outputs"]:
         print('%s "%s"' % (out["name"], out["title"]))
         print("  Make: (null)")
+        if out.get("mm"):
+            print("  Physical size: %dx%d mm" % tuple(out["mm"]))
         print("  Enabled: %s" % ("yes" if out["enabled"] else "no"))
         print("  Modes:")
         for m in out["modes"]:
@@ -45,7 +47,8 @@ if not args:
             hz = ", %.6f Hz" % m["hz"] if m["hz"] else ""
             print("    %dx%d px%s%s" % (m["w"], m["h"], hz, " (%s)" % ", ".join(flags) if flags else ""))
         print("  Position: 0,0")
-        print("  Scale: 1.000000")
+        print("  Transform: normal")
+        print("  Scale: %.6f" % out.get("scale", 1.0))
     sys.exit(0)
 name = args[args.index("--output") + 1]
 out = [o for o in state["outputs"] if o["name"] == name][0]
@@ -57,7 +60,14 @@ def set_current(w, h, hz):
             m["current"] = True
             return True
     return False
-if "--mode" in args or "--custom-mode" in args:
+if "--on" in args:
+    out["enabled"] = True
+if "--scale" in args:
+    if os.path.exists(state_path + ".refuse-scale"):
+        print("failed to apply the scale", file=sys.stderr)
+        sys.exit(1)
+    out["scale"] = float(args[args.index("--scale") + 1])
+elif "--mode" in args or "--custom-mode" in args:
     custom = "--custom-mode" in args
     word = args[args.index("--custom-mode" if custom else "--mode") + 1]
     size, _at, hz = word.partition("@")
@@ -73,6 +83,8 @@ if "--mode" in args or "--custom-mode" in args:
         out["modes"] = [m for m in out["modes"] if not m.get("custom")]
         out["modes"].append({"w": w, "h": h, "hz": hz or 60.0, "custom": True})
     set_current(w, h, hz)
+    if custom and os.path.exists(state_path + ".blank-on-custom"):
+        out["enabled"] = False         # a screen that cannot show the size, and is switched off by it
 elif "--preferred" in args:
     for m in out["modes"]:
         m["current"] = bool(m.get("preferred"))
@@ -84,7 +96,7 @@ os.chmod(os.path.join(BIN, "wlr-randr"), 0o755)
 
 
 def new_state(outputs=None):
-    for leftover in (STATE + ".down", STATE + ".refuse-custom"):
+    for leftover in (STATE + ".down", STATE + ".refuse-custom", STATE + ".refuse-scale", STATE + ".blank-on-custom"):
         if os.path.exists(leftover):
             os.unlink(leftover)
     outputs = outputs or [{"name": "VGA-1", "title": "Virtual screen", "enabled": True, "modes": [
@@ -175,13 +187,19 @@ check("set-says", "VGA-1 is now 1280x720", out)
 check("set-applied", ("1280x720", 60.0), current())
 check_log = log()
 check("set-uses-a-listed-mode", True, "--output VGA-1 --mode 1280x720" in check_log and "--custom-mode" not in check_log)
-check("set-is-kept", "# Made by personal-os-screen: the size of each screen, as chosen in Settings.\nVGA-1=1280x720\n", conf())
+check("set-is-kept", "# Made by personal-os-screen: the size and the scale of each screen, as chosen in Settings.\nVGA-1=1280x720\n", conf())
 rc, out, err = screen("list")
 check("list-shows-the-choice", "1280x720", json.loads(out)["outputs"][0]["chosen"])
 rc, out, err = screen("set", "1920x1080@60")
 check("set-with-hertz", ("1920x1080", 60.0), current())
 check("set-with-hertz-is-kept", True, "VGA-1=1920x1080@60" in conf())
 rc, out, err = screen("set", "1366x768")
+check("set-unlisted-size-of-a-real-screen-exit", 1, rc)
+check("set-unlisted-size-of-a-real-screen-says-why", True, "did not take 1366x768: this screen takes only the sizes that it lists" in err)
+check("set-unlisted-size-of-a-real-screen-is-never-asked-of-it", False, "--custom-mode" in log() or "1366x768" in log())
+check("set-unlisted-size-of-a-real-screen-keeps-nothing", True, "1366x768" not in (conf() or ""))
+check("set-unlisted-size-of-a-real-screen-changes-nothing", ("1920x1080", 60.0), current())
+rc, out, err = screen("set", "1366x768", PERSONAL_OS_VIRTUAL="yes")
 check("set-unlisted-size-exit", 0, rc)
 check("set-unlisted-size-as-custom", True, "--custom-mode 1366x768" in log())
 check("set-unlisted-size-applied", ("1366x768", 60.0), current())
@@ -189,7 +207,7 @@ check("set-sizes-listed-after-custom", True, "1366x768" in [m["size"] for m in j
 # refused by the screen: nothing is kept
 new_state()
 open(STATE + ".refuse-custom", "w").close()
-rc, out, err = screen("set", "1366x768")
+rc, out, err = screen("set", "1366x768", PERSONAL_OS_VIRTUAL="yes")
 check("set-refused-exit", 1, rc)
 check("set-refused-says", True, "did not take 1366x768" in err)
 check("set-refused-keeps-nothing", None, conf())
@@ -309,7 +327,7 @@ os.path.exists(pending) and os.unlink(pending)
 new_state()
 rc, out, err = screen("start")
 check("start-nothing-chosen-exit", 0, rc)
-check("start-nothing-chosen-asks-nothing-of-the-screen", "", log())
+check("start-nothing-chosen-changes-nothing-on-the-screen", False, "--output" in log())
 screen("set", "1280x720")
 st = json.load(open(STATE))
 for m in st["outputs"][0]["modes"]:
@@ -328,6 +346,61 @@ open(LOG, "w").close()
 screen("start")
 check("start-follows-the-good-lines-only", ("800x600", 60.0), current())
 check("start-ignores-a-screen-that-is-gone", False, "GONE-3" in log())
+
+# a size that the screen does not list, kept earlier (by hand, in a virtual PC, or by an older program), is not asked of a
+# real screen: it would show nothing at all, at every start of the desktop
+new_state()
+os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("VGA-1=1366x768\n")
+rc, out, err = screen("start")
+check("start-does-not-ask-a-real-screen-for-a-size-it-does-not-list", (0, False, ("1024x768", 60.0)),
+      (rc, "--custom-mode" in log() or "1366x768" in log(), current()))
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("VGA-1=1366x768\n")
+rc, out, err = screen("start", PERSONAL_OS_VIRTUAL="yes")
+check("start-asks-a-virtual-screen-for-it", ("1366x768", 60.0), current())
+
+# a size that is tried on a real screen and is not in its list is refused before the screen is touched
+new_state()
+rc, out, err = screen("try", "1366x768")
+check("try-unlisted-size-of-a-real-screen-exit", 1, rc)
+check("try-unlisted-size-of-a-real-screen-says-why", True, "this screen takes only the sizes that it lists" in err)
+check("try-unlisted-size-of-a-real-screen-asks-nothing-of-it", False, "--output" in log())
+check("try-unlisted-size-of-a-real-screen-leaves-no-note", False, os.path.exists(os.path.join(RUN, "personal-os-screen-%d.pending" % os.getuid())))
+
+
+def switched_on():
+    return [o for o in json.load(open(STATE))["outputs"]][0]["enabled"]
+
+
+# a screen that a size has switched off is switched on again when the size goes back, by itself when nobody keeps the size
+new_state()
+open(STATE + ".blank-on-custom", "w").close()
+rc, out, err = screen("try", "1366x768", PERSONAL_OS_VIRTUAL="yes")
+check("try-a-size-that-switches-the-screen-off-exit", 0, rc)
+check("try-a-size-that-switches-the-screen-off-has-done-it", False, switched_on())
+check("the-screen-comes-back-on-by-itself", True, wait_for(switched_on))
+check("the-screen-comes-back-at-its-old-size", ("1024x768", 60.0), current())
+check("the-screen-is-asked-to-switch-on", True, "--mode 1024x768@60 --on" in log())
+# by hand, with the Go back button
+new_state()
+open(STATE + ".blank-on-custom", "w").close()
+rc, out, err = screen("try", "1366x768", PERSONAL_OS_VIRTUAL="yes")
+rc, out, err = screen("revert", PERSONAL_OS_VIRTUAL="yes")
+check("revert-exit", 0, rc)
+check("revert-switches-the-screen-on", (True, ("1024x768", 60.0)), (switched_on(), current()))
+# the old size that is not taken any more: the screen's own size, switched on too
+new_state()
+open(STATE + ".blank-on-custom", "w").close()
+rc, out, err = screen("try", "1366x768", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_SCREEN_SECONDS="30")
+open(LOG, "w").close()
+pending = os.path.join(RUN, "personal-os-screen-%d.pending" % os.getuid())
+if os.path.exists(pending):
+    data = json.load(open(pending))
+    data["before"] = "1111x777"
+    json.dump(data, open(pending, "w"))
+rc, out, err = screen("revert")
+check("revert-to-a-size-that-is-gone-uses-the-screens-own", (True, ("1024x768", 60.0)), (switched_on(), current()))
+check("revert-to-a-size-that-is-gone-asks-for-the-preferred-one-switched-on", True, "--mode 1024x768@60 --on" in log())
 
 # ---- reset -----------------------------------------------------------------------
 new_state()
@@ -355,6 +428,163 @@ check("list-two-screens-and-the-one-that-is-off", ["OFF-1", "HDMI-A-1", "DP-2"],
 check("list-says-which-is-off", [False, True, True], [o["enabled"] for o in data["outputs"]])
 rc, out, err = screen("set", "auto", "DP-2")
 check("auto-is-the-screens-own", True, "--output DP-2 --mode 2560x1440@60" in log() or "--output DP-2 --mode 2560x1440" in log())
+
+
+# ---- scale: bigger text and buttons, sharp --------------------------------------------------------------------------
+def panel(name="eDP-1", size=(1920, 1080), mm=(310, 174), scale=1.0, enabled=True):
+    """a made-up real screen: one size, the width and height in millimetres it says it has, its scale now"""
+    return {"name": name, "title": "Laptop screen", "enabled": enabled, "mm": list(mm) if mm else None, "scale": scale,
+            "modes": [{"w": size[0], "h": size[1], "hz": 60.0, "preferred": True, "current": True}]}
+
+
+def scale_now(name="eDP-1"):
+    return [o for o in json.load(open(STATE))["outputs"] if o["name"] == name][0].get("scale", 1.0)
+
+
+def scale_calls():
+    return [line for line in log().splitlines() if "--scale" in line]
+
+
+new_state([panel()])
+data = json.loads(screen("list")[1])
+laptop = data["outputs"][0]
+check("scale-list-says-the-scale-now", 1.0, laptop["scale"])
+check("scale-list-recommends-125-for-a-14-inch-full-hd-screen", 1.25, laptop["recommended_scale"])
+check("scale-list-says-the-dots-per-inch", 157, laptop["dpi"])
+check("scale-list-nothing-chosen", "", laptop["scale_chosen"])
+check("scale-list-the-scales-that-a-full-hd-screen-has-room-for", ["1", "1.25", "1.5", "1.75", "2"], laptop["scales"])
+for label, shape, wanted in (("13-inch-full-hd", dict(mm=(294, 165)), 1.5),
+                             ("15-inch-full-hd", dict(mm=(344, 193)), 1.25),
+                             ("24-inch-monitor", dict(mm=(527, 296)), 1.0),
+                             ("27-inch-4k", dict(size=(3840, 2160), mm=(597, 336)), 1.25),
+                             ("13-inch-4k-gets-no-more-than-triple", dict(size=(3840, 2160), mm=(294, 165)), 3.0),
+                             ("16-inch-4k", dict(size=(3840, 2160), mm=(344, 193)), 2.5),
+                             ("no-size-known", dict(mm=None), 1.0),
+                             ("size-of-zero-is-not-believed", dict(mm=(0, 0)), 1.0),
+                             ("a-tiny-size-is-not-believed", dict(mm=(16, 9)), 1.0),
+                             ("a-huge-size-is-not-believed", dict(mm=(5000, 2800)), 1.0)):
+    new_state([panel(**shape)])
+    check("scale-recommended-for-" + label, wanted, json.loads(screen("list")[1])["outputs"][0]["recommended_scale"])
+new_state([panel()])
+check("scale-a-virtual-pc-is-never-recommended-more", 1.0,
+      json.loads(screen("list", PERSONAL_OS_VIRTUAL="yes")[1])["outputs"][0]["recommended_scale"])
+# a smaller size on the same screen has fewer dots per inch and needs less
+new_state([panel()])
+screen("set", "1920x1080")
+st = json.load(open(STATE))
+st["outputs"][0]["modes"].append({"w": 1280, "h": 720, "hz": 60.0})
+json.dump(st, open(STATE, "w"))
+screen("set", "1280x720")
+check("scale-recommended-follows-the-size-in-use", 1.0, json.loads(screen("list")[1])["outputs"][0]["recommended_scale"])
+
+new_state([panel()])
+rc, out, err = screen("scale", "1.5")
+check("scale-exit", 0, rc)
+check("scale-says", "eDP-1 is now at 150%", out)
+check("scale-applied", 1.5, scale_now())
+check("scale-asks-the-screen-for-it", ["wlr-randr --output eDP-1 --scale 1.5"], scale_calls())
+check("scale-is-kept", "# Made by personal-os-screen: the size and the scale of each screen, as chosen in Settings.\nscale.eDP-1=1.5\n", conf())
+check("scale-list-shows-the-choice", "1.5", json.loads(screen("list")[1])["outputs"][0]["scale_chosen"])
+rc, out, err = screen("set", "1920x1080")
+check("scale-a-size-keeps-the-scale-line", True, "scale.eDP-1=1.5" in conf() and "eDP-1=1920x1080" in conf())
+rc, out, err = screen("scale", "2")
+check("scale-another-keeps-the-size-line", True, "eDP-1=1920x1080" in conf() and "scale.eDP-1=2" in conf() and "scale.eDP-1=1.5" not in conf())
+rc, out, err = screen("reset")
+check("scale-reset-of-the-size-keeps-the-scale", True, "scale.eDP-1=2" in conf() and "eDP-1=1920x1080" not in conf())
+rc, out, err = screen("scale", "auto")
+check("scale-auto-exit", 0, rc)
+check("scale-auto-says", "eDP-1 is now at 125% (what suits it)", out)
+check("scale-auto-applied", 1.25, scale_now())
+check("scale-auto-keeps-no-line", False, "scale." in (conf() or ""))
+rc, out, err = screen("scale", "1.25")
+check("scale-125-is-kept-as-1.25", "1.25", json.loads(screen("list")[1])["outputs"][0]["scale_chosen"])
+rc, out, err = screen("scale", "1.50")
+check("scale-1.50-is-1.5", ("1.5", 1.5), (json.loads(screen("list")[1])["outputs"][0]["scale_chosen"], scale_now()))
+rc, out, err = screen("scale", "1")
+check("scale-100-percent-is-a-choice-too", ("1", 1.0), (json.loads(screen("list")[1])["outputs"][0]["scale_chosen"], scale_now()))
+new_state([panel(), panel("HDMI-A-1", mm=(527, 296))])
+rc, out, err = screen("scale", "1.75", "HDMI-A-1")
+check("scale-with-a-name-that-screen", (True, 1.0, 1.75), ("--output HDMI-A-1 --scale 1.75" in log(), scale_now("eDP-1"), scale_now("HDMI-A-1")))
+rc, out, err = screen("scale", "2", "NOPE-1")
+check("scale-unknown-screen-exit", 2, rc)
+# bad words
+new_state([panel()])
+for name, args in (("not-a-number", ("scale", "big")), ("between-two-steps", ("scale", "1.3")), ("too-small", ("scale", "0.5")),
+                   ("too-big", ("scale", "4")), ("between-2-and-3", ("scale", "2.7")), ("negative", ("scale", "-1")), ("shell-text", ("scale", "1; rm -rf /")),
+                   ("no-word", ("scale",)), ("three-words", ("scale", "1.5", "eDP-1", "x")),
+                   ("bad-screen-name", ("scale", "1.5", "x; reboot")), ("nan", ("scale", "nan")), ("inf", ("scale", "inf"))):
+    rc, out, err = screen(*args)
+    check("scale-bad-%s-refused" % name, 2, rc)
+check("scale-bad-words-ask-the-screen-for-nothing", [], scale_calls())
+check("scale-bad-words-keep-nothing", None, conf())
+# a scale that leaves the screen too small is not taken, whatever it asks: nobody is left with a screen that is too big for its own settings
+new_state([panel()])
+rc, out, err = screen("scale", "3")
+check("scale-too-big-for-the-screen-exit", 2, rc)
+check("scale-too-big-for-the-screen-says-why", True, "too small to use at 300%" in err and "up to 200%" in err)
+check("scale-too-big-for-the-screen-asks-nothing", ([], None), (scale_calls(), conf()))
+new_state([panel(size=(1366, 768), mm=(309, 174))])
+check("scale-list-a-1366-screen-has-room-for-125-only", ["1", "1.25"], json.loads(screen("list")[1])["outputs"][0]["scales"])
+check("scale-1.5-on-a-1366-screen-refused", 2, screen("scale", "1.5")[0])
+check("scale-1.25-on-a-1366-screen-taken", 0, screen("scale", "1.25")[0])
+new_state([panel(size=(1024, 768), mm=(309, 232))])
+check("scale-list-a-1024-screen-has-room-for-100-only", ["1"], json.loads(screen("list")[1])["outputs"][0]["scales"])
+check("scale-100-always-fits", 0, screen("scale", "1")[0])
+new_state([panel()])
+# refused by the screen: nothing is kept
+open(STATE + ".refuse-scale", "w").close()
+rc, out, err = screen("scale", "1.5")
+check("scale-refused-exit", 1, rc)
+check("scale-refused-says", True, "did not take the scale 1.5" in err)
+check("scale-refused-keeps-nothing", None, conf())
+os.unlink(STATE + ".refuse-scale")
+
+# start: what was chosen, else what suits the screen
+new_state([panel()])
+rc, out, err = screen("start")
+check("scale-start-gives-a-real-screen-what-suits-it", (0, 1.25), (rc, scale_now()))
+open(LOG, "w").close()
+screen("start")
+check("scale-start-leaves-a-screen-that-is-right-alone", [], scale_calls())
+new_state([panel()])
+os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("scale.eDP-1=1\n")
+screen("start")
+check("scale-start-keeps-what-was-chosen-even-100-percent", (1.0, []), (scale_now(), scale_calls()))
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("scale.eDP-1=2\n")
+screen("start")
+check("scale-start-puts-the-choice-back", 2.0, scale_now())
+new_state([panel()])
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("scale.eDP-1=3\n")
+screen("start")
+check("scale-start-does-not-take-a-choice-that-leaves-too-little-room", 1.25, scale_now())
+new_state([panel()])
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("scale.eDP-1=auto\nscale.eDP-1=1.3\nscale.GONE-3=2\nscale.=2\nscale.eDP-1=2; x\n")
+screen("start")
+check("scale-start-reads-the-good-lines-only", (1.25, False), (scale_now(), "GONE-3" in log()))
+new_state([panel(mm=None)])
+screen("start")
+check("scale-start-asks-nothing-of-a-screen-of-unknown-size", [], scale_calls())
+new_state([panel()])
+screen("start", PERSONAL_OS_VIRTUAL="yes")
+check("scale-start-asks-nothing-of-a-virtual-pc-without-a-choice", [], scale_calls())
+new_state([panel(enabled=False), panel("HDMI-A-1", mm=(344, 193))])
+screen("start")
+check("scale-start-leaves-a-screen-that-is-off-alone", (1.0, 1.25), (scale_now("eDP-1"), scale_now("HDMI-A-1")))
+# a size that was chosen comes first: the scale follows the size that results
+new_state([panel()])
+st = json.load(open(STATE))
+st["outputs"][0]["modes"].append({"w": 1280, "h": 720, "hz": 60.0})
+json.dump(st, open(STATE, "w"))
+open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write("eDP-1=1280x720\n")
+screen("start")
+check("scale-start-follows-the-size-that-was-chosen", (("1280x720", 60.0), 1.0), (current(), scale_now()))
+# a scale that the screen will not take is not fatal for the start
+new_state([panel()])
+open(STATE + ".refuse-scale", "w").close()
+rc, out, err = screen("start")
+check("scale-start-survives-a-screen-that-refuses", (0, 1.0), (rc, scale_now()))
+os.unlink(STATE + ".refuse-scale")
 
 
 # ---- a virtual PC: a screen that fell back to a small, squarish size is given a roomy wide one -------------------------
@@ -393,7 +623,7 @@ check("list-says-not-virtual", False, json.loads(screen("list")[1])["virtual"])
 # a real computer's screen is left alone, and the screen is not even asked
 rc, out, err = started([virtual_screen("1024x768", WIDE)])
 check("real-computer-keeps-its-size", ("1024x768", 60.0), current())
-check("real-computer-asks-nothing-of-the-screen", "", log())
+check("real-computer-changes-nothing-on-the-screen", False, "--output" in log())
 # 16:9 before 16:10, whatever the size; the most pixels up to 1920x1080
 rc, out, err = started([virtual_screen("1024x768", ["1920x1200", "1680x1050", "1440x900", "1280x800", "1024x768"])], PERSONAL_OS_VIRTUAL="yes")
 check("virtual-16-10-only-the-biggest-up-to-the-limit", ("1680x1050", 60.0), current())

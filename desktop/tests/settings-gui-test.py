@@ -197,7 +197,7 @@ for entry in app.menu.get_children():
         app.menu.select_row(entry)
 pump(1.0)
 page = app.page_boxes["power"]
-check("power-is-a-page-of-settings", ["apps", "pcs", "network", "sound", "wallpaper", "clock", "look", "updates", "power", "about"], [p[0] for p in s.PAGES])
+check("power-is-a-page-of-settings", ["apps", "pcs", "network", "bluetooth", "sound", "pointer", "wallpaper", "clock", "look", "updates", "power", "about"], [p[0] for p in s.PAGES])
 check("power-page-is-shown", "power", app.stack.get_visible_child_name())
 check("power-page-rows", ["Lock screen", "Log out", "Restart", "Shut down"], [words(r)[0] for r in rows(page)])
 check("power-page-buttons", ["[Lock screen]", "[Log out]", "[Restart]", "[Shut down]"],
@@ -238,6 +238,17 @@ for word, title, button in (("logout", "Log out", "Log out"), ("restart", "Resta
     check("%s-pressed-again" % word, True, press(page, title, button))
     check("%s-asks-the-program" % word, True, wait_for_power(word))
 check("power-page-asked-nothing-else", ["lock", "logout", "restart", "shutdown"], power_calls())
+
+# ---- the About page: under the system's name stands who developed it ---------------------------------------------------
+for entry in app.menu.get_children():
+    if entry.page == "about":
+        app.menu.select_row(entry)
+pump(1.0)
+page = app.page_boxes["about"]
+check("about-page-is-shown", "about", app.stack.get_visible_child_name())
+system_row = words(row_of(page, "System"))
+check("about-system-row-has-two-lines", ["System", 2], [system_row[0], len(system_row[1].splitlines())] if len(system_row) > 1 else system_row)
+check("about-developed-by-line", "Developed by FaisalTusher-info@faisaltusher.com", system_row[1].splitlines()[-1] if len(system_row) > 1 else "")
 
 
 # ---- the "ask" window with a button of its own (--extra): exit status 0, 4 and 1 -------------------------------------------

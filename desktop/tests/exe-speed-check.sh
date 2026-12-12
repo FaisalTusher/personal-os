@@ -91,9 +91,11 @@ chown -R tester "$DL"
 
 # ---- how a program is run -----------------------------------------------------------------------------------------
 # tw HOME PREFIX COMMAND...: as the ordinary user, on the screen in memory, with what open-app hands to Wine
+# (every call has a time limit: the first run of this check stood still for 40 minutes in one of them, so that the
+# job had to be cancelled and nothing was told; with the limit a stuck call is said, and the rest goes on)
 tw() {
   _h=$1; _p=$2; shift 2
-  su tester -c "HOME=$_h WINEPREFIX=$_p DISPLAY=$SCREEN WINEDEBUG=-all WINEDLLOVERRIDES='winedbg.exe=d' $*"
+  su tester -c "HOME=$_h WINEPREFIX=$_p DISPLAY=$SCREEN WINEDEBUG=-all WINEDLLOVERRIDES='winedbg.exe=d' timeout -k 5 ${TW_LIMIT:-150} $*"
 }
 # make_drive NAME -> makes the drive $OUT/NAME/drive the way open-app does and prints how long it took
 make_drive() {
@@ -176,9 +178,9 @@ repeat_run() {
   while [ "$_i" -lt "$_n" ]; do
     if [ "$_before" = stop ]; then stop_server "$H" "$D"; sleep 1; fi
     _t0=$(now)
-    tw "$H" "$D" "wine $_prog" >/dev/null 2>&1
+    tw "$H" "$D" "wine $_prog" >/dev/null 2>&1; _rc=$?
     _t1=$(now)
-    _list="$_list$(span "$_t0" "$_t1") "
+    _list="$_list$(span "$_t0" "$_t1")$([ "$_rc" = 124 ] && echo '(stuck: stopped by the time limit)') "
     _i=$((_i + 1))
   done
   say "$_label: $_list s"

@@ -333,6 +333,67 @@ EOF
 )
 check greeter-asks-the-screen-program "start
 survived a missing program" "$got"
+# the login screen draws its sizes bigger on a screen with many dots for its size (and does not do it twice when the compositor did)
+got=$(python3 - "$BIN/personal-os-greeter" "$T" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("greeter", sys.argv[1])
+spec = importlib.util.spec_from_loader("greeter", loader)
+g = importlib.util.module_from_spec(spec)
+loader.exec_module(g)
+tmp = sys.argv[2]
+css = 'a { font-size: 24px; margin: 0 16px -4px 8.5px; background: url("x12px.png"); width: calc(100% - 4px); color: rgba(1, 2, 3, 0.3); } #a12px { min-width: 300px; border: 1px solid }'
+print(g.scale_css(css, 1.25))
+print(g.scale_css(css, 1.0) == css, g.scale_css(css, 0.5) == css)
+print(g.scale_css("a { border: 1px; margin: 2px 6px }", 1.5))
+sheet = os.path.join(tmp, "factor.css")
+open(sheet, "w").write('window { padding: 10px; background-image: linear-gradient(red, blue), url("@WALLPAPER@"); }')
+g.CSS_FILES = (sheet,)
+print(g.css_text({"wallpaper": "none"}, 2))
+print(g.css_text({"wallpaper": "none"}) == 'window { padding: 10px; background-image: linear-gradient(red, blue); }')
+stub = os.path.join(tmp, "screen-factor-stub")
+def stub_says(text):
+    with open(stub, "w") as handle:
+        handle.write("#!/bin/sh\ncat <<'END'\n%s\nEND\n" % text)
+    os.chmod(stub, 0o755)
+os.environ["PERSONAL_OS_SCREEN"] = stub
+for label, text in (("laptop", '{"outputs": [{"name": "eDP-1", "enabled": true, "recommended_scale": 1.25, "scale": 1.0}], "virtual": false}'),
+                    ("compositor-took-it", '{"outputs": [{"name": "eDP-1", "enabled": true, "recommended_scale": 1.25, "scale": 1.25}], "virtual": false}'),
+                    ("took-part-of-it", '{"outputs": [{"name": "eDP-1", "enabled": true, "recommended_scale": 1.5, "scale": 1.25}], "virtual": false}'),
+                    ("first-screen-that-is-on", '{"outputs": [{"name": "A", "enabled": false, "recommended_scale": 2, "scale": 1}, {"name": "B", "enabled": true, "recommended_scale": 1.5, "scale": 1}], "virtual": false}'),
+                    ("virtual-pc", '{"outputs": [{"name": "Virtual-1", "enabled": true, "recommended_scale": 1.0, "scale": 1.0}], "virtual": true}'),
+                    ("no-screens", '{"outputs": []}'),
+                    ("rubbish", 'not json at all'),
+                    ("odd-numbers", '{"outputs": [{"name": "X", "enabled": true, "recommended_scale": 9, "scale": 1}]}'),
+                    ("no-numbers", '{"outputs": [{"name": "X", "enabled": true}]}')):
+    stub_says(text)
+    print(label, g.screen_factor())
+os.environ["PERSONAL_OS_SCREEN"] = os.path.join(tmp, "not-there")
+print("no-program", g.screen_factor())
+for said in ("1.5", "9", "0.5", "x"):
+    os.environ["PERSONAL_OS_GREETER_FACTOR"] = said
+    print("said", said, g.screen_factor())
+EOF
+)
+check greeter-sizes-follow-the-screen "a { font-size: 30px; margin: 0 20px -5px 11px; background: url(\"x12px.png\"); width: calc(100% - 5px); color: rgba(1, 2, 3, 0.3); } #a12px { min-width: 375px; border: 1px solid }
+True True
+a { border: 2px; margin: 3px 9px }
+window { padding: 20px; background-image: linear-gradient(red, blue); }
+True
+laptop 1.25
+compositor-took-it 1.0
+took-part-of-it 1.2
+first-screen-that-is-on 1.5
+virtual-pc 1.0
+no-screens 1.0
+rubbish 1.0
+odd-numbers 1.0
+no-numbers 1.0
+no-program 1.0
+said 1.5 1.5
+said 9 3.0
+said 0.5 1.0
+said x 1.0" "$got"
 check greeter-resizes-before-the-window-and-not-in-the-demo 1 "$(awk '/^    if not demo:$/ {getline nxt; if (nxt ~ /make_screen_roomy\(\)/) n++} END {print n+0}' "$BIN/personal-os-greeter")"
 check greeter-resizes-before-the-toolkit 1 "$(awk '/make_screen_roomy\(\)  / {a = NR} /import gi$/ {b = NR} END {print (a && b && a < b) ? 1 : 0}' "$BIN/personal-os-greeter")"
 out=$(python3 "$BIN/personal-os-greeter" --nonsense 2>&1); check greeter-bad-option 2 "$?"
@@ -608,7 +669,9 @@ print("wifi:", [(e["ssid"], e["signal"], e["in_use"]) for e in found])
 print("keys:", [s.key_management(v) for v in ("", "--", "WPA2", "WPA1 WPA2", "WPA3", "WPA2 WPA3", "WEP", "WPA2 802.1X", "OWE")])
 print("bars:", [s.bars(v) for v in (0, 25, 26, 50, 51, 75, 76, 100)])
 print("volume:", s.volume_of("Volume: 0.45"), s.volume_of("Volume: 1.00 [MUTED]"), s.volume_of("no such node"))
-print("brightness:", s.brightness_of("intel_backlight,backlight,12000,50%,24000"), s.brightness_of("led,leds,0,0%,1"), s.brightness_of(""))
+print("brightness:", s.brightness_state('{"present": true, "percent": 50, "devices": [{"name": "intel_backlight", "percent": 50}, {"name": "acpi_video0", "percent": 40}, {"name": "bad name;"}]}'),
+      s.brightness_state('{"present": false, "percent": null, "devices": []}'), s.brightness_state('{"present": true, "percent": 150, "devices": [{"name": "x"}]}'),
+      s.brightness_state('{"present": true, "percent": 5, "devices": []}'), s.brightness_state("not json"), s.brightness_state(""))
 print("screen:", s.size_label("1920x1080"), "|", s.size_label("1280x800", True), "|", s.size_label("1366x768"), "|", s.size_label("1000x1000"), "|", s.size_label("big"), "|", repr(s.size_label(None)))
 shown = s.screen_state('{"outputs": [{"name": "VGA-1", "title": "T", "enabled": true, "current": "1024x768", "chosen": "", "sizes": [{"size": "1024x768", "preferred": true}, {"size": "bad"}, {"size": "800x600"}]}, {"name": "OFF-1", "enabled": false, "sizes": []}, {"name": "bad name", "sizes": []}]}')
 print("screens:", s.screen_state("not json"), s.screen_state("{}"), s.screen_state('{"outputs": []}'), [(o["name"], o["current"], [e["size"] for e in o["sizes"]], [e["preferred"] for e in o["sizes"]]) for o in shown])
@@ -640,6 +703,8 @@ print("original sheet:", sheet_again == "", "window#settings" in sheet_again)
 print("icons:", s.icons_folder().endswith("shell"))
 facts = dict(s.about_facts())
 print("about:", sorted(facts) == sorted(set(facts)), "System" in facts, "Kernel" in facts, "Built on" in facts, "Memory" in facts)
+rows = dict(s.about_rows())
+print("about credit:", rows["System"].splitlines()[-1] == "Developed by FaisalTusher-info@faisaltusher.com", len(rows["System"].splitlines()), len(s.about_rows()) == len(facts))
 EOF
 )
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
@@ -659,7 +724,7 @@ wifi: [('Home: up', 51, True), ('Cafe', 70, False), ('Open', 47, False), ('Weak'
 keys: ['open', 'open', 'wpa-psk', 'wpa-psk', 'sae', 'wpa-psk', 'wep', 'other', 'other']
 bars: [1, 1, 2, 2, 3, 3, 4, 4]
 volume: (45, False) (100, True) (None, False)
-brightness: 50 None None
+brightness: (50, ['intel_backlight', 'acpi_video0']) None None None None None
 screen: 1920 × 1080 (16:9) | 1280 × 800 (16:10), recommended | 1366 × 768 (16:9) | 1000 × 1000 | big | ''
 screens: None None [] [('VGA-1', '1024x768', ['1024x768', '800x600'], [True, False])]
 arguments: apps network there is no page called 'nowhere' | /a b/x.exe | Go ask needs --text | unknown option: --sideways | --want needs a value
@@ -675,7 +740,8 @@ spin: 10 0.97 1 0.5
 style sheet: True False True
 original sheet: False True
 icons: True
-about: True True False False True" "$got"
+about: True True False False True
+about credit: True 2 True" "$got"
 # what the Updates page works out from the status, the history and the clock
 got=$(TZ=UTC PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$T/no-config" python3 - "$BIN/personal-os-settings" <<'EOF'
 import importlib.machinery, importlib.util, sys
@@ -984,6 +1050,43 @@ MADEUP
     printf 'FAIL settings-gui-clock\n%s\n' "$gui_bad"
   fi
   check settings-gui-clock-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 130 ] && echo yes || echo no)"
+  # ---- 7i. Settings: the Mouse and touchpad page, with the real look tool working in a home folder of its own ----
+  mkdir -p "$G/pointer"
+  lookhome "$G/pointer/home"
+  printf '#!/bin/sh\nexec env -i HOME="%s" PATH="%s/lookbin:/usr/bin:/bin" LANG=C.UTF-8 PERSONAL_OS_LOOK_ALLOW_ROOT=1 PERSONAL_OS_LOOK_TEMPLATES="%s/desktop/data/look" PERSONAL_OS_LOOK_THEMES="%s/desktop/data/themes" PERSONAL_OS_DEFAULT_WALLPAPER="%s/default.jpg" PERSONAL_OS_CMDLINE="%s/cmdline" "%s" "%s" "$@"\n' \
+    "$G/pointer/home" "$T" "$REPO" "$REPO" "$T" "$T" "$PY" "$L" > "$G/bin/the-look-pointer"
+  chmod +x "$G/bin/the-look-pointer"
+  gui=$(PERSONAL_OS_LOOK="$G/bin/the-look-pointer" PERSONAL_OS_SHARE="$INC/usr/share/personal-os" \
+    XDG_CONFIG_HOME="$G/cfg" timeout 240 xvfb-run -a -s "-screen 0 1280x1000x24" "$GUIPY" "$HERE/pointer-gui-test.py" "$BIN/personal-os-settings" "$G/pointer" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-pointer\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-pointer-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 40 ] && echo yes || echo no)"
+  # ---- 7j. Settings: the battery card of the Power page (a made-up personal-os-battery) ----
+  mkdir -p "$G/battery"
+  gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 240 xvfb-run -a -s "-screen 0 1280x1000x24" "$GUIPY" "$HERE/battery-gui-test.py" "$BIN/personal-os-settings" "$G/battery" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-battery\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-battery-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 45 ] && echo yes || echo no)"
+  # ---- 7k. Settings: the Bluetooth page (a made-up personal-os-bluetooth that this test steers) ----
+  mkdir -p "$G/bluetooth"
+  gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 420 xvfb-run -a -s "-screen 0 1280x1000x24" "$GUIPY" "$HERE/bluetooth-gui-test.py" "$BIN/personal-os-settings" "$G/bluetooth" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-bluetooth\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-bluetooth-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 110 ] && echo yes || echo no)"
   # The login screen's password box and a key that is held down (or seems to be): one letter for each tap
   gui=$(timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/greeter-gui-test.py" "$BIN/personal-os-greeter" 2>&1)
   PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
@@ -993,6 +1096,17 @@ MADEUP
     printf 'FAIL greeter-gui\n%s\n' "$gui_bad"
   fi
   check greeter-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
+  # The Apps and memory window: all of the memory in parts that add up to 100 %, on a made-up computer
+  mkdir -p "$G/tasks"
+  gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" timeout 300 xvfb-run -a -s "-screen 0 1280x1400x24" "$GUIPY" \
+    "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" "$G/tasks" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | grep -v '^tasks-gui-test: all passed' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL tasks-gui\n%s\n' "$gui_bad"
+  fi
+  check tasks-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 70 ] && echo yes || echo no)"
   # Make a USB stick: the real window and the real writer, in a made-up computer (plain files for the sticks)
   mkdir -p "$G/usb"
   gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" timeout 240 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/usb-gui-test.py" \
@@ -1184,7 +1298,7 @@ check apps-conf-lines "" "$(grep -v '^#' "$REPO/desktop/data/apps.conf" | grep -
 check apps-conf-values "55 65 15 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
 # the desktop starts its apps through it, and is not itself among them
 check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$T/made/.config/fuzzel/fuzzel.ini")"
-check rail-uses-the-runner 10 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$T/made/.config/waybar/config")"
+check rail-uses-the-runner 11 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$T/made/.config/waybar/config")"
 check menu-uses-the-runner 5 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
 check desktop-itself-not-an-app 0 "$(grep -c 'personal-os-run' "$INC/etc/skel/.config/labwc/autostart" "$BIN/personal-os-desktop" | awk -F: '{s += $2} END {print s}')"
 check session-manager-may-share-out-the-processor 1 "$(grep -c '^Delegate=pids memory cpu$' "$INC/etc/systemd/system/user@.service.d/10-personal-os-apps.conf")"
@@ -1561,6 +1675,17 @@ check tasks-unknown-option 2 "$(tasks --sideways >/dev/null 2>&1; echo $?)"
 check_has tasks-help "$(tasks --help)" 'only stopped when its windows could be put away first'
 nodesk
 
+# all of the memory, in parts that add up to the whole (100 %): made-up copies of the kernel's files (see memory-test.py)
+memory_out=$(timeout 120 python3 "$HERE/memory-test.py" "$BIN/personal-os-tasks" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$memory_out" | grep -c '^ok ')))
+memory_bad=$(printf '%s\n' "$memory_out" | grep -v '^ok ' | grep -v '^memory-test: all passed' | head -n 40)
+if [ -n "$memory_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL memory-parts\n%s\n' "$memory_bad"
+fi
+check memory-parts-ran-all-its-checks yes "$([ "$(printf '%s\n' "$memory_out" | grep -c '^ok ')" -ge 90 ] && echo yes || echo no)"
+check tasks-help-tells-about-the-parts yes "$(tasks --help | grep -q -e '--memory' && echo yes || echo no)"
+
 # it is reachable: the rail's dial, the dial on every window's title, the desktop's menu, the launcher
 check rail-has-the-dial 1 "$(grep -c '"on-click": "personal-os-run personal-os-tasks"' "$T/made/.config/waybar/config")"
 check_has rail-dial-changes-colour "$(cat "$T/made/.config/waybar/style.css")" '^#memory\.full \{ background-image: url\("/usr/share/personal-os/shell/dial-full\.png"\); \}$'
@@ -1877,6 +2002,55 @@ check wine-hook-check-needs-the-layer-file 2 "$(sh "$HERE/wine-hook-check.sh" /n
 check wine-hook-check-the-layer-lists-packages yes "$(grep -q '^PACKAGES=".\+"$' "$REPO/desktop/modules/exe.module" && echo yes || echo no)"
 check wine-hook-check-reads-the-layer-list yes "$(grep -q 'PACKAGES=\$(sed' "$HERE/wine-hook-check.sh" && echo yes || echo no)"
 
+# ---- 8f2. the brightness of a laptop's screen: personal-os-brightness -------------------------------
+# (a made-up folder of backlights, made-up helper programs and an ordinary account; the checks are in brightness-test.py)
+bright_out=$(timeout 300 "$PY" "$HERE/brightness-test.py" "$BIN/personal-os-brightness" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$bright_out" | grep -c '^ok ')))
+bright_bad=$(printf '%s\n' "$bright_out" | grep -v '^ok ' | head -n 40)
+if [ -n "$bright_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL brightness-program\n%s\n' "$bright_bad"
+fi
+check brightness-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$bright_out" | grep -c '^ok ')" -ge 60 ] && echo yes || echo no)"
+check brightness-program-is-shipped yes "$([ -x "$BIN/personal-os-brightness" ] && echo yes || echo no)"
+check brightness-keys-use-the-program 2 "$(grep -c '<command>personal-os-brightness \(up\|down\) --notify</command>' "$RC")"
+check brightness-keys-do-not-pick-one-backlight-any-more 0 "$(grep -c '<command>brightnessctl' "$RC")"
+check brightness-package-brightnessctl 1 "$(grep -cx brightnessctl "$REPO/image/config/package-lists/personal-os.list.chroot")"
+
+# ---- 8f3. the battery and the charger: personal-os-battery ---------------------------------------------------
+# (a made-up folder of power sources, made-up notify-send and pkill; the checks are in battery-test.py)
+battery_out=$(timeout 300 "$PY" "$HERE/battery-test.py" "$BIN/personal-os-battery" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$battery_out" | grep -c '^ok ')))
+battery_bad=$(printf '%s\n' "$battery_out" | grep -v '^ok ' | head -n 40)
+if [ -n "$battery_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL battery-program\n%s\n' "$battery_bad"
+fi
+check battery-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$battery_out" | grep -c '^ok ')" -ge 120 ] && echo yes || echo no)"
+check battery-program-is-shipped yes "$([ -x "$BIN/personal-os-battery" ] && echo yes || echo no)"
+check battery-pictures-are-shipped "" "$(for f in battery battery-25 battery-50 battery-75 battery-100 battery-warn battery-low battery-charging battery-full battery-hold battery-weak; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done)"
+check battery-rail-button-is-the-program yes "$(grep -q '"exec": "personal-os-battery rail"' "$REPO/desktop/tests/data/waybar-default.json" && echo yes || echo no)"
+
+# ---- 8f4. Bluetooth: personal-os-bluetooth ---------------------------------------------------------------------
+# (a made-up Bluetooth service on a private bus of its own, a made-up switch for radios and made-up folders of the kernel's;
+# the checks are in bluetooth-test.py, and it needs Python with GLib's bus (GIO) and dbus-daemon)
+if [ -n "$GUIPY" ] && command -v dbus-daemon >/dev/null 2>&1 && "$GUIPY" -c 'from gi.repository import Gio' >/dev/null 2>&1; then
+  bluetooth_out=$(timeout 420 "$GUIPY" "$HERE/bluetooth-test.py" "$BIN/personal-os-bluetooth" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$bluetooth_out" | grep -c '^ok ')))
+  bluetooth_bad=$(printf '%s\n' "$bluetooth_out" | grep -v '^ok ' | head -n 40)
+  if [ -n "$bluetooth_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL bluetooth-program\n%s\n' "$bluetooth_bad"
+  fi
+  check bluetooth-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$bluetooth_out" | grep -c '^ok ')" -ge 130 ] && echo yes || echo no)"
+else
+  printf 'skipped: the Bluetooth program (needs GTK for Python and dbus-daemon)\n'
+fi
+check bluetooth-program-is-shipped yes "$([ -x "$BIN/personal-os-bluetooth" ] && echo yes || echo no)"
+check bluetooth-pictures-are-shipped "" "$(for f in bluetooth mouse headphones keyboard phone; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done)"
+check bluetooth-is-in-the-image-list 2 "$(grep -cx -e 'bluez' -e 'libspa-0.2-bluetooth' "$REPO/image/config/package-lists/personal-os.list.chroot")"
+check bluetooth-page-comes-after-network yes "$(grep -q '("network", "Network", "net-wifi"), ("bluetooth", "Bluetooth", "bluetooth")' "$BIN/personal-os-settings" && echo yes || echo no)"
+
 # ---- 8g. the mouse pointers: a set of Personal OS's own, which is the system's own ------------------
 # (cursor-check.py reads every file the way the pointer library of the system does, and counts its own checks)
 CURSORS=$INC/usr/share/icons/PersonalOS
@@ -1918,14 +2092,14 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
-  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
-  check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

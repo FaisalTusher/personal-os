@@ -31,6 +31,7 @@ import json
 import os
 import pwd
 import queue
+import re
 import socket
 import struct
 import subprocess
@@ -74,6 +75,45 @@ def make_screen_roomy():
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+def screen_factor():
+    """How many times bigger than 1 this screen draws its own sizes: the scale that suits the screen (a laptop's 14 inch
+    screen with 1920x1080 dots is cramped at 1) divided by the scale that the screen has now. The screen program has just
+    asked the compositor for the scale; a compositor that took it draws the whole picture bigger by itself, and this
+    program must not do it twice (the answer is then 1); one that did not leaves it to this program, which multiplies the
+    sizes in its style sheet and its pictures. Nothing here may stop the login screen -> a number from 1 to 3.
+    (PERSONAL_OS_GREETER_FACTOR says it for the checks.)"""
+    said = os.environ.get("PERSONAL_OS_GREETER_FACTOR", "")
+    if said:
+        try:
+            return min(3.0, max(1.0, float(said)))
+        except ValueError:
+            return 1.0
+    try:
+        done = subprocess.run([os.environ.get("PERSONAL_OS_SCREEN", "personal-os-screen"), "list"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=15, check=False)
+        found = [out for out in json.loads(done.stdout)["outputs"] if out.get("enabled", True)][0]
+        wanted, have = float(found["recommended_scale"]), float(found["scale"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        return 1.0
+    if not (1.0 <= wanted <= 3.0 and 0.5 <= have <= 4.0):
+        return 1.0
+    return min(3.0, max(1.0, wanted / have))
+
+
+def scale_css(text, factor):
+    """the style sheet with every size in pixels multiplied (outside of the addresses of pictures)"""
+    if factor <= 1.0:
+        return text
+
+    def bigger(found):
+        size = float(found.group(1)) * factor
+        return "%dpx" % (int(size + 0.5) if size >= 0 else -int(-size + 0.5))
+
+    parts = re.split(r"(url\([^)]*\))", text)
+    return "".join(part if index % 2 else re.sub(r"(?<![\w.#])(-?[0-9]+(?:\.[0-9]+)?)px\b", bigger, part)
+                   for index, part in enumerate(parts))
 
 
 def read_conf(path=None):
@@ -240,8 +280,12 @@ def start_session(greetd, command):
     return str(reply.get("description", "greetd refused to start the session"))[:200]
 
 
-def css_text(conf):
-    """-> the style sheet, with the wallpaper's address filled in"""
+def css_text(conf, factor=1.0):
+    """-> the style sheet, with the wallpaper's address filled in and every size multiplied by the factor"""
+    return scale_css(css_plain(conf), factor)
+
+
+def css_plain(conf):
     text = ""
     for path in CSS_FILES:
         try:
@@ -304,8 +348,9 @@ class HeldKeys:
 class Screen:
     """The window and what happens in it."""
 
-    def __init__(self, gtk, glib, gdk, pixbuf, greetd, conf, whole_screen, demo):
+    def __init__(self, gtk, glib, gdk, pixbuf, greetd, conf, whole_screen, demo, factor=1.0):
         self.Gtk, self.GLib, self.Gdk = gtk, glib, gdk
+        self.factor = factor
         self.greetd, self.conf, self.demo = greetd, conf, demo
         self.held = HeldKeys()
         self.status = 3
@@ -322,7 +367,7 @@ class Screen:
 
         provider = gtk.CssProvider()
         try:
-            provider.load_from_data(css_text(conf).encode())
+            provider.load_from_data(css_text(conf, factor).encode())
             gtk.StyleContext.add_provider_for_screen(gdk.Screen.get_default(), provider,
                                                      gtk.STYLE_PROVIDER_PRIORITY_USER + 10)
         except glib.Error as problem:
@@ -375,7 +420,7 @@ class Screen:
         self.message.set_justify(gtk.Justification.CENTER)
         card.pack_start(self.message, False, False, 0)
 
-        self.switcher = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        self.switcher = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=int(round(8 * factor)))
         self.switcher.set_name("people")
         self.switcher.set_halign(gtk.Align.CENTER)
         card.pack_start(self.switcher, False, False, 0)
@@ -385,12 +430,12 @@ class Screen:
                 button.connect("clicked", self.on_person, name)
                 self.switcher.pack_start(button, False, False, 0)
 
-        brand = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=10)
+        brand = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=int(round(10 * factor)))
         brand.set_name("brand")
         brand.set_halign(gtk.Align.START)
         brand.set_valign(gtk.Align.START)
         try:
-            brand.pack_start(gtk.Image.new_from_pixbuf(pixbuf.Pixbuf.new_from_file_at_scale(MARK, 34, 34, True)),
+            brand.pack_start(gtk.Image.new_from_pixbuf(pixbuf.Pixbuf.new_from_file_at_scale(MARK, int(round(34 * factor)), int(round(34 * factor)), True)),
                              False, False, 0)
         except glib.Error:
             pass
@@ -414,7 +459,7 @@ class Screen:
             self.tick()
             glib.timeout_add_seconds(10, self.tick)
 
-        corner = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+        corner = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=int(round(8 * factor)))
         corner.set_name("corner")
         corner.set_halign(gtk.Align.END)
         corner.set_valign(gtk.Align.END)
@@ -674,8 +719,10 @@ def main(arguments):
     if not demo and not where:
         print("%s: GREETD_SOCK is not set: this program is started by greetd (or with --demo)" % PROG, file=sys.stderr)
         return 3
+    factor = 1.0
     if not demo:
         make_screen_roomy()                 # before the window is made, so that it opens at the size it keeps
+        factor = screen_factor()
     try:
         import gi
         gi.require_version("Gtk", "3.0")
@@ -691,7 +738,7 @@ def main(arguments):
     settings = Gtk.Settings.get_default()
     if settings is not None:
         settings.set_property("gtk-application-prefer-dark-theme", True)
-    screen = Screen(Gtk, GLib, Gdk, GdkPixbuf, DemoGreetd() if demo else Greetd(where), read_conf(), whole_screen, demo)
+    screen = Screen(Gtk, GLib, Gdk, GdkPixbuf, DemoGreetd() if demo else Greetd(where), read_conf(), whole_screen, demo, factor)
     Gtk.main()
     return screen.status
 

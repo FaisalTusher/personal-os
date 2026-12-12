@@ -32,7 +32,7 @@
 #   SIGNING_KEY=ID        sign SHA256SUMS with this GnuPG key
 #   EXTRA_APPEND="..."    extra words for the live boot command line
 #   EXTRA_PACKAGES="a b"  more Debian packages for this image, for example
-#                         "bluez libspa-0.2-bluetooth" for Bluetooth. Plain
+#                         "fwupd" for firmware updates. Plain
 #                         package names only. Personal OS does not review them,
 #                         and verify-iso.sh reports a FAIL if one is a network
 #                         service that Personal OS forbids.
@@ -40,7 +40,7 @@
 #
 # Remember that "sudo" drops your environment. Pass options like this:
 #
-#     sudo env WITH_BROWSER=0 EXTRA_PACKAGES="bluez" sh image/build.sh
+#     sudo env WITH_BROWSER=0 EXTRA_PACKAGES="fwupd" sh image/build.sh
 #
 # Status: --stage-only is tested, and the build steps around live-build are
 # tested with stand-ins for lb, debootstrap and the other tools. The real

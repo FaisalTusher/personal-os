@@ -1,3 +1,5 @@
 .front { background-color: @color.ink3@; border-radius: 14px; padding: 12px 14px; }
 button.go { background-image: none; background-color: @color.accent@; color: @color.on_accent@; border: none; font-weight: 600; }
 button.go:disabled { opacity: 0.5; }
+.apps-list, .apps-list row { background-color: transparent; }
+.apps-list row { border-top: 1px solid @color.ink3@; }

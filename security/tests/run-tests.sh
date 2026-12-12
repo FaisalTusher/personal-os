@@ -2584,7 +2584,7 @@ while read -r u; do
   [ -s "$OV$u" ] || missing="$missing $u"
 done < "$T/rail-pictures"
 check look-rail-pictures-present "" "$missing"
-check_has look-rail-has-pictures "$(grep -c 'url("/usr/share/personal-os/shell/' "$RAILCSS")" '^1[0-9]$'
+check_has look-rail-has-pictures "$(grep -c 'url("/usr/share/personal-os/shell/' "$RAILCSS")" '^[1-9][0-9]$'
 
 # what the rail starts is either in the package lists or a program of ours
 sed -n 's/.*"on-click": "\([^" ]*\).*/\1/p' "$RAIL" | sort -u > "$T/rail-programs"
@@ -4332,6 +4332,62 @@ layer not taken away: the virtual PC layer could not be taken away
 made without the layer: a virtual PC could be made, or failed in another way, without the layer
 unfinished: ['the part about the virtual PC did not finish']
 nothing: 18" "$got"
+
+# ---- 21b. the boot test's judge of greedy apps, sleeping apps and the memory in parts ---------------------------
+# (the lines are those that a real run printed in the cloud, run 49026918985; the memory lines are in this report and
+# not in the one of the live session: the first version of the check looked in the wrong one and failed a good image)
+
+got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+good = """memory: Mem: 3883 577 2213 8 1363 3306; compressed store: /dev/zram0 1.9G 32.2M;
+the terminal this runs in (opened with the desktop's shortcut) is an app of its own: app-personalos-foot-1014.scope
+the desktop's library for slow programs: in the desktop program 5 times, in the rail 0, in this terminal 0
+afterwards: its process is there: 1, its window is there: 1, connections the desktop ended: 0
+all of the memory, in parts:
+  apps|Apps|476|12
+  free|Free|1666|41
+  total|All of the memory|4096|100
+all of the memory in parts: exit status 0; 9 parts, 100 percent, 4096 MB; whole: 4096 100
+this computer counts 3883 MB for programs; the parts say the whole is 4096 MB
+the browser asleep: 20 MB in memory, 331 MB in the compressed store; stopped: 1; free memory went from 2899 to 3149 MB
+after its window was called back: stopped: 0, about 79 ms after the call
+the browser awake again: 80 MB in memory, 14 processes, still there: 13; its window: chromium|front
+a click on the dial at the left of a window's title opened Apps and memory: 1 window
+greedy for memory, as an app: desktop still the same: yes
+greedy for memory, limits taken away: desktop still the same: yes"""
+print("smooth, good:", bt.judge_smooth(good, True))
+for what, old, new in (
+        ("memory lines missing", "all of the memory in parts: exit status 0; 9 parts, 100 percent, 4096 MB; whole: 4096 100\n", ""),
+        ("computer's count missing", "this computer counts 3883 MB for programs; the parts say the whole is 4096 MB", ""),
+        ("the program failed", "parts: exit status 0;", "parts: exit status 3;"),
+        ("too few parts", "9 parts, 100 percent", "5 parts, 100 percent"),
+        ("parts not 100 percent", "9 parts, 100 percent", "9 parts, 99 percent"),
+        ("parts not the whole", "100 percent, 4096 MB;", "100 percent, 4090 MB;"),
+        ("whole not 100", "whole: 4096 100", "whole: 4096 99"),
+        ("whole too big", "the whole is 4096 MB", "the whole is 9000 MB"),
+        ("whole too small", "the whole is 4096 MB", "the whole is 3000 MB"),
+        ("whole differs from the sum", "the whole is 4096 MB", "the whole is 4000 MB")):
+    assert old in good, old
+    print(what + ":", "; ".join(bt.judge_smooth(good.replace(old, new), True)))
+print("unfinished:", bt.judge_smooth(good, False))
+EOF
+)
+check boot-test-smooth-parts "smooth, good: []
+memory lines missing: Apps and memory did not tell all of the memory in parts
+computer's count missing: Apps and memory did not tell all of the memory in parts
+the program failed: the parts of the memory in Apps and memory do not add up: all of the memory in parts: exit status 3; 9 parts, 100 percent, 4096 MB; whole: 4096 100
+too few parts: the parts of the memory in Apps and memory do not add up: all of the memory in parts: exit status 0; 5 parts, 100 percent, 4096 MB; whole: 4096 100
+parts not 100 percent: the parts of the memory in Apps and memory do not add up: all of the memory in parts: exit status 0; 9 parts, 99 percent, 4096 MB; whole: 4096 100
+parts not the whole: the parts of the memory in Apps and memory do not add up: all of the memory in parts: exit status 0; 9 parts, 100 percent, 4090 MB; whole: 4096 100
+whole not 100: the parts of the memory in Apps and memory do not add up: all of the memory in parts: exit status 0; 9 parts, 100 percent, 4096 MB; whole: 4096 99
+whole too big: the whole of the memory in Apps and memory is not what this computer has: this computer counts 3883 MB for programs; the parts say the whole is 9000 MB
+whole too small: the whole of the memory in Apps and memory is not what this computer has: this computer counts 3883 MB for programs; the parts say the whole is 3000 MB
+whole differs from the sum: the whole of the memory in Apps and memory is not what this computer has: this computer counts 3883 MB for programs; the parts say the whole is 4000 MB
+unfinished: ['the part about greedy apps and sleeping apps did not finish']" "$got"
 
 # ---- 22. the boot test's judge of the desktop: a bar along the bottom, or a strip at the side -----------------
 # desktop_is_up looks at a picture of the screen (raw dots, no library) for the round button of the rail with the

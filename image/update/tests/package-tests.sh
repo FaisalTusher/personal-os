@@ -126,7 +126,7 @@ _needs=$(sed -e 's/#.*//' "$UPD/needs.list")
 _want="apt, dpkg"
 for _n in $_needs; do _want="$_want, $_n"; done
 check build-depends-default "$_want" "$(dpkg-deb -f "$DEB1" Depends)"
-check build-depends-the-tools "apt, dpkg, grim, slurp, wl-clipboard, wlr-randr, pulseaudio-utils" "$(dpkg-deb -f "$DEB1" Depends)"
+check build-depends-the-tools "apt, dpkg, grim, slurp, wl-clipboard, wlr-randr, pulseaudio-utils, bluez, libspa-0.2-bluetooth" "$(dpkg-deb -f "$DEB1" Depends)"
 $BUILD --root "$T/tree" --version 1.0.7 --out "$T/out" --needs none >/dev/null 2>&1
 check build-depends-none "apt, dpkg" "$(dpkg-deb -f "$T/out/personal-os_1.0.7_all.deb" Depends)"
 $BUILD --root "$T/tree" --version 1.0.8 --out "$T/out" --needs "foo, bar baz,qux.2+x" >/dev/null 2>&1
@@ -146,6 +146,9 @@ check needs-slurp-is-called yes "$(grep -q 'slurp' "$_bin/personal-os-shot" && e
 check needs-wl-clipboard-is-called yes "$(grep -q 'wl-copy' "$_bin/personal-os-shot" && echo yes || echo no)"
 check needs-wlr-randr-is-called yes "$(grep -q 'wlr-randr' "$_bin/personal-os-screen" && echo yes || echo no)"
 check needs-pulseaudio-utils-is-called yes "$(grep -q 'pactl' "$_bin/personal-os-idle" && echo yes || echo no)"
+check needs-bluez-is-called yes "$(grep -q 'org.bluez' "$_bin/personal-os-bluetooth" && echo yes || echo no)"
+# the plug-in is not called by name: it is what carries the sound of headphones, and the program says so
+check needs-libspa-bluetooth-is-named yes "$(grep -q 'libspa-0.2-bluetooth' "$_bin/personal-os-bluetooth" && echo yes || echo no)"
 
 # refusals
 refuse() { # NAME EXPECTED-TEXT ARGS...
@@ -630,6 +633,54 @@ check udev-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrid
 check udev-postinst-asks-for-one-device-only "" "$(grep -n 'udevadm trigger' "$UPD/postinst" | grep -v -e '--sysname-match=vboxuser' -e '^[0-9]*:#')"
 check udev-postinst-asks-once 1 "$(grep -c '^  udevadm trigger ' "$UPD/postinst")"
 check udev-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+
+# ---- 12b. Bluetooth is switched off again by the update that first brings it (bluetooth_now in the postinst) ------------
+# Cut out of the postinst between its marks; a stand-in for rfkill writes down what it was asked, and the version check is the real
+# one of the packaging tools.
+sed -n '/^# bluetooth-begin/,/^# bluetooth-end/p' "$UPD/postinst" > "$T/bluetooth-fn.sh"
+check_has bluetooth-function-cut-out "$(cat "$T/bluetooth-fn.sh")" '^bluetooth_now\(\) \{'
+BT="$T/bluenow"
+mkdir -p "$BT/bin" "$BT/only-dpkg" "$BT/empty"
+cat > "$BT/bin/rfkill" <<'STUB'
+#!/bin/sh
+echo "rfkill $*" >> "$BT_LOG"
+exit "${BT_EXIT:-0}"
+STUB
+chmod +x "$BT/bin/rfkill"
+ln -sf "$(command -v dpkg)" "$BT/only-dpkg/dpkg"
+bt_run() { # VERSION-BEFORE [PATH]
+  : > "$BT/log"
+  BT_LOG="$BT/log" PATH="${2:-$BT/bin:/usr/bin:/bin}" /bin/sh -c '. "$1"; bluetooth_now "$2"' sh "$T/bluetooth-fn.sh" "$1"
+}
+bt_run 0.3.1; rc=$?
+check bluetooth-older-update-switches-the-radios-off "rfkill block bluetooth" "$(cat "$BT/log")"
+check bluetooth-older-update-exit 0 "$rc"
+bt_run 0.2.9
+check bluetooth-much-older-update-switches-them-off "rfkill block bluetooth" "$(cat "$BT/log")"
+bt_run 0.3.2; rc=$?
+check bluetooth-update-from-the-first-one-with-it-asks-nothing "" "$(cat "$BT/log")"
+check bluetooth-update-from-the-first-one-with-it-exit 0 "$rc"
+bt_run 0.3.10
+check bluetooth-update-from-a-later-one-asks-nothing "" "$(cat "$BT/log")"
+bt_run 1.0
+check bluetooth-update-from-a-much-later-one-asks-nothing "" "$(cat "$BT/log")"
+bt_run ""; rc=$?
+check bluetooth-first-install-asks-nothing "" "$(cat "$BT/log")"
+check bluetooth-first-install-exit 0 "$rc"
+bt_run 0.3.1 "$BT/only-dpkg"; rc=$?
+check bluetooth-no-switch-for-radios-exit 0 "$rc"
+check bluetooth-no-switch-for-radios-asks-nothing "" "$(cat "$BT/log")"
+bt_run 0.3.1 "$BT/empty"; rc=$?
+check bluetooth-no-tools-exit 0 "$rc"
+BT_EXIT=1 bt_run 0.3.1; rc=$?
+check bluetooth-a-switch-that-fails-is-passed-on-to-the-postinst 1 "$rc"
+check_has bluetooth-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'bluetooth_now "\$2" >/dev/null 2>&1 \|\| true'
+check bluetooth-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /bluetooth_now "/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check bluetooth-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /bluetooth_now "/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
+# the update only ever blocks, never switches on, and only Bluetooth radios (not Wi-Fi or others)
+check bluetooth-postinst-only-blocks-bluetooth "" "$(grep -n 'rfkill' "$UPD/postinst" | grep -v -e 'rfkill block bluetooth$' -e '^[0-9]*:#' -e 'command -v rfkill')"
+check bluetooth-postinst-asks-once 1 "$(grep -c '^  rfkill block bluetooth$' "$UPD/postinst")"
+check bluetooth-postinst-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
 # the rule itself: one rule, for the small device of the virtual PC; the one for the system stays as it comes
 RULE="$UPD/../config/includes.chroot/etc/udev/rules.d/61-personal-os-virtual-pc.rules"
 check udev-rule-is-in-the-tree yes "$([ -f "$RULE" ] && echo yes || echo no)"

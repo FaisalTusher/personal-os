@@ -39,6 +39,9 @@ if cmd == "list":
     for name in data["names"]:
         outs.append({"name": name, "title": "Virtual screen", "enabled": True, "current": data["current"],
                      "chosen": data.get("chosen", ""), "hz": 60.0,
+                     "scale": float(data.get("scale", 1.0)), "scale_chosen": data.get("scale_chosen", ""),
+                     "recommended_scale": data.get("recommended", 1.25), "dpi": data.get("dpi", 157),
+                     "scales": data.get("scales", ["1", "1.25", "1.5", "1.75", "2"]),
                      "sizes": [{"size": s, "hz": 60.0, "current": s == data["current"], "preferred": s == data["preferred"]}
                                for s in data["sizes"]]})
     print(json.dumps({"outputs": outs, "virtual": bool(data.get("virtual"))}))
@@ -50,6 +53,14 @@ elif cmd == "try":
     data["trial"] = {"before": data["current"], "size": size, "until": time.time() + data["seconds"]}
     data["current"] = size
     print("%s is now %s; it goes back to %s in %d seconds unless it is kept" % (args[2], size, data["trial"]["before"], data["seconds"]))
+elif cmd == "scale":
+    if args[1] in data.get("refuse_scale", []):
+        print("personal-os-screen: %s would leave this screen too small to use at 200%%: made-up reason" % args[2], file=sys.stderr)
+        print("second line", file=sys.stderr)
+        sys.exit(2)
+    data["scale_chosen"] = "" if args[1] == "auto" else args[1]
+    data["scale"] = data.get("recommended", 1.25) if args[1] == "auto" else float(args[1])
+    print("%s is now at %d%%" % (args[2], round(data["scale"] * 100)))
 elif cmd == "keep":
     if not data.get("trial"):
         print("personal-os-screen: no size is waiting to be kept", file=sys.stderr)
@@ -174,7 +185,7 @@ page = app.page_boxes["sound"]
 # ---- what the card shows ------------------------------------------------------------------------------------------
 check("asked-the-program-for-the-sizes", True, "list" in calls())
 boxes = combo(page)
-check("one-choice-of-sizes", 1, len(boxes))
+check("a-choice-of-sizes-and-a-choice-of-scales", 2, len(boxes))
 choose = boxes[0]
 check("sizes-listed-with-their-shape", ["1920 × 1080 (16:9)", "1280 × 720 (16:9)", "1024 × 768 (4:3), recommended", "800 × 600 (4:3)"],
       entries(choose))
@@ -183,10 +194,60 @@ check("title", True, "Screen size" in texts(page))
 check("apply-waits-for-another-size", "[Apply](off)", [t for t in texts(page) if t.startswith("[Apply")][0])
 check("no-question-yet", [False], revealed(page))
 check("no-chosen-size-row-yet", False, "Chosen size" in texts(page))
-check("hand-made-size-starts-from-the-size-in-use", True, any(isinstance(p, Gtk.SpinButton) for p in walk(page)))
-spins = [p for p in walk(page) if isinstance(p, Gtk.SpinButton)]
-check("hand-made-size-fields", [1024, 768], [int(p.get_value()) for p in spins])
+check("a-real-screen-has-no-size-by-hand", (False, False), (any(isinstance(p, Gtk.SpinButton) for p in walk(page)),
+                                                               any(isinstance(p, Gtk.Expander) for p in walk(page))))
+check("a-real-screen-says-it-takes-only-the-listed-sizes", True, any(t.endswith(" This screen takes only the sizes in this list.") for t in texts(page)))
 check("terminal-hint-says-the-program", True, any("personal-os-screen set 1280x720" in t for t in texts(page)))
+
+# ---- the size of the text and the buttons (the scale) -----------------------------------------------------------------------
+check("scale-row-there", True, "Size of text and buttons" in texts(page))
+check("scale-row-says-the-dots-and-the-recommendation", True,
+      any(t.endswith("This screen has about 157 dots per inch; 125% is recommended for it.") for t in texts(page)))
+check("scale-row-says-what-it-does", True, any(t.startswith("Makes the text, buttons and windows bigger or smaller, and keeps them sharp") for t in texts(page)))
+check("scale-is-a-second-choice", 2, len(combo(page)))
+scale_box = combo(page)[1]
+check("scales-listed-with-the-recommended-one-first", ["Recommended (125%)", "100%", "125%", "150%", "175%", "200%"], entries(scale_box))
+check("recommended-is-chosen-when-nothing-was", "auto", scale_box.get_active_id())
+check("choosing-the-scale-needs-no-apply-button", 1, len([t for t in texts(page) if t.startswith("[Apply")]))
+check("nothing-was-asked-of-the-scale-by-opening-the-page", False, any(c.startswith("scale ") for c in calls()))
+scale_box.set_active_id("1.5")
+check("scale-asked-at-once", True, wait_for(lambda: "scale 1.5 VGA-1" in calls()))
+pump(0.5)
+check("scale-says-nothing-when-it-worked", True, not any(t.startswith("personal-os-screen") for t in texts(page)))
+check("scale-is-kept-by-the-program", "1.5", json.load(open(state)).get("scale_chosen"))
+scale_box.set_active_id("auto")
+check("recommended-asked-as-auto", True, wait_for(lambda: "scale auto VGA-1" in calls()))
+pump(0.5)
+new_state(scale_chosen="1.75")
+app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
+pump(1.5)
+page = app.page_boxes["sound"]
+check("a-chosen-scale-is-shown", "1.75", combo(page)[1].get_active_id())
+new_state(scale_chosen="3")
+app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
+pump(1.5)
+page = app.page_boxes["sound"]
+check("a-chosen-scale-that-does-not-fit-shows-the-recommended-one", "auto", combo(page)[1].get_active_id())
+new_state(refuse_scale=["2"])
+app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
+pump(1.5)
+page = app.page_boxes["sound"]
+combo(page)[1].set_active_id("2")
+check("scale-refused-asked", True, wait_for(lambda: "scale 2 VGA-1" in calls()))
+pump(0.8)
+check("scale-refused-says-the-first-line-of-the-reason", True,
+      "personal-os-screen: VGA-1 would leave this screen too small to use at 200%: made-up reason" in texts(page))
+new_state(scales=["1"], dpi=0, recommended=1.0)
+app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
+pump(1.5)
+page = app.page_boxes["sound"]
+check("a-small-screen-has-100-percent-only", ["Recommended (100%)", "100%"], entries(combo(page)[1]))
+check("a-screen-that-says-no-size-says-so", True, any(t.endswith("This screen does not say how big it is, so 100% is recommended.") for t in texts(page)))
+new_state()
+app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
+pump(1.5)
+page = app.page_boxes["sound"]
+choose = combo(page)[0]
 
 # ---- a size is tried, then kept ---------------------------------------------------------------------------------------
 choose.set_active_id("1280x720")
@@ -242,8 +303,14 @@ check("unanswered-size-went-back", "1280x720", combo(page)[0].get_active_id())
 check("question-gone-when-time-is-up", [False], revealed(page))
 check("nothing-was-kept-by-itself", "1280x720", json.load(open(state)).get("chosen"))
 
-# ---- a size by hand -----------------------------------------------------------------------------------------------------
+# ---- a size by hand (only a virtual screen has the entry: a real one takes the sizes in its list, nothing else) -----------------
+new_state(virtual=True, current="1280x720", chosen="1280x720")
+app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
+pump(1.5)
+page = app.page_boxes["sound"]
+check("a-virtual-screen-has-the-size-by-hand", True, any(isinstance(p, Gtk.Expander) for p in walk(page)))
 spins = [p for p in walk(page) if isinstance(p, Gtk.SpinButton)]
+check("hand-made-size-starts-from-the-size-in-use", [1280, 720], [int(p.get_value()) for p in spins])
 spins[0].set_value(1366)
 spins[1].set_value(768)
 button(page, "Try").clicked()
@@ -260,7 +327,7 @@ spins[1].set_value(3000)
 button(page, "Try").clicked()
 check("refused-size-asked", True, wait_for(lambda: "try 4000x3000 VGA-1" in calls()))
 pump(0.8)
-check("refused-size-says-so", True, "The screen did not take 4000 × 3000 (4:3). This screen takes only the sizes in its list above." in texts(page))
+check("refused-size-says-so", True, any(t.startswith("The screen did not take 4000 × 3000 (4:3). A virtual PC may need more video memory") for t in texts(page)))
 check("refused-size-no-question", [False], revealed(page))
 check("refused-size-try-can-be-pressed-again", "[Try]", [t for t in texts(page) if t == "[Try]" or t == "[Try](off)"][0])
 
@@ -276,7 +343,7 @@ check("own-size-row-gone", False, "Chosen size" in texts(page))
 # ---- the page is left while a size is on trial --------------------------------------------------------------------------------
 combo(page)[0].set_active_id("1280x720")
 button(page, "Apply").clicked()
-check("trial-before-leaving-asked", True, wait_for(lambda: calls().count("try 1280x720 VGA-1") >= 2))
+check("trial-before-leaving-asked", True, wait_for(lambda: calls().count("try 1280x720 VGA-1") >= 1))
 pump(0.8)
 check("count-down-runs", True, app.screen_timer is not None)
 for entry in app.menu.get_children():
@@ -303,9 +370,11 @@ app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
 pump(1.5)
 page = app.page_boxes["sound"]
 check("two-screens-two-titles", ["Screen size: HDMI-A-1", "Screen size: DP-2"], [t for t in texts(page) if t.startswith("Screen size")])
-check("two-screens-two-choices", 2, len(combo(page)))
+check("two-screens-two-choices-each", 4, len(combo(page)))
+check("two-screens-two-scale-titles", ["Size of text and buttons: HDMI-A-1", "Size of text and buttons: DP-2"],
+      [t for t in texts(page) if t.startswith("Size of text and buttons")])
 button_on_second = [b for b in walk(page) if isinstance(b, Gtk.Button) and b.get_label() == "Apply"][1]
-combo(page)[1].set_active_id("800x600")
+combo(page)[2].set_active_id("800x600")
 button_on_second.clicked()
 check("second-screen-is-the-one-asked", True, wait_for(lambda: "try 800x600 DP-2" in calls()))
 pump(0.5)
@@ -316,7 +385,7 @@ new_state(sizes=["1024x768"])
 app.on_page(None, [e for e in app.menu.get_children() if e.page == "sound"][0])
 pump(1.5)
 page = app.page_boxes["sound"]
-check("one-size-only-says-so", True, any(t.startswith("This screen lists one size only.") for t in texts(page)))
+check("one-size-only-says-so", True, "This screen lists one size only: its own." in texts(page))
 check("one-size-only-still-shows-it", ["1024 × 768 (4:3), recommended"], entries(combo(page)[0]))
 
 new_state(current="1366x768")          # a size that is in use but not in the list (a size made by hand)

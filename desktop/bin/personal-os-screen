@@ -6,7 +6,10 @@ Usage: personal-os-screen list                  the screens, the sizes each one 
        personal-os-screen try SIZE [OUTPUT]     use this size now; it goes back after 15 seconds unless it is kept
        personal-os-screen keep                  keep the size that was tried
        personal-os-screen revert                go back at once to what it was before the try
-       personal-os-screen start                 what the desktop does when it starts: puts the chosen sizes back, and in a
+       personal-os-screen scale VALUE [OUTPUT]  make text and buttons bigger or smaller, sharply: 1, 1.25, 1.5, 1.75, 2,
+                                                2.5 or 3 (100% to 300%), or "auto" for what suits the screen (see below)
+       personal-os-screen start                 what the desktop does when it starts: puts the chosen sizes and scales back,
+                                                gives a screen of a real computer the scale that suits it, and in a
                                                 virtual PC gives a small, squarish screen a roomy wide size
        personal-os-screen reset [OUTPUT]        forget the chosen size: the screen goes back to its own
        personal-os-screen follow                stays (in a virtual PC only) and gives the screen the size of the window
@@ -17,8 +20,15 @@ SIZE is WIDTHxHEIGHT (1280x720) or WIDTHxHEIGHT@HERTZ (1920x1080@60), or "auto" 
 recommends. A size that the screen does not list is tried as it is: a virtual screen often takes any size.
 OUTPUT is the name of one screen (see list); without it, the first screen that is switched on.
 
-The choice is kept in ~/.config/personal-os/screen.conf, one line per screen: NAME=SIZE.
+The choice is kept in ~/.config/personal-os/screen.conf, one line per screen: NAME=SIZE (and scale.NAME=SCALE, see below).
 It works through wlr-randr, so it needs the desktop it is to change (WAYLAND_DISPLAY).
+
+The scale is how big everything is drawn: at 125% every letter, button and window is a quarter bigger than at 100%,
+and as sharp, because the desktop draws it that way (a smaller size, above, shows fewer dots and looks blurred). "auto"
+is what suits the screen: the dots per inch are worked out from the size that the screen says it has in millimetres,
+and a screen of a real computer that has many dots for its size (a 14 inch laptop screen with 1920x1080 dots, for
+example) gets 125% or more, a larger or coarser one 100%. A virtual PC knows no size in millimetres and stays at
+100% unless a scale is chosen. The choice is kept in the same file, as "scale.NAME=VALUE".
 
 A virtual PC (VirtualBox, VMware, Hyper-V, QEMU) that does not know the size of its window starts the screen at a
 small, squarish size (800x600, 1024x768), and the program that shows the virtual PC then stretches that picture to its
@@ -87,6 +97,11 @@ VBOX_GRAPHICS = 0x4                   # the ability "this system changes the siz
 VIDEO_DRIVERS = ("vboxvideo",)        # kernel drivers of virtual cards that have a small video memory of their own
 VIDEO_COPIES = 4                      # pictures of the whole screen that the desktop holds in video memory at once
 VIDEO_KEPT = 1 << 20                  # bytes of the video memory that the card keeps for itself
+SCALES = ("1", "1.25", "1.5", "1.75", "2", "2.5", "3")   # the scales that may be chosen (100% to 300%)
+SCALE_TASTE = 0.8                     # of the dots per inch (as a multiple of 96) that the scale of "auto" follows; 157 dots per inch (a 14 inch 1080p laptop) -> 125%
+LOGICAL_MIN = (960, 540)              # the least that a screen at a scale still has across and down (in the units that text is measured in): a scale that leaves less is not offered, so that nobody is left with a screen that is too big to reach its own settings
+PPI_PLAUSIBLE = (60.0, 400.0)         # dots per inch that can be believed; a screen that says a size outside of this is not asked
+MM_PLAUSIBLE = (80, 1500)             # the width in millimetres that can be believed (some screens and projectors say 0 or a made-up number)
 
 
 class Bad(Exception):
@@ -130,7 +145,7 @@ def parse_outputs(text):
         head = re.fullmatch(r'([^ \t][^ ]*) "(.*)"', line) or re.fullmatch(r"([^ \t][^ ]*)", line)
         if head and not line.startswith(" "):
             now = {"name": head.group(1), "title": head.group(2) if head.lastindex and head.lastindex >= 2 else "",
-                   "enabled": True, "modes": []}
+                   "enabled": True, "modes": [], "mm": None, "scale": 1.0}
             found.append(now)
             in_modes = False
             continue
@@ -139,6 +154,14 @@ def parse_outputs(text):
         stripped = line.strip()
         if stripped.startswith("Enabled:"):
             now["enabled"] = stripped.split(":", 1)[1].strip().lower() == "yes"
+        elif stripped.startswith("Physical size:"):
+            size = re.search(r"([0-9]+)x([0-9]+) ?mm", stripped)
+            now["mm"] = [int(size.group(1)), int(size.group(2))] if size else None
+        elif stripped.startswith("Scale:"):
+            try:
+                now["scale"] = float(stripped.split(":", 1)[1].strip())
+            except ValueError:
+                now["scale"] = 1.0
         elif stripped == "Modes:":
             in_modes = True
         elif in_modes:
@@ -194,28 +217,43 @@ def check_size(word):
     return "%dx%d" % (width, height), match.group(3) or ""
 
 
-def apply_size(output, word):
-    """put the size on a screen -> (worked, words)"""
+def apply_size(output, word, turn_on=False):
+    """put the size on a screen -> (worked, words). A real screen takes only the sizes that it lists: a size that it
+    does not list is never asked of it (a laptop's own screen shows nothing at all at a size that it cannot take, and
+    some do not come back by themselves); a virtual screen is asked, and is usually glad to. turn_on also switches a
+    screen on that a size that it could not show has switched off."""
     size, hertz = check_size(word)
+    more = ["--on"] if turn_on else []
     if size == "auto":
         preferred = [m for m in output["modes"] if m["preferred"]]
         if preferred:
             size, hertz = preferred[0]["size"], "%g" % preferred[0]["hz"] if preferred[0]["hz"] else ""
         else:
-            status, text = run(["--output", output["name"], "--preferred"])
+            status, text = run(["--output", output["name"], "--preferred"] + more)
             return status == 0, text
     listed = [m for m in output["modes"] if m["size"] == size and (not hertz or abs(m["hz"] - float(hertz)) < 0.5)]
+    if not listed and not in_virtual_pc():
+        return False, "this screen takes only the sizes that it lists"
     mode = "%s@%s" % (size, hertz) if hertz else size
     option = "--mode" if listed else "--custom-mode"
-    status, text = run(["--output", output["name"], option, mode])
+    status, text = run(["--output", output["name"], option, mode] + more)
     return status == 0, text
 
 
+_VIRTUAL = []
+
+
 def in_virtual_pc():
-    """true when this computer is a virtual one (PERSONAL_OS_VIRTUAL=yes or no says it for the checks)"""
+    """true when this computer is a virtual one (PERSONAL_OS_VIRTUAL=yes or no says it for the checks); asked once"""
     said = os.environ.get("PERSONAL_OS_VIRTUAL", "")
     if said in ("yes", "no"):
         return said == "yes"
+    if not _VIRTUAL:
+        _VIRTUAL.append(detect_virtual())
+    return _VIRTUAL[0]
+
+
+def detect_virtual():
     try:
         return subprocess.run(["systemd-detect-virt", "--vm", "--quiet"], stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=10).returncode == 0
@@ -331,38 +369,130 @@ def make_roomy(output):
     return None
 
 
-def read_conf():
-    chosen = {}
+def read_lines():
+    """-> the NAME=VALUE lines of the settings file, as pairs (a missing file has none)"""
+    pairs = []
     try:
         with open(conf_path(), encoding="utf-8") as handle:
             for line in handle.read().splitlines():
-                name, _eq, size = line.partition("=")
-                name, size = name.strip(), size.strip()
-                if NAME_RE.fullmatch(name) and (size == "auto" or SIZE_RE.fullmatch(size)):
-                    chosen[name] = size
+                name, _eq, value = line.partition("=")
+                pairs.append((name.strip(), value.strip()))
     except OSError:
         pass
+    return pairs
+
+
+def read_conf():
+    """-> the sizes that were chosen, by the name of the screen"""
+    chosen = {}
+    for name, size in read_lines():
+        if NAME_RE.fullmatch(name) and not name.startswith("scale.") and (size == "auto" or SIZE_RE.fullmatch(size)):
+            chosen[name] = size
     return chosen
 
 
-def write_conf(chosen):
+def read_scales():
+    """-> the scales that were chosen ("auto" or one of SCALES), by the name of the screen"""
+    chosen = {}
+    for name, value in read_lines():
+        if name.startswith("scale.") and NAME_RE.fullmatch(name[6:]) and (value == "auto" or value in SCALES):
+            chosen[name[6:]] = value
+    return chosen
+
+
+def write_conf(chosen, scales=None):
+    """write the settings file: the sizes in `chosen` and the scales (those in the file now, when none are given)"""
+    if scales is None:
+        scales = read_scales()
     path = conf_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     text = "".join("%s=%s\n" % (name, size) for name, size in sorted(chosen.items()))
+    text += "".join("scale.%s=%s\n" % (name, value) for name, value in sorted(scales.items()))
     scrap = "%s.%d" % (path, os.getpid())
     with open(scrap, "w", encoding="utf-8") as handle:
-        handle.write("# Made by personal-os-screen: the size of each screen, as chosen in Settings.\n" + text)
+        handle.write("# Made by personal-os-screen: the size and the scale of each screen, as chosen in Settings.\n" + text)
     os.replace(scrap, path)
+
+
+def check_scale(word):
+    """-> the scale as text ("1.25", or "auto"), or raises Bad"""
+    if word == "auto":
+        return word
+    try:
+        number = float(word)
+    except ValueError:
+        number = 0.0
+    for known in SCALES:
+        if abs(number - float(known)) < 0.001:
+            return known
+    raise Bad("'%s' is not a scale: one of %s, or auto" % (word, ", ".join(SCALES)), 2)
+
+
+def dots_per_inch(output):
+    """The dots per inch of a screen at the size in use, from the width in millimetres that it says it has -> a number,
+    or 0.0 when the screen says no size or one that cannot be believed"""
+    now = current(output)
+    mm = output.get("mm")
+    if not mm or now is None or not size_pixels(now["size"]):
+        return 0.0
+    wide = int(now["size"].split("x")[0])
+    if not MM_PLAUSIBLE[0] <= mm[0] <= MM_PLAUSIBLE[1]:
+        return 0.0
+    per_inch = wide / (mm[0] / 25.4)
+    return per_inch if PPI_PLAUSIBLE[0] <= per_inch <= PPI_PLAUSIBLE[1] else 0.0
+
+
+def scale_fits(output, value):
+    """true when the screen, at the size in use, keeps room enough at this scale (100% always fits)"""
+    if value <= 1.0:
+        return True
+    now = current(output)
+    if now is None or not size_pixels(now["size"]):
+        return False
+    width, height = (int(n) for n in now["size"].split("x"))
+    return width / value >= LOGICAL_MIN[0] - 0.5 and height / value >= LOGICAL_MIN[1] - 0.5
+
+
+def fitting_scales(output):
+    """-> the scales (as text) that this screen has room for"""
+    return [known for known in SCALES if scale_fits(output, float(known))]
+
+
+def recommended_scale(output, virtual):
+    """The scale that suits a screen -> the one of SCALES that is nearest to what its dots per inch ask for (1 for a
+    virtual PC, and for a screen whose size is not known)"""
+    per_inch = 0.0 if virtual else dots_per_inch(output)
+    if not per_inch:
+        return 1.0
+    wish = per_inch / 96.0 * SCALE_TASTE
+    return min((float(known) for known in fitting_scales(output)), key=lambda known: abs(known - wish))
+
+
+def scale_text(value):
+    """1.25 -> "1.25", 2.0 -> "2" """
+    return ("%.2f" % value).rstrip("0").rstrip(".")
+
+
+def apply_scale(output, value):
+    """put a scale on a screen -> (worked, words)"""
+    status, text = run(["--output", output["name"], "--scale", scale_text(value)])
+    return status == 0, text
 
 
 def cmd_list():
     found = outputs()
     chosen = read_conf()
+    scales = read_scales()
+    virtual = in_virtual_pc()
     for output in found:
         output["chosen"] = chosen.get(output["name"], "")
         now = current(output)
         output["current"] = "%s" % now["size"] if now else ""
         output["hz"] = now["hz"] if now else 0.0
+        output["scale_chosen"] = scales.get(output["name"], "")
+        output["recommended_scale"] = recommended_scale(output, virtual)
+        output["scales"] = fitting_scales(output)
+        output["dpi"] = int(round(dots_per_inch(output)))
         # one entry for each size, the best refresh rate of it
         sizes = {}
         for mode in output["modes"]:
@@ -372,7 +502,7 @@ def cmd_list():
             sizes[mode["size"]]["current"] = sizes[mode["size"]]["current"] or mode["current"]
             sizes[mode["size"]]["preferred"] = sizes[mode["size"]]["preferred"] or mode["preferred"]
         output["sizes"] = sorted(sizes.values(), key=lambda m: -int(m["size"].split("x")[0]) * int(m["size"].split("x")[1]))
-    print(json.dumps({"outputs": found, "virtual": in_virtual_pc()}, indent=1))
+    print(json.dumps({"outputs": found, "virtual": virtual}, indent=1))
     return 0
 
 
@@ -388,6 +518,31 @@ def cmd_set(word, name):
     chosen[output["name"]] = word
     write_conf(chosen)
     print("%s is now %s" % (output["name"], word))
+    return 0
+
+
+def cmd_scale(word, name):
+    """make text and buttons bigger or smaller (1 .. 2), or auto (what suits the screen), and keep the choice"""
+    value = check_scale(word)
+    found = outputs()
+    output = pick(found, name)
+    want = recommended_scale(output, in_virtual_pc()) if value == "auto" else float(value)
+    if not scale_fits(output, want):
+        raise Bad("%s would leave this screen too small to use at %s%%: its size is smaller than %d x %d at that scale (it can take up to %s%%)"
+                  % (output["name"], int(round(want * 100)), LOGICAL_MIN[0], LOGICAL_MIN[1],
+                     int(round(float(fitting_scales(output)[-1]) * 100))), 2)
+    worked, text = apply_scale(output, want)
+    if not worked:
+        print("%s: the screen did not take the scale %s%s" % (PROG, scale_text(want), (": " + text.splitlines()[0]) if text else ""),
+              file=sys.stderr)
+        return 1
+    scales = read_scales()
+    if value == "auto":
+        scales.pop(output["name"], None)       # nothing chosen is "auto"
+    else:
+        scales[output["name"]] = value
+    write_conf(read_conf(), scales)
+    print("%s is now at %d%%%s" % (output["name"], int(round(want * 100)), " (what suits it)" if value == "auto" else ""))
     return 0
 
 
@@ -463,10 +618,11 @@ def cmd_revert(quiet=False, token=None):
         pass
     found = outputs()
     output = pick(found, pending["output"])
-    worked, text = apply_size(output, pending["before"])
+    # switched on again too: a screen that could not show the size that was tried may have been switched off by it
+    worked, text = apply_size(output, pending["before"], turn_on=True)
     if not worked:
         # what it was is not taken: the screen's own size
-        worked, text = apply_size(output, "auto")
+        worked, text = apply_size(output, "auto", turn_on=True)
     print("%s is back to %s" % (pending["output"], pending["before"]))
     return 0 if worked else 1
 
@@ -478,17 +634,19 @@ def cmd_revert_after(token, seconds):
 
 def cmd_start():
     chosen = read_conf()
+    scales = read_scales()
     virtual = in_virtual_pc()
-    if not chosen and not virtual:
-        return 0
     found = outputs()
+    changed = False
     for output in found:
         if not output["enabled"]:
             continue
         size = chosen.get(output["name"])
         if not size:
-            if virtual and make_roomy(output) is None:
-                shrink_for_video(output)       # a size that is not roomy-and-small but still too big for its card
+            if virtual:
+                if make_roomy(output) is None:
+                    shrink_for_video(output)   # a size that is not roomy-and-small but still too big for its card
+                changed = True
             continue
         now = current(output)
         if now and size != "auto" and SIZE_RE.fullmatch(size):
@@ -496,6 +654,20 @@ def cmd_start():
             if now["size"] == want[0] and (not want[1] or abs(now["hz"] - float(want[1])) < 0.5):
                 continue
         apply_size(output, size)
+        changed = True
+    # the scale, after the size (the dots per inch that "auto" follows are those of the size in use): what was chosen, else
+    # what suits the screen (1 where it cannot be known, so that nothing is changed there)
+    if changed:
+        found = outputs()
+    for output in found:
+        if not output["enabled"]:
+            continue
+        value = scales.get(output["name"], "auto")
+        want = recommended_scale(output, virtual) if value == "auto" else float(value)
+        if not scale_fits(output, want):
+            want = recommended_scale(output, virtual)      # what was chosen leaves too little room on this screen
+        if abs(output.get("scale", 1.0) - want) > 0.01:
+            apply_scale(output, want)
     return 0
 
 
@@ -765,6 +937,10 @@ def main(arguments):
             if rest[1:] and not NAME_RE.fullmatch(rest[1]):
                 raise Bad("'%s' is not the name of a screen" % rest[1], 2)
             return (cmd_set if command == "set" else cmd_try)(rest[0], rest[1] if len(rest) > 1 else None)
+        if command == "scale" and 1 <= len(rest) <= 2:
+            if rest[1:] and not NAME_RE.fullmatch(rest[1]):
+                raise Bad("'%s' is not the name of a screen" % rest[1], 2)
+            return cmd_scale(rest[0], rest[1] if len(rest) > 1 else None)
         if command == "keep" and not rest:
             return cmd_keep()
         if command == "revert" and not rest:

@@ -400,7 +400,7 @@ other_labels = {k["label"] for k in the_look["keys"] if k["group"] != "clock"}
 check("the-look-page-has-no-clock-row", [], [k["label"] for k in rest if k["label"] not in other_labels and row_of(look_page, k["label"]) is not None])
 check("the-look-page-has-a-button-for-the-clock", True, button(look_page, "Change the clock") is not None)
 check("the-clock-settings-are-still-looked-after", True, {k["name"] for k in rest} | {"clock.layout"} <= set(app.look_widgets))
-others = sorted(k["name"] for k in look_json()["keys"] if k["name"] not in s.WALLPAPER_KEYS and not k["name"].startswith(s.CLOCK_PREFIX))
+others = sorted(k["name"] for k in look_json()["keys"] if k["name"] not in s.WALLPAPER_KEYS and not k["name"].startswith((s.CLOCK_PREFIX, "pointer.")))
 check("the-look-page-has-all-its-other-settings", others, sorted(n for n in app.look_widgets if n not in s.WALLPAPER_KEYS and not n.startswith(s.CLOCK_PREFIX)))
 check("the-look-page-has-no-clock-fold", False, any(isinstance(w, Gtk.Expander) and w.get_label() == "Clock" for w in walk(look_page)))
 shown = [w for w in words(look_page) if not w.startswith("[")]
