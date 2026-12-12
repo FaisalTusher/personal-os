@@ -78,6 +78,7 @@ Item {
         location: "file:///run/personal-os-install/choice.ini"
         category: "drives"
         property string device: ""
+        property string diskSize: ""                 // the size in bytes that this page showed for that disk (as text)
         property int systemGiB: 0
         property bool secondDrive: false
     }
@@ -85,11 +86,13 @@ Item {
     function publish() {
         if (usable) {
             choice.device = disk.path
+            choice.diskSize = String(disk.size)
             choice.systemGiB = cSize
             choice.secondDrive = second
             console.log("personal-os: drives chosen: " + disk.path + ", C " + cSize + " GB, D " + dSize + " GB")
         } else {
             choice.device = ""
+            choice.diskSize = ""
         }
     }
 
