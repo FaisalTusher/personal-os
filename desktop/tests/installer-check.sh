@@ -90,19 +90,17 @@ mkdir -p /usr/lib/calamares/modules
 cp -R "$STEP" /usr/lib/calamares/modules/
 cp /etc/calamares/settings.conf /tmp/settings.debian
 cp /etc/calamares/modules/welcome.conf /tmp/welcome.debian
+echo "--- what Debian's steps require before them (before the hooks), and the boot loader step's descriptor:"
+python3 "$REPO/desktop/tests/installer-requirements.py" --report
+cat /usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc 2>&1 | head -n 20
 for hook in 5150-personal-os-installer 5160-personal-os-installer-look 5165-personal-os-installer-drives; do
   if sh "$REPO/image/config/hooks/live/$hook.hook.chroot"; then pass "hook $hook"; else fail "hook $hook"; fi
 done
 echo "--- what Debian's steps require before them (after the hook):"
-for d in /usr/lib/*/calamares/modules /usr/lib/calamares/modules; do
-  for f in "$d"/*/module.desc; do
-    [ -f "$f" ] && grep -H '^requires' "$f" | sed 's#/module.desc:# #; s#.*/##'
-  done
-done | sort -u | tr '\n' ';'; echo
-if grep -rEl --include=module.desc '^requires:.*partition' /usr/lib/calamares/modules /usr/lib/x86_64-linux-gnu/calamares/modules 2>/dev/null | grep -q .; then
-  fail "a step of the installer still requires the partition step"
-else
+if python3 "$REPO/desktop/tests/installer-requirements.py"; then
   pass "no step of the installer requires the partition step any more"
+else
+  fail "a step of the installer still requires the partition step"
 fi
 echo "--- Debian's pages and steps, and ours:"
 grep -v '^[[:space:]]*#' /etc/calamares/settings.conf | grep -v '^[[:space:]]*$' | tr '\n' ' ' | cut -c 1-900; echo
@@ -269,6 +267,21 @@ fi
 
 kill "$CAL" 2>/dev/null
 kill "$XVFB" 2>/dev/null
+
+step "E. what Debian's later steps read (only printed: for reading, nothing is judged here)"
+M=/usr/lib/x86_64-linux-gnu/calamares/modules
+echo "--- the helper of the step bootloader-config"
+sed -n '1,70p' /usr/share/calamares/helpers/calamares-bootloader-config 2>&1 | cut -c 1-200
+echo "--- bootloader/main.py: install_grub and run"
+awk '/^def install_grub/{p=1} /^def install_secureboot/{p=0} p' "$M/bootloader/main.py" | cut -c 1-200
+awk '/^def run\(/{p=1} p' "$M/bootloader/main.py" | head -n 90 | cut -c 1-200
+echo "--- grubcfg/main.py: run"
+awk '/^def run\(/{p=1} p' "$M/grubcfg/main.py" | head -n 80 | cut -c 1-200
+echo "--- the descriptors of the steps in the sequence"
+for n in mount unpackfs fstab bootloader grubcfg initramfscfg initramfs luksbootkeyfile machineid; do
+  printf '%s: ' "$n"; grep -v '^#' "$M/$n/module.desc" 2>&1 | tr '\n' ' '; echo
+done
+
 echo
 echo "installer-check: $FAILS failed"
 [ "$FAILS" = 0 ]

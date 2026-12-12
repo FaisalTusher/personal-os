@@ -954,7 +954,10 @@ check_installer() {
         wants=
         for f in "$(p /usr/lib/calamares/modules)"/*/module.desc "$(p /usr/lib)"/*/calamares/modules/*/module.desc; do
           [ -f "$f" ] || continue
-          if grep -Eq '^requires:.*partition' "$f"; then wants="$wants $(basename "$(dirname "$f")")"; fi
+          if awk '/^(requires|requiredModules):/ { key = 1; if ($0 ~ /partition/) found = 1; next }
+                  key && /^[ \t]*-/ { if ($0 ~ /partition/) found = 1; next }
+                  /^[^ \t#-]/ { key = 0 }
+                  END { exit !found }' "$f"; then wants="$wants $(basename "$(dirname "$f")")"; fi
         done
         if [ -z "$wants" ]; then
           pass INSTALLER "no step of the installer waits for a partition step that its sequence does not have"

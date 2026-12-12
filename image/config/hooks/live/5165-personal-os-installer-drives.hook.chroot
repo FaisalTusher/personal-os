@@ -78,24 +78,53 @@ open(welcome, "w", encoding="utf-8").write("\n".join(out))
 
 # 6. the steps that wanted the partition step before them
 import glob
+
+
+def without_partition(text, path):
+    """The descriptor's text with "partition" taken out of what it requires; (new text, changed)."""
+    out, changed, key_at, kept, in_list = [], False, None, 0, False
+    for line in text.split("\n"):
+        m = re.match(r"^(requires|requiredModules):[ \t]*([^#]*?)[ \t]*(#.*)?$", line)
+        if m:
+            if in_list and kept == 0 and key_at is not None:      # the list before this one lost all its items
+                out[key_at] = out[key_at].split(":")[0] + ": []"
+            key, value = m.group(1), m.group(2)
+            in_list, key_at, kept = value == "", len(out), 0
+            if value.startswith("["):
+                if not value.endswith("]"):
+                    fail("%s lists what it requires over several lines in a form this does not know: update this hook." % path)
+                items = [x.strip() for x in value[1:-1].split(",") if x.strip()]
+                left = [x for x in items if x.strip("'\"") != "partition"]
+                if len(left) != len(items):
+                    line, changed = "%s: [%s]" % (key, ", ".join(left)), True
+            elif value and value.strip("'\"") == "partition":
+                line, changed = key + ": []", True
+            out.append(line)
+            continue
+        if in_list:
+            if re.match(r"^[ \t]*-[ \t]*[\"']?partition[\"']?[ \t]*(#.*)?$", line):
+                changed = True
+                continue
+            if re.match(r"^[ \t]*-", line):
+                kept += 1
+            elif line.strip() and not line.lstrip().startswith("#"):
+                if kept == 0 and key_at is not None:
+                    out[key_at] = out[key_at].split(":")[0] + ": []"
+                in_list = False
+        out.append(line)
+    if in_list and kept == 0 and key_at is not None:
+        out[key_at] = out[key_at].split(":")[0] + ": []"
+    return "\n".join(out), changed
+
+
 patched = []
 descriptors = sorted(glob.glob("/usr/lib/*/calamares/modules/*/module.desc") + glob.glob("/usr/lib/calamares/modules/*/module.desc"))
 for path in descriptors:
     text = open(path, encoding="utf-8").read()
-    m = re.search(r"^requires:[ \t]*(.*)$", text, re.M)
-    if not m:
-        continue
-    value = m.group(1).strip()
-    if re.fullmatch(r"\[.*\]", value):
-        items = [x.strip() for x in value[1:-1].split(",") if x.strip()]
-        kept = [x for x in items if x.strip("'\"") != "partition"]
-        if len(kept) == len(items):
-            continue
-        text = text[: m.start()] + "requires:   [" + ", ".join(kept) + "]" + text[m.end():]
-        open(path, "w", encoding="utf-8").write(text)
+    text2, changed = without_partition(text, path)
+    if changed:
+        open(path, "w", encoding="utf-8").write(text2)
         patched.append(path.split("/")[-2])
-    elif re.search(r"^[ \t]+-[ \t]*[\"']?partition[\"']?[ \t]*$", text[m.end():], re.M):
-        fail("%s lists what it requires in a form this does not know: update this hook." % path)
 if not patched:
     fail("no step of Debian's installer requires the partition step any more (or says it in a form this does not know): update this hook.")
 print("personal-os: steps that no longer need the partition step before them: " + " ".join(patched))
@@ -116,10 +145,13 @@ if grep -Eq '^[[:space:]]+-[[:space:]]+storage[[:space:]]*$' "$welcome"; then
   echo "personal-os: the installer's first page still checks storage ($welcome)." >&2
   exit 1
 fi
-for d in /usr/lib/calamares/modules /usr/lib/*/calamares/modules; do
-  [ -d "$d" ] || continue
-  if grep -rEl --include=module.desc '^requires:.*partition' "$d" 2>/dev/null | grep -q .; then
-    echo "personal-os: a step of the installer still requires the partition step ($(grep -rEl --include=module.desc '^requires:.*partition' "$d" | tr '\n' ' '))." >&2
+for f in /usr/lib/calamares/modules/*/module.desc /usr/lib/*/calamares/modules/*/module.desc; do
+  [ -f "$f" ] || continue
+  if awk '/^(requires|requiredModules):/ { key = 1; if ($0 ~ /partition/) found = 1; next }
+          key && /^[ \t]*-/ { if ($0 ~ /partition/) found = 1; next }
+          /^[^ \t#-]/ { key = 0 }
+          END { exit !found }' "$f"; then
+    echo "personal-os: a step of the installer still requires the partition step ($f)." >&2
     exit 1
   fi
 done
