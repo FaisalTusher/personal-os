@@ -808,7 +808,7 @@ for tool in rsync unsquashfs lsblk udevadm; do : > "$IMG/usr/bin/$tool"; done
 # Debian's two files with our branding named and no link buttons
 # a step of Debian's installer as it is after the build's hook: it wants nothing before it
 mkdir -p "$IMG/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader"
-printf -- '---\ntype:       "job"\nname:       "bootloader"\ninterface:  "python"\nrequires:   []\nscript:     "main.py"\n' > "$IMG/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"
+printf -- '---\ntype:       "job"\nname:       "bootloader"\ninterface:  "python"\nrequiredModules: []\nscript:     "main.py"\n' > "$IMG/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"
 printf -- '---\nmodules-search: [ local, /usr/lib/calamares/modules ]\nsequence:\n- show:\n  - welcome\n  - notesqml@drives\n  - users\n- exec:\n  - personal-os-disk\n  - mount\nbranding: personal-os\nprompt-install: true\n\ninstances:\n- id:       drives\n  module:   notesqml\n  config:   drives.conf\n' > "$IMG/etc/calamares/settings.conf"
 printf -- '---\nshowSupportUrl:         false\nshowKnownIssuesUrl:     false\nshowReleaseNotesUrl:    false\nrequirements:\n    requiredStorage:    15\n' > "$IMG/etc/calamares/modules/welcome.conf"
 # a rule as Debian ships them: "yes" only for named actions
@@ -845,8 +845,10 @@ m_no_qtcore() {
   # shellcheck disable=SC2086
   mkstatus "$M/var/lib/dpkg/status" $REQUIRED
 }
-m_wants_partition() { sed -i 's/^requires:.*/requires:   ["partition"]/' "$M/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"; }
+m_wants_partition() { sed -i 's/^requiredModules:.*/requiredModules: [ "partition" ]/' "$M/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"; }
+m_wants_partition_block() { sed -i 's/^requiredModules:.*/requiredModules:\n  - partition/' "$M/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"; }
 mutated installer-step-wants-partition INSTALLER 'these steps need the partition step before them, and its sequence has none: bootloader$' m_wants_partition image
+mutated installer-step-wants-partition-block INSTALLER 'these steps need the partition step before them, and its sequence has none: bootloader$' m_wants_partition_block image
 mutated installer-drives-page-missing  INSTALLER 'these are missing: drives\.qml$' m_no_drives_qml image
 mutated installer-drives-conf-missing  INSTALLER 'these are missing: drives\.conf$' m_no_drives_conf image
 mutated installer-disk-step-missing    INSTALLER 'these are missing: main\.py$' m_no_disk_step image
