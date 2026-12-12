@@ -364,6 +364,18 @@ with tempfile.TemporaryDirectory() as folder:
     same("choice-binary-junk", read("\x00\x01\x02"), None)
     same("choice-duplicate-keys-ok", read("[drives]\ndevice=/dev/sda\ndevice=/dev/sdb\nsystemGiB=30\n")[1], 30)
 
+# the installer runs the file as a script called "__main__" with libcalamares in place: that must not act as the program
+fake = fake_installer(Store())
+source = open(STEP, encoding="utf-8").read()
+with mock.patch.dict(sys.modules, {"libcalamares": fake, "libcalamares.utils": fake.utils}):
+    try:
+        scope = {"__name__": "__main__", "__file__": STEP}
+        exec(compile(source, STEP, "exec"), scope)
+        loaded = callable(scope.get("run")) and callable(scope.get("pretty_name"))
+    except SystemExit as stop:
+        loaded = "the file stopped the installer with SystemExit(%s)" % stop.code
+check("loaded-the-way-the-installer-does", loaded is True, str(loaded))
+
 # the launcher's way in
 sample = os.popen("%s %s --qml --sample" % (sys.executable, STEP)).read()
 check("command-line-qml", sample.startswith("import QtQuick") and "nvme0n1" in sample)

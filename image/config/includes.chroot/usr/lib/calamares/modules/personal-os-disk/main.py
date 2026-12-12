@@ -492,9 +492,11 @@ def main(argv):
         layout = plan(argv[2], int(argv[3]), int(argv[4]), int(argv[5]), argv[6] == "1")
         sys.stdout.write(json.dumps(layout, indent=2) + "\n" + sfdisk_script(layout))
         return 0
-    sys.stderr.write(__doc__ or "")
+    sys.stderr.write("usage: main.py --qml [--sample] | --disks | --plan FIRMWARE BYTES SECTOR SYSTEM_GB SECOND\n")
     return 2
 
 
-if __name__ == "__main__":
+# The installer runs this file as a script whose name is "__main__" too, with libcalamares there; only a start from
+# the command line (the launcher, the tests) may act as a program.
+if __name__ == "__main__" and libcalamares is None:
     sys.exit(main(sys.argv))

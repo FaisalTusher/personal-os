@@ -3218,13 +3218,15 @@ def line(text, x, y, name):
     return [(t, x + 70 * i, y, 60, 14, name) for i, t in enumerate(text.split())]
 
 SIDE = sum((line(t, 300, 200 + 30 * i, "s%d" % i) for i, t in enumerate(
-    "Welcome Location Keyboard Partitions Users Summary Install Finish".split())), [])
-NEXT, ERASE = (830, 647), (375, 367)
+    "Welcome Location Keyboard Drives Users Summary Install Finish".split())), [])
+NEXT, SWITCH = (830, 647), (655, 367)
 
 class Installer:
     """a made-up installer: the pages in order, and what a click or typing does"""
-    def __init__(self, read_button=True, fail=False, deaf=False, hidden=(), needs=None, slide=True, cancel="Cancel"):
-        self.page, self.erase, self.typed, self.clicks, self.looks = "welcome", False, "", [], 0
+    def __init__(self, read_button=True, fail=False, deaf=False, hidden=(), needs=None, slide=True, cancel="Cancel",
+                 stiff_switch=False):
+        self.page, self.second, self.typed, self.clicks, self.looks = "welcome", False, "", [], 0
+        self.stiff_switch = stiff_switch    # the switch for a drive D does not react
         self.slide = slide                  # is the page shown while copying drawn, or empty?
         self.cancel = cancel                # how the reader spells the Cancel button
         self.read_button, self.fail, self.deaf, self.hidden, self.out = read_button, fail, deaf, hidden, None
@@ -3242,17 +3244,18 @@ class Installer:
             self.go_on()
     def click(self, x, y, width, height, twice=False):
         near = lambda spot: abs(x - spot[0]) < 40 and abs(y - spot[1]) < 12
-        self.clicks.append("next" if near(NEXT) else "erase" if near(ERASE) else "other")
+        self.clicks.append("next" if near(NEXT) else "switch" if near(SWITCH) else "other")
         if self.deaf:
             return
-        if near(ERASE) and self.page == "partition":
-            self.erase = self.needs != "two clicks" or twice
+        if near(SWITCH) and self.page == "drives":
+            if not self.stiff_switch:
+                self.second = not self.second       # a switch: each click turns it the other way
         elif near(NEXT) and (self.needs is None or self.needs == "two clicks" and twice):
             self.go_on()
     def go_on(self):
         if True:
-            order = ["welcome", "locale", "keyboard", "partition", "users", "summary", "copying"]
-            if self.page == "partition" and not self.erase or self.page == "users" and not self.typed:
+            order = ["welcome", "locale", "keyboard", "drives", "users", "summary", "copying"]
+            if self.page == "users" and not self.typed:
                 return
             if self.page in order[:-1]:
                 self.page = order[order.index(self.page) + 1]
@@ -3266,7 +3269,9 @@ class Installer:
             return line("user@personal-os:~$", 100, 100, "t")
         body = {"welcome": "Welcome to the Debian GNU/Linux installer", "locale": "Region: America Zone: New York",
                 "keyboard": "Type here to test your keyboard",
-                "partition": "Select storage device: Erase disk" + (" Encrypt system" if self.erase else ""),
+                "drives": "Where should Personal OS go? Make a separate drive D: for my files " + (
+                    "Drive D: gets what is left. " if self.second else "Turn this on to keep. ") +
+                    "Everything on QEMU HARDDISK will be erased when you click Install.",
                 "users": "What is your name?", "summary": "This is an overview of what will happen once you start",
                 "copying": "Personal OS is being put on this computer." if self.slide else "63%",
                 "done": "All done.", "failed": "Installation Failed"}[self.page]
@@ -3276,7 +3281,7 @@ class Installer:
             row += line(button, 800, 640, "b")
         if self.page != "done":
             row += line(self.cancel, 900, 640, "b")
-        where = 360 if self.page == "partition" else 300
+        where = 360 if self.page == "drives" else 300
         return SIDE + line(body, 100, where, "m") + row
 
 # the button finder: the start of a label is enough, only in the lowest row of the lower part
@@ -3298,20 +3303,30 @@ for name, options in (("plain", {}), ("button word not read", {"read_button": Fa
                       ("empty slide", {"slide": False}),
                       ("Cancel read as Canc", {"cancel": "Canc"}),
                       ("no button is ever read", {"read_button": False, "cancel": "x",
-                                                  "hidden": ("welcome", "locale", "keyboard", "partition", "users")}),
-                      ("fails", {"fail": True}), ("clicks do nothing", {"deaf": True})):
+                                                  "hidden": ("welcome", "locale", "keyboard", "drives", "users")}),
+                      ("fails", {"fail": True}), ("clicks do nothing", {"deaf": True}),
+                      ("a drive D is wanted", {"want_second": True}),
+                      ("a drive D is wanted, buttons want two clicks", {"want_second": True, "needs": "two clicks"}),
+                      ("a drive D is wanted, the switch does not react", {"want_second": True, "stiff_switch": True})):
+    want_second = options.pop("want_second", False)
     installer = Installer(**options)
     bt.read_screen = lambda *a, **k: installer.words()
     bt.read_twice = lambda *a, **k: installer.words()
     clock[0] = 0.0
     with contextlib.redirect_stdout(io.StringIO()):
-        problems, took = bt.operate_installer(installer, 1)
-    print("%s: %s | copying took %s | typed %r | slide %s | %s" % (
+        problems, took = bt.operate_installer(installer, 1, second_drive=want_second)
+    print("%s: %s | copying took %s | typed %r | drive D %s | slide %s | %s" % (
         name, problems or "ok", took and int(took), installer.typed == "tester\t\t\t%s\t%s" % ((bt.TEST_PASSWORD,) * 2),
+        "on" if installer.second else "off",
         "seen" if getattr(installer, "slide_seen", False) else "not seen",
         " ".join("%s x%d" % (c, installer.clicks.count(c)) for c in dict.fromkeys(installer.clicks))))
 
-good = """started from: /dev/vda2 ext4  live words on the command line: 0
+good = """kernel: 6.12.63+deb13-amd64  firmware: uefi
+started from: /dev/vda2 ext4  live words on the command line: 0
+drive layout: table gpt; mounts / /dev/sda2 ext4;/boot/efi /dev/sda1 vfat;/home /dev/sda3 ext4;
+drive sizes: sda=25769803776;sda1=536870912;sda2=17179869184;sda3=8050966528;
+fstab entries: uuid /boot/efi vfat;uuid / ext4;uuid /home ext4;
+the account's home is on: /dev/sda3; a file can be written there: ok
 secure boot: on  lockdown: none [integrity] confidentiality
 user: uid=1000(tester) gid=1000(tester) groups=1000(tester),27(sudo)
 live user: id: 'user': no such user
@@ -3365,6 +3380,36 @@ update client badge: {"text":"","class":"none","tooltip":""}
 update version kept for going back: personal-os_0.2.0_all.deb
 """ + STEPS
 print("installed, good:", bt.judge_installed(good, True))
+for what, old, new in (
+        ("drives: no GPT table", "table gpt;", "table dos;"),
+        ("drives: D is not /home", "/home /dev/sda3 ext4;", ""),
+        ("drives: D is not the third partition", "/home /dev/sda3 ext4;", "/home /dev/sda4 ext4;"),
+        ("drives: C is not 16 GB", "sda2=17179869184", "sda2=10737418240"),
+        ("drives: the boot partition is not 512 MB", "sda1=536870912", "sda1=268435456"),
+        ("drives: D is not the rest", "sda3=8050966528", "sda3=1073741824"),
+        ("drives: no table entry for /home", "uuid /home ext4;", ""),
+        ("drives: the table names a disk, not an id", "uuid / ext4;", "other / ext4;"),
+        ("drives: the account's home is not on D", "the account's home is on: /dev/sda3", "the account's home is on: /dev/sda2"),
+        ("drives: the home cannot be written", "a file can be written there: ok", "a file can be written there: sh: Permission denied"),
+        ("drives: the layout line is missing", "drive layout: table gpt; mounts / /dev/sda2 ext4;/boot/efi /dev/sda1 vfat;/home /dev/sda3 ext4;\n", "")):
+    assert old in good, old
+    print(what + ":", "; ".join(bt.judge_installed(good.replace(old, new), True))[:130])
+older = (good.replace("firmware: uefi", "firmware: bios").replace("secure boot: on  lockdown", "secure boot: not known  lockdown")
+         .replace("table gpt; mounts / /dev/sda2 ext4;/boot/efi /dev/sda1 vfat;/home /dev/sda3 ext4;", "table dos; mounts / /dev/sda1 ext4;")
+         .replace("sda=25769803776;sda1=536870912;sda2=17179869184;sda3=8050966528;", "sda=25769803776;sda1=25768755200;")
+         .replace("fstab entries: uuid /boot/efi vfat;uuid / ext4;uuid /home ext4;", "fstab entries: uuid / ext4;")
+         .replace("is on: /dev/sda3;", "is on: /dev/sda1;"))
+print("installed, good, an older PC with one drive:", bt.judge_installed(older, True, "bios-one"))
+for what, old, new in (
+        ("older PC: a GPT table", "table dos;", "table gpt;"),
+        ("older PC: a second partition", "sda1=25768755200;", "sda1=25768755200;sda2=1048576;"),
+        ("older PC: not all the room", "sda1=25768755200;", "sda1=10737418240;"),
+        ("older PC: a drive D mounted", "mounts / /dev/sda1 ext4;", "mounts / /dev/sda1 ext4;/home /dev/sda2 ext4;"),
+        ("older PC: a boot partition mounted", "mounts / /dev/sda1 ext4;", "mounts / /dev/sda1 ext4;/boot/efi /dev/sda2 vfat;"),
+        ("older PC: it started with UEFI", "firmware: bios", "firmware: uefi")):
+    assert old in older, old
+    print(what + ":", "; ".join(bt.judge_installed(older.replace(old, new), True, "bios-one"))[:130])
+print("a PC with UEFI judged by the older PC's layout:", "; ".join(bt.judge_installed(good, True, "bios-one"))[:130])
 for what, old, new in (
         ("still live", "command line: 0", "command line: 1"),
         ("no secure boot", "secure boot: on", "secure boot: off"),
@@ -3476,17 +3521,39 @@ EOF
   check boot-test-install-parts "5 ('Erase', 10, 20, 50, 15) [(57, 27)] [(85, 27), (220, 52)] []
 ['Erase disk.', 'Erase', 'disk', 'login:']
 buttons: [('back', [(790, 667)]), ('cancel', [(930, 668)]), ('install', [(860, 667)])] {} ['done', 'next']
-plain: ok | copying took 66 | typed True | slide seen | next x7 erase x1
-button word not read: ok | copying took 51 | typed True | slide seen | next x7 erase x1
-Next not read on two pages: ok | copying took 39 | typed True | slide seen | next x7 erase x1
-buttons want two clicks: ok | copying took 3 | typed True | slide not seen | next x14 key x8 erase x2
-buttons want the keyboard: ok | copying took 30 | typed True | slide seen | next x7 key x7 erase x1
-empty slide: ok | copying took 66 | typed True | slide not seen | next x7 erase x1
-Cancel read as Canc: ok | copying took 66 | typed True | slide seen | next x7 erase x1
-no button is ever read: ok | copying took 3 | typed True | slide not seen | key x6 erase x1 system_reset x1
-fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | slide seen | next x6 erase x1
-clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | slide not seen | next x54 key x27
+plain: ok | copying took 69 | typed True | drive D off | slide seen | next x7
+button word not read: ok | copying took 54 | typed True | drive D off | slide seen | next x7
+Next not read on two pages: ok | copying took 45 | typed True | drive D off | slide seen | next x7
+buttons want two clicks: ok | copying took 3 | typed True | drive D off | slide not seen | next x14 key x7
+buttons want the keyboard: ok | copying took 33 | typed True | drive D off | slide seen | next x7 key x7
+empty slide: ok | copying took 69 | typed True | drive D off | slide not seen | next x7
+Cancel read as Canc: ok | copying took 69 | typed True | drive D off | slide seen | next x7
+no button is ever read: ok | copying took 3 | typed True | drive D off | slide not seen | key x6 system_reset x1
+fails: ['the installer says: Installation Failed (its messages are in the report below)'] | copying took None | typed True | drive D off | slide seen | next x6
+clicks do nothing: ['the installer stayed on one page (its text is above)'] | copying took None | typed False | drive D off | slide not seen | next x54 key x27
+a drive D is wanted: ok | copying took 66 | typed True | drive D on | slide seen | next x7 switch x1
+a drive D is wanted, buttons want two clicks: ok | copying took 3 | typed True | drive D on | slide not seen | next x14 key x7 switch x1
+a drive D is wanted, the switch does not react: [\"the switch for a drive D on the installer's page about drives could not be pressed\"] | copying took None | typed False | drive D off | slide not seen | next x3 switch x5
 installed, good: []
+drives: no GPT table: the disk of a PC with UEFI does not have a GPT table: dos
+drives: D is not /home: the drives are not mounted as asked (boot partition, C, D as /home): / /dev/sda2 ext4;/boot/efi /dev/sda1 vfat;
+drives: D is not the third partition: the drives are not mounted as asked (boot partition, C, D as /home): / /dev/sda2 ext4;/boot/efi /dev/sda1 vfat;/home /dev/sda4 ext
+drives: C is not 16 GB: drive C is not the 16 GB the page offered: 10737418240
+drives: the boot partition is not 512 MB: the boot partition is not 512 MB: 268435456
+drives: D is not the rest: drive D is not the rest of the disk (about 7.5 GB): 1073741824
+drives: no table entry for /home: the file system table does not have uuid /home ext4;: fstab entries: uuid /boot/efi vfat;uuid / ext4;
+drives: the table names a disk, not an id: the file system table does not have uuid / ext4;: fstab entries: uuid /boot/efi vfat;other / ext4;uuid /home ext4;
+drives: the account's home is not on D: the account's home is not on drive D, or cannot be written to: the account's home is on: /dev/sda2; a file can be written there: o
+drives: the home cannot be written: the account's home is not on drive D, or cannot be written to: the account's home is on: /dev/sda3; a file can be written there: s
+drives: the layout line is missing: the report does not say how the disk is laid out: drive layout: missing
+installed, good, an older PC with one drive: []
+older PC: a GPT table: the disk of an older PC does not have a classic table: gpt
+older PC: a second partition: there is a second partition that was not asked for
+older PC: not all the room: drive C does not have all the room: 10737418240
+older PC: a drive D mounted: the one drive is not mounted as it should be: / /dev/sda1 ext4;/home /dev/sda2 ext4;
+older PC: a boot partition mounted: the one drive is not mounted as it should be: / /dev/sda1 ext4;/boot/efi /dev/sda2 vfat;
+older PC: it started with UEFI: not seen: firmware: bios
+a PC with UEFI judged by the older PC's layout: not seen: firmware: bios; the disk of an older PC does not have a classic table: gpt; the one drive is not mounted as it should be
 still live: not seen: live words on the command line: 0
 no secure boot: not seen: secure boot: on
 live user kept: the live session's user is still there
