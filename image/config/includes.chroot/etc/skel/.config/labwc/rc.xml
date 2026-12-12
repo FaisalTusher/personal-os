@@ -28,6 +28,16 @@
     <font place="MenuItem"><name>Inter Variable</name><size>11</size></font>
     <font place="OnScreenDisplay"><name>Inter Variable</name><size>11</size></font>
   </theme>
+  <!-- How fast the pointer follows the hand, from -1 (slowest) to 1 (fastest); 0 is what the device itself
+       suggests (Settings, Mouse and touchpad). The touchpad has its own, the default is for every other device. -->
+  <libinput>
+    <device category="default">
+      <pointerSpeed>0</pointerSpeed>
+    </device>
+    <device category="touchpad">
+      <pointerSpeed>0</pointerSpeed>
+    </device>
+  </libinput>
   <!-- personal-os-look: end -->
   <windowRules>
     <!-- .exe programs ask to be put in the top left corner of the screen.

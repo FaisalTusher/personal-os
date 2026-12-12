@@ -105,6 +105,10 @@ SHELL = {
     "clock": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.2V12l3.200 1.900"/>'),
     "about": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.500"/><circle cx="12" cy="7.800" r="0.700" fill="%s"/>' % TEXT),
     "lock-small": line('<rect x="6" y="11" width="12" height="9" rx="2.5"/><path d="M8.500 11V8.500a3.500 3.500 0 0 1 7 0V11"/>', MUTED),
+    # a mouse (the page of Settings with the speed of the pointer): the body, the line between its buttons, the wheel
+    "mouse": line('<rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 3v6.500M6.500 9.500h11"/>'),
+    # Bluetooth (its page of Settings): the plain shape of a letter that is a knot of two arrows
+    "bluetooth": line('<path d="M7 7.500l10 9-5 4.500V3l5 4.500-10 9"/>'),
 }
 
 # The three window buttons: a bar (put away), a ring (full size), a dot (close).

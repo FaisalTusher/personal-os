@@ -82,7 +82,7 @@ RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
 POWER = shlex.split(os.environ.get("PERSONAL_OS_POWER", "personal-os-power"))
 BRIGHTNESS = shlex.split(os.environ.get("PERSONAL_OS_BRIGHTNESS", "personal-os-brightness"))
 PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
-         ("wallpaper", "Wallpaper", "wallpaper"), ("clock", "Clock", "clock"), ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"),
+         ("pointer", "Mouse and touchpad", "mouse"), ("wallpaper", "Wallpaper", "wallpaper"), ("clock", "Clock", "clock"), ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"),
          ("about", "About", "about"))
 UPDATE_MODES = (("notify", "Tell me", "Every night at 3, and soon after the computer starts, Personal OS looks for updates "
                                        "and tells you when something is ready. You press Update now to install."),
@@ -838,6 +838,15 @@ def rgba_hex(red, green, blue):
     return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(part * 255)))) for part in (red, green, blue))
 
 
+def pointer_speed(text):
+    """What "personal-os-look get pointer.mouse.speed" printed -> the number, from -1 to 1 (0 when it is anything else)"""
+    try:
+        value = float(text.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return 0.0
+    return max(-1.0, min(1.0, value)) if value == value else 0.0
+
+
 def spin_text(value, kind):
     return str(int(round(value))) if kind == "int" else ("%.2f" % value).rstrip("0").rstrip(".")
 
@@ -897,6 +906,7 @@ class Settings:
         self.update_progress = None     # the label that shows its last line
         self.updates_timer = None
         self.updates_shown = None       # the status the page was drawn from
+        self.pointer_state = None       # the Mouse and touchpad page: changes waiting for their moment
         self.look_state = None          # what the look tool said last (see fill_look)
         self.look_widgets = {}          # setting name -> its controls
         self.look_loading = False       # controls are being put to a value, not used
@@ -1953,7 +1963,7 @@ class Settings:
         self.row(card, "Clock", "The clock on the rail has a page of its own, with designs to choose from.", change)
 
         # one fold-out for each part of the look
-        for group, keys in look_groups(state, leave_out=("desktop", "clock")):
+        for group, keys in look_groups(state, leave_out=("desktop", "clock", "pointer")):
             fold = Gtk.Expander(label=group["title"])
             fold.set_name("fold")
             inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -2740,6 +2750,87 @@ class Settings:
                              stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as problem:
             self.tell("That did not work", "%s could not be started: %s" % (POWER[0], problem), warning=True)
+
+    # ---- Mouse and touchpad -----------------------------------------------------
+
+    POINTER_ROWS = (("pointer.mouse.speed", "Mouse", "A mouse, a trackball or any other pointing device that is not a touchpad."),
+                    ("pointer.touchpad.speed", "Touchpad", "The flat pad under the keyboard of a laptop."))
+
+    def fill_pointer(self, box):
+        """The speed of the pointer for a mouse and for a touchpad: a slider each, used at once, kept by the look tool"""
+        self.clear(box)
+        Gtk = self.Gtk
+        self.heading(box, "Mouse and touchpad", "How fast the pointer follows your hand. The middle is the speed that the device "
+                                                "itself suggests; to the left the pointer moves less for the same movement of "
+                                                "your hand, to the right more. The change is used at once.")
+        if self.pointer_state and self.pointer_state["timer"] is not None:
+            self.GLib.source_remove(self.pointer_state["timer"])
+        state = self.pointer_state = {"pending": {}, "timer": None, "working": False}
+        report = self.label("", "muted")
+        report.set_line_wrap(True)
+
+        def flush(state=state):
+            state["timer"] = None
+            if not state["pending"]:
+                return False
+            if state["working"]:
+                state["timer"] = self.GLib.timeout_add(300, flush)
+                return False
+            changes, state["pending"] = state["pending"], {}
+            state["working"] = True
+
+            def done(result):
+                state["working"] = False
+                code, said = result
+                report.set_text("" if code == 0 else (said.splitlines()[-1] if said.strip() else "The speed did not change."))
+            command = [LOOK, "set"] + [word for pair in changes.items() for word in pair]
+            self.background(lambda: run(command, timeout=30), done)
+            return False
+
+        def moved(widget, name, state=state):
+            # a slider that is dragged says many numbers: the look tool is asked for the one it rests on
+            state["pending"][name] = spin_text(widget.get_value(), "float") or "0"
+            if state["timer"] is not None:
+                self.GLib.source_remove(state["timer"])
+            state["timer"] = self.GLib.timeout_add(350, flush)
+
+        card = self.card(box)
+        for name, title, below in self.POINTER_ROWS:
+            status, text = run([LOOK, "get", name], timeout=10)
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -1, 1, 0.1)
+            scale.set_digits(1)
+            scale.set_draw_value(False)
+            scale.set_size_request(240, -1)
+            scale.add_mark(0, Gtk.PositionType.BOTTOM, None)
+            scale.set_value(pointer_speed(text) if status == 0 else 0.0)
+            scale.connect("value-changed", moved, name)
+            scale.set_sensitive(status == 0)
+            right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            right.pack_start(self.label("Slower", "muted", wrap=False), False, False, 0)
+            right.pack_start(scale, False, False, 0)
+            right.pack_start(self.label("Faster", "muted", wrap=False), False, False, 0)
+            self.row(card, title, below if status == 0 else "The look tool could not be asked (%s)." % LOOK, right)
+        box.pack_start(report, False, False, 0)
+
+        def again(_button):
+            state["pending"] = {}
+            if state["timer"] is not None:
+                self.GLib.source_remove(state["timer"])
+                state["timer"] = None
+
+            def done(result):
+                code, said = result
+                self.fill_pointer(box)
+                box.show_all()
+                if code != 0:
+                    report.set_text(said.splitlines()[-1] if said.strip() else "The speed was not put back.")
+            self.background(lambda: run([LOOK, "reset", "pointer.mouse.speed", "pointer.touchpad.speed"], timeout=30), done)
+
+        back = Gtk.Button(label="Use the speed that each device suggests")
+        back.connect("clicked", again)
+        box.pack_start(back, False, False, 0)
+        box.pack_start(self.label("From a terminal: personal-os-look set pointer.mouse.speed -0.4 (from -1, the slowest, to 1, "
+                                  "the fastest).", "small"), False, False, 0)
 
     # ---- About ------------------------------------------------------------------
 

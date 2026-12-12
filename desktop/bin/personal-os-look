@@ -419,6 +419,12 @@ words("text.sound", "Volume [volume]%  (scroll to change, click to mute, right-c
 words("text.battery", "Battery [capacity]%", "Battery", places=("capacity",))
 words("text.dial", "Apps and memory: [used] of [total] GB in use", "Memory dial", places=("used", "total"))
 
+group("pointer", "Mouse and touchpad", "How fast the pointer follows the hand, from -1 (slowest) to 1 (fastest); 0 is what "
+                                       "the device itself suggests. Settings, Mouse and touchpad, has sliders for both.",
+      theme=False)
+fraction("pointer.mouse.speed", 0, -1, 1, "Speed of a mouse (and of every other pointing device but the touchpad)")
+fraction("pointer.touchpad.speed", 0, -1, 1, "Speed of a touchpad")
+
 group("login", "Login screen", "The screen where you choose who logs in. It is the same for everyone, so changing it "
                                "asks for the administrator's password (button \"Use this look on the login screen\").")
 choose("login.picture", "default", ("default", "desktop", "none"), "Picture behind it (the Personal OS picture, "

@@ -234,7 +234,7 @@ def registry_tests():
     ok("registry-size", len(M.KEYS) >= 200, len(M.KEYS))
     groups = [g[0] for g in M.GROUPS]
     eq("registry-groups", ["colours", "fonts", "desktop", "rail", "clock", "windows", "launcher", "notices", "terminal",
-                           "lock", "programs", "apps", "texts", "login"], groups)
+                           "lock", "programs", "apps", "texts", "pointer", "login"], groups)
     ok("registry-every-setting-is-in-a-group", all(k.group in groups for k in M.KEYS.values()))
     ok("registry-no-group-is-empty", all(any(k.group == g for k in M.KEYS.values()) for g in groups))
     ok("registry-labels", all(k.label and len(k.label) < 110 and "@" not in k.label for k in M.KEYS.values()))
@@ -1432,6 +1432,33 @@ def program_tests():
     clear_calls()
     setup(home, "set", "window.buttons", "menu:iconify,max,close", session=True)
     has("windows-manager-reads-its-files-again", calls(), r"^labwc --reconfigure$")
+    # the speed of the mouse and of the touchpad: made into the same block of rc.xml, one number for each kind of device
+    setup(home, "reset", "all")
+    rc = read(cfg(home, "labwc", "rc.xml"))
+    ok("pointer-speed-block-is-in-rc-xml", "<pointerSpeed>" in rc and rc.count("<pointerSpeed>") == 2, rc[:600])
+    speeds = lambda text: re.findall(r'<device category="(default|touchpad)">\s*<pointerSpeed>([^<]*)</pointerSpeed>', text)
+    eq("pointer-speed-starts-at-what-the-device-suggests", [("default", "0"), ("touchpad", "0")], speeds(rc))
+    setup(home, "set", "pointer.mouse.speed", "-0.5")
+    rc = read(cfg(home, "labwc", "rc.xml"))
+    eq("pointer-speed-of-a-mouse-only", [("default", "-0.5"), ("touchpad", "0")], speeds(rc))
+    setup(home, "set", "pointer.touchpad.speed", "0.75", "pointer.mouse.speed", "-1")
+    rc = read(cfg(home, "labwc", "rc.xml"))
+    eq("pointer-speed-of-both", [("default", "-1"), ("touchpad", "0.75")], speeds(rc))
+    try:
+        xml.dom.minidom.parseString(rc)
+        ok("pointer-speed-rc-xml-is-well-formed", True)
+    except Exception as why:
+        ok("pointer-speed-rc-xml-is-well-formed", False, why)
+    eq("pointer-speed-the-rest-of-rc-xml-is-untouched", outside(rc_before), outside(rc))
+    clear_calls()
+    setup(home, "set", "pointer.touchpad.speed", "0.25", session=True)
+    has("pointer-speed-manager-reads-its-files-again", calls(), r"^labwc --reconfigure$")
+    for name, word in (("too-fast", "1.5"), ("too-slow", "-1.01"), ("not-a-number", "fast"), ("nan", "nan"), ("empty", "")):
+        rc_, out_, err_ = run(home, "set", "pointer.mouse.speed", word)
+        eq("pointer-speed-%s-is-refused" % name, 2, rc_)         # (2 is "what you typed cannot be used")
+        eq("pointer-speed-%s-changes-nothing" % name, [("default", "-1"), ("touchpad", "0.25")], speeds(read(cfg(home, "labwc", "rc.xml"))))
+    setup(home, "reset", "pointer.mouse.speed", "pointer.touchpad.speed")
+    eq("pointer-speed-reset", [("default", "0"), ("touchpad", "0")], speeds(read(cfg(home, "labwc", "rc.xml"))))
     # rc.xml of the person's own, without the marked place: the theme file still changes, and the program says what it cannot do
     other = fresh_home("no-markers")
     write(cfg(other, "labwc", "rc.xml"), "<labwc_config>\n  <theme><name>Mine</name></theme>\n</labwc_config>\n")
