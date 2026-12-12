@@ -532,5 +532,59 @@ if command -v update-mime-database >/dev/null 2>&1; then
   check mime-real-program-again-changes-nothing "$before" "$after"
 fi
 
+# ---- 12. the virtual PC's device is opened to the person's programs (udev_now in the postinst) -------------------------
+# Cut out of the postinst between its marks and run with a stand-in for udevadm that writes down what it was asked.
+sed -n '/^# udev-begin/,/^# udev-end/p' "$UPD/postinst" > "$T/udev-fn.sh"
+check_has udev-function-cut-out "$(cat "$T/udev-fn.sh")" '^udev_now\(\) \{'
+UD="$T/udevnow"
+mkdir -p "$UD/bin" "$UD/empty"
+cat > "$UD/bin/udevadm" <<'STUB'
+#!/bin/sh
+echo "udevadm $*" >> "$UD_LOG"
+case "$1" in
+  control) exit "${UD_CONTROL_EXIT:-0}" ;;
+  *) exit "${UD_EXIT:-0}" ;;
+esac
+STUB
+chmod +x "$UD/bin/udevadm"
+: > "$UD/rules"
+ud_run() { # RULES [PATH]
+  : > "$UD/log"
+  UD_LOG="$UD/log" PATH="${2:-$UD/bin:/usr/bin:/bin}" PERSONAL_OS_UDEV_RULES="$1" /bin/sh -c '. "$1"; udev_now' sh "$T/udev-fn.sh"
+}
+ud_run "$UD/rules"; rc=$?
+check udev-exit 0 "$rc"
+check udev-reads-the-rules-and-then-gives-them-to-the-one-device "udevadm control --reload-rules
+udevadm trigger --action=change --subsystem-match=misc --sysname-match=vboxuser" "$(cat "$UD/log")"
+ud_run "$UD/none"; rc=$?
+check udev-no-rule-file-exit 0 "$rc"
+check udev-no-rule-file-asks-nothing "" "$(cat "$UD/log")"
+ud_run "$UD/rules" "$UD/empty"; rc=$?
+check udev-no-tool-exit 0 "$rc"
+# rules that cannot be read now are read at the next start: nothing is given to the device, and the update goes on
+UD_CONTROL_EXIT=1 ud_run "$UD/rules"; rc=$?
+check udev-rules-not-read-exit 0 "$rc"
+check udev-rules-not-read-asks-no-more "udevadm control --reload-rules" "$(cat "$UD/log")"
+# a device that cannot be asked again does not stop the update (the postinst calls it with "|| true")
+UD_EXIT=1 ud_run "$UD/rules"; rc=$?
+check udev-tool-fails-is-passed-on-to-the-postinst 1 "$rc"
+check_has udev-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'udev_now >/dev/null 2>&1 \|\| true'
+check udev-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /udev_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check udev-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /udev_now >/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
+# the update never asks all devices again, only the one
+check udev-postinst-asks-for-one-device-only "" "$(grep -n 'udevadm trigger' "$UPD/postinst" | grep -v -e '--sysname-match=vboxuser' -e '^[0-9]*:#')"
+check udev-postinst-asks-once 1 "$(grep -c '^  udevadm trigger ' "$UPD/postinst")"
+check udev-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+# the rule itself: one rule, for the small device of the virtual PC; the one for the system stays as it comes
+RULE="$UPD/../config/includes.chroot/etc/udev/rules.d/61-personal-os-virtual-pc.rules"
+check udev-rule-is-in-the-tree yes "$([ -f "$RULE" ] && echo yes || echo no)"
+check udev-rule-is-one-line 1 "$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$RULE" | wc -l | tr -d ' ')"
+check udev-rule-opens-the-small-device 'KERNEL=="vboxuser", SUBSYSTEM=="misc", MODE="0666"' "$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$RULE")"
+check udev-rule-leaves-the-device-of-the-system-alone 0 "$(grep -v '^[[:space:]]*#' "$RULE" | grep -c 'vboxguest')"
+check udev-rule-is-no-script 0 "$(grep -v '^[[:space:]]*#' "$RULE" | grep -c -e 'RUN' -e 'PROGRAM' -e 'IMPORT' -e 'GOTO')"
+if command -v udevadm >/dev/null 2>&1 && udevadm verify --help >/dev/null 2>&1; then
+  check udev-rule-passes-the-checker-of-the-system 0 "$(udevadm verify "$RULE" >/dev/null 2>&1; echo $?)"
+fi
+
 echo "package tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

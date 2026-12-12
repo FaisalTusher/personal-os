@@ -3,8 +3,11 @@
 Run by run-tests.sh:  python3 screen-test.py PERSONAL-OS-SCREEN
 
 Every line it prints is "ok NAME" or a line that says what was wrong ("FAIL NAME: ...")."""
+import errno
 import json
 import os
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -101,7 +104,9 @@ def env(**more):
             "PATH": BIN + ":/usr/bin:/bin", "FAKE_STATE": STATE, "FAKE_LOG": LOG, "LANG": "C.UTF-8",
             "PERSONAL_OS_SCREEN_SECONDS": "2",
             # these checks do not depend on the computer they run on; the virtual PC has its own checks below
-            "PERSONAL_OS_VIRTUAL": "no"}
+            "PERSONAL_OS_VIRTUAL": "no",
+            # and they never touch the device that a VirtualBox virtual PC gives to its programs, if this is one
+            "PERSONAL_OS_VBOX_DEVICE": os.path.join(TMP, "no-vbox-device")}
     base.update(more)
     return base
 
@@ -775,3 +780,288 @@ else:
     check("follow-waits-for-the-kernel-and-does-not-poll", 1, lists())
     check("follow-waits-in-peace", True, process.poll() is None)
     stop(process)
+
+
+# ---- the graphics ability: VirtualBox sends the size of its window only to a system that has said it can use it ----------
+# The request that says it is made on a device that only a VirtualBox virtual PC has, so these checks put a stand-in
+# for the kernel's answer in its place and look at what was asked.
+NO_DEVICE = os.path.join(TMP, "no-vbox-device")
+device = os.path.join(TMP, "vboxuser")
+open(device, "w").close()
+
+
+class Recorder:
+    """stands in for the request on the device: writes down what was asked (and how many screens had been looked at by
+    then), and fails with the errors it was given, one for each request, 0 for none"""
+
+    def __init__(self, *errors):
+        self.calls, self.looked, self.errors = [], [], list(errors)
+
+    def __call__(self, handle, request, argument):
+        self.calls.append((handle, request, bytes(argument)))
+        self.looked.append(lists())
+        if self.errors:
+            code = self.errors.pop(0)
+            if code:
+                raise OSError(code, os.strerror(code))
+        return 0
+
+
+def is_open(handle):
+    try:
+        os.fstat(handle)
+    except OSError:
+        return False
+    return True
+
+
+ioctl = Recorder()
+ability = module.Ability(device, ioctl)
+check("ability-is-not-asked-for-before-it-is-asked", ("new", 0), (ability.state, len(ioctl.calls)))
+check("ability-asked-is-held", "held", ability.ask())
+handle, request, payload = ioctl.calls[0]
+check("ability-asks-the-kernel-once", 1, len(ioctl.calls))
+check("ability-request-number-is-the-kernels", 0xC024560D, request)
+check("ability-request-is-36-bytes", 36, len(payload))
+# size in, version, kind, answer, size of the answer, nothing; then flags 0, the ability to take (graphics, 4), nothing to give up
+check("ability-request-says-graphics-and-nothing-else", (36, 0x10001, 0, 0, 24, 0, 0, 4, 0), struct.unpack("=9I", payload))
+check("ability-keeps-the-device-open", True, is_open(handle))
+check("ability-held-asks-nothing-more", ("held", 1), (ability.ask(), len(ioctl.calls)))
+ability.close()
+check("ability-closed-gives-the-device-up", (False, "new"), (is_open(handle), ability.state))
+
+ioctl = Recorder()
+ability = module.Ability(NO_DEVICE, ioctl)
+check("ability-no-device-is-none", "none", ability.ask())
+check("ability-no-device-asks-nothing", [], ioctl.calls)
+check("ability-no-device-is-not-tried-again", "none", ability.ask())
+
+# a device that this account may not use (yet): it is tried again later
+real_open = os.open
+
+
+def refused(path, flags, *more):
+    raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+
+
+os.open = refused
+try:
+    ability = module.Ability(device, Recorder())
+    check("ability-device-not-allowed-waits", "waiting", ability.ask())
+finally:
+    os.open = real_open
+ioctl = Recorder()
+ability.ioctl = ioctl
+check("ability-allowed-later-is-held", ("held", 1), (ability.ask(), len(ioctl.calls)))
+ability.close()
+
+# somebody else holds it: the device is given back at once, and the ability is asked for again later
+ioctl = Recorder(errno.EBUSY, errno.EBUSY, 0)
+ability = module.Ability(device, ioctl)
+check("ability-busy-waits", ("waiting", None), (ability.ask(), ability.handle))
+check("ability-busy-leaves-no-device-open", False, is_open(ioctl.calls[0][0]))
+check("ability-busy-asks-again", "waiting", ability.ask())
+check("ability-busy-then-free-is-held", "held", ability.ask())
+check("ability-busy-was-asked-three-times", 3, len(ioctl.calls))
+ability.close()
+
+# a kernel that does not know the request, or a device that is not the one: never again
+for code in (errno.ENOTTY, errno.EINVAL):
+    ioctl = Recorder(code)
+    ability = module.Ability(device, ioctl)
+    check("ability-%s-is-none" % errno.errorcode[code], ("none", False), (ability.ask(), is_open(ioctl.calls[0][0])))
+    check("ability-%s-is-not-asked-again" % errno.errorcode[code], ("none", 1), (ability.ask(), len(ioctl.calls)))
+
+
+def follow_here(ioctl, steps="3", where=None, virtual="yes"):
+    """the follower, run inside this process for a few looks, with the answers of the kernel made up -> its exit status"""
+    settings = {"PERSONAL_OS_VIRTUAL": virtual, "XDG_RUNTIME_DIR": RUN, "XDG_CONFIG_HOME": os.path.join(HOME, ".config"),
+                "PERSONAL_OS_SCREEN_POLL": "0.1", "PERSONAL_OS_SCREEN_FOLLOW_STEPS": steps, "FAKE_STATE": STATE, "FAKE_LOG": LOG}
+    before = {name: os.environ.get(name) for name in settings}
+    saved = (module.VBOX_DEVICE, module.RANDR, module.fcntl.ioctl)
+    os.environ.update(settings)
+    module.VBOX_DEVICE, module.RANDR, module.fcntl.ioctl = where or device, os.path.join(BIN, "wlr-randr"), ioctl
+    try:
+        return module.cmd_follow()
+    finally:
+        module.VBOX_DEVICE, module.RANDR, module.fcntl.ioctl = saved
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+open(LOG, "w").close()
+ioctl = Recorder()
+check("follow-asks-exit", 0, follow_here(ioctl))
+check("follow-asks-for-the-ability-once", 1, len(ioctl.calls))
+check("follow-asks-before-it-looks-at-the-screens", [0], ioctl.looked)
+check("follow-looked-at-the-screens-after-asking", True, lists() >= 2)
+check("follow-gives-the-ability-up-when-it-ends", False, is_open(ioctl.calls[0][0]))
+
+open(LOG, "w").close()
+ioctl = Recorder(errno.EBUSY, errno.EBUSY, 0)
+follow_here(ioctl, steps="5")
+check("follow-asks-again-while-somebody-else-holds-it-and-stops-asking-when-it-has-it", 3, len(ioctl.calls))
+check("follow-busy-looked-at-the-screens-in-the-meantime", True, lists() >= 4)
+check("follow-busy-gives-the-device-up-in-the-end", False, is_open(ioctl.calls[-1][0]))
+
+ioctl = Recorder(errno.ENOTTY)
+follow_here(ioctl, steps="4")
+check("follow-a-kernel-that-says-no-is-asked-once", 1, len(ioctl.calls))
+
+ioctl = Recorder()
+follow_here(ioctl, where=NO_DEVICE)
+check("follow-no-device-asks-nothing", [], ioctl.calls)
+ioctl = Recorder()
+check("follow-real-computer-asks-nothing-of-the-device-exit", 0, follow_here(ioctl, virtual="no"))
+check("follow-real-computer-asks-nothing-of-the-device", [], ioctl.calls)
+
+# by hand, with PERSONAL_OS_SCREEN_VERBOSE=1, it says what came of the request
+new_state([virtual_screen("1024x768", WIDE)])
+kernel_says("VGA-1", "1024x768")
+rc, out, err = screen("follow", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_DRM_DIR=DRM, PERSONAL_OS_SCREEN_POLL="0.1", PERSONAL_OS_SCREEN_FOLLOW_STEPS="1",
+                      PERSONAL_OS_VBOX_DEVICE=NO_DEVICE, PERSONAL_OS_SCREEN_VERBOSE="1")
+check("follow-says-there-is-no-device", True, rc == 0 and "personal-os-screen: the virtual PC's device " in err and "No such file" in err)
+rc, out, err = screen("follow", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_DRM_DIR=DRM, PERSONAL_OS_SCREEN_POLL="0.1", PERSONAL_OS_SCREEN_FOLLOW_STEPS="1",
+                      PERSONAL_OS_VBOX_DEVICE=device, PERSONAL_OS_SCREEN_VERBOSE="1")
+check("follow-says-the-kernel-did-not-give-it", True, rc == 0 and "the graphics ability was not given" in err)
+rc, out, err = screen("follow", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_DRM_DIR=DRM, PERSONAL_OS_SCREEN_POLL="0.1", PERSONAL_OS_SCREEN_FOLLOW_STEPS="1",
+                      PERSONAL_OS_VBOX_DEVICE=NO_DEVICE)
+check("follow-says-nothing-when-nobody-asked-it-to", ("", 0), (err, rc))
+
+
+# ---- video memory: a screen of a virtual card is never bigger than the card holds ----------------------------------------
+def card(driver="vboxvideo", megabytes=8, resource=None):
+    """a made-up graphics card for the screens: its driver, and the size of its first address range (its video memory)"""
+    folder = os.path.join(DRM, "card0", "device")
+    shutil.rmtree(os.path.join(DRM, "card0"), ignore_errors=True)
+    os.makedirs(folder)
+    os.symlink("../../../bus/pci/drivers/" + driver, os.path.join(folder, "driver"))
+    start = 0xE0000000
+    if resource is None:
+        resource = ("0x%016x 0x%016x 0x000000000014220c\n0x0000000000000000 0x0000000000000000 0x0000000000000000\n"
+                    % (start, start + megabytes * 1024 * 1024 - 1))
+    with open(os.path.join(folder, "resource"), "w") as handle:
+        handle.write(resource)
+
+
+kernel_says("VGA-1", "1024x768")
+# (video memory - 1 MB) / 16 bytes: four pictures of the whole screen, four bytes to a point
+for megabytes, pixels in ((8, 458752), (16, 983040), (32, 2031616), (64, 4128768), (128, 8323072)):
+    card("vboxvideo", megabytes)
+    check("video-%d-mb-holds-%d-points" % (megabytes, pixels), pixels, module.video_pixels("VGA-1"))
+card("bochs-drm", 8)
+check("video-another-card-has-no-limit", 0, module.video_pixels("VGA-1"))
+card("virtio_gpu", 8)
+check("video-a-card-of-the-host-has-no-limit", 0, module.video_pixels("VGA-1"))
+card("vboxvideo", 8, resource="")
+check("video-an-empty-list-of-ranges-has-no-limit", 0, module.video_pixels("VGA-1"))
+card("vboxvideo", 8, resource="rubbish\n")
+check("video-rubbish-for-ranges-has-no-limit", 0, module.video_pixels("VGA-1"))
+card("vboxvideo", 8, resource="0x0000000000000000 0x0000000000000000 0x0\n")
+check("video-no-memory-in-the-first-range-has-no-limit", 0, module.video_pixels("VGA-1"))
+card("vboxvideo", 8)
+check("video-a-screen-that-is-not-there-has-no-limit", 0, module.video_pixels("VGA-9"))
+check("video-a-name-with-glob-characters-has-no-limit", 0, module.video_pixels("[A-Z]*"))
+shutil.rmtree(os.path.join(DRM, "card0"))
+check("video-no-card-files-has-no-limit", 0, module.video_pixels("VGA-1"))
+
+# the biggest size of the same shape that fits
+card("vboxvideo", 8)
+check("video-8-mb-takes-1920x1080-down-to", (896, 504), module.fit_video("VGA-1", 1920, 1080))
+check("video-8-mb-takes-1024x768-down-to", (776, 582), module.fit_video("VGA-1", 1024, 768))
+check("video-8-mb-leaves-what-fits-alone", (800, 450), module.fit_video("VGA-1", 800, 450))
+check("video-8-mb-leaves-exactly-what-fits-alone", (896, 512), module.fit_video("VGA-1", 896, 512))
+card("vboxvideo", 16)
+check("video-16-mb-takes-1920x1080-down-to", (1320, 742), module.fit_video("VGA-1", 1920, 1080))
+card("vboxvideo", 64)
+check("video-64-mb-leaves-2048x1130-alone", (2048, 1130), module.fit_video("VGA-1", 2048, 1130))
+check("video-64-mb-takes-3840x2160-down-to", (2704, 1520), module.fit_video("VGA-1", 3840, 2160))
+card("bochs-drm", 8)
+check("video-no-limit-leaves-1920x1080-alone", (1920, 1080), module.fit_video("VGA-1", 1920, 1080))
+wrong = []
+for megabytes in (4, 8, 16, 32, 64):
+    card("vboxvideo", megabytes)
+    most = module.video_pixels("VGA-1")
+    for width in range(640, 4097, 64):
+        for shape in (16 / 9, 16 / 10, 4 / 3, 21 / 9, 3 / 2):
+            height = int(round(width / shape))
+            got = module.fit_video("VGA-1", width, height)
+            ok = got[0] * got[1] <= most or got[0] <= 320
+            ok = ok and (got == (width, height) or got[0] % 8 == 0)
+            ok = ok and got[0] <= width and got[1] <= height and abs((got[0] / got[1]) / (width / height) - 1) < 0.02
+            if not ok:
+                wrong.append((megabytes, width, height, got))
+check("video-every-fitted-size-fits-and-keeps-its-shape", [], wrong[:5])
+
+
+# the follower gives the screen the fitted size, and not the one that the kernel recommends
+def one_screen_follows(kernel_size_text, expected, listed_as_such, megabytes=8, driver="vboxvideo", chosen=None):
+    card(driver, megabytes)
+    new_state([virtual_screen("1024x768", WIDE)])
+    kernel_says("VGA-1", "1024x768")
+    if chosen is None:
+        if os.path.exists(os.path.join(HOME, ".config", "personal-os", "screen.conf")):
+            os.unlink(os.path.join(HOME, ".config", "personal-os", "screen.conf"))
+    else:
+        os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)
+        open(os.path.join(HOME, ".config", "personal-os", "screen.conf"), "w").write(chosen)
+    open(LOG, "w").close()
+    process = follower()
+    wait_for(listed_twice)
+    kernel_says("VGA-1", kernel_size_text)
+    reached = wait_for(lambda: safe_current() == expected)
+    time.sleep(0.6)
+    now, asked = safe_current(), log()
+    stop(process)
+    return reached, now, asked
+
+
+reached, now, asked = one_screen_follows("1920x1080", ("896x504", 60.0), False, megabytes=8)
+check("video-8-mb-follow-gives-the-fitted-size", True, reached)
+check("video-8-mb-follow-asks-for-it-as-a-size-the-screen-does-not-list", True, "--custom-mode 896x504" in asked)
+check("video-8-mb-follow-never-asks-for-the-size-that-does-not-fit", False, "1920x1080" in asked)
+reached, now, asked = one_screen_follows("1920x1080", ("1920x1080", 60.0), True, megabytes=64)
+check("video-64-mb-follow-gives-the-size-of-the-window", True, reached)
+check("video-64-mb-follow-asks-for-it-as-a-listed-size", True, "--mode 1920x1080" in asked)
+reached, now, asked = one_screen_follows("1920x1080", ("1920x1080", 60.0), True, megabytes=8, driver="bochs-drm")
+check("video-another-card-follow-gives-the-size-of-the-window", True, reached)
+reached, now, asked = one_screen_follows("1920x1080", ("1024x768", 60.0), False, megabytes=8, chosen="VGA-1=1024x768\n")
+check("video-a-chosen-size-is-not-touched", ("1024x768", 60.0), now)
+check("video-a-chosen-size-asks-for-no-size", 0, sum(1 for line in asked.splitlines() if "--mode" in line or "--custom-mode" in line))
+
+# a screen that is already too big when the follower first looks (the compositor took the recommended size)
+card("vboxvideo", 8)
+new_state([virtual_screen("1920x1080", WIDE)])
+kernel_says("VGA-1", "1920x1080")
+if os.path.exists(os.path.join(HOME, ".config", "personal-os", "screen.conf")):
+    os.unlink(os.path.join(HOME, ".config", "personal-os", "screen.conf"))
+open(LOG, "w").close()
+process = follower()
+check("video-8-mb-follow-makes-a-screen-that-is-too-big-smaller-at-the-first-look", True, wait_for(lambda: safe_current() == ("896x504", 60.0)))
+time.sleep(0.8)
+check("video-8-mb-follow-asks-once-and-stays", 1, asked_for_a_size())
+stop(process)
+
+# start: a screen that is too big is made smaller, and a small squarish one gets a wide size that fits
+for label, now, sizes, megabytes, expected in (
+        ("wide-too-big", "1920x1080", WIDE, 8, ("896x504", 60.0)),
+        ("wide-fits", "1920x1080", WIDE, 64, ("1920x1080", 60.0)),
+        ("squarish-with-a-wide-size-that-fits", "1024x768", SMALLER, 8, ("848x480", 60.0)),
+        ("squarish-without-one", "1024x768", WIDE, 8, ("776x582", 60.0)),
+        ("squarish-with-room", "1024x768", WIDE, 64, ("1920x1080", 60.0))):
+    card("vboxvideo", megabytes)
+    kernel_says("VGA-1", now)
+    rc, out, err = started([virtual_screen(now, sizes)], PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_DRM_DIR=DRM)
+    check("video-start-%s-exit" % label, 0, rc)
+    check("video-start-%s" % label, expected, current())
+    if label == "wide-fits":
+        check("video-start-wide-fits-asks-for-no-size", 0, asked_for_a_size())
+card("vboxvideo", 8)
+rc, out, err = started([virtual_screen("1920x1080", WIDE)], "VGA-1=1920x1080\n", PERSONAL_OS_VIRTUAL="yes", PERSONAL_OS_DRM_DIR=DRM)
+check("video-start-a-chosen-size-is-not-touched", ("1920x1080", 60.0), current())
+shutil.rmtree(os.path.join(DRM, "card0"), ignore_errors=True)

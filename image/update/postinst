@@ -83,6 +83,21 @@ addon_now() {
 }
 # addon-end
 
+# udev-begin
+# The rule that opens the virtual PC's own device to the person's programs (/etc/udev/rules.d/61-personal-os-virtual-pc.rules,
+# a file of this package): the screen program uses that device to tell a VirtualBox virtual PC that the size of the
+# screen can follow the size of its window. The system reads its rules at every start; this makes it read them now and
+# gives them to the device that is there already, so that the update needs no restart. Only where the rule file and the
+# tool are there, and only the one device is asked again (on a computer without it nothing is touched).
+udev_now() {
+  _rules=${PERSONAL_OS_UDEV_RULES:-/etc/udev/rules.d/61-personal-os-virtual-pc.rules}
+  [ -f "$_rules" ] || return 0
+  command -v udevadm >/dev/null 2>&1 || return 0
+  udevadm control --reload-rules || return 0
+  udevadm trigger --action=change --subsystem-match=misc --sysname-match=vboxuser
+}
+# udev-end
+
 case "$1" in
   configure)
     # the settings files: the part that must not fail
@@ -100,6 +115,7 @@ case "$1" in
       binfmt_now >/dev/null 2>&1 || true
       cursor_now >/dev/null 2>&1 || true
       mime_now >/dev/null 2>&1 || true
+      udev_now >/dev/null 2>&1 || true
       grub_now >/dev/null 2>&1 || true
       addon_now >/dev/null 2>&1 || true
       quiet systemctl enable personal-os-update.timer
