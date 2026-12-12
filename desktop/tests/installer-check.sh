@@ -36,9 +36,27 @@ shot() { # NAME
   DISPLAY=:99 import -window root "/tmp/$1.png" 2>/dev/null && picture "$1" "/tmp/$1.png"
 }
 
-where() { # NAME -> "x y" of the middle of the control that the page named in its last "places" line
+ORIGIN_X=0
+ORIGIN_Y=0
+calibrate() { # where on the screen is the page? Move the pointer twice; the page says where it is within itself each time
+  DISPLAY=:99 xdotool mousemove 700 400
+  sleep 1
+  DISPLAY=:99 xdotool mousemove 740 440
+  sleep 1
+  there=$(grep 'personal-os: pointer' "$LOG" | tail -n 1 | sed 's/.*pointer //')
+  case $there in
+    [0-9]*,[0-9]*)
+      ORIGIN_X=$((740 - ${there%,*}))
+      ORIGIN_Y=$((440 - ${there#*,}))
+      pass "the page's place on the screen is known ($ORIGIN_X,$ORIGIN_Y)"
+      ;;
+    *) fail "the page does not say where the pointer is within it (got: ${there:-nothing})" ;;
+  esac
+}
+
+where() { # NAME -> "x y" on the screen, the middle of the control that the page named in its last "places" line
   grep 'personal-os: places' "$LOG" | tail -n 1 | tr ' ' '\n' | grep "^$1=" | tail -n 1 | sed 's/^[a-z]*=//' |
-    awk -F, '{ printf "%d %d", $1 + $3 / 2, $2 + $4 / 2 }'
+    awk -F, -v ox="$ORIGIN_X" -v oy="$ORIGIN_Y" '{ if (NF == 4) printf "%d %d", ox + $1 + $3 / 2, oy + $2 + $4 / 2 }'
 }
 
 click() { # NAME
@@ -48,6 +66,7 @@ click() { # NAME
   set -- $spot
   DISPLAY=:99 xdotool mousemove "$1" "$2" click 1
   sleep 1
+  DISPLAY=:99 xdotool mousemove 700 500   # away from the control, so it does not stay in its hover look
 }
 
 last_choice() { grep 'personal-os: drives chosen' "$LOG" | tail -n 1 | sed 's/.*personal-os: //'; }
@@ -111,6 +130,13 @@ xwininfo -root -tree 2>/dev/null | grep -E '^ +0x' | head -n 12
 shot installer-1-first
 
 echo "--- what the page chose at first: $(last_choice)"
+calibrate
+# the page must not have made the installer complain about it
+if grep -E 'drives\.qml|notesqml' "$LOG" | grep -i -E 'error|cannot|not a type|unavailable|binding loop|TypeError|ReferenceError|is not installed' >/dev/null; then
+  fail "the installer complained about the page: $(grep -E 'drives\.qml|notesqml' "$LOG" | grep -i -E 'error|cannot|not a type|unavailable|binding loop|TypeError|ReferenceError|is not installed' | head -n 3 | tr '\n' ' ')"
+else
+  pass "the installer made no complaint about the page"
+fi
 case $(last_choice) in
   *"/dev/nvme0n1"*"D 1"*) pass "the best disk is chosen at first, with a drive D" ;;
   *) fail "the first choice is not the internal disk with a drive D: $(last_choice)" ;;
@@ -131,7 +157,17 @@ WIN=$(xdotool search --onlyvisible --class calamares 2>/dev/null | head -n 1)
 echo "the installer's window: ${WIN:-none}"
 if [ -n "$WIN" ]; then xdotool windowfocus "$WIN" 2>/dev/null; fi
 xdotool key alt+i
-sleep 8
+i=0
+while [ "$i" -lt 10 ] && ! grep -q 'disk step:' "$LOG"; do sleep 1; i=$((i + 1)); done
+if ! grep -q 'disk step:' "$LOG" && [ -n "$WIN" ]; then
+  # the key did not do it: press the button that is at the lower right of the window
+  eval "$(xdotool getwindowgeometry --shell "$WIN")"
+  echo "the key did not start the work; pressing the button at the window's lower right ($X,$Y $WIDTH x $HEIGHT)"
+  DISPLAY=:99 xdotool mousemove $((X + WIDTH - 127)) $((Y + HEIGHT - 19)) click 1
+  i=0
+  while [ "$i" -lt 10 ] && ! grep -q 'disk step:' "$LOG"; do sleep 1; i=$((i + 1)); done
+fi
+sleep 2
 shot installer-5-after-install
 grep -E 'disk step|Starting job|personal-os-disk|ERROR|Installation' "$LOG" | tail -n 20 | cut -c 1-300
 if grep -q 'disk step: The disk you chose' "$LOG" || grep -q 'disk step: The disk is not there' "$LOG" || grep -q 'is not in this computer' "$LOG"; then

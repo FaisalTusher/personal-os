@@ -5,14 +5,16 @@
 # is an X11 program. Another account, even the administrator, may not open a
 # window on your desktop unless you allow it. So this program does what
 # the installer's own launcher in the base system does:
+#   0. writes the list of the computer's disks where the installer's page
+#      about drives reads it (that page cannot ask the computer itself),
 #   1. moves the live session's /etc/fstab out of the way (it holds lines of
-#      the live session that confuse the partitioning step),
+#      the live session that confuse the disk step),
 #   2. lets the administrator account open a window on your desktop (xhost),
 #   3. starts the installer through pkexec, and
 #   4. undoes 1 and 2 when the installer closes.
 #
 # Exit codes: 1 not the live session, 2 not started from the desktop,
-#             3 a needed program is missing or step 2 failed;
+#             3 a needed program is missing, or step 0 or 2 failed;
 #             otherwise the installer's own.
 #
 # Status: the steps are tested with stand-ins (security/tests/run-tests.sh).
@@ -23,9 +25,12 @@
 # installation went through is in that test's result, not promised here.
 
 PROG=personal-os-install
-# For the tests only: stand-ins for /proc/cmdline and /etc/fstab.
+# For the tests only: stand-ins for /proc/cmdline and /etc/fstab, and where the
+# disk step's program and the disk list live.
 CMDLINE=${PERSONAL_OS_CMDLINE:-/proc/cmdline}
 FSTAB=${PERSONAL_OS_FSTAB:-/etc/fstab}
+DISK_STEP=${PERSONAL_OS_DISK_STEP:-/usr/lib/calamares/modules/personal-os-disk/main.py}
+RUN_DIR=${PERSONAL_OS_RUN_DIR:-/run/personal-os-install}
 
 say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 
@@ -34,7 +39,7 @@ if ! grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then
   exit 1
 fi
 
-for c in calamares pkexec xhost sudo; do
+for c in calamares pkexec xhost sudo python3; do
   if ! command -v "$c" >/dev/null 2>&1; then
     say "'$c' is not on this image, so the installer cannot start."
     exit 3
@@ -45,6 +50,26 @@ if [ -z "${DISPLAY:-}" ]; then
   say "start the installer from the desktop (right-click the desktop and choose Install Personal OS), not from a text console."
   exit 2
 fi
+
+# Step 0. The disk list, made by the disk step's own program (the same one that checks the choice again when the
+# installation starts) and put where the installer, which runs as administrator, reads it: in a folder that only
+# the administrator can change.
+if [ ! -r "$DISK_STEP" ]; then
+  say "the installer's disk step is missing ($DISK_STEP)."
+  exit 3
+fi
+list=$(mktemp) || { say "could not make a temporary file."; exit 3; }
+if ! python3 "$DISK_STEP" --qml > "$list" 2>/dev/null; then
+  rm -f "$list"
+  say "could not read the list of disks of this computer."
+  exit 3
+fi
+if ! sudo -n install -d -m 0755 "$RUN_DIR" || ! sudo -n install -m 0644 "$list" "$RUN_DIR/disks.qml"; then
+  rm -f "$list"
+  say "could not write the list of disks for the installer."
+  exit 3
+fi
+rm -f "$list"
 
 moved=0
 granted=0

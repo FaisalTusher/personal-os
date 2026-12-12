@@ -79,13 +79,18 @@ Item {
         }
     }
 
+    // The next parts are for the installer's own test. They only say something when the installer is started
+    // with -d (the debug output): where the controls are within the page, and where the pointer is within it.
+    readonly property bool traced: Qt.application.arguments.indexOf("-d") >= 0
+
     function where(name, item) {
         if (!item) return name + "=none"
-        var p = item.mapToGlobal(0, 0)
+        var p = item.mapToItem(page, 0, 0)
         return name + "=" + Math.round(p.x) + "," + Math.round(p.y) + "," + Math.round(item.width) + "," + Math.round(item.height)
     }
 
     function report() {
+        if (!traced) return
         console.log("personal-os: places " + where("card", firstCard) + " " + where("minus", minus) + " " +
                     where("plus", plus) + " " + where("toggle", toggle) + " " + where("bar", bar) +
                     " C=" + cSize + " D=" + dSize + " second=" + second)
@@ -122,6 +127,16 @@ Item {
 
     Rectangle { anchors.fill: parent; color: "#efefef" }
 
+    // behind everything, takes no clicks: tells the test where the pointer is within the page
+    MouseArea {
+        z: -1
+        anchors.fill: parent
+        enabled: page.traced
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        onPositionChanged: function (mouse) { console.log("personal-os: pointer " + Math.round(mouse.x) + "," + Math.round(mouse.y)) }
+    }
+
     Column {
         id: top
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 22 }
@@ -139,45 +154,54 @@ Item {
                   "What is left can be drive D: for your files."
         }
 
-        // the disks
-        Column {
-            id: diskList
+        // the disks (the list scrolls when there are more than three)
+        Flickable {
+            id: diskScroll
             width: parent.width
-            spacing: 6
-            Repeater {
-                model: page.disks
-                delegate: Rectangle {
-                    id: card
-                    width: diskList.width
-                    height: page.disks.length > 3 ? 40 : 48
-                    radius: 8
-                    color: index === page.current ? "#e1f1fc" : "#ffffff"
-                    border.width: index === page.current ? 2 : 1
-                    border.color: index === page.current ? page.sky : page.line
-                    opacity: modelData.ok ? 1 : 0.6
-                    Component.onCompleted: if (index === 0) page.firstCard = card
-                    Rectangle {
-                        x: 14; anchors.verticalCenter: parent.verticalCenter
-                        width: 18; height: 18; radius: 9
-                        color: "#ffffff"; border.width: 2; border.color: modelData.ok ? page.sky : "#9aa5b8"
+            height: Math.min(diskList.height, 3 * 54)
+            contentWidth: width
+            contentHeight: diskList.height
+            clip: true
+            interactive: diskList.height > height
+            Column {
+                id: diskList
+                width: diskScroll.width
+                spacing: 6
+                Repeater {
+                    model: page.disks
+                    delegate: Rectangle {
+                        id: card
+                        width: diskList.width
+                        height: 48
+                        radius: 8
+                        color: index === page.current ? "#e1f1fc" : "#ffffff"
+                        border.width: index === page.current ? 2 : 1
+                        border.color: index === page.current ? page.sky : page.line
+                        opacity: modelData.ok ? 1 : 0.6
+                        Component.onCompleted: if (index === 0) page.firstCard = card
                         Rectangle {
-                            anchors.centerIn: parent; width: 8; height: 8; radius: 4
-                            color: page.sky; visible: index === page.current
+                            x: 14; anchors.verticalCenter: parent.verticalCenter
+                            width: 18; height: 18; radius: 9
+                            color: "#ffffff"; border.width: 2; border.color: modelData.ok ? page.sky : "#9aa5b8"
+                            Rectangle {
+                                anchors.centerIn: parent; width: 8; height: 8; radius: 4
+                                color: page.sky; visible: index === page.current
+                            }
                         }
-                    }
-                    Text {
-                        x: 46; anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - 60
-                        elide: Text.ElideRight
-                        font.pixelSize: 14; color: page.ink
-                        textFormat: Text.PlainText
-                        text: modelData.name + "   (" + page.kind(modelData) + ", " + page.holds(modelData) + ")"
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: modelData.ok
-                        cursorShape: modelData.ok ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: page.choose(index)
+                        Text {
+                            x: 46; anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 60
+                            elide: Text.ElideRight
+                            font.pixelSize: 14; color: page.ink
+                            textFormat: Text.PlainText
+                            text: modelData.name + "   (" + page.kind(modelData) + ", " + page.holds(modelData) + ")"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: modelData.ok
+                            cursorShape: modelData.ok ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: page.choose(index)
+                        }
                     }
                 }
             }
@@ -275,19 +299,25 @@ Item {
             Column {
                 spacing: 4
                 Text { font.pixelSize: 14; font.bold: true; color: page.ink; text: "Drive D:  your files" }
-                Row {
+                Item {
                     id: toggle
-                    spacing: 10
+                    width: toggleRow.width
+                    height: 30
                     opacity: page.canSplit ? 1 : 0.45
-                    Rectangle {
-                        width: 24; height: 24; radius: 6; anchors.verticalCenter: parent.verticalCenter
-                        color: page.second ? page.sky : "#ffffff"; border.width: 2; border.color: page.second ? page.sky : "#9aa5b8"
-                        Text { anchors.centerIn: parent; font.pixelSize: 16; font.bold: true; color: "#ffffff"; text: "✓"; visible: page.second }
-                    }
-                    Text {
+                    Row {
+                        id: toggleRow
+                        spacing: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        font.pixelSize: 14; color: page.ink
-                        text: "Make a separate drive D: for my files"
+                        Rectangle {
+                            width: 24; height: 24; radius: 6; anchors.verticalCenter: parent.verticalCenter
+                            color: page.second ? page.sky : "#ffffff"; border.width: 2; border.color: page.second ? page.sky : "#9aa5b8"
+                            Text { anchors.centerIn: parent; font.pixelSize: 16; font.bold: true; color: "#ffffff"; text: "✓"; visible: page.second }
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            font.pixelSize: 14; color: page.ink
+                            text: "Make a separate drive D: for my files"
+                        }
                     }
                     MouseArea { anchors.fill: parent; enabled: page.canSplit; onClicked: page.setSecond(!page.second) }
                 }
@@ -295,7 +325,8 @@ Item {
                     width: 330; wrapMode: Text.WordWrap
                     font.pixelSize: 12; color: page.soft
                     text: !page.canSplit ? "This disk is too small for two drives." :
-                          "Documents, pictures and downloads are kept on drive D:, apart from the system."
+                          page.second ? "Drive D: gets what is left (" + page.dSize + " GB). Your documents, pictures and downloads are kept there, apart from the system." :
+                                        "Turn this on to keep your documents, pictures and downloads apart from the system."
                 }
             }
         }
