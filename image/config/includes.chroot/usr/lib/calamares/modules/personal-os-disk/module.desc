@@ -1,0 +1,5 @@
+---
+type:       "job"
+name:       "personal-os-disk"
+interface:  "python"
+script:     "main.py"

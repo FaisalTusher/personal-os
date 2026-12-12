@@ -273,7 +273,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Look at Debian 13's installer (its version, parts, settings and what its modules read)
+      - name: The installer's page about drives and its disk step, in Debian 13's real installer
         run: |
           set -o pipefail
           mkdir -p out
@@ -283,8 +283,9 @@ jobs:
             debian:trixie \
             sh -ec '
               apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends calamares calamares-settings-debian python3 python3-yaml binutils fdisk dosfstools e2fsprogs util-linux >/dev/null
-              sh desktop/tests/installer-facts.sh
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends calamares calamares-settings-debian python3 python3-yaml binutils fdisk dosfstools e2fsprogs util-linux \
+                xvfb xdotool x11-utils imagemagick fonts-dejavu-core libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libxcb-xinerama0 libxcb-randr0 libxkbcommon-x11-0 libgl1 libegl1 >/dev/null
+              sh desktop/tests/installer-check.sh
             ' 2>&1 | tee out/installer.txt
 
       - name: Keep what was found
