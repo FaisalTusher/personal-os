@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+"""personal-os-pc-menu - the PC programs that were installed in your .exe drive, in the Start menu.
+
+Usage: personal-os-pc-menu update [--notify]   look at the shortcuts that programs made in the .exe drive (its Start
+                                               menu and its desktop) and make one entry in the Start menu for each of
+                                               them; the entries of programs that are gone are taken away
+       personal-os-pc-menu list                say what update would make (id, name, shortcut, program); change nothing
+       personal-os-pc-menu run ID              open the program of one entry (what the entry itself does)
+       personal-os-pc-menu target FILE         say which program (as a file of the .exe drive) the shortcut FILE starts
+       personal-os-pc-menu clear               take all of the entries away
+
+A program that is installed with a .exe installer says where it wants to be in the Start menu by making shortcut
+files (.lnk) in the .exe drive. They stay in the drive, where nothing looked at them, so a program that was installed
+was not to be found afterwards. open-app calls "update" while a PC program runs and when it has ended (that is when an
+installer is done), and the desktop calls it when a session starts (for programs that were installed before).
+
+What is looked at, and what is not trusted: the drive belongs to the programs in it, and a program could make a
+shortcut with any name, or a link in the place of one. So the folders are opened one step at a time without ever
+following a link (a link is passed by), a shortcut is taken only when it is an ordinary small file that starts like
+a shortcut, its name is cleaned of everything that is not a plain letter, digit or sign (the entry is a file of the
+person's own, and a name must not be able to change what the entry does), and an entry holds only a number, never a
+path: the number is looked up in a list that only this program writes (outside the drive), and the shortcut is looked
+at again when the entry is used. The program in the shortcut runs in the sandbox like every other PC program
+(open-app starts it); nothing here starts it any other way.
+
+Not taken: shortcuts to the drive's own programs (Notepad and the like, which Wine puts in), shortcuts to remove a
+program, to read about it, to open its web site, and the Startup folder.
+
+The places can be changed for tests with PERSONAL_OS_PC_DRIVE (the .exe drive), PERSONAL_OS_PC_APPLICATIONS (where the
+entries go) and PERSONAL_OS_OPEN_APP (the program that opens a shortcut). Exit codes: 0 done, 2 bad usage or no place
+to work, 4 an entry that is not there any more, 5 the program could not be started, 6 refused to work for the
+administrator.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import unicodedata
+
+PROG = "personal-os-pc-menu"
+USAGE = """Usage: personal-os-pc-menu update [--notify]   make the Start menu entries of the PC programs in the .exe drive
+       personal-os-pc-menu list                say what update would make; change nothing
+       personal-os-pc-menu run ID              open the program of one entry
+       personal-os-pc-menu target FILE         say which program the shortcut FILE starts
+       personal-os-pc-menu clear               take all of the entries away"""
+MAX_SHORTCUT = 65536          # bytes: a shortcut is small; a bigger file is something else
+MIN_SHORTCUT = 76             # the header of a shortcut is 76 bytes long
+MAX_SEEN = 6000               # directory entries looked at, all places together
+MAX_FOUND = 300               # entries made
+MAX_DEPTH = 5                 # folders below a place
+MAX_TARGET = 1024             # signs of a program's path that are taken
+HEADER = bytes([0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46])
+SKIP_FOLDERS = {"accessories", "system tools", "wine", "startup", "administrative tools"}
+SKIP_NAMES = re.compile(r"\b(uninstall\w*|uninst|remove|read ?me|release notes|licen[sc]e\w*|manual|help|web ?site|"
+                        r"homepage|documentation|changelog|what'?s new)\b", re.IGNORECASE)
+SKIP_REMOVERS = re.compile(r"\b(uninstall\w*|uninst)\b", re.IGNORECASE)
+SKIP_PROGRAMS = re.compile(r"(^|[\\/])(unins\w*|uninst\w*|uninstall\w*)\.exe$", re.IGNORECASE)
+MARK = "X-Personal-OS-PC-Menu=1"
+ENTRY_NAME = re.compile(r"^personal-os-pc-([0-9a-f]{12})\.desktop$")
+ID = re.compile(r"^[0-9a-f]{12}$")
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+def say(text):
+    print("%s: %s" % (PROG, text), file=sys.stderr)
+
+
+def current_uid():
+    try:
+        return int(os.environ.get("PERSONAL_OS_TEST_UID") or os.getuid())
+    except ValueError:
+        return os.getuid()
+
+
+def data_home():
+    return os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+
+
+def drive_folder():
+    return os.environ.get("PERSONAL_OS_PC_DRIVE") or os.path.join(data_home(), "personal-os", "wine", "default")
+
+
+def applications_folder():
+    return os.environ.get("PERSONAL_OS_PC_APPLICATIONS") or os.path.join(data_home(), "applications")
+
+
+def index_file():
+    """The list that numbers are looked up in. It is next to the drive, not in it: a program in the drive cannot reach it
+    (the sandbox shows the drive and nothing around it)."""
+    return os.path.join(os.path.dirname(os.path.abspath(drive_folder())), "menu.index")
+
+
+def open_step(dir_fd, name):
+    """-> a file number for the folder NAME inside the folder DIR_FD, or None when it is not there or is a link"""
+    try:
+        return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        return None
+
+
+def real_name(dir_fd, wanted_name):
+    """-> the name that the folder DIR_FD holds for WANTED_NAME: the exact one, else one that differs in letter case only
+    (a PC program writes its folder names in any case), else None"""
+    lax = None
+    try:
+        for entry in os.scandir(dir_fd):
+            if entry.name == wanted_name:
+                return entry.name
+            if lax is None and entry.name.lower() == wanted_name.lower():
+                lax = entry.name
+    except OSError:
+        return None
+    return lax
+
+
+def open_path(root_fd, parts, lax=False):
+    """-> a file number for the folder that PARTS lead to from ROOT_FD, one folder at a time and never through a link,
+    or None. With LAX the names may differ from the folders' in letter case. The caller closes it."""
+    current = os.dup(root_fd)
+    for part in parts:
+        name = real_name(current, part) if lax else part
+        step = open_step(current, name) if name is not None else None
+        os.close(current)
+        if step is None:
+            return None
+        current = step
+    return current
+
+
+def clean_name(text):
+    """-> the name of a shortcut as a plain line: no control or format signs, no backslash, one space between words, at
+    most 60 signs"""
+    out = []
+    for sign in text:
+        kind = unicodedata.category(sign)
+        if kind[0] in "CZ" or sign == "\\":
+            out.append(" ")
+        else:
+            out.append(sign)
+    return " ".join("".join(out).split())[:60].strip()
+
+
+def short_id(relative):
+    return hashlib.sha256(relative.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def read_shortcut(dir_fd, name):
+    """-> the bytes of the file NAME in the folder DIR_FD when it is an ordinary small file that starts the way a shortcut
+    starts, else None"""
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not MIN_SHORTCUT <= info.st_size <= MAX_SHORTCUT:
+            return None
+        data = b""
+        while len(data) <= MAX_SHORTCUT:
+            more = os.read(fd, MAX_SHORTCUT + 1 - len(data))
+            if not more:
+                break
+            data += more
+        if len(data) < MIN_SHORTCUT or len(data) > MAX_SHORTCUT or data[:len(HEADER)] != HEADER:
+            return None
+        return data
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def u32(data, at):
+    if at < 0 or at + 4 > len(data):
+        raise ValueError("outside")
+    return int.from_bytes(data[at:at + 4], "little")
+
+
+def text_at(data, at, wide):
+    """the text that ends with a zero sign at AT (one byte or two for each sign)"""
+    if at < 0 or at >= len(data):
+        raise ValueError("outside")
+    if wide:
+        out = bytearray()
+        while at + 2 <= len(data) and len(out) < 2 * MAX_TARGET:
+            pair = data[at:at + 2]
+            if pair == b"\0\0":
+                return out.decode("utf-16-le", "replace")
+            out += pair
+            at += 2
+        raise ValueError("no end")
+    end = data.find(b"\0", at, at + MAX_TARGET + 1)
+    if end < 0:
+        raise ValueError("no end")
+    raw = data[at:end]
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def target_of(data):
+    """-> the path of the program that a shortcut starts, as a PC program writes it (C:\\Program Files\\...), taken
+    from the part of the shortcut that tells where the program is (the part that Wine's own shell writes whenever a
+    program is named by a path), or None. Everything in a shortcut can be wrong or made to be misread, so each step
+    is checked."""
+    try:
+        if data[:len(HEADER)] != HEADER:
+            return None
+        flags = u32(data, 20)
+        position = 76
+        if flags & 0x01:                                   # a list of places comes first
+            position += 2 + int.from_bytes(data[position:position + 2], "little")
+        if not flags & 0x02:                               # no part that tells where the program is
+            return None
+        info = data[position:]
+        total = u32(info, 0)
+        if total < 28 or total > len(info):
+            return None
+        info = info[:total]
+        header = u32(info, 4)
+        base = u32(info, 16)
+        suffix = u32(info, 24)
+        text = ""
+        if header >= 36 and u32(info, 28):
+            text = text_at(info, u32(info, 28), True)
+            if suffix and u32(info, 32):
+                text += text_at(info, u32(info, 32), True)
+        elif base:
+            text = text_at(info, base, False)
+            if suffix:
+                text += text_at(info, suffix, False)
+        text = "".join(sign for sign in text if unicodedata.category(sign)[0] != "C")
+        return text[:MAX_TARGET] or None
+    except (ValueError, IndexError):
+        return None
+
+
+def windows_parts(path):
+    """-> the folder and file names of a path on the C drive, as a list, or None for any other path"""
+    found = re.match(r"^([A-Za-z]):[\\/](.*)$", path or "")
+    if not found or found.group(1).lower() != "c":
+        return None
+    parts = [part for part in re.split(r"[\\/]+", found.group(2)) if part]
+    if not parts or any(part in (".", "..") or "\x00" in part for part in parts):
+        return None
+    return parts
+
+
+def find_file(root_fd, parts):
+    """-> the real names of the folders and the file that PARTS name below ROOT_FD (a name is taken without regard to
+    letter case, the way a PC program writes it; an exact one first), without ever going through a link, or None when
+    there is no such ordinary file"""
+    current = os.dup(root_fd)
+    names = []
+    try:
+        for index, wanted_name in enumerate(parts):
+            last = index == len(parts) - 1
+            exact = lax = None
+            try:
+                for entry in os.scandir(current):
+                    if entry.name == wanted_name:
+                        exact = entry.name
+                        break
+                    if lax is None and entry.name.lower() == wanted_name.lower():
+                        lax = entry.name
+            except OSError:
+                return None
+            real = exact or lax
+            if real is None:
+                return None
+            names.append(real)
+            if last:
+                try:
+                    return names if stat.S_ISREG(os.stat(real, dir_fd=current, follow_symlinks=False).st_mode) else None
+                except OSError:
+                    return None
+            step = open_step(current, real)
+            if step is None:
+                return None
+            os.close(current)
+            current = step
+        return None
+    finally:
+        os.close(current)
+
+
+def program_of(data):
+    """-> the file of the .exe drive that the shortcut DATA starts (its absolute path), or None when that cannot be told:
+    no path in it, a path on another drive, a file that is not there or not an ordinary .exe file"""
+    parts = windows_parts(target_of(data))
+    if not parts or not parts[-1].lower().endswith(".exe"):
+        return None
+    try:
+        drive_fd = os.open(drive_folder(), DIR_FLAGS)
+    except OSError:
+        return None
+    try:
+        root_fd = open_path(drive_fd, ["drive_c"])
+    finally:
+        os.close(drive_fd)
+    if root_fd is None:
+        return None
+    try:
+        names = find_file(root_fd, parts)
+    finally:
+        os.close(root_fd)
+    if names is None:
+        return None
+    return os.path.join(os.path.abspath(drive_folder()), "drive_c", *names)
+
+
+class Scan:
+    """What the shortcuts of the drive are: [(path from the drive, name, folders below the place, program)]"""
+
+    def __init__(self, drive):
+        self.drive = drive
+        self.seen = 0
+        self.found = []
+
+    def places(self, root_fd):
+        """-> the folders to look in, as lists of folder names from drive_c: the Start menu of everybody and of each
+        account, and the desktops"""
+        found = [["ProgramData", "Microsoft", "windows", "Start Menu", "Programs"],
+                 ["Documents and Settings", "All Users", "Start Menu", "Programs"]]
+        users_fd = open_path(root_fd, ["users"])
+        if users_fd is not None:
+            try:
+                names = sorted(entry.name for entry in os.scandir(users_fd) if entry.is_dir(follow_symlinks=False))
+            except OSError:
+                names = []
+            finally:
+                os.close(users_fd)
+            for name in names[:20]:
+                found.append(["users", name, "AppData", "Roaming", "Microsoft", "windows", "Start Menu", "Programs"])
+                found.append(["users", name, "Application Data", "Microsoft", "windows", "Start Menu", "Programs"])
+                found.append(["users", name, "Start Menu", "Programs"])
+                found.append(["users", name, "Desktop"])
+        return found
+
+    def walk(self, dir_fd, parts, below, depth):
+        """PARTS: the folders from drive_c to DIR_FD; BELOW: the ones of them that are inside the place"""
+        if depth > MAX_DEPTH or len(self.found) >= MAX_FOUND:
+            return
+        try:
+            entries = sorted(os.scandir(dir_fd), key=lambda entry: entry.name.lower())
+        except OSError:
+            return
+        for entry in entries:
+            self.seen += 1
+            if self.seen > MAX_SEEN or len(self.found) >= MAX_FOUND:
+                return
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name.lower() in SKIP_FOLDERS:
+                        continue
+                    child = open_step(dir_fd, entry.name)
+                    if child is not None:
+                        try:
+                            self.walk(child, parts + [entry.name], below + [entry.name], depth + 1)
+                        finally:
+                            os.close(child)
+                elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".lnk"):
+                    data = read_shortcut(dir_fd, entry.name)
+                    if data is not None:
+                        self.found.append(("/".join(["drive_c"] + parts + [entry.name]), entry.name[:-4], below,
+                                           target_of(data)))
+            except OSError:
+                continue
+
+    def real_place(self, root_fd, place):
+        """-> the place with the folder names that are really there (letter case), or None"""
+        names = []
+        current = os.dup(root_fd)
+        try:
+            for part in place:
+                name = real_name(current, part)
+                step = open_step(current, name) if name is not None else None
+                if step is None:
+                    return None
+                names.append(name)
+                os.close(current)
+                current = step
+        finally:
+            os.close(current)
+        return names
+
+    def run(self):
+        try:
+            drive_fd = os.open(self.drive, DIR_FLAGS)
+        except OSError:
+            return []
+        try:
+            root_fd = open_path(drive_fd, ["drive_c"])
+        finally:
+            os.close(drive_fd)
+        if root_fd is None:
+            return []
+        try:
+            for place in self.places(root_fd):
+                place = self.real_place(root_fd, place)
+                start = open_path(root_fd, place) if place else None
+                if start is None:
+                    continue
+                try:
+                    self.walk(start, place, [], 0)
+                finally:
+                    os.close(start)
+        finally:
+            os.close(root_fd)
+        return self.found
+
+
+def wanted(found):
+    """-> [(id, name, path from the drive, program)] of the shortcuts that get an entry: cleaned names, the ones to leave
+    out left out, one entry for each name"""
+    out = []
+    names = set()
+    for relative, raw, parts, program in found:
+        name = clean_name(raw)
+        if not name or any(part.lower() in SKIP_FOLDERS for part in parts):
+            continue
+        if program:
+            # the shortcut says which program it starts: that decides (a shortcut to a page, a document or a folder is
+            # not a program, and neither are the drive's own programs and the ones that take a program away)
+            lower = program.lower()
+            if not lower.endswith((".exe", ".bat", ".cmd")) or lower.startswith("c:\\windows\\") \
+                    or SKIP_PROGRAMS.search(program) or SKIP_REMOVERS.search(name):
+                continue
+        elif SKIP_NAMES.search(name):
+            continue                        # it does not say: the name has to
+        if name.lower() in names:
+            continue
+        names.add(name.lower())
+        out.append((short_id(relative), name, relative, program or ""))
+    return out
+
+
+def entry_text(identifier, name):
+    return "\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        "Version=1.0",
+        "Name=" + name,
+        "Comment=A PC program. It runs in the sandbox.",
+        "Exec=personal-os-pc-menu run " + identifier,
+        "Icon=personal-os-pc-program",
+        "Terminal=false",
+        "StartupNotify=false",
+        "Keywords=pc;program;exe;",
+        MARK,
+        ""])
+
+
+def write_atomic(path, text, mode):
+    temporary = "%s.new-%d" % (path, os.getpid())
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except OSError:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def read_index():
+    """-> {id: {"name", "rel"}} as the last update wrote it ({} when there is none or it is not as expected)"""
+    try:
+        with open(index_file(), "r", encoding="utf-8") as handle:
+            data = json.loads(handle.read(2 * 1024 * 1024))
+    except (OSError, ValueError):
+        return {}
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    out = {}
+    for key, value in entries.items():
+        if ID.match(key) and isinstance(value, dict) and isinstance(value.get("rel"), str) and isinstance(value.get("name"), str):
+            out[key] = {"name": value["name"], "rel": value["rel"]}
+    return out
+
+
+def managed(folder):
+    """-> the entries of this program that are in FOLDER: [(id, file name)]"""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        found = ENTRY_NAME.match(name)
+        if not found:
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                continue
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                if MARK not in handle.read(4096):
+                    continue
+        except OSError:
+            continue
+        out.append((found.group(1), name))
+    return out
+
+
+def notify(names):
+    if os.environ.get("PERSONAL_OS_NO_NOTICE") == "1" or not names:
+        return
+    if len(names) == 1:
+        text = "%s is in the Start menu now." % names[0]
+    else:
+        text = "%d PC programs are in the Start menu now." % len(names)
+    try:
+        subprocess.run(["notify-send", "--app-name=open-app", "--icon=personal-os-pc-program", "PC program added", text],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def refuse_root():
+    if current_uid() == 0:
+        say("refusing to work for the administrator: the Start menu is each person's own. Log in as a normal user.")
+        sys.exit(6)
+
+
+def cmd_list(_args):
+    for identifier, name, relative, program in wanted(Scan(drive_folder()).run()):
+        print("%s|%s|%s|%s" % (identifier, name, relative, program))
+    return 0
+
+
+def cmd_update(args):
+    refuse_root()
+    folder = applications_folder()
+    if not os.path.isdir(drive_folder()):
+        # no .exe drive (never made, or taken away): nothing to show, and entries that are left over go
+        if managed(folder) or os.path.exists(index_file()):
+            return cmd_clear([])
+        return 0
+    try:
+        os.makedirs(folder, mode=0o755, exist_ok=True)
+        os.makedirs(os.path.dirname(index_file()), mode=0o700, exist_ok=True)
+    except OSError as why:
+        say("cannot make the folder for the entries: %s" % (why.strerror or why))
+        return 2
+    lock = open(index_file() + ".lock", "a", encoding="ascii")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0            # another update is at work, and does the same
+    before = read_index()
+    entries = wanted(Scan(drive_folder()).run())
+    keep = {identifier for identifier, _name, _relative, _program in entries}
+    made = 0
+    for identifier, name, _relative, _program in entries:
+        path = os.path.join(folder, "personal-os-pc-%s.desktop" % identifier)
+        text = entry_text(identifier, name)
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                if handle.read(8192) == text:
+                    continue
+        except OSError:
+            pass
+        try:
+            write_atomic(path, text, 0o644)
+            made += 1
+        except OSError as why:
+            say("cannot write the entry of %s: %s" % (name, why.strerror or why))
+    for identifier, name in managed(folder):
+        if identifier not in keep:
+            try:
+                os.unlink(os.path.join(folder, name))
+            except OSError:
+                pass
+    try:
+        write_atomic(index_file(), json.dumps({"version": 1, "entries": {
+            identifier: {"name": name, "rel": relative} for identifier, name, relative, _program in entries}}), 0o600)
+    except OSError as why:
+        say("cannot write the list of entries: %s" % (why.strerror or why))
+        return 2
+    new = [name for identifier, name, _relative, _program in entries if identifier not in before]
+    print("%d PC program(s) in the Start menu, %d entr%s made or changed" % (len(entries), made, "y" if made == 1 else "ies"))
+    if "--notify" in args:
+        notify(new)
+    return 0
+
+
+def cmd_clear(_args):
+    refuse_root()
+    for _identifier, name in managed(applications_folder()):
+        try:
+            os.unlink(os.path.join(applications_folder(), name))
+        except OSError:
+            pass
+    try:
+        os.unlink(index_file())
+    except OSError:
+        pass
+    return 0
+
+
+def shortcut_path(identifier):
+    """-> the full path of the shortcut that IDENTIFIER stands for, after looking at it again (it must still be an
+    ordinary shortcut file inside the drive, reached without any link), or None"""
+    if not ID.match(identifier):
+        return None
+    item = read_index().get(identifier)
+    if not item:
+        return None
+    parts = item["rel"].split("/")
+    if len(parts) < 2 or parts[0] != "drive_c" or any(part in ("", ".", "..") or "\x00" in part for part in parts):
+        return None
+    try:
+        drive_fd = os.open(drive_folder(), DIR_FLAGS)
+    except OSError:
+        return None
+    try:
+        folder_fd = open_path(drive_fd, parts[:-1])
+    finally:
+        os.close(drive_fd)
+    if folder_fd is None:
+        return None
+    try:
+        if read_shortcut(folder_fd, parts[-1]) is None:
+            return None
+    finally:
+        os.close(folder_fd)
+    return os.path.join(os.path.abspath(drive_folder()), *parts)
+
+
+def cmd_run(args):
+    refuse_root()
+    if len(args) != 1:
+        say("run needs the number of an entry")
+        return 2
+    path = shortcut_path(args[0])
+    if path is None:
+        say("this entry is not there any more (the program was taken away, or its shortcut is not an ordinary one). "
+            "Open a PC program once and the Start menu is made again.")
+        return 4
+    opener = os.environ.get("PERSONAL_OS_OPEN_APP") or "open-app"
+    try:
+        os.execvp(opener, [opener, "--", path])
+    except OSError as why:
+        say("cannot start %s: %s" % (opener, why.strerror or why))
+        return 5
+    return 0
+
+
+def cmd_target(args):
+    """prints the file of the .exe drive that the shortcut starts; nothing when that cannot be told (the answer is only
+    used to see whether the program needs .NET, and a missing answer is no harm)"""
+    if len(args) != 1:
+        say("target needs the file of a shortcut")
+        return 2
+    try:
+        fd = os.open(args[0], FILE_FLAGS)
+    except OSError:
+        return 0
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not MIN_SHORTCUT <= info.st_size <= MAX_SHORTCUT:
+            return 0
+        data = os.read(fd, MAX_SHORTCUT + 1)
+    except OSError:
+        return 0
+    finally:
+        os.close(fd)
+    program = program_of(data) if len(data) <= MAX_SHORTCUT else None
+    if program:
+        print(program)
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print(USAGE, file=sys.stderr if len(argv) < 2 else sys.stdout)
+        return 2 if len(argv) < 2 else 0
+    command, rest = argv[1], argv[2:]
+    if command == "update":
+        return cmd_update(rest)
+    if command == "list":
+        return cmd_list(rest)
+    if command == "run":
+        return cmd_run(rest)
+    if command == "target":
+        return cmd_target(rest)
+    if command == "clear":
+        return cmd_clear(rest)
+    say("unknown word: %s" % command)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

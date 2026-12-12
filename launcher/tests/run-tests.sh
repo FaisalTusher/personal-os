@@ -52,6 +52,11 @@ printf '@echo off\r\ndir\r\n' > "$T/run.BAT"
 printf '#!/bin/sh\necho hi\n' > "$T/script.sh"
 printf 'hello\n' > "$T/notes.txt"
 printf '[Flatpak Ref]\n' > "$T/thing.flatpakref"
+# the shortcut of an installed PC program: its 76-byte header (the size 76 and the number of the shortcut class)
+{ printf 'L\000\000\000\001\024\002\000\000\000\000\000\300\000\000\000\000\000\000F'; pad 56; } > "$T/prog.lnk"
+cp "$T/prog.lnk" "$T/Prog2.LNK"
+cp "$T/prog.lnk" "$T/prog.dat"
+{ printf 'L\000\000\000\001\024\002\000\000\000\000\000\300\000\000\000\000\000\000G'; pad 56; } > "$T/bad.lnk"
 
 mkdir -p "$T/Cool.app/Contents/MacOS" "$T/Odd.app/Contents/MacOS" "$T/Two.app/Contents/MacOS"
 printf '<plist><dict><key>CFBundleExecutable</key>\n<string>coolbin</string></dict></plist>' > "$T/Cool.app/Contents/Info.plist"
@@ -81,6 +86,11 @@ check detect-dmg         dmg        "$(kind "$T/disk.dmg")"
 check detect-bat         bat     "$(kind "$T/run.BAT")"
 check detect-shell       native-script   "$(kind "$T/script.sh")"
 check detect-flatpak     native-flatpak  "$(kind "$T/thing.flatpakref")"
+check detect-lnk         lnk     "$(kind "$T/prog.lnk")"
+check detect-lnk-capital-name lnk "$(kind "$T/Prog2.LNK")"
+check detect-lnk-bytes-without-the-name unknown "$(kind "$T/prog.dat")"
+check detect-lnk-wrong-class-number unknown "$(kind "$T/bad.lnk")"
+check detect-lnk-is-not-a-program-file unknown "$(kind "$T/fake.exe")"
 check detect-text        unknown        "$(kind "$T/notes.txt")"
 check detect-app         appdir        "$(kind "$T/Cool.app")"
 check detect-folder      unknown        "$(kind "$T/folder")"
@@ -125,6 +135,7 @@ SB="personal-os-sandbox --wineprefix '$HOME/.local/share/personal-os/wine/defaul
 check cmd-exe     "$SB --ro '$T/app.exe' -- wine '$T/app.exe'"              "$(dry "$T/app.exe")"
 check cmd-msi     "$SB --ro '$T/setup.msi' -- wine msiexec /i '$T/setup.msi'" "$(dry "$T/setup.msi")"
 check cmd-bat     "$SB --ro '$T/run.BAT' -- wine cmd /c '$T/run.BAT'"       "$(dry "$T/run.BAT")"
+check cmd-lnk     "$SB --ro '$T/prog.lnk' -- wine start /wait /unix '$T/prog.lnk'" "$(dry "$T/prog.lnk")"
 check cmd-macho   "darling '$T/macprog'"                      "$(dry "$T/macprog")"
 check cmd-app     "darling '$T/Cool.app/Contents/MacOS/coolbin'" "$(dry "$T/Cool.app")"
 check cmd-app-one "darling '$T/Odd.app/Contents/MacOS/only'"  "$(dry "$T/Odd.app")"
@@ -284,9 +295,9 @@ check wine-notes-when-asked "+relay" "$(cat "$T/winedebug.log")"
 # Wine's own crash windows are switched off (its debugger, winedbg.exe), whatever else is said about overrides
 printf '#!/bin/sh\nprintf "%%s" "${WINEDLLOVERRIDES:-unset}" > "%s/overrides.log"\n' "$T" > "$FAKE/wine"
 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
-check wine-debugger-off "winedbg.exe=d" "$(cat "$T/overrides.log")"
+check wine-debugger-off "winedbg.exe=d;winemenubuilder.exe=d" "$(cat "$T/overrides.log")"
 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo WINEDLLOVERRIDES='dxgi=n' "$OA" "$T/app.exe"
-check wine-debugger-off-keeps-the-persons-overrides "dxgi=n;winedbg.exe=d" "$(cat "$T/overrides.log")"
+check wine-debugger-off-keeps-the-persons-overrides "dxgi=n;winedbg.exe=d;winemenubuilder.exe=d" "$(cat "$T/overrides.log")"
 # a program that stops at once with a failure code: the person is told, in words, and the code is passed on
 printf '#!/bin/sh\nexit "${FAKE_WINE_EXIT:-0}"\n' > "$FAKE/wine"
 out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
@@ -1048,6 +1059,101 @@ PATH=$WITHQ "$OA" "$T/work/it's a disc; touch pwned.iso" >/dev/null 2>&1
 check iso-odd-name "open $T/work/it's a disc; touch pwned.iso" "$(cat "$T/vm.log" 2>/dev/null)"
 check iso-odd-name-nothing-ran no "$([ -e "$T/work/pwned.iso" ] || [ -e pwned.iso ] && echo yes || echo no)"
 rm -f "$T/work/it's a disc; touch pwned.iso"
+
+# ---- shortcuts of installed PC programs (.lnk) and the Start menu that is made from them ----------------------------------------------
+# A shortcut in the .exe drive is opened by Wine's own "start". Each time a PC program has ended, and now and then while one runs,
+# the Start menu is made again (personal-os-pc-menu update); the program that a shortcut starts decides whether .NET is needed.
+FAKE_LNK=$T/fake-lnk
+mkdir -p "$FAKE_LNK"
+cp "$FAKE_DN"/* "$FAKE_LNK/"
+cat > "$FAKE_LNK/personal-os-pc-menu" <<MENUEOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/menucalls.log"
+if [ "\$1" = target ] && [ -e "$T/menu-target" ]; then cat "$T/menu-target"; fi
+exit 0
+MENUEOF
+chmod +x "$FAKE_LNK/personal-os-pc-menu"
+LNKDRIVE=$HOME/.local/share/personal-os/wine/default
+rm -rf "${DRIVES:?}"
+mkdir -p "$LNKDRIVE/drive_c/ProgramData/x"
+INLNK=$LNKDRIVE/drive_c/ProgramData/x/Prog.lnk
+cp "$T/prog.lnk" "$INLNK"
+lnkrun() { # [OPTIONS]: open the shortcut in the drive; what it says is printed
+  : > "$T/winecalls.log"; : > "$T/menucalls.log"
+  PATH="$FAKE_LNK:/usr/bin:/bin" PERSONAL_OS_ROOT=$T/rootdn PERSONAL_OS_MEMINFO=$T/ok-meminfo "$@" "$INLNK" 2>&1
+}
+menucalls() { tr '\n' ';' < "$T/menucalls.log"; }
+check lnk-detect-in-the-drive lnk "$("$OA" --detect "$INLNK")"
+echo "$T/net64.exe" > "$T/menu-target"
+check lnk-detect-dotnet-with-a-dotnet-program dotnet "$(PATH="$FAKE_LNK:/usr/bin:/bin" "$OA" --detect-dotnet "$INLNK")"
+echo "$T/native64.exe" > "$T/menu-target"
+check lnk-detect-dotnet-with-a-native-program native "$(PATH="$FAKE_LNK:/usr/bin:/bin" "$OA" --detect-dotnet "$INLNK")"
+rm -f "$T/menu-target"
+check lnk-detect-dotnet-without-an-answer native "$(PATH="$FAKE_LNK:/usr/bin:/bin" "$OA" --detect-dotnet "$INLNK")"
+# what is only shown: the command, and the .NET line when the program of the shortcut is a .NET program; nothing is touched
+echo "$T/net64.exe" > "$T/menu-target"
+: > "$T/menucalls.log"
+OUT=$(PATH="$FAKE_LNK:/usr/bin:/bin" PERSONAL_OS_ROOT=$T/rootdn "$OA" --dry-run "$INLNK" 2>&1)
+check lnk-dry-run-command "personal-os-sandbox --wineprefix '$LNKDRIVE' -- wine start /wait /unix '$INLNK'" "$(printf '%s\n' "$OUT" | tail -n 1)"
+check lnk-dry-run-says-dotnet yes "$(printf '%s\n' "$OUT" | grep -q '^# a .NET program: Wine Mono is put into the .exe drive first' && echo yes || echo no)"
+check lnk-dry-run-does-not-make-the-menu "target $INLNK;" "$(menucalls)"
+check lnk-dry-run-touches-no-drive no "$([ -e "$LNKDRIVE/system.reg" ] && echo yes || echo no)"
+# a run: Wine's start, .NET put in first when the shortcut's program needs it, and the Start menu made again at the end
+OUT=$(lnkrun "$OA")
+check lnk-run-dotnet-program "msiexec /i $MSI /qn;start /wait /unix $INLNK;" "$(calls)"
+check lnk-run-makes-the-menu-again "target $INLNK;update --notify;" "$(menucalls)"
+rm -rf "$LNKDRIVE/drive_c/windows"
+echo "$T/native64.exe" > "$T/menu-target"
+OUT=$(lnkrun "$OA")
+check lnk-run-native-program "start /wait /unix $INLNK;" "$(calls)"
+rm -f "$T/menu-target"
+OUT=$(lnkrun "$OA")
+check lnk-run-program-not-known "start /wait /unix $INLNK;" "$(calls)"
+check lnk-run-program-not-known-still-makes-the-menu "target $INLNK;update --notify;" "$(menucalls)"
+# a program that ends with a failure code: the code is passed on, and the menu is made again all the same
+printf '#!/bin/sh\nexit 7\n' > "$FAKE_LNK/wine"
+chmod +x "$FAKE_LNK/wine"
+_rc=0; OUT=$(lnkrun "$OA") || _rc=$?
+check lnk-run-failure-code-is-passed-on 7 "$_rc"
+check lnk-run-failure-makes-the-menu-again "target $INLNK;update --notify;" "$(menucalls)"
+check lnk-run-failure-says-what-ended yes "$(printf '%s\n' "$OUT" | grep -q 'Prog.lnk ended after .* second(s), with the code 7' && echo yes || echo no)"
+cp "$FAKE_DN/wine" "$FAKE_LNK/wine"
+# without the sandbox the program does not use this drive: its menu is left alone
+OUT=$(lnkrun "$OA" --no-sandbox)
+check lnk-no-sandbox-leaves-the-menu "target $INLNK;" "$(menucalls)"
+# a program that is run for a while: the menu is kept up to date meanwhile (here every second), and the watcher ends with it
+printf '#!/bin/sh\nsleep 3\n' > "$FAKE_LNK/wine"
+chmod +x "$FAKE_LNK/wine"
+: > "$T/winecalls.log"; : > "$T/menucalls.log"
+PATH="$FAKE_LNK:/usr/bin:/bin" PERSONAL_OS_ROOT=$T/rootdn PERSONAL_OS_MEMINFO=$T/ok-meminfo PERSONAL_OS_MENU_SECONDS=1 "$OA" "$INLNK" >/dev/null 2>&1
+check lnk-menu-is-made-again-while-the-program-runs yes "$([ "$(grep -c '^update --notify$' "$T/menucalls.log")" -ge 3 ] && echo yes || echo no)"
+_n1=$(grep -c . "$T/menucalls.log"); sleep 3; _n2=$(grep -c . "$T/menucalls.log")
+check lnk-menu-watcher-ends-with-the-program "$_n1" "$_n2"
+cp "$FAKE_DN/wine" "$FAKE_LNK/wine"
+# the watcher must not keep the output of open-app open (a caller that waits for the end of the output would wait for it)
+_t0=$(date +%s)
+_out=$(PATH="$FAKE_LNK:/usr/bin:/bin" PERSONAL_OS_ROOT=$T/rootdn PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$INLNK" 2>&1)
+check lnk-run-does-not-wait-for-the-watcher yes "$([ $(( $(date +%s) - _t0 )) -le 3 ] && echo yes || echo no)"
+# an ordinary .exe program also makes the menu again (an installer is one)
+: > "$T/menucalls.log"
+rm -f "$T/menu-target"
+PATH="$FAKE_LNK:/usr/bin:/bin" PERSONAL_OS_ROOT=$T/rootdn PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check exe-run-makes-the-menu-again "update --notify;" "$(menucalls)"
+rm -rf "${DRIVES:?}"
+
+# ---- the Start menu program itself: shortcuts as Wine's shell writes them, hostile ones, damaged ones -----------------------------------
+if command -v python3 >/dev/null 2>&1; then
+  menu_out=$(timeout 300 python3 "$HERE/pc-menu-test.py" "$HERE/../bin/personal-os-pc-menu" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$menu_out" | grep -c '^ok ')))
+  menu_bad=$(printf '%s\n' "$menu_out" | grep -v '^ok ' | head -n 40)
+  if [ -n "$menu_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL pc-menu\n%s\n' "$menu_bad"
+  fi
+  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 150 ] && echo yes || echo no)"
+else
+  echo "the Start menu program was not tried: python3 is not installed"
+fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

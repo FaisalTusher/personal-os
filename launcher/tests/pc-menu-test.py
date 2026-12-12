@@ -1,0 +1,694 @@
+#!/usr/bin/python3
+"""Tests of personal-os-pc-menu (the Start menu of the PC programs that were installed in the .exe drive) with a made-up
+.exe drive: shortcuts as Wine's own shell writes them, and hostile ones (odd names, links in the place of files and
+folders, too big, too small, not shortcuts at all, damaged ones). Run by run-tests.sh:
+python3 pc-menu-test.py PERSONAL-OS-PC-MENU
+
+Every line it prints is "ok NAME" or a line that says what was wrong ("FAIL NAME: ...")."""
+import importlib.machinery
+import importlib.util
+import os
+import random
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True     # the program is read from the tree that is made into the image: no cache folder next to it
+PROGRAM = os.path.abspath(sys.argv[1])
+TMP = tempfile.mkdtemp(prefix="pc-menu-test-")
+os.chmod(TMP, 0o755)
+BIN = os.path.join(TMP, "bin")
+os.makedirs(BIN)
+LOGS = os.path.join(TMP, "logs")
+os.makedirs(LOGS)
+
+loader = importlib.machinery.SourceFileLoader("pcmenu", PROGRAM)
+spec = importlib.util.spec_from_loader("pcmenu", loader)
+pcmenu = importlib.util.module_from_spec(spec)
+loader.exec_module(pcmenu)
+
+HEADER = pcmenu.HEADER
+PROGRAMS = "ProgramData/Microsoft/Windows/Start Menu/Programs"    # the real folder names that Wine makes
+
+
+def check(name, expected, actual):
+    if expected == actual:
+        print("ok %s" % name)
+    else:
+        print("FAIL %s: expected %r, got %r" % (name, expected, actual))
+
+
+def script(name, text):
+    path = os.path.join(BIN, name)
+    with open(path, "w") as handle:
+        handle.write("#!/bin/sh\n" + text)
+    os.chmod(path, 0o755)
+
+
+# stand-ins: the program that opens a shortcut (it writes down what it was asked), the notice program, and the program
+# itself under the name that the entries use
+script("open-app", 'printf "%s\\n" "$*" >> "%s/open-app.log"\n' % ("%s", LOGS))
+script("notify-send", 'printf "%s\\n" "$*" >> "%s/notify.log"\n' % ("%s", LOGS))
+os.symlink(PROGRAM, os.path.join(BIN, "personal-os-pc-menu"))
+
+
+def log(name):
+    try:
+        with open(os.path.join(LOGS, name)) as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def forget(name):
+    try:
+        os.unlink(os.path.join(LOGS, name))
+    except OSError:
+        pass
+
+
+class Place:
+    """one made-up home: a .exe drive, the folder of the entries and the list next to the drive"""
+    counter = 0
+
+    def __init__(self):
+        Place.counter += 1
+        self.home = os.path.join(TMP, "home%d" % Place.counter)
+        self.data = os.path.join(self.home, ".local", "share")
+        self.drive = os.path.join(self.data, "personal-os", "wine", "default")
+        self.apps = os.path.join(self.data, "applications")
+        os.makedirs(os.path.join(self.drive, "drive_c"))
+        self.c = os.path.join(self.drive, "drive_c")
+
+    def env(self, **more):
+        env = {"PATH": BIN + ":/usr/bin:/bin", "HOME": self.home, "XDG_DATA_HOME": self.data,
+               "PERSONAL_OS_PC_DRIVE": self.drive, "PERSONAL_OS_PC_APPLICATIONS": self.apps,
+               "PERSONAL_OS_TEST_UID": "1000", "PERSONAL_OS_NO_NOTICE": "1",
+               "PERSONAL_OS_OPEN_APP": os.path.join(BIN, "open-app")}
+        env.update(more)
+        return env
+
+    def run(self, *args, **more):
+        timeout = more.pop("timeout", 60)
+        return subprocess.run([sys.executable, PROGRAM, *args], env=self.env(**more), capture_output=True, text=True,
+                              timeout=timeout)
+
+    def write(self, relative, data=b"", mode=0o644):
+        path = os.path.join(self.c, relative)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(data)
+        os.chmod(path, mode)
+        return path
+
+    def exe(self, relative):
+        return self.write(relative, b"MZ" + bytes(60))
+
+    def entries(self):
+        """-> {file name: text} of the entries of the Start menu"""
+        out = {}
+        try:
+            names = sorted(os.listdir(self.apps))
+        except OSError:
+            return out
+        for name in names:
+            with open(os.path.join(self.apps, name)) as handle:
+                out[name] = handle.read()
+        return out
+
+    def names(self):
+        found = []
+        for text in self.entries().values():
+            for line in text.split("\n"):
+                if line.startswith("Name="):
+                    found.append(line[5:])
+        return sorted(found)
+
+
+def link_info(target, wide=False, flags_value=1, suffix=""):
+    """the part of a shortcut that tells where the program is, laid out as the format describes it (Wine's shell writes it
+    with the short header)"""
+    volume = struct.pack("<IIII", 17, 3, 0x1234abcd, 16) + b"\0"
+    header_size = 36 if wide else 28
+    base_ansi = target.encode("latin-1", "replace") + b"\0"
+    suffix_ansi = suffix.encode("latin-1", "replace") + b"\0"
+    volume_at = header_size
+    base_at = volume_at + len(volume)
+    suffix_at = base_at + len(base_ansi)
+    position = suffix_at + len(suffix_ansi)
+    wide_part = b""
+    base_wide_at = suffix_wide_at = 0
+    if wide:
+        base_wide = target.encode("utf-16-le") + b"\0\0"
+        suffix_wide = suffix.encode("utf-16-le") + b"\0\0"
+        base_wide_at = position
+        suffix_wide_at = position + len(base_wide)
+        wide_part = base_wide + suffix_wide
+    total = position + len(wide_part)
+    head = struct.pack("<IIIIIII", total, header_size, flags_value, volume_at, base_at, 0, suffix_at)
+    if wide:
+        head += struct.pack("<II", base_wide_at, suffix_wide_at)
+    return head + volume + base_ansi + suffix_ansi + wide_part
+
+
+def lnk(target=None, wide=False, link_flags=1, idlist=b"\x14\x00\x1f\x50" + bytes(16) + b"\x00\x00", suffix="", extra=b""):
+    header = bytearray(76)
+    header[:20] = HEADER
+    flags = 0x80                                  # the strings are Unicode
+    body = b""
+    if idlist is not None:
+        flags |= 1
+        body += struct.pack("<H", len(idlist)) + idlist
+    if target is not None:
+        flags |= 2
+        body += link_info(target, wide, link_flags, suffix)
+    header[20:24] = struct.pack("<I", flags)
+    return bytes(header) + body + extra
+
+
+# ---- what a shortcut says ------------------------------------------------------------------------------------------
+check("target-short-header", "C:\\Program Files\\7-Zip\\7zFM.exe", pcmenu.target_of(lnk("C:\\Program Files\\7-Zip\\7zFM.exe")))
+check("target-long-header-unicode", "C:\\Programme\\Übung\\tool.exe", pcmenu.target_of(lnk("C:\\Programme\\Übung\\tool.exe", wide=True)))
+check("target-with-the-suffix-part", "C:\\Program Files\\App\\app.exe",
+      pcmenu.target_of(lnk("C:\\Program Files\\App\\", suffix="app.exe")))
+check("target-flag-zero-still-read", "C:\\a\\b.exe", pcmenu.target_of(lnk("C:\\a\\b.exe", link_flags=0)))
+check("target-none-without-the-part", None, pcmenu.target_of(lnk(None)))
+check("target-none-without-a-list-either", None, pcmenu.target_of(lnk(None, idlist=None)))
+check("target-without-a-list-of-places", "C:\\x\\y.exe", pcmenu.target_of(lnk("C:\\x\\y.exe", idlist=None)))
+check("target-none-for-a-text", None, pcmenu.target_of(b"hello" * 40))
+check("target-none-for-the-header-alone", None, pcmenu.target_of(bytes(HEADER) + bytes(56)))
+check("target-control-signs-are-dropped", "C:\\a\\b.exe", pcmenu.target_of(lnk("C:\\a\\\x07\x1bb.exe")))
+check("target-parts", ["Program Files", "7-Zip", "7zFM.exe"], pcmenu.windows_parts("C:\\Program Files\\7-Zip\\7zFM.exe"))
+check("target-parts-lower-case-drive-and-slashes", ["a", "b.exe"], pcmenu.windows_parts("c:/a//b.exe"))
+check("target-parts-other-drive", None, pcmenu.windows_parts("D:\\a\\b.exe"))
+check("target-parts-no-drive", None, pcmenu.windows_parts("a\\b.exe"))
+check("target-parts-dotdot", None, pcmenu.windows_parts("C:\\a\\..\\..\\etc\\passwd"))
+check("target-parts-dot", None, pcmenu.windows_parts("C:\\a\\.\\b.exe"))
+check("target-parts-root-only", None, pcmenu.windows_parts("C:\\"))
+check("target-parts-nothing", None, pcmenu.windows_parts(None))
+
+# damaged shortcuts: whatever is wrong, the answer is "none" or a text, never a crash
+rng = random.Random(20261213)
+good = lnk("C:\\Program Files\\7-Zip\\7zFM.exe", wide=True)
+crashed = 0
+for round_number in range(3000):
+    data = bytearray(good)
+    kind = round_number % 4
+    if kind == 0:
+        for _ in range(rng.randint(1, 8)):
+            data[rng.randrange(len(data))] = rng.randrange(256)
+    elif kind == 1:
+        data = data[:rng.randrange(len(data))]
+    elif kind == 2:
+        data[76 + rng.randrange(40):] = bytes(rng.randrange(256) for _ in range(rng.randint(0, 60)))
+    else:
+        at = 76 + rng.randrange(0, 60)
+        data[at:at + 4] = struct.pack("<I", rng.choice([0, 1, 0xffffffff, 0x7fffffff, 28, 36, 200, 65536, rng.randrange(2 ** 32)]))
+    try:
+        found = pcmenu.target_of(bytes(data))
+        if found is not None and not isinstance(found, str):
+            crashed += 1
+    except Exception:
+        crashed += 1
+check("target-3000-damaged-shortcuts-no-crash", 0, crashed)
+check("target-a-text-without-end-sign", None, pcmenu.target_of(lnk("C:\\a\\b.exe")[:-6]))
+very_long = pcmenu.target_of(lnk("C:\\" + "a" * 5000 + ".exe"))
+check("target-very-long-is-cut-or-refused", True, very_long is None or len(very_long) <= 1024)
+
+# ---- names -----------------------------------------------------------------------------------------------------------
+clean = pcmenu.clean_name
+check("name-plain", "7-Zip File Manager", clean("7-Zip File Manager"))
+check("name-newline", "A B", clean("A\nB"))
+check("name-carriage-return-and-tab", "A B C", clean("A\rB\tC"))
+check("name-escape-sign", "A [31mB", clean("A\x1b[31mB"))
+check("name-right-to-left-override", "A B", clean("A\u202eB"))
+check("name-zero-width-space", "A B", clean("A\u200bB"))
+check("name-line-separator", "A B", clean("A\u2028B"))
+check("name-next-line-sign", "A B", clean("A\x85B"))
+check("name-backslash", "A B", clean("A\\B"))
+check("name-only-spaces", "", clean("   \u00a0 "))
+check("name-cut-at-60", 60, len(clean("x" * 300)))
+check("name-letters-of-other-languages-stay", "প্রোগ্রাম Übung 日本語", clean("প্রোগ্রাম  Übung\u3000日本語"))
+check("name-percent-and-dollar-stay-in-the-name", "%f $(x) `y` 'z' \"w\" ;", clean("%f $(x) `y` 'z' \"w\" ;"))
+check("name-private-use-and-unassigned", "A B C", clean("A\ue000B\U000e0001C"))
+
+# ---- the entries -------------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/7-Zip/7zFM.exe")
+place.write(PROGRAMS + "/7-Zip/7-Zip File Manager.lnk", lnk("C:\\Program Files\\7-Zip\\7zFM.exe"))
+result = place.run("update")
+check("update-exit", 0, result.returncode)
+check("update-says-what-it-did", "1 PC program(s) in the Start menu, 1 entry made or changed\n", result.stdout)
+found = place.entries()
+check("one-entry", 1, len(found))
+entry_name, text = next(iter(found.items()))
+identifier = entry_name[len("personal-os-pc-"):-len(".desktop")]
+check("entry-file-name-is-the-number", True, len(identifier) == 12 and all(sign in "0123456789abcdef" for sign in identifier))
+check("entry-text", "\n".join([
+    "[Desktop Entry]", "Type=Application", "Version=1.0", "Name=7-Zip File Manager",
+    "Comment=A PC program. It runs in the sandbox.", "Exec=personal-os-pc-menu run " + identifier,
+    "Icon=personal-os-pc-program", "Terminal=false", "StartupNotify=false", "Keywords=pc;program;exe;",
+    "X-Personal-OS-PC-Menu=1", ""]), text)
+check("entry-file-is-an-ordinary-file-for-everyone-to-read", 0o644, stat.S_IMODE(os.stat(os.path.join(place.apps, entry_name)).st_mode))
+index = os.path.join(place.data, "personal-os", "wine", "menu.index")
+check("list-of-entries-is-next-to-the-drive-not-in-it", True, os.path.exists(index) and not os.path.exists(os.path.join(place.drive, "menu.index")))
+check("list-of-entries-is-private", 0o600, stat.S_IMODE(os.stat(index).st_mode))
+result = place.run("list")
+check("list-says-id-name-shortcut-program", "%s|7-Zip File Manager|drive_c/%s/7-Zip/7-Zip File Manager.lnk|C:\\Program Files\\7-Zip\\7zFM.exe\n"
+      % (identifier, PROGRAMS), result.stdout)
+check("list-changes-nothing", 1, len(place.entries()))
+
+# a second update changes nothing
+before = os.stat(os.path.join(place.apps, entry_name)).st_mtime_ns
+time.sleep(0.02)
+result = place.run("update")
+check("second-update-says-nothing-changed", "1 PC program(s) in the Start menu, 0 entries made or changed\n", result.stdout)
+check("second-update-leaves-the-file-alone", before, os.stat(os.path.join(place.apps, entry_name)).st_mtime_ns)
+
+# the entry is made again when it was taken away
+os.unlink(os.path.join(place.apps, entry_name))
+place.run("update")
+check("entry-is-made-again", 1, len(place.entries()))
+
+# what the entry does: its own Exec line, as the menu runs it
+forget("open-app.log")
+exec_line = [line for line in place.entries()[entry_name].split("\n") if line.startswith("Exec=")][0][5:]
+result = subprocess.run(["sh", "-c", exec_line], env=place.env(), capture_output=True, text=True, timeout=30)
+check("entry-runs-the-shortcut-through-open-app", "-- %s/drive_c/%s/7-Zip/7-Zip File Manager.lnk\n" % (place.drive, PROGRAMS), log("open-app.log"))
+check("entry-run-exit", 0, result.returncode)
+
+# the program goes: so does the entry
+os.unlink(os.path.join(place.c, PROGRAMS, "7-Zip", "7-Zip File Manager.lnk"))
+result = place.run("update")
+check("removed-program-says-none", "0 PC program(s) in the Start menu, 0 entries made or changed\n", result.stdout)
+check("removed-program-removes-its-entry", [], list(place.entries()))
+forget("open-app.log")
+result = place.run("run", identifier)
+check("removed-program-entry-run-exit", 4, result.returncode)
+check("removed-program-entry-run-says-so", True, "is not there any more" in result.stderr)
+check("removed-program-entry-run-starts-nothing", "", log("open-app.log"))
+
+# ---- what is left out ----------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/Good/good.exe")
+place.exe("Program Files/Good/unins000.exe")
+good_target = lnk("C:\\Program Files\\Good\\good.exe")
+for folder in ("Accessories", "Wine", "Startup", "System Tools", "Administrative Tools", "accessories"):
+    place.write("%s/%s/Hidden %s.lnk" % (PROGRAMS, folder, folder), good_target)
+place.write(PROGRAMS + "/Good/Good.lnk", good_target)
+place.write(PROGRAMS + "/Good/Uninstall Good.lnk", lnk("C:\\Program Files\\Good\\unins000.exe"))
+place.write(PROGRAMS + "/Good/Remove it.lnk", lnk("C:\\Program Files\\Good\\unins000.exe"))
+place.write(PROGRAMS + "/Good/Good Help.lnk", lnk("C:\\Program Files\\Good\\good.chm"))
+place.write(PROGRAMS + "/Good/Good Website.lnk", lnk("C:\\Program Files\\Good\\site.html"))
+place.write(PROGRAMS + "/Good/Notepad.lnk", lnk("C:\\windows\\system32\\notepad.exe"))
+place.write(PROGRAMS + "/Good/Control.lnk", lnk("C:\\WINDOWS\\system32\\control.exe"))
+place.write(PROGRAMS + "/Good/Remove via the installer.lnk", lnk("C:\\windows\\system32\\msiexec.exe"))
+# the name decides when the shortcut does not say what it starts
+place.write(PROGRAMS + "/Other/Read me.lnk", lnk(None))
+place.write(PROGRAMS + "/Other/Uninstall Other.lnk", lnk(None))
+place.write(PROGRAMS + "/Other/Other Help.lnk", lnk(None))
+place.write(PROGRAMS + "/Other/Other.lnk", lnk(None))
+# a name with the letters of a word in it is not that word
+place.exe("Program Files/Helper/helper.exe")
+place.write(PROGRAMS + "/Helper/Helper Tool.lnk", lnk("C:\\Program Files\\Helper\\helper.exe"))
+place.write(PROGRAMS + "/Helper/Manual Labor.lnk", lnk("C:\\Program Files\\Helper\\helper.exe"))
+place.run("update")
+check("what-is-left-out", ["Good", "Helper Tool", "Manual Labor", "Other"], place.names())
+
+# one entry for each name; the first place in the order wins
+place = Place()
+place.exe("Program Files/Two/two.exe")
+place.write(PROGRAMS + "/Two/Two.lnk", lnk("C:\\Program Files\\Two\\two.exe"))
+place.write("users/me/Desktop/Two.lnk", lnk("C:\\Program Files\\Two\\two.exe"))
+place.write("users/me/Desktop/TWO.lnk", lnk("C:\\Program Files\\Two\\two.exe"))
+place.write("users/me/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Two Mine.lnk", lnk("C:\\Program Files\\Two\\two.exe"))
+place.write("Documents and Settings/All Users/Start Menu/Programs/Three.lnk", lnk("C:\\Program Files\\Two\\two.exe"))
+place.run("update")
+check("one-entry-for-each-name", ["Three", "Two", "Two Mine"], place.names())
+
+# letter case of the folders is the PC program's own
+place = Place()
+place.exe("Program Files/Case/case.exe")
+place.write("programdata/MICROSOFT/windows/start menu/programs/Case.lnk", lnk("C:\\Program Files\\Case\\case.exe"))
+place.run("update")
+check("folders-in-any-letter-case", ["Case"], place.names())
+forget("open-app.log")
+found = place.entries()
+exec_line = [line for line in next(iter(found.values())).split("\n") if line.startswith("Exec=")][0][5:]
+subprocess.run(["sh", "-c", exec_line], env=place.env(), capture_output=True, text=True, timeout=30)
+check("entry-of-a-folder-in-other-letter-case-runs-it", "-- %s/drive_c/programdata/MICROSOFT/windows/start menu/programs/Case.lnk\n" % place.drive, log("open-app.log"))
+
+# ---- hostile names ------------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/X/x.exe")
+target = lnk("C:\\Program Files\\X\\x.exe")
+hostile = [
+    "Evil\nExec=touch %s/pwned-newline" % TMP,
+    "Evil\r\nExec=touch %s/pwned-crlf" % TMP,
+    "Evil\n[Desktop Action Quit]\nExec=touch %s/pwned-group" % TMP,
+    "$(touch %s/pwned-dollar)" % TMP,
+    "`touch %s/pwned-tick`" % TMP,
+    "%f %U %k",
+    "a;b&c|d>e<f",
+    "quote'quote\"quote",
+    "Gov\u202e.lnk.exe",
+    "  leading and trailing  ",
+    "y" * 250,
+    "\x1b[2Jescape",
+]
+for number, name in enumerate(hostile):
+    place.write("%s/Hostile %d/%s.lnk" % (PROGRAMS, number, name), target)
+result = place.run("update")
+check("hostile-names-exit", 0, result.returncode)
+check("hostile-names-all-have-an-entry", len(hostile), len(place.entries()))
+problems = []
+for entry_name, text in place.entries().items():
+    lines = text.split("\n")
+    kinds = [line.split("=", 1)[0] for line in lines if line]
+    if kinds != ["[Desktop Entry]", "Type", "Version", "Name", "Comment", "Exec", "Icon", "Terminal", "StartupNotify", "Keywords", "X-Personal-OS-PC-Menu"]:
+        problems.append("%s: the lines are %r" % (entry_name, kinds))
+    if len([line for line in lines if line.startswith("Exec=")]) != 1:
+        problems.append("%s: more than one Exec" % entry_name)
+    if len(lines) != 12 or lines[-1] != "":
+        problems.append("%s: %d lines" % (entry_name, len(lines)))
+    if not lines[5].startswith("Exec=personal-os-pc-menu run ") or len(lines[5]) != len("Exec=personal-os-pc-menu run ") + 12:
+        problems.append("%s: Exec line is %r" % (entry_name, lines[5]))
+    if any(sign in text for sign in ("\r", "\x1b", "\u202e", "\u2028")):
+        problems.append("%s: a control sign" % entry_name)
+    if sum(1 for line in lines if line.startswith("[")) != 1:
+        problems.append("%s: more than one group" % entry_name)
+    if len(lines[3]) > len("Name=") + 60:
+        problems.append("%s: name too long" % entry_name)
+check("hostile-names-entries-keep-their-shape", [], problems)
+check("hostile-names-nothing-was-run", [], [name for name in os.listdir(TMP) if name.startswith("pwned")])
+for entry_name, text in place.entries().items():
+    exec_line = [line for line in text.split("\n") if line.startswith("Exec=")][0][5:]
+    subprocess.run(["sh", "-c", exec_line], env=place.env(), capture_output=True, text=True, timeout=30)
+check("hostile-names-nothing-was-run-by-the-entries-either", [], [name for name in os.listdir(TMP) if name.startswith("pwned")])
+
+# ---- links and other things that are not shortcuts -------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/Y/y.exe")
+target = lnk("C:\\Program Files\\Y\\y.exe")
+outside = os.path.join(TMP, "outside")
+os.makedirs(os.path.join(outside, "Programs"))
+for name in ("Outside Link Target.lnk",):
+    with open(os.path.join(outside, name), "wb") as handle:
+        handle.write(target)
+with open(os.path.join(outside, "Programs", "Inside The Outside.lnk"), "wb") as handle:
+    handle.write(target)
+programs = os.path.join(place.c, PROGRAMS)
+os.makedirs(programs)
+os.symlink(os.path.join(outside, "Outside Link Target.lnk"), os.path.join(programs, "Symlinked Shortcut.lnk"))
+os.symlink(os.path.join(outside, "Programs"), os.path.join(programs, "Symlinked Folder"))
+os.symlink("/etc/passwd", os.path.join(programs, "Passwd.lnk"))
+os.symlink(".", os.path.join(programs, "Loop"))
+os.mkfifo(os.path.join(programs, "Fifo.lnk"))
+os.makedirs(os.path.join(programs, "Folder.lnk"))
+with open(os.path.join(programs, "Not A Shortcut.lnk"), "wb") as handle:
+    handle.write(b"hello, I am text" * 20)
+with open(os.path.join(programs, "Too Small.lnk"), "wb") as handle:
+    handle.write(bytes(HEADER) + bytes(10))
+with open(os.path.join(programs, "Too Big.lnk"), "wb") as handle:
+    handle.write(target + bytes(65537 - len(target)))
+with open(os.path.join(programs, "Just Big Enough.lnk"), "wb") as handle:
+    handle.write(target + bytes(65536 - len(target)))
+with open(os.path.join(programs, "Wrong Header.lnk"), "wb") as handle:
+    handle.write(b"\x4d\x5a" + target[2:])
+with open(os.path.join(programs, "Ordinary.Lnk"), "wb") as handle:
+    handle.write(target)
+with open(os.path.join(programs, "Not A Shortcut By Name"), "wb") as handle:
+    handle.write(target)
+os.makedirs(os.path.join(place.c, "users", "me", "AppData", "Roaming", "Microsoft", "Windows", "Start Menu"))
+os.symlink(outside, os.path.join(place.c, "users", "me", "Desktop"))
+os.symlink(os.path.join(outside, "Programs"), os.path.join(place.c, "users", "me", "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs"))
+started = time.time()
+result = place.run("update", timeout=30)
+check("odd-files-exit", 0, result.returncode)
+check("odd-files-no-hang", True, time.time() - started < 20)
+check("odd-files-only-the-real-shortcuts", ["Just Big Enough", "Ordinary"], place.names())
+
+# a place that is itself a link is not entered
+place = Place()
+place.exe("Program Files/Y/y.exe")
+os.makedirs(os.path.join(place.c, "ProgramData", "Microsoft"))
+os.symlink(outside, os.path.join(place.c, "ProgramData", "Microsoft", "Windows"))
+place.run("update")
+check("a-start-menu-that-is-a-link-is-not-entered", [], place.names())
+place = Place()
+os.rmdir(place.c)
+os.symlink(outside, place.c)
+result = place.run("update")
+check("a-drive-c-that-is-a-link-is-not-entered", [], place.names())
+check("a-drive-c-that-is-a-link-exit", 0, result.returncode)
+
+# an update that finds another one at work leaves it to that one
+place = Place()
+place.exe("Program Files/Y/y.exe")
+place.write(PROGRAMS + "/Y.lnk", lnk("C:\\Program Files\\Y\\y.exe"))
+import fcntl
+busy = open(os.path.join(place.data, "personal-os", "wine", "menu.index.lock"), "a")
+fcntl.flock(busy, fcntl.LOCK_EX)
+result = place.run("update")
+check("update-while-another-works-does-nothing", (0, [], ""), (result.returncode, list(place.entries()), result.stdout))
+fcntl.flock(busy, fcntl.LOCK_UN)
+busy.close()
+result = place.run("update")
+check("update-when-the-other-is-done-works", ["Y"], place.names())
+
+# ---- limits ---------------------------------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/Z/z.exe")
+target = lnk("C:\\Program Files\\Z\\z.exe")
+for number in range(400):
+    place.write("%s/App %03d.lnk" % (PROGRAMS, number), target)
+started = time.time()
+result = place.run("update", timeout=60)
+check("many-shortcuts-are-cut-at-300", 300, len(place.entries()))
+check("many-shortcuts-are-quick", True, time.time() - started < 30)
+place = Place()
+place.exe("Program Files/Z/z.exe")
+deep = PROGRAMS + "/a/b/c/d/e/f/g/h"
+place.write(PROGRAMS + "/a/b/Level 2.lnk", target)
+place.write(PROGRAMS + "/a/b/c/d/e/Level 5.lnk", target)
+place.write(PROGRAMS + "/a/b/c/d/e/f/Level 6.lnk", target)
+place.write(deep + "/Level 8.lnk", target)
+place.run("update")
+check("folders-below-the-fifth-are-not-entered", ["Level 2", "Level 5"], place.names())
+
+# ---- what is not ours, and what is --------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/Q/q.exe")
+place.write(PROGRAMS + "/Q.lnk", lnk("C:\\Program Files\\Q\\q.exe"))
+os.makedirs(place.apps)
+with open(os.path.join(place.apps, "mine.desktop"), "w") as handle:
+    handle.write("[Desktop Entry]\nName=Mine\n")
+with open(os.path.join(place.apps, "personal-os-pc-000000000000.desktop"), "w") as handle:
+    handle.write("[Desktop Entry]\nName=Looks like ours but has no mark\n")
+os.symlink(os.path.join(place.apps, "mine.desktop"), os.path.join(place.apps, "personal-os-pc-111111111111.desktop"))
+with open(os.path.join(place.apps, "personal-os-pc-222222222222.desktop"), "w") as handle:
+    handle.write("[Desktop Entry]\nName=Old one of ours\nX-Personal-OS-PC-Menu=1\n")
+place.run("update")
+check("update-keeps-the-files-that-are-not-ours", ["Looks like ours but has no mark", "Mine", "Mine", "Q"], place.names())
+check("update-removes-its-own-old-entries", False, os.path.exists(os.path.join(place.apps, "personal-os-pc-222222222222.desktop")))
+check("update-leaves-a-link-with-its-name-alone", True, os.path.islink(os.path.join(place.apps, "personal-os-pc-111111111111.desktop")))
+check("update-does-not-write-through-a-link-with-its-name", "[Desktop Entry]\nName=Mine\n", open(os.path.join(place.apps, "mine.desktop")).read())
+place.run("clear")
+check("clear-removes-all-of-its-own", ["Looks like ours but has no mark", "Mine", "Mine"], place.names())
+check("clear-removes-the-list", False, os.path.exists(os.path.join(place.data, "personal-os", "wine", "menu.index")))
+
+# no drive: nothing is made, and what is left over from a drive that is gone goes
+place = Place()
+shutil.rmtree(place.drive)
+result = place.run("update")
+check("no-drive-update-exit", 0, result.returncode)
+check("no-drive-no-entries-folder-made", False, os.path.exists(place.apps))
+place = Place()
+place.exe("Program Files/Q/q.exe")
+place.write(PROGRAMS + "/Q.lnk", lnk("C:\\Program Files\\Q\\q.exe"))
+place.run("update")
+shutil.rmtree(place.drive)
+place.run("update")
+check("drive-gone-entries-go", [], place.names())
+
+# ---- running an entry ------------------------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/R/r.exe")
+shortcut = place.write(PROGRAMS + "/R/R.lnk", lnk("C:\\Program Files\\R\\r.exe"))
+place.run("update")
+identifier = next(iter(place.entries()))[len("personal-os-pc-"):-len(".desktop")]
+forget("open-app.log")
+result = place.run("run", identifier)
+check("run-opens-the-shortcut", "-- %s\n" % shortcut, log("open-app.log"))
+check("run-path-is-absolute-and-after-the-two-dashes", True, log("open-app.log").startswith("-- /"))
+for wrong in ("", "zzzzzzzzzzzz", "../../etc/passwd", "0123456789ab", "0123456789ABCDEF"[:12], identifier + "0", identifier[:-1], "-" + identifier[1:], identifier + " x", "$(id)"):
+    forget("open-app.log")
+    result = place.run("run", wrong)
+    check("run-refuses-%r" % wrong[:20], (4, ""), (result.returncode, log("open-app.log")))
+result = place.run("run")
+check("run-needs-a-number", 2, result.returncode)
+result = place.run("run", identifier, "more")
+check("run-with-more-words-is-refused", 2, result.returncode)
+# the shortcut is looked at again when the entry is used
+os.unlink(shortcut)
+with open(shortcut, "w") as handle:
+    handle.write("not a shortcut any more " * 10)
+forget("open-app.log")
+result = place.run("run", identifier)
+check("run-looks-again-text-instead-of-a-shortcut", (4, ""), (result.returncode, log("open-app.log")))
+os.unlink(shortcut)
+os.symlink(os.path.join(outside, "Outside Link Target.lnk"), shortcut)
+result = place.run("run", identifier)
+check("run-looks-again-link-instead-of-a-shortcut", (4, ""), (result.returncode, log("open-app.log")))
+os.unlink(shortcut)
+with open(shortcut, "wb") as handle:
+    handle.write(lnk("C:\\Program Files\\R\\r.exe"))
+result = place.run("run", identifier)
+check("run-works-again-with-a-real-shortcut", ("-- %s\n" % shortcut, 0), (log("open-app.log"), result.returncode))
+folder = os.path.join(place.c, PROGRAMS, "R")
+os.rename(folder, folder + "-real")
+os.symlink(folder + "-real", folder)
+forget("open-app.log")
+result = place.run("run", identifier)
+check("run-looks-again-folder-that-became-a-link", (4, ""), (result.returncode, log("open-app.log")))
+os.unlink(folder)
+os.rename(folder + "-real", folder)
+# a list that was changed to lead elsewhere
+index = os.path.join(place.data, "personal-os", "wine", "menu.index")
+for rel in ("drive_c/../../../../../../etc/passwd", "/etc/passwd", "etc/passwd", "drive_c/", "drive_c//x.lnk", "drive_c/a/../b.lnk", ""):
+    with open(index, "w") as handle:
+        handle.write('{"version": 1, "entries": {"%s": {"name": "x", "rel": "%s"}}}' % (identifier, rel))
+    forget("open-app.log")
+    result = place.run("run", identifier)
+    check("run-refuses-a-list-that-leads-elsewhere-%r" % rel[:24], (4, ""), (result.returncode, log("open-app.log")))
+for broken in ("", "not json", "[]", "{}", '{"entries": []}', '{"entries": {"%s": 5}}' % identifier, '{"entries": {"%s": {"rel": 5, "name": 6}}}' % identifier):
+    with open(index, "w") as handle:
+        handle.write(broken)
+    result = place.run("run", identifier)
+    check("run-with-a-broken-list-%r" % broken[:16], 4, result.returncode)
+    result = place.run("update")
+    check("update-with-a-broken-list-%r" % broken[:16], 0, result.returncode)
+os.unlink(index)
+result = place.run("update")
+check("update-makes-the-list-again", True, os.path.exists(index))
+
+# ---- the program that opens it is missing ---------------------------------------------------------------------------------------------
+result = place.run("run", identifier, PERSONAL_OS_OPEN_APP=os.path.join(TMP, "no-such-program"))
+check("run-without-open-app", 5, result.returncode)
+
+# ---- the administrator -------------------------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/R/r.exe")
+place.write(PROGRAMS + "/R/R.lnk", lnk("C:\\Program Files\\R\\r.exe"))
+for word in ("update", "clear"):
+    result = place.run(word, PERSONAL_OS_TEST_UID="0")
+    check("administrator-refused-%s" % word, 6, result.returncode)
+result = place.run("run", "0123456789ab", PERSONAL_OS_TEST_UID="0")
+check("administrator-refused-run", 6, result.returncode)
+check("administrator-nothing-written", False, os.path.exists(place.apps))
+result = place.run("list", PERSONAL_OS_TEST_UID="0")
+check("administrator-may-look", 0, result.returncode)
+
+# ---- the notice ----------------------------------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/N/n.exe")
+place.write(PROGRAMS + "/N/Nice Program.lnk", lnk("C:\\Program Files\\N\\n.exe"))
+forget("notify.log")
+place.run("update", "--notify", PERSONAL_OS_NO_NOTICE="0")
+check("notice-for-one-new-program", "--app-name=open-app --icon=personal-os-pc-program PC program added Nice Program is in the Start menu now.\n", log("notify.log"))
+forget("notify.log")
+place.run("update", "--notify", PERSONAL_OS_NO_NOTICE="0")
+check("no-second-notice-for-the-same-program", "", log("notify.log"))
+place.write(PROGRAMS + "/N/Another One.lnk", lnk("C:\\Program Files\\N\\n.exe"))
+place.write(PROGRAMS + "/N/Third One.lnk", lnk("C:\\Program Files\\N\\n.exe"))
+forget("notify.log")
+place.run("update", "--notify", PERSONAL_OS_NO_NOTICE="0")
+check("notice-for-several-new-programs", "--app-name=open-app --icon=personal-os-pc-program PC program added 2 PC programs are in the Start menu now.\n", log("notify.log"))
+place.write(PROGRAMS + "/N/Fourth One.lnk", lnk("C:\\Program Files\\N\\n.exe"))
+forget("notify.log")
+place.run("update", PERSONAL_OS_NO_NOTICE="0")
+check("no-notice-when-it-was-not-asked-for", "", log("notify.log"))
+place.write(PROGRAMS + "/N/Fifth One.lnk", lnk("C:\\Program Files\\N\\n.exe"))
+forget("notify.log")
+place.run("update", "--notify")
+check("no-notice-when-switched-off", "", log("notify.log"))
+
+# ---- the program of a shortcut -------------------------------------------------------------------------------------------------------------
+place = Place()
+exe = place.exe("Program Files/Net App/NetApp.exe")
+shortcut = place.write("x/a.lnk", lnk("C:\\program files\\NET APP\\netapp.EXE"))
+result = place.run("target", shortcut)
+check("target-in-any-letter-case", ("%s\n" % exe, 0), (result.stdout, result.returncode))
+shortcut = place.write("x/wide.lnk", lnk("C:\\Program Files\\Net App\\NetApp.exe", wide=True))
+check("target-unicode-part", "%s\n" % exe, place.run("target", shortcut).stdout)
+for name, data in (("other-drive", lnk("D:\\Program Files\\Net App\\NetApp.exe")),
+                   ("not-there", lnk("C:\\Program Files\\Net App\\Missing.exe")),
+                   ("not-an-exe", lnk("C:\\Program Files\\Net App\\readme.txt")),
+                   ("dotdot", lnk("C:\\Program Files\\..\\..\\..\\etc\\passwd.exe")),
+                   ("nothing-to-find", lnk(None)),
+                   ("not-a-shortcut", b"nothing" * 30)):
+    shortcut = place.write("x/%s.lnk" % name, data)
+    result = place.run("target", shortcut)
+    check("target-says-nothing-for-%s" % name, ("", 0), (result.stdout, result.returncode))
+os.symlink("/bin/sh", os.path.join(place.c, "Program Files", "Net App", "Linked.exe"))
+shortcut = place.write("x/linked.lnk", lnk("C:\\Program Files\\Net App\\Linked.exe"))
+check("target-does-not-follow-a-link-to-a-program", "", place.run("target", shortcut).stdout)
+os.rename(os.path.join(place.c, "Program Files"), os.path.join(place.c, "Program Files real"))
+os.symlink(os.path.join(place.c, "Program Files real"), os.path.join(place.c, "Program Files"))
+shortcut = place.write("x/folderlink.lnk", lnk("C:\\Program Files\\Net App\\NetApp.exe"))
+check("target-does-not-go-through-a-link-to-a-folder", "", place.run("target", shortcut).stdout)
+os.unlink(os.path.join(place.c, "Program Files"))
+os.rename(os.path.join(place.c, "Program Files real"), os.path.join(place.c, "Program Files"))
+check("target-of-a-file-that-is-not-there", ("", 0), (place.run("target", os.path.join(TMP, "nothing-here.lnk")).stdout, place.run("target", os.path.join(TMP, "nothing-here.lnk")).returncode))
+check("target-of-a-folder", "", place.run("target", place.c).stdout)
+check("target-of-a-link", "", place.run("target", os.path.join(programs, "Symlinked Shortcut.lnk")).stdout)
+result = place.run("target")
+check("target-needs-a-file", 2, result.returncode)
+os.makedirs(os.path.join(place.c, "Program Files", "Net App", "sub"), exist_ok=True)
+place.write("Program Files/Net App/sub/NetApp.exe", b"MZ")
+fifo = os.path.join(TMP, "target-fifo.lnk")
+os.mkfifo(fifo)
+started = time.time()
+result = place.run("target", fifo, timeout=20)
+check("target-of-a-fifo-does-not-wait", True, time.time() - started < 10 and result.stdout == "")
+big = place.write("x/big.lnk", lnk("C:\\Program Files\\Net App\\NetApp.exe", extra=bytes(70000)))
+check("target-of-a-too-big-file", "", place.run("target", big).stdout)
+
+# ---- 300 damaged shortcuts in a drive ------------------------------------------------------------------------------------------------------------
+place = Place()
+place.exe("Program Files/Net App/NetApp.exe")
+good = lnk("C:\\Program Files\\Net App\\NetApp.exe", wide=True)
+whole = 0
+for number in range(300):
+    data = bytearray(good)
+    if number % 3 == 0:
+        for _ in range(rng.randint(1, 10)):
+            data[rng.randrange(len(data))] = rng.randrange(256)
+    elif number % 3 == 1:
+        data = data[:rng.randrange(76, len(data))]
+    else:
+        data[76:] = bytes(rng.randrange(256) for _ in range(rng.randint(0, 80)))
+    place.write("%s/Damaged %03d.lnk" % (PROGRAMS, number), bytes(data))
+    whole += bytes(data[:20]) == bytes(HEADER)
+result = place.run("update", timeout=60)
+check("damaged-shortcuts-exit", 0, result.returncode)
+check("damaged-shortcuts-no-traceback", "", result.stderr)
+# the ones that still begin like a shortcut are taken (but a name of a program that was damaged to something that is
+# not a program is not): between half of them and all of them
+check("damaged-shortcuts-entries-are-the-ones-that-still-begin-like-one", True, whole // 2 <= len(place.entries()) <= whole)
+result = place.run("list", timeout=60)
+check("damaged-shortcuts-list-exit", (0, ""), (result.returncode, result.stderr))
+
+# ---- how it is called ------------------------------------------------------------------------------------------------------------------------------
+result = subprocess.run([sys.executable, PROGRAM], capture_output=True, text=True)
+check("no-words-says-how-and-exits-2", (2, True), (result.returncode, "Usage: personal-os-pc-menu update" in result.stderr))
+result = subprocess.run([sys.executable, PROGRAM, "--help"], capture_output=True, text=True)
+check("help-says-how-and-exits-0", (0, True), (result.returncode, "personal-os-pc-menu run ID" in result.stdout))
+result = subprocess.run([sys.executable, PROGRAM, "frobnicate"], capture_output=True, text=True)
+check("an-unknown-word-exits-2", 2, result.returncode)
+
+shutil.rmtree(TMP, ignore_errors=True)
