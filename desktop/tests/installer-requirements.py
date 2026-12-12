@@ -7,6 +7,7 @@ Personal OS has none: the page about drives and the step called personal-os-disk
 With --report it only prints and exits 0.
 """
 import glob
+import re
 import sys
 
 import yaml
@@ -14,13 +15,20 @@ import yaml
 report = "--report" in sys.argv[1:]
 wants, seen = [], []
 for path in sorted(glob.glob("/usr/lib/*/calamares/modules/*/module.desc") + glob.glob("/usr/lib/calamares/modules/*/module.desc")):
+    name = path.split("/")[-2]
     try:
         data = yaml.safe_load(open(path, encoding="utf-8")) or {}
-    except yaml.YAMLError as problem:
-        print("cannot read %s: %s" % (path, str(problem).splitlines()[0]))
-        wants.append(path)
+    except yaml.YAMLError:
+        # a descriptor that the YAML reader cannot read (the one of a step that this installer does not use,
+        # such as mkinitfs, is like that): look at its text for what it requires instead
+        text = open(path, encoding="utf-8", errors="replace").read()
+        if re.search(r"^(requires|requiredModules):[^\n]*partition", text, re.M) or \
+           re.search(r"^(requires|requiredModules):[ \t]*\n(?:[ \t]*-[^\n]*\n)*?[ \t]*-[ \t]*[\"']?partition", text, re.M):
+            seen.append("%s (not YAML) wants partition" % name)
+            wants.append(name)
+        else:
+            seen.append("%s (not YAML; it does not name the partition step)" % name)
         continue
-    name = path.split("/")[-2]
     for key in ("requires", "requiredModules"):
         value = data.get(key)
         if value:
