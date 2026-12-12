@@ -9,7 +9,12 @@
 #   3. the page about drives is declared (an "instance" of the generic Qt Quick page),
 #   4. the installer asks "Install now?" before it changes the disk (the page about drives and
 #      the summary are the last things the person sees),
-#   5. the first page no longer asks for "storage": that check belonged to the partition page.
+#   5. the first page no longer asks for "storage": that check belonged to the partition page,
+#   6. a step that is listed as needing the partition step before it (the boot loader's) does not
+#      need it any more: our step leaves what the partition step left in the installer's shared
+#      store (the drives, the place of the boot files, the boot loader's disk), and the later steps
+#      read it from there. Without this the installer stops at start with "Module "bootloader"
+#      requires "partition" before it in sequence".
 # The build stops if a change did not take, or if Debian's file is not in the form this knows.
 
 set -eu
@@ -70,6 +75,30 @@ for line in lines:
 if drop not in (0, 2):
     fail("the installer's first page lists storage %d times (it should be 0 or 2): update this hook." % drop)
 open(welcome, "w", encoding="utf-8").write("\n".join(out))
+
+# 6. the steps that wanted the partition step before them
+import glob
+patched = []
+descriptors = sorted(glob.glob("/usr/lib/*/calamares/modules/*/module.desc") + glob.glob("/usr/lib/calamares/modules/*/module.desc"))
+for path in descriptors:
+    text = open(path, encoding="utf-8").read()
+    m = re.search(r"^requires:[ \t]*(.*)$", text, re.M)
+    if not m:
+        continue
+    value = m.group(1).strip()
+    if re.fullmatch(r"\[.*\]", value):
+        items = [x.strip() for x in value[1:-1].split(",") if x.strip()]
+        kept = [x for x in items if x.strip("'\"") != "partition"]
+        if len(kept) == len(items):
+            continue
+        text = text[: m.start()] + "requires:   [" + ", ".join(kept) + "]" + text[m.end():]
+        open(path, "w", encoding="utf-8").write(text)
+        patched.append(path.split("/")[-2])
+    elif re.search(r"^[ \t]+-[ \t]*[\"']?partition[\"']?[ \t]*$", text[m.end():], re.M):
+        fail("%s lists what it requires in a form this does not know: update this hook." % path)
+if not patched:
+    fail("no step of Debian's installer requires the partition step any more (or says it in a form this does not know): update this hook.")
+print("personal-os: steps that no longer need the partition step before them: " + " ".join(patched))
 PY
 
 # Check the result (with the YAML reader when the image has one; the text is checked either way).
@@ -87,6 +116,13 @@ if grep -Eq '^[[:space:]]+-[[:space:]]+storage[[:space:]]*$' "$welcome"; then
   echo "personal-os: the installer's first page still checks storage ($welcome)." >&2
   exit 1
 fi
+for d in /usr/lib/calamares/modules /usr/lib/*/calamares/modules; do
+  [ -d "$d" ] || continue
+  if grep -rEl --include=module.desc '^requires:.*partition' "$d" 2>/dev/null | grep -q .; then
+    echo "personal-os: a step of the installer still requires the partition step ($(grep -rEl --include=module.desc '^requires:.*partition' "$d" | tr '\n' ' '))." >&2
+    exit 1
+  fi
+done
 if python3 -c 'import yaml' 2>/dev/null; then
   python3 - "$conf" "$welcome" <<'PY'
 import sys, yaml

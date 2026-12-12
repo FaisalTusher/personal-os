@@ -783,7 +783,7 @@ cp -R "$ALL" "$IMG"
 chmod -R u+rwX "$IMG"
 mkdir -p "$IMG/var/lib/dpkg" "$IMG/etc/systemd/system/multi-user.target.wants" "$IMG/etc/systemd/system/getty@tty1.service.d"
 # shellcheck disable=SC2086  # a word list on purpose
-mkstatus "$IMG/var/lib/dpkg/status" $REQUIRED
+mkstatus "$IMG/var/lib/dpkg/status" $REQUIRED qml6-module-qtcore
 printf 'root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n' > "$IMG/etc/passwd"
 printf 'root:!:19000:0:99999:7:::\nalice:$6$x$y:19000:0:99999:7:::\n' > "$IMG/etc/shadow"
 printf 'root:x:0:\nsudo:x:27:alice\n' > "$IMG/etc/group"
@@ -802,11 +802,14 @@ mkdir -p "$IMG/var/cache/cracklib"
 echo words > "$IMG/var/cache/cracklib/cracklib_dict.pwd"
 # the tools an installation runs (they come with packages)
 mkdir -p "$IMG/usr/sbin" "$IMG/usr/bin"
-for tool in mkfs.ext4 e2fsck mkfs.fat sfdisk grub-install update-initramfs; do : > "$IMG/usr/sbin/$tool"; done
-for tool in rsync unsquashfs; do : > "$IMG/usr/bin/$tool"; done
+for tool in mkfs.ext4 e2fsck mkfs.fat sfdisk grub-install update-initramfs wipefs blkid; do : > "$IMG/usr/sbin/$tool"; done
+for tool in rsync unsquashfs lsblk udevadm; do : > "$IMG/usr/bin/$tool"; done
 # the installer's settings as they are after the image's own build step:
 # Debian's two files with our branding named and no link buttons
-printf -- '---\nmodules-search: [ local, /usr/lib/calamares/modules ]\nbranding: personal-os\nprompt-install: false\n' > "$IMG/etc/calamares/settings.conf"
+# a step of Debian's installer as it is after the build's hook: it wants nothing before it
+mkdir -p "$IMG/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader"
+printf -- '---\ntype:       "job"\nname:       "bootloader"\ninterface:  "python"\nrequires:   []\nscript:     "main.py"\n' > "$IMG/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"
+printf -- '---\nmodules-search: [ local, /usr/lib/calamares/modules ]\nsequence:\n- show:\n  - welcome\n  - notesqml@drives\n  - users\n- exec:\n  - personal-os-disk\n  - mount\nbranding: personal-os\nprompt-install: true\n\ninstances:\n- id:       drives\n  module:   notesqml\n  config:   drives.conf\n' > "$IMG/etc/calamares/settings.conf"
 printf -- '---\nshowSupportUrl:         false\nshowKnownIssuesUrl:     false\nshowReleaseNotesUrl:    false\nrequirements:\n    requiredStorage:    15\n' > "$IMG/etc/calamares/modules/welcome.conf"
 # a rule as Debian ships them: "yes" only for named actions
 printf 'polkit.addRule(function(action, subject) {\n  if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.isInGroup("netdev")) {\n    return polkit.Result.YES;\n  }\n});\n' > "$IMG/usr/share/polkit-1/rules.d/org.freedesktop.NetworkManager.rules"
@@ -822,10 +825,34 @@ check_has image-checks-services "$OUT" '^PASS +SERVICES +nftables.service is ena
 check_has image-installer-strong-passwords "$OUT" '^PASS +INSTALLER +the installer refuses weak passwords'
 check_has image-installer-word-list "$OUT" '^PASS +INSTALLER +the word list the installer checks passwords against is present'
 check_has image-installer-tools "$OUT" '^PASS +INSTALLER +the tools an installation needs are present'
+check_has image-installer-drives "$OUT" '^PASS +INSTALLER +the page about drives and the installer.s disk step are complete'
+check_has image-installer-drives-settings-module "$OUT" '^PASS +INSTALLER +the page about drives can keep its choice'
+check_has image-installer-no-lonely-requirement "$OUT" '^PASS +INSTALLER +no step of the installer waits for a partition step'
 m_no_mkfs()        { rm -f "$M/usr/sbin/mkfs.ext4" "$M/usr/sbin/e2fsck"; }
 m_no_rsync()       { rm -f "$M/usr/bin/rsync"; }
 mutated installer-no-file-system-tools INSTALLER 'these tools are missing: mkfs.ext4 \(package e2fsprogs\) e2fsck \(package e2fsprogs\)$' m_no_mkfs image
 mutated installer-no-copy-tool         INSTALLER 'these tools are missing: rsync \(package rsync\)$' m_no_rsync image
+m_no_wipefs()      { rm -f "$M/usr/sbin/wipefs"; }
+m_no_lsblk()       { rm -f "$M/usr/bin/lsblk"; }
+mutated installer-no-wipe-tool         INSTALLER 'these tools are missing: wipefs \(package util-linux\)$' m_no_wipefs image
+mutated installer-no-disk-list-tool    INSTALLER 'these tools are missing: lsblk \(package util-linux\)$' m_no_lsblk image
+m_no_drives_qml()  { rm -f "$M/etc/calamares/branding/personal-os/drives.qml"; }
+m_no_drives_conf() { rm -f "$M/etc/calamares/modules/drives.conf"; }
+m_no_disk_step()   { rm -f "$M/usr/lib/calamares/modules/personal-os-disk/main.py"; }
+m_no_disk_desc()   { : > "$M/usr/lib/calamares/modules/personal-os-disk/module.desc"; }
+m_no_instance()    { sed -i '/id:.*drives/d' "$M/etc/calamares/settings.conf"; }
+m_no_qtcore() {
+  # shellcheck disable=SC2086
+  mkstatus "$M/var/lib/dpkg/status" $REQUIRED
+}
+m_wants_partition() { sed -i 's/^requires:.*/requires:   ["partition"]/' "$M/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"; }
+mutated installer-step-wants-partition INSTALLER 'these steps need the partition step before them, and its sequence has none: bootloader$' m_wants_partition image
+mutated installer-drives-page-missing  INSTALLER 'these are missing: drives\.qml$' m_no_drives_qml image
+mutated installer-drives-conf-missing  INSTALLER 'these are missing: drives\.conf$' m_no_drives_conf image
+mutated installer-disk-step-missing    INSTALLER 'these are missing: main\.py$' m_no_disk_step image
+mutated installer-disk-step-no-desc    INSTALLER 'these are missing: module\.desc$' m_no_disk_desc image
+mutated installer-drives-no-instance   INSTALLER 'these are missing: \(the instance named drives in settings\.conf\)$' m_no_instance image
+mutated installer-no-settings-module   INSTALLER 'qml6-module-qtcore is not installed' m_no_qtcore image
 m_no_wordlist()    { rm -rf "$M/var/cache/cracklib"; }
 m_empty_wordlist() { : > "$M/var/cache/cracklib/cracklib_dict.pwd"; }
 m_weak_allowed()   { sed -i 's/^allowWeakPasswords:.*/allowWeakPasswords: true/' "$M/etc/calamares/modules/users.conf"; }
@@ -3104,6 +3131,8 @@ for what, report, uefi, with_chrome, finished in (
         ("no update package", good.replace("update package: installed 0.2.0", "update package: not-installed "), True, False, True),
         ("update client silent", good.replace('update client badge: {"text":"","class":"none","tooltip":""}', "update client badge: "), True, False, True),
         ("no version kept for going back", good.replace("personal-os_0.2.0_all.deb ", ""), True, False, True),
+        ("the installer reports an error at its start", good.replace("running calamares: 1\n", "running calamares: 1\ninstaller says: 11:06:52 [1]: bool Calamares::ModuleManager::checkModuleDependencies(const Calamares::Module&)\ninstaller says:     ERROR: Module \"bootloader\" requires \"partition\" before it in sequence. \ninstaller log: 2026-12-12 - 11:06:52 [2]:     WARNING: No config file for \"locale\" found anywhere at \n"), True, False, True),
+        ("a warning of the installer is not an error", good.replace("running calamares: 1\n", "running calamares: 1\ninstaller log: 2026-12-12 - 11:06:52 [2]:     WARNING: No config file for \"locale\" found anywhere at \ninstaller says: WARNING: Running setxkbmap against an Xwayland server\n"), True, False, True),
         ("chrome missing", good, False, True, True),
         ("chrome failed", chrome.replace("add-chrome: exit status 0", "add-chrome: exit status 5"), False, True, True)):
     print(what + ":", "; ".join(bt.judge(report, uefi, with_chrome, finished)))
@@ -3176,6 +3205,8 @@ no notices program: not seen: notices program running: 1
 no update package: the package personal-os is not installed
 update client silent: the update client does not answer for the rail's mark: update client badge: 
 no version kept for going back: the version of Personal OS that came with the image is not kept for going back
+the installer reports an error at its start: the installer reported an error when it started: installer says: ERROR: Module \"bootloader\" requires \"partition\" before it in sequence.
+a warning of the installer is not an error: 
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
 chrome failed: not seen: add-chrome: exit status 0
 fits the script disk with room to spare: True True
@@ -4281,6 +4312,17 @@ bar with something else above the button: False
 bar with something else below the button: False
 the button alone on the wallpaper: False
 too small: False" "$got"
+
+# ---- 23. the installer's disk step -----------------------------------------------------------------------
+# image/tests/disk-step-test.py: the step that sets up the drives, run on a made-up computer (no disk, no root, no
+# installer): the layout for newer and older PCs, what it refuses, the data it gives the page, and the file the page
+# leaves for it. The number of checks must not shrink without somebody noticing.
+out=$(python3 -I "$REPO/image/tests/disk-step-test.py" 2>&1); rc=$?
+check installer-disk-step-tests-exit 0 "$rc"
+check_has installer-disk-step-tests-summary "$out" '^[0-9]+ checks, 0 failed$'
+check_lacks installer-disk-step-tests-no-failure "$out" '^FAIL '
+n=$(printf '%s\n' "$out" | sed -n 's/^\([0-9][0-9]*\) checks, .*/\1/p' | tail -n 1)
+check installer-disk-step-tests-count "yes" "$([ "${n:-0}" -ge 140 ] && echo yes || echo "only ${n:-0}")"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

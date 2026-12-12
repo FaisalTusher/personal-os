@@ -21,17 +21,23 @@ text version of each is printed.
 If a start never reaches the desktop, the image is started once more with its
 messages sent to the serial port, and the last of them are printed.
 
-Then comes the install test (UEFI with Secure Boot, an empty 24 GB disk): the
-image's own installer is started from the live session and operated like a
-person would, by reading its window (with tesseract) and clicking and typing:
-default answers, "Erase disk", one account. The PC restarts from the disk,
-the test logs in at the text prompt, waits for the desktop and checks the
-installed system from inside: that the live session's user, automatic login,
-password-free sudo and the installer are gone, the first-start hardening ran,
-the audit, updates, browser and sandbox.
+Then come two install tests, each on an empty 24 GB disk: "install" on a UEFI
+PC with Secure Boot, and "install-bios" on an older PC. The image's own
+installer is started from the live session and operated like a person would,
+by reading its window (with tesseract) and clicking and typing: the default
+answers, the installer's page for drives (on the UEFI PC the switch for a
+separate drive D: is pressed, on the older PC the disk is left whole as drive
+C:), one account. The PC restarts from the disk, the test logs in at the text
+prompt, waits for the desktop and checks the installed system from inside: that
+the live session's user, automatic login, password-free sudo and the installer
+are gone, the first-start hardening ran, what the installation left on the
+disk (the table, the drives, their sizes, where /home is), the audit, updates,
+browser and sandbox. Only the UEFI installation goes on to the longer tests of
+the screen lock, the apps and the rest; the older PC's is read for the layout
+and the report.
 
 The environment variable BOOT_TESTS can name the parts to run, for example
-BOOT_TESTS="install" (default: "uefi bios install").
+BOOT_TESTS="install" (default: "uefi bios install install-bios").
 
 Exit status: 0 everything expected was seen, 1 something was not, 2 usage.
 
@@ -138,7 +144,8 @@ while [ "$i" -lt 60 ] && ! pgrep -x calamares >/dev/null; do sleep 1; i=$((i + 1
 sleep 15
 echo "running calamares: $(pgrep -c -x calamares)"
 head -n 5 /tmp/install.log | sed 's/^/installer says: /'
-grep -E 'ERROR|FATAL|WARNING' /root/.cache/calamares/session.log 2>/dev/null | head -n 12 | cut -c 1-220 | sed 's/^/installer log: /'
+grep -E 'ERROR|FATAL' /root/.cache/calamares/session.log 2>/dev/null | head -n 12 | cut -c 1-220 | sed 's/^/installer log: /'
+grep -E 'WARNING' /root/.cache/calamares/session.log 2>/dev/null | head -n 12 | cut -c 1-220 | sed 's/^/installer log: /'
 echo "--- start-up"
 echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
 dmesg 2>/dev/null | grep -i -E 'simple-framebuffer|simpledrm|efifb|bochs|fbcon|fb0:' | head -n 8 | cut -c 1-170 | sed 's/^/kernel: /'
@@ -2604,6 +2611,12 @@ def judge(report, uefi, with_chrome, finished):
     if "running calamares: 1" not in report:
         problems.append("the installer did not open")
     for line in lines:
+        # The installer that is running can still have stopped at its start (a step that needs another step
+        # before it, a step that cannot be loaded): its window then says so, and its log has an ERROR line.
+        if line.startswith(("installer says:", "installer log:")) and re.search(r"\b(ERROR|FATAL)\b", line):
+            problems.append("the installer reported an error when it started: " + " ".join(line.split())[-170:])
+            break
+    for line in lines:
         # A part of the rail that cannot show itself says so: "[error] clock: ..."
         # or, when it could not even be made, "[warning] module clock: ...".
         failed = re.match(r"rail problem: \[\w+\] (?:module )?((?:clock|custom|wlr|network|pulseaudio|battery)[\w/#-]*): ", line)
@@ -3602,6 +3615,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
     settings, so this is the installation a user gets with the default answers
     on the page about drives (the disk, all of it for drive C); with second_drive the
     switch for a drive D is pressed once. -> (problems, the seconds the copying took or None)"""
+    prefix = label                          # the names of the pictures (the loop over the buttons below uses "label" too)
     account = False
     switched = 0
     installing = finished = None
@@ -3621,9 +3635,9 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
             looks += 1
             last_flags, last_change, tries = flags, now, 0
             if looks <= 16:
-                machine.screen("%s-%02d" % (label, looks))
+                machine.screen("%s-%02d" % (prefix, looks))
                 show_text("installer, look %d" % looks, words)
-                print_picture("%s-%02d" % (label, looks), *shot, colour=True)
+                print_picture("%s-%02d" % (prefix, looks), *shot, colour=True)
         buttons = button_spots(words, shot[1])
         if on["failed"]:
             return ["the installer says: Installation Failed (its messages are in the report below)"], None
@@ -3661,7 +3675,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
             print("where its words are (x, y, width, height):")
             for word in words[:140]:
                 print("    %-24s %4d %4d %4d %3d" % (word[0][:24], word[1], word[2], word[3], word[4]))
-            print_picture(label + "-stuck", *shot)
+            print_picture(prefix + "-stuck", *shot)
             return ["the installer stayed on one page (its text is above)"], None
         if on["users"] and not account:
             # The name box has the cursor when this page opens. Tab goes on to
@@ -3670,7 +3684,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
             machine.type(TEST_USER + "\t\t\t" + TEST_PASSWORD + "\t" + TEST_PASSWORD)
             account = True
             time.sleep(2)
-            show_text("the account page after typing", read_screen(*machine.screen(label + "-account"),
+            show_text("the account page after typing", read_screen(*machine.screen(prefix + "-account"),
                                                                     folder=machine.out))
             continue
         if on["drives"] and second_drive and not any(find_text(words, DRIVE_D_IS_ON)):
@@ -3685,7 +3699,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
                 continue
             if switched >= 5:
                 show_text("the page about drives, where the switch for a drive D did not take", words, most=60)
-                print_picture(label + "-drives", *shot, colour=True)
+                print_picture(prefix + "-drives", *shot, colour=True)
                 return ["the switch for a drive D on the installer's page about drives could not be pressed"], None
             if spots or now - last_change < 60:
                 continue
