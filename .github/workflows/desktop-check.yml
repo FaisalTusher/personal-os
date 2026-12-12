@@ -262,3 +262,36 @@ jobs:
           path: out/*.txt
           if-no-files-found: ignore
           retention-days: 14
+
+  installer:
+    name: The installer's pieces
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Look at Debian 13's installer (its version, parts, settings and what its modules read)
+        run: |
+          set -o pipefail
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update >/dev/null
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends calamares calamares-settings-debian python3 fdisk dosfstools e2fsprogs util-linux >/dev/null
+              sh desktop/tests/installer-facts.sh
+            ' 2>&1 | tee out/installer.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
