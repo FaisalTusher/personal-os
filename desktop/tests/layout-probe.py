@@ -11,6 +11,16 @@
       version 0.2.6 (a big one, in the middle), with the launcher as it is now, and with the short list of the power
       button; says how big each window is, where it is, and whether it keeps clear of the rail; lines with
       "WRONG" are the ones that are not as wanted (prints one line for each; the last line is the number of wrong ones)
+  layout-probe.py clock PICTURE DESIGN POSITION
+      the clock of the rail (version 0.2.8: "stacked", "line", "card" or "round" - the designs of the Clock page of
+      Settings) in a picture of the screen, with the loud colours that layout-check.sh gives each part of it (the hour
+      red, the minutes green, the cards and the face of the watch magenta, the rim and marks of the watch yellow);
+      POSITION is where the rail is: left, right, top or bottom. Says whether the design is the one that was asked for,
+      in the right place, inside the rail (prints one line for each; lines with "WRONG" are the ones that are not as
+      wanted; the last line is the number of wrong ones)
+  layout-probe.py clocksheet POSITION LABEL PICTURE...
+      prints one picture into the log, as text (a PNG in base64 between PICTURE-BEGIN and PICTURE-END lines): the part
+      of each screen picture around the rail, side by side
   layout-probe.py patch VARIANT HOME
       changes the rail's and the window manager's files in HOME, which personal-os-look made, to
       one of the ways of keeping room for the rail that layout-check.sh can compare:
@@ -210,6 +220,156 @@ def launcher(before, old, new, power):
     return len(wrong)
 
 
+LOUD = {"hour": (255, 0, 0), "minute": (0, 255, 0), "second": (0, 0, 255), "card": (255, 0, 255), "face": (255, 255, 0)}
+
+
+def loud_part(img, colour):
+    """-> (how many pixels have this loud colour, the box (left, top, right, bottom) around them or None); a pixel has it
+    when each of its three colours is far on the same side as the colour's (letters are drawn with soft edges, so only
+    the core of a stroke is pure)"""
+    from PIL import ImageChops
+    red, green, blue = img.split()
+
+    def side(channel, wanted):
+        return channel.point(lambda v: 255 if (v > 200 if wanted else v < 60) else 0)
+    mask = ImageChops.multiply(ImageChops.multiply(side(red, colour[0]), side(green, colour[1])), side(blue, colour[2]))
+    return mask.histogram()[255], mask.getbbox()
+
+
+def rail_rows(path):
+    """-> (top, bottom) rows of the rail's capsule in a picture of the screen (a rail at the top or the bottom), or None"""
+    from PIL import Image
+    img = Image.open(path).convert("RGB")
+    width, height = img.size
+    px = img.load()
+    border = (44, 59, 85)
+    rows = []
+    for y in range(height):
+        hits = 0
+        for x in range(0, width, 2):
+            r, g, b = px[x, y]
+            if abs(r - border[0]) <= 2 and abs(g - border[1]) <= 2 and abs(b - border[2]) <= 2:
+                hits += 1
+        if hits >= 60:
+            rows.append(y)
+    return (rows[0], rows[-1]) if rows else None
+
+
+def clock(path, design, position):
+    from PIL import Image
+    img = Image.open(path).convert("RGB")
+    width, height = img.size
+    wrong = []
+
+    def say(name, good, text):
+        print("clock     %-44s %s (%s)" % ("%s-%s-%s" % (design, position, name), "ok" if good else "WRONG", text))
+        if not good:
+            wrong.append(name)
+
+    vertical = position in ("left", "right")
+    edges = rail_edges(path) if vertical else rail_rows(path)
+    say("a-rail-is-seen", edges is not None, "the border of the rail is the colour of the look: %s" % (edges,))
+    parts = {name: loud_part(img, colour) for name, colour in LOUD.items()}
+    print("clock     what is loud in the picture: " + "; ".join(
+        "%s %d px%s" % (name, count, "" if box is None else " at %d..%d,%d..%d" % (box[0], box[2] - 1, box[1], box[3] - 1))
+        for name, (count, box) in parts.items()))
+    hour, minute, card, face = parts["hour"], parts["minute"], parts["card"], parts["face"]
+    boxes = [box for count, box in parts.values() if count and box]
+    if not boxes:
+        say("something-is-drawn", False, "no loud colour at all: the clock is not on the rail")
+        print("clock     wrong: %d" % len(wrong))
+        return len(wrong)
+    whole = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    # in the right half of the screen, and inside the rail
+    if position == "left":
+        near = whole[2] <= width // 2
+    elif position == "right":
+        near = whole[0] >= width // 2
+    elif position == "top":
+        near = whole[3] <= height // 2
+    else:
+        near = whole[1] >= height // 2
+    say("on-the-side-of-the-rail", near, "all of it is at columns %d..%d, rows %d..%d of %dx%d" % (whole[0], whole[2] - 1, whole[1], whole[3] - 1, width, height))
+    if edges:
+        inside = (edges[0] <= whole[0] and whole[2] - 1 <= edges[1]) if vertical else (edges[0] <= whole[1] and whole[3] - 1 <= edges[1])
+        say("inside-the-rail", inside, "the rail is at %s %d..%d" % ("columns" if vertical else "rows", edges[0], edges[1]))
+    digits = hour[0] >= 15 and minute[0] >= 15
+    if design in ("stacked", "line", "card"):
+        say("the-digits-are-there", digits, "the hour has %d loud pixels, the minutes %d; wanted 15 or more each" % (hour[0], minute[0]))
+        say("no-watch", face[0] == 0, "the rim and marks of a watch would be yellow: %d px" % face[0])
+    if design in ("stacked", "line") and digits:
+        say("no-cards", card[0] == 0, "a card would be magenta: %d px" % card[0])
+        hb, mb = hour[1], minute[1]
+        if design == "line" or not vertical:
+            # the hour and then the minutes, in one row
+            say("the-hour-is-left-of-the-minutes", hb[2] <= mb[0] + 1, "the hour ends at column %d, the minutes start at %d" % (hb[2] - 1, mb[0]))
+            say("in-one-row", abs((hb[1] + hb[3]) - (mb[1] + mb[3])) <= 10, "the middles are at rows %d and %d" % ((hb[1] + hb[3]) // 2, (mb[1] + mb[3]) // 2))
+        else:
+            say("the-hour-is-above-the-minutes", hb[3] <= mb[1] + 1, "the hour ends at row %d, the minutes start at %d" % (hb[3] - 1, mb[1]))
+            say("in-one-column", abs((hb[0] + hb[2]) - (mb[0] + mb[2])) <= 12, "the middles are at columns %d and %d" % ((hb[0] + hb[2]) // 2, (mb[0] + mb[2]) // 2))
+    if design == "card":
+        # two cards: a lot of magenta, and the digits on them
+        say("two-cards", card[0] >= 500, "%d magenta px; two cards are some 1600 at the usual size, wanted 500 or more" % card[0])
+        if card[1] and digits:
+            cb = card[1]
+            on = all(cb[0] <= b[0] and b[2] <= cb[2] and cb[1] <= b[1] and b[3] <= cb[3] for b in (hour[1], minute[1]))
+            say("the-digits-are-on-the-cards", on, "the cards are at columns %d..%d, rows %d..%d" % (cb[0], cb[2] - 1, cb[1], cb[3] - 1))
+    if design == "round":
+        say("the-rim-and-marks-are-there", face[0] >= 40, "%d yellow px; the rim and twelve marks of the watch are some 100 at the usual size, wanted 40 or more" % face[0])
+        say("the-face-is-filled", card[0] >= 150, "%d magenta px; the face is some 450 at the usual size, wanted 150 or more" % card[0])
+        say("the-hands-are-there", hour[0] + minute[0] >= 8, "%d red and %d green px for the two hands; wanted 8 or more together" % (hour[0], minute[0]))
+        say("no-digits", hour[0] <= 60 and minute[0] <= 60, "digits would give some 60 px each, the hands about 10: %d and %d" % (hour[0], minute[0]))
+        if face[1]:
+            fb = face[1]
+            w, h = fb[2] - fb[0], fb[3] - fb[1]
+            say("the-watch-is-round", abs(w - h) <= 4 and min(w, h) >= 24, "the rim is %d px wide and %d px high; wanted the same, 24 or more" % (w, h))
+            inner = [b for b in (hour[1], minute[1]) if b]
+            on = all(fb[0] <= b[0] and b[2] <= fb[2] and fb[1] <= b[1] and b[3] <= fb[3] for b in inner)
+            say("the-hands-are-in-the-watch", on, "the rim is at columns %d..%d, rows %d..%d" % (fb[0], fb[2] - 1, fb[1], fb[3] - 1))
+    print("clock     wrong: %d" % len(wrong))
+    return len(wrong)
+
+
+def clock_sheet(position, label, paths):
+    import base64
+    import io
+    from PIL import Image
+    tiles = []
+    for path in paths:
+        img = Image.open(path).convert("RGB")
+        w, h = img.size
+        if position == "left":
+            box = (0, 0, min(120, w), h)
+        elif position == "right":
+            box = (max(w - 120, 0), 0, w, h)
+        elif position == "top":
+            box = (0, 0, w, min(110, h))
+        else:
+            box = (0, max(h - 110, 0), w, h)
+        tiles.append(img.crop(box))
+    side_by_side = position in ("left", "right")
+    gap = 8
+    if side_by_side:
+        sheet = Image.new("RGB", (sum(t.size[0] for t in tiles) + gap * (len(tiles) - 1), max(t.size[1] for t in tiles)), (60, 60, 60))
+        at = 0
+        for tile in tiles:
+            sheet.paste(tile, (at, 0))
+            at += tile.size[0] + gap
+    else:
+        sheet = Image.new("RGB", (max(t.size[0] for t in tiles), sum(t.size[1] for t in tiles) + gap * (len(tiles) - 1)), (60, 60, 60))
+        at = 0
+        for tile in tiles:
+            sheet.paste(tile, (0, at))
+            at += tile.size[1] + gap
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    text = base64.b64encode(buf.getvalue()).decode()
+    print("PICTURE-BEGIN %s %dx%d" % (label, sheet.size[0], sheet.size[1]))
+    for i in range(0, len(text), 120):
+        print(text[i:i + 120])
+    print("PICTURE-END %s" % label)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 6 and sys.argv[1] == "launcher":
         sys.exit(1 if launcher(*sys.argv[2:6]) else 0)
@@ -219,5 +379,9 @@ if __name__ == "__main__":
         window(sys.argv[2:])
     elif len(sys.argv) == 3 and sys.argv[1] == "measure":
         measure(sys.argv[2])
+    elif len(sys.argv) == 5 and sys.argv[1] == "clock":
+        sys.exit(1 if clock(sys.argv[2], sys.argv[3], sys.argv[4]) else 0)
+    elif len(sys.argv) >= 5 and sys.argv[1] == "clocksheet":
+        clock_sheet(sys.argv[2], sys.argv[3], sys.argv[4:])
     else:
         sys.exit(__doc__)

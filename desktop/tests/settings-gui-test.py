@@ -197,7 +197,7 @@ for entry in app.menu.get_children():
         app.menu.select_row(entry)
 pump(1.0)
 page = app.page_boxes["power"]
-check("power-is-a-page-of-settings", ["apps", "pcs", "network", "sound", "wallpaper", "look", "updates", "power", "about"], [p[0] for p in s.PAGES])
+check("power-is-a-page-of-settings", ["apps", "pcs", "network", "sound", "wallpaper", "clock", "look", "updates", "power", "about"], [p[0] for p in s.PAGES])
 check("power-page-is-shown", "power", app.stack.get_visible_child_name())
 check("power-page-rows", ["Lock screen", "Log out", "Restart", "Shut down"], [words(r)[0] for r in rows(page)])
 check("power-page-buttons", ["[Lock screen]", "[Log out]", "[Restart]", "[Shut down]"],

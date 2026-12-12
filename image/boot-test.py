@@ -810,6 +810,26 @@ echo "look set the clock: exit status $?; $(tr '\n' ' ' < /tmp/look-set.log | cu
 sleep 4
 echo "after the change: waybar $(pgrep -c -x waybar), mako $(pgrep -c -x mako), labwc $(pgrep -c -x labwc); the hour's colour in the rail's style: $(grep -c '#22dd66' "/home/$U/.config/waybar/style.css"); the minutes': $(grep -c '#ff4d6d' "/home/$U/.config/waybar/style.css"); seconds on the rail: $(grep -c 'clock#second' "/home/$U/.config/waybar/config")"
 shot look-1-clock-colours
+# The clock in each of its four designs (the Clock page of Settings), changed the way the page changes it (personal-os-look
+# set clock.layout NAME): the rail is stopped and started again, so one rail runs afterwards, it is a new one, and its list
+# of things says the new design; the pictures show it. The watch is a picture that a small program draws and the rail
+# shows: the toolkit has to be able to read such a picture (an SVG one).
+echo "the toolkit reads the watch's picture: $(personal-os-clockface svg --at 10:10:30 2>/dev/null | asuser python3 -c 'import sys, gi; gi.require_version("GdkPixbuf", "2.0"); from gi.repository import GdkPixbuf as G; l = G.PixbufLoader.new_with_type("svg"); l.write(sys.stdin.buffer.read()); l.close(); p = l.get_pixbuf(); sys.exit(0 if p and p.get_width() > 0 else 1)' 2>/dev/null && echo yes || echo no); the one that draws the watch: $(command -v personal-os-clockface)"
+for d in round card line stacked; do
+  was=$(pgrep -x waybar | head -n 1)
+  asuser personal-os-look set clock.layout "$d" >/tmp/clock-set.log 2>&1; rc=$?
+  sleep 5
+  now=$(pgrep -x waybar | head -n 1)
+  echo "clock design $d: exit status $rc; rails running: $(pgrep -c -x waybar); a new rail: $([ -n "$now" ] && [ "$now" != "$was" ] && echo yes || echo no); the watch is in the rail's list: $(grep -c 'image#face' "/home/$U/.config/waybar/config"); the picture of the watch: $([ -s "$RT/personal-os-clock-face.svg" ] && echo made || echo none)"
+  shot clock-design-$d
+done
+asuser personal-os-settings clock >/dev/null 2>&1 &
+sleep 8
+shot apps-9-clock
+pkill -f bin/personal-os-settings
+asuser personal-os-look reset clock.layout >/tmp/clock-set.log 2>&1
+sleep 5
+echo "the clock is back to the digits: exit status $?; rails running: $(pgrep -c -x waybar); the watch is in the rail's list: $(grep -c 'image#face' "/home/$U/.config/waybar/config")"
 asuser personal-os-look preset daylight >/tmp/look-preset.log 2>&1
 echo "look preset daylight: exit status $?; $(tr '\n' ' ' < /tmp/look-preset.log | cut -c 1-160)"
 sleep 4
@@ -2619,6 +2639,34 @@ def judge_look(report):
     return problems
 
 
+def judge_clock(report):
+    """-> what is wrong in the part of a report that changes the design of the clock (version 0.2.8)"""
+    problems = []
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    reader = re.match(r"the toolkit reads the watch's picture: (yes|no); the one that draws the watch: (\S+)$",
+                      line_of("the toolkit reads the watch's picture:"))
+    if not reader or reader.group(1) != "yes":
+        problems.append("the toolkit cannot read the picture that the program of the watch makes (SVG): " + line_of("the toolkit reads the watch's picture:"))
+    if not reader or not reader.group(2).endswith("personal-os-clockface"):
+        problems.append("the program that draws the watch is not on the system: " + line_of("the toolkit reads the watch's picture:"))
+    for design in ("round", "card", "line", "stacked"):
+        line = line_of("clock design %s:" % design)
+        watch = "1" if design == "round" else "0"
+        if not re.match(r"clock design %s: exit status 0; rails running: 1; a new rail: yes; the watch is in the rail's list: %s; "
+                        r"the picture of the watch: (made|none)$" % (design, watch), line):
+            problems.append("the clock did not take the design %s, or the rail did not start again as one new rail: %s" % (design, line))
+    if "the picture of the watch: made" not in line_of("clock design round:"):
+        problems.append("the watch design was chosen, but the picture of the watch was not made: " + line_of("clock design round:"))
+    if not re.match(r"the clock is back to the digits: exit status 0; rails running: 1; the watch is in the rail's list: 0$",
+                    line_of("the clock is back to the digits:")):
+        problems.append("the clock did not go back to the digits: " + line_of("the clock is back to the digits:"))
+    return problems
+
+
 def lit(width, height, pixels):
     """-> the share of a picture's points that are not black (0 for no picture)"""
     if not width or not height:
@@ -3066,7 +3114,7 @@ def judge_apps(report, finished):
     elif line_of("password files left behind:").split(":")[-1].strip() != "0":
         problems.append("the Wi-Fi password was left behind in a file")
     # the look is changed, taken in another form and given back in this part of the checks (on the installed system)
-    return problems + judge_look(report)
+    return problems + judge_look(report) + judge_clock(report)
 
 
 def apps_test(machine, slow):

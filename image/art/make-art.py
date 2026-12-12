@@ -101,6 +101,8 @@ SHELL = {
     "wallpaper": line('<defs><clipPath id="c"><rect x="4.4" y="5.9" width="15.2" height="12.2" rx="2.2"/></clipPath></defs>'
                       '<rect x="3.5" y="5" width="17" height="14" rx="3"/><circle cx="8.8" cy="9.8" r="1.5"/>'
                       '<path d="M2.5 20l7.3-7.3 4 4M12.2 15.5l3.3-3.3 6 6" clip-path="url(#c)"/>'),
+    # a clock: a round face with the two hands
+    "clock": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.2V12l3.200 1.900"/>'),
     "about": line('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.500"/><circle cx="12" cy="7.800" r="0.700" fill="%s"/>' % TEXT),
     "lock-small": line('<rect x="6" y="11" width="12" height="9" rx="2.5"/><path d="M8.500 11V8.500a3.500 3.500 0 0 1 7 0V11"/>', MUTED),
 }

@@ -16,6 +16,10 @@
 #   --launcher  also: the Start menu, with the real launcher (fuzzel): is its window about half as big as the one of
 #               before version 0.2.6, at the bottom of the screen, beside the rail and not on it, and does the
 #               power button's short list stay in the middle? (also: does the launcher accept the file the look makes?)
+#   --clock     also: the clock of the rail in each of its four designs (the Clock page of Settings), with the rail at the
+#               left, the bottom and the right of the screen. The look tool itself makes each change, as Settings does it,
+#               in this desktop (with the real pkill and rail program: that is how the rail starts again), and each
+#               part of the clock gets a loud colour, so that a picture says what is drawn and where. Runs last.
 #
 # Needs: labwc waybar grim wlr-randr dbus-run-session python3 with gi (Gtk 3) and PIL (--browser: chromium; --launcher: fuzzel).
 # --install-share puts the pictures and themes of the image into /usr/share (for a throw-away machine only).
@@ -37,6 +41,7 @@ BROWSER=0
 SCREEN=0
 BUTTONS=0
 LAUNCHER=0
+CLOCK=0
 while [ $# -gt 0 ]; do
   case $1 in
     --variants) VARIANTS=$2; shift ;;
@@ -48,6 +53,7 @@ while [ $# -gt 0 ]; do
     --screen) SCREEN=1 ;;
     --buttons) BUTTONS=1 ;;
     --launcher) LAUNCHER=1 ;;
+    --clock) CLOCK=1 ;;
     *) echo "layout-check.sh: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -79,12 +85,22 @@ STUBS=$OUT/stubs
 mkdir -p "$STUBS"
 for p in swayidle pkill makoctl labwc swaybg; do printf '#!/bin/sh\nexit 0\n' > "$STUBS/$p"; chmod +x "$STUBS/$p"; done
 
+# the rail of this desktop, whichever way it was started: the process ids of the "waybar" programs that have the runtime
+# folder of the desktop (a rail that the look tool started has no file names on its command line)
+rail_pids() {
+  for _rp in $(pgrep -x waybar 2>/dev/null); do
+    if [ -r "/proc/$_rp/environ" ] && tr '\0' '\n' < "/proc/$_rp/environ" | grep -qx "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-none}"; then
+      printf '%s\n' "$_rp"
+    fi
+  done
+}
+
 DESK=
 stop_desktop() {
   # the window manager and the rail of this desktop, found by the folder of their own files (so that no other
   # window manager or rail is touched)
   if [ -n "$DESK" ]; then
-    for p in $(pgrep -f "labwc -C $DESK/.config/labwc" 2>/dev/null) $(pgrep -f "waybar -c $DESK/.config" 2>/dev/null); do
+    for p in $(pgrep -f "labwc -C $DESK/.config/labwc" 2>/dev/null) $(pgrep -f "waybar -c $DESK/.config" 2>/dev/null) $(rail_pids); do
       kill "$p" 2>/dev/null
     done
     sleep 1
@@ -486,6 +502,81 @@ else:
 PYEOF
 }
 
+# clock_say NAME EXPECTED ACTUAL: one line, and a bad one is counted
+clock_say() {
+  if [ "$2" = "$3" ]; then printf 'clock     %-44s ok (%s)\n' "$1" "$3"
+  else printf 'clock     %-44s WRONG: wanted %s, got %s\n' "$1" "$2" "$3"; BAD=$((BAD + 1)); fi
+}
+
+# clock_look ARGUMENTS...: the look tool as Settings runs it, in the session of this desktop (the display, the runtime
+# folder, the message bus), with the real pkill and the real rail program: that is how it makes the rail start again
+clock_look() {
+  env -i HOME="$DESK" XDG_CONFIG_HOME="$DESK/.config" LANG=C.UTF-8 PERSONAL_OS_LOOK_ALLOW_ROOT=1 \
+    PERSONAL_OS_LOOK_TEMPLATES="$REPO/desktop/data/look" PERSONAL_OS_LOOK_THEMES="$REPO/desktop/data/themes" \
+    PERSONAL_OS_DEFAULT_WALLPAPER=/usr/share/personal-os/wallpaper.jpg \
+    PATH="$REPO/desktop/bin:$SESSION_STUBS:/usr/bin:/bin" \
+    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" DBUS_SESSION_BUS_ADDRESS="$CLOCK_BUS" XDG_SESSION_TYPE=wayland \
+    /usr/bin/python3 "$REPO/desktop/bin/personal-os-look" "$@"
+}
+
+# clock_change NAME SETTINGS...: the look tool changes settings (NAME VALUE NAME VALUE ...); when the files of the rail changed,
+# wait for the rail that it starts; then a picture of the screen, called $_v-clock-NAME.png
+clock_change() {
+  _cname=$1; shift
+  _sum_before=$(cat "$_chome/.config/waybar/config" "$_chome/.config/waybar/style.css" 2>/dev/null | cksum)
+  _old_rail=$(rail_pids | tr '\n' ' ')
+  clock_look set "$@" >"$OUT/clock-look-$_cname.log" 2>&1; _rc=$?
+  clock_say "$_cname-the-look-tool-says" 0 "$_rc"
+  _sum_after=$(cat "$_chome/.config/waybar/config" "$_chome/.config/waybar/style.css" 2>/dev/null | cksum)
+  if [ "$_sum_before" != "$_sum_after" ]; then
+    _n=0
+    while [ "$_n" -lt 60 ] && { [ -z "$(rail_pids)" ] || [ "$(rail_pids | tr '\n' ' ')" = "$_old_rail" ]; }; do sleep 0.25; _n=$((_n + 1)); done
+    [ "$(rail_pids | tr '\n' ' ')" != "$_old_rail" ] || { printf 'clock     %-44s WRONG: the rail was not started again within 15 seconds\n' "$_cname"; BAD=$((BAD + 1)); }
+    [ "$(rail_pids | wc -l)" -le 1 ] || { printf 'clock     %-44s WRONG: more than one rail is running: %s\n' "$_cname" "$(rail_pids | tr '\n' ' ')"; BAD=$((BAD + 1)); }
+  fi
+  sleep "${CLOCK_SETTLE:-4}"
+  grim "$OUT/$_v-clock-$_cname.png" 2>/dev/null
+}
+
+# clock_check NAME HOME: each design of the clock, with the rail at the left, at the bottom and at the right of the screen. Each
+# part of the clock has a loud colour (the hour red, the minutes green, the cards and the face of the watch magenta, the
+# rim and marks of the watch yellow), layout-probe.py says what each picture shows, and the pictures are printed into the
+# log as text. The rail was started by the harness; from the first change on it is the one the look tool starts.
+clock_check() {
+  _v=$1; _chome=$2
+  SESSION_STUBS=$SCRATCH/session-stubs
+  mkdir -p "$SESSION_STUBS"
+  for _sp in swayidle makoctl labwc swaybg; do printf '#!/bin/sh\nexit 0\n' > "$SESSION_STUBS/$_sp"; chmod +x "$SESSION_STUBS/$_sp"; done
+  _first=$(rail_pids | head -n 1)
+  if [ -z "$_first" ]; then echo "clock     no rail is running in this desktop"; BAD=$((BAD + 1)); return; fi
+  CLOCK_BUS=$(tr '\0' '\n' < "/proc/$_first/environ" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+  echo "clock     the rail program is: $(command -v waybar); the program that draws the watch: $(command -v personal-os-clockface || echo "$REPO/desktop/bin/personal-os-clockface")"
+  clock_change loud-colours clock.hour.color '#ff0000' clock.minute.color '#00ff00' clock.second.color '#0000ff' \
+    clock.card.color '#ff00ff' clock.face.color '#ffff00' clock.seconds no clock.date no clock.hours 24
+  for _pos in left bottom right; do
+    clock_change "position-$_pos" rail.position "$_pos"
+    _pics=
+    for _design in stacked line card round; do
+      clock_change "$_pos-$_design" clock.layout "$_design"
+      "$MEASURE_PYTHON" "$PROBE" clock "$OUT/$_v-clock-$_pos-$_design.png" "$_design" "$_pos" | tee "$OUT/clock-$_pos-$_design.txt" | grep -v ' ok (' | cut -c 1-260
+      grep -q 'wrong: 0$' "$OUT/clock-$_pos-$_design.txt" || BAD=$((BAD + 1))
+      _pics="$_pics $OUT/$_v-clock-$_pos-$_design.png"
+    done
+    # shellcheck disable=SC2086  # the file names have no spaces
+    "$MEASURE_PYTHON" "$PROBE" clocksheet "$_pos" "clock-$_pos-stacked-line-card-round" $_pics
+  done
+  # the watch with the seconds hand: the picture of it is made again each second, by the program that draws it
+  clock_change watch-seconds rail.position left clock.layout round clock.seconds yes clock.date yes
+  _face=$XDG_RUNTIME_DIR/personal-os-clock-face.svg
+  _s1=$(cksum < "$_face" 2>/dev/null); sleep 2.5; _s2=$(cksum < "$_face" 2>/dev/null)
+  if [ -n "$_s1" ] && [ "$_s1" != "$_s2" ]; then clock_say watch-keeps-ticking yes yes; else clock_say watch-keeps-ticking yes "no ($_s1 / $_s2)"; fi
+  "$MEASURE_PYTHON" "$PROBE" clocksheet left clock-watch-seconds "$OUT/$_v-clock-watch-seconds.png"
+  # back to the original clock
+  clock_change original-clock rail.position left clock.layout stacked clock.seconds yes clock.date yes
+  "$MEASURE_PYTHON" "$PROBE" clock "$OUT/$_v-clock-original-clock.png" stacked left | grep -v ' ok (' | cut -c 1-260
+  echo "clock     rails running at the end: $(rail_pids | wc -l)"
+}
+
 BAD=0
 for V in $VARIANTS; do
   H=$OUT/home-$V
@@ -519,6 +610,10 @@ for V in $VARIANTS; do
     after_rail_change "$V" "$H" reconfigure
     after_rail_change "$V" "$H" reload
     after_rail_change "$V" "$H" restart
+  fi
+  if [ "$CLOCK" -eq 1 ] && [ -z "${CLOCK_DONE:-}" ]; then
+    CLOCK_DONE=1
+    clock_check "$V" "$H"
   fi
   if [ "$BROWSER" -eq 1 ] && [ "$INSTALL" -eq 1 ] && [ -f "$INC/etc/chromium/master_preferences" ] && [ -f /etc/chromium/master_preferences ]; then
     first_start "$V" first-start-package

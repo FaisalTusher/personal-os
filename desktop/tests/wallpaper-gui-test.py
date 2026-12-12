@@ -365,8 +365,9 @@ check("the-look-page-has-no-picture-row", None, row_of(look_page, "Picture (JPEG
 check("the-look-page-has-no-fill-row", None, row_of(look_page, "How the picture fills the screen"))
 check("the-look-page-has-a-button-for-the-wallpaper", True, button(look_page, "Change the wallpaper") is not None)
 check("the-wallpaper-settings-are-still-looked-after", True, set(s.WALLPAPER_KEYS) <= set(app.look_widgets))
-check("the-look-page-has-all-its-other-settings", sorted(k["name"] for k in look_json()["keys"] if k["name"] not in s.WALLPAPER_KEYS),
-      sorted(n for n in app.look_widgets if n not in s.WALLPAPER_KEYS))
+check("the-look-page-has-all-its-other-settings",
+      sorted(k["name"] for k in look_json()["keys"] if k["name"] not in s.WALLPAPER_KEYS and not k["name"].startswith(s.CLOCK_PREFIX)),
+      sorted(n for n in app.look_widgets if n not in s.WALLPAPER_KEYS and not n.startswith(s.CLOCK_PREFIX)))
 check("the-look-page-has-no-wallpaper-fold", False, any(isinstance(w, Gtk.Expander) and w.get_label() == "Wallpaper" for w in walk(look_page)))
 shown = [w for w in words(look_page) if not w.startswith("[")]
 check("no-other-systems-name-on-the-look-page", [], [w for w in shown if OTHER_SYSTEMS.search(w)])

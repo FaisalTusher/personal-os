@@ -1,10 +1,14 @@
-- Wallpaper has a page of its own in Settings, and "Change wallpaper" is in
-  the menu that opens when you right-click the desktop. The page shows the
-  picture in use, and twelve pictures to press: the one that came with the
-  system and eleven new ones (Dusk, Midnight, Forest, Ocean, Daylight,
-  Dunes, Graphite, Aurora, Peaks, Rose, Ember). A picture you press is on
-  the desktop and on the lock screen at once. A picture of your own, from
-  this computer or from a stick, is one button away; the colour behind the
-  picture and the way it fills the screen are on the same page.
+- The clock on the rail can look in four ways. Settings has a new page,
+  Clock (between Wallpaper and Look; pressing the clock on the rail opens it
+  too): the digits one above the other, the digits in one line, two cards
+  like a flip clock, and a round watch with hands. Press a picture and the
+  rail changes at once. The colour of the hour, of the minutes, of the
+  seconds, of the cards and of the watch, the size, 12 or 24 hours and the
+  date are on the same page.
+- A change to the rail now shows at once: the rail is started again when its
+  settings change. Before, it could keep part of its old look (a date that
+  was switched off stayed) until the next time you logged in.
+- The clock in one line, which did not show on the rail before, is fixed.
 
-Log out and in once for the new item in the desktop's menu.
+Log out and in once, and the clock on the rail opens the new page when you
+press it.
