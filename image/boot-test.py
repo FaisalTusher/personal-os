@@ -275,6 +275,11 @@ asuser sh -c 'mkdir -p "$HOME/.config/personal-os" && echo never > "$HOME/.confi
 echo "kernel: $(uname -r)  firmware: $([ -d /sys/firmware/efi ] && echo uefi || echo bios)"
 echo "command line: $(cat /proc/cmdline)"
 echo "started from: $(findmnt -no SOURCE,FSTYPE / | tr -s ' ')  live words on the command line: $(grep -c 'boot=live' /proc/cmdline)"
+echo "drive layout: table $(lsblk -dno PTTYPE /dev/sda 2>&1 | head -n 1); mounts $(findmnt -rno TARGET,SOURCE,FSTYPE 2>/dev/null | grep ' /dev/sd' | tr '\n' ';')"
+echo "drive sizes: $(lsblk -bnro NAME,SIZE /dev/sda 2>&1 | awk '{printf "%s=%s;", $1, $2}')"
+echo "fstab entries: $(awk '$1 !~ /^#/ && NF >= 3 {printf "%s %s %s;", $1 ~ /^UUID=/ ? "uuid" : "other", $2, $3}' /etc/fstab 2>&1)"
+# shellcheck disable=SC2016  # $HOME is for the shell that is started here
+echo "the account's home is on: $(findmnt -T "/home/$U" -no SOURCE 2>&1 | head -n 1); a file can be written there: $(asuser sh -c 'echo ok > "$HOME/.drive-test" && cat "$HOME/.drive-test" && rm -f "$HOME/.drive-test"' 2>&1 | head -n 1)"
 sb=$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ')
 case $sb in 1) sbt=on ;; 0) sbt=off ;; *) sbt="not known" ;; esac
 echo "secure boot: $sbt  lockdown: $(cat /sys/kernel/security/lockdown 2>&1)"
@@ -3533,18 +3538,18 @@ PAGES = (
     ("welcome", ("Welcome to", "ask you some questions")),
     ("locale", ("Region", "system language will be set")),
     ("keyboard", ("Type here to test", "Keyboard model", "Switch Keyboard")),
-    ("storage", ("Select storage device", "Manual partitioning")),
-    ("erase chosen", ("Encrypt system",)),
+    ("drives", ("Where should Personal OS", "separate drive", "will be erased when you click")),
     ("users", ("What is your name", "name do you want to use", "name of this computer", "Choose a password")),
     ("summary", ("overview of what will happen", "start the install procedure")),
     ("confirm", ("Install now",)),
     ("done", ("All done", "has been installed on your computer")),
     ("failed", ("Installation Failed",)),
 )
-# The "Erase disk" choice of the storage page: its title, or its second line.
-ERASE_WORDS = ("Erase disk", "delete all data", "currently present on the selected")
-# Once it is chosen, the page offers encryption and shows the disk "After:".
-ERASE_SIGNS = ("Encrypt system", "After", "ext4", "FAT32")
+# The page about drives (image/config/includes.chroot/etc/calamares/branding/personal-os/drives.qml) has the
+# one disk of the test chosen already. Its switch for a drive D has this beside it; once it is on, the
+# sentence under it says what drive D gets.
+DRIVE_D_SWITCH = "separate drive"
+DRIVE_D_IS_ON = "gets what is left"
 
 BUTTONS = ("back", "next", "cancel", "install", "done")
 
@@ -3591,12 +3596,14 @@ def press(machine, label, spot, shot, tries):
         machine.click(*spot, *shot[:2], twice=way == WAYS[2])
 
 
-def operate_installer(machine, slow):
+def operate_installer(machine, slow, second_drive=False, label="installer"):
     """Work through the installer's pages the way a person would: read the screen,
     click the buttons, type the account. Nothing is changed in the installer's
     settings, so this is the installation a user gets with the default answers
-    and "Erase disk". -> (problems, the seconds the copying took or None)"""
+    on the page about drives (the disk, all of it for drive C); with second_drive the
+    switch for a drive D is pressed once. -> (problems, the seconds the copying took or None)"""
     account = False
+    switched = 0
     installing = finished = None
     next_button = None                      # where "Next" was: "Install" and "Done" take its place
     names = [name for name, _ in PAGES]
@@ -3614,9 +3621,9 @@ def operate_installer(machine, slow):
             looks += 1
             last_flags, last_change, tries = flags, now, 0
             if looks <= 16:
-                machine.screen("installer-%02d" % looks)
+                machine.screen("%s-%02d" % (label, looks))
                 show_text("installer, look %d" % looks, words)
-                print_picture("installer-%02d" % looks, *shot, colour=True)
+                print_picture("%s-%02d" % (label, looks), *shot, colour=True)
         buttons = button_spots(words, shot[1])
         if on["failed"]:
             return ["the installer says: Installation Failed (its messages are in the report below)"], None
@@ -3654,7 +3661,7 @@ def operate_installer(machine, slow):
             print("where its words are (x, y, width, height):")
             for word in words[:140]:
                 print("    %-24s %4d %4d %4d %3d" % (word[0][:24], word[1], word[2], word[3], word[4]))
-            print_picture("installer-stuck", *shot)
+            print_picture(label + "-stuck", *shot)
             return ["the installer stayed on one page (its text is above)"], None
         if on["users"] and not account:
             # The name box has the cursor when this page opens. Tab goes on to
@@ -3663,18 +3670,24 @@ def operate_installer(machine, slow):
             machine.type(TEST_USER + "\t\t\t" + TEST_PASSWORD + "\t" + TEST_PASSWORD)
             account = True
             time.sleep(2)
-            show_text("the account page after typing", read_screen(*machine.screen("installer-account"),
+            show_text("the account page after typing", read_screen(*machine.screen(label + "-account"),
                                                                     folder=machine.out))
             continue
-        if on["storage"] and not any(find_text(words, sign) for sign in ERASE_SIGNS):
-            # "Erase disk" is not chosen yet. Its title or its second line is
-            # clicked; either chooses it.
-            erase = [spot for phrase in ERASE_WORDS for spot in find_text(words, phrase)]
-            if erase and now - last_try > 6:
+        if on["drives"] and second_drive and not any(find_text(words, DRIVE_D_IS_ON)):
+            # The switch for a drive D is not on yet: its words are clicked (the whole row is the switch).
+            # The first look at the page may come before the page has drawn everything, so it is tried a few times.
+            spots = find_text(words, DRIVE_D_SWITCH)
+            if spots and now - last_try > 6 and switched < 5:
                 last_try = now
-                press(machine, "Erase disk", erase[0], shot, tries)
-                tries += 1
-            if erase or now - last_change < 60:
+                switched += 1
+                print("installer: pressing the switch for a drive D at %s (try %d)" % (spots[0], switched), flush=True)
+                machine.click(*spots[0], *shot[:2])
+                continue
+            if switched >= 5:
+                show_text("the page about drives, where the switch for a drive D did not take", words, most=60)
+                print_picture(label + "-drives", *shot, colour=True)
+                return ["the switch for a drive D on the installer's page about drives could not be pressed"], None
+            if spots or now - last_change < 60:
                 continue
         for label in ("install", "next"):
             if buttons.get(label):
@@ -3702,12 +3715,68 @@ def operate_installer(machine, slow):
                     installing = now
 
 
-def judge_installed(report, finished):
-    """-> the list of things in the installed system's report that are not as expected"""
+def judge_drives(report, layout):
+    """-> what is wrong with the drives an installation left, in a report from the installed system. layout "uefi-two":
+    GPT, a 512 MB boot partition (/boot/efi), drive C of 16 GB (/) and drive D, the rest (/home); "bios-one": a
+    classic table and one drive C with all the room (/). The disk of the test is 24 GB (the first two lines of the
+    drives page's defaults)."""
+    problems = []
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    gib, mib = 1024 ** 3, 1024 ** 2
+    table = re.match(r"drive layout: table (\S*); mounts (.*)$", line_of("drive layout:"))
+    if not table:
+        return ["the report does not say how the disk is laid out: " + (line_of("drive layout:") or "drive layout: missing")]
+    mounts = {target: (source, kind) for target, source, kind in re.findall(r"(\S+) (/dev/sd[a-z]\d*) (\S+);", table.group(2))}
+    sizes = {name: int(size) for name, size in re.findall(r"(\w+)=(\d+);", line_of("drive sizes:"))}
+    fstab = line_of("fstab entries:")
+    home_on = line_of("the account's home is on:")
+    if layout == "uefi-two":
+        if table.group(1) != "gpt":
+            problems.append("the disk of a PC with UEFI does not have a GPT table: " + table.group(1))
+        want = {"/": ("/dev/sda2", "ext4"), "/boot/efi": ("/dev/sda1", "vfat"), "/home": ("/dev/sda3", "ext4")}
+        if mounts != want:
+            problems.append("the drives are not mounted as asked (boot partition, C, D as /home): %s" % table.group(2))
+        if sizes.get("sda1") != 512 * mib:
+            problems.append("the boot partition is not 512 MB: %s" % sizes.get("sda1"))
+        if sizes.get("sda2") != 16 * gib:
+            problems.append("drive C is not the 16 GB the page offered: %s" % sizes.get("sda2"))
+        if not 7 * gib <= sizes.get("sda3", 0) <= 8 * gib:
+            problems.append("drive D is not the rest of the disk (about 7.5 GB): %s" % sizes.get("sda3"))
+        for entry in ("uuid / ext4;", "uuid /home ext4;", "uuid /boot/efi vfat;"):
+            if entry not in fstab:
+                problems.append("the file system table does not have %s: %s" % (entry, fstab))
+        if "/dev/sda3" not in home_on or "a file can be written there: ok" not in home_on:
+            problems.append("the account's home is not on drive D, or cannot be written to: " + home_on)
+    else:
+        if table.group(1) != "dos":
+            problems.append("the disk of an older PC does not have a classic table: " + table.group(1))
+        if mounts != {"/": ("/dev/sda1", "ext4")}:
+            problems.append("the one drive is not mounted as it should be: %s" % table.group(2))
+        if sizes.get("sda1", 0) < 23 * gib:
+            problems.append("drive C does not have all the room: %s" % sizes.get("sda1"))
+        if "sda2" in sizes:
+            problems.append("there is a second partition that was not asked for")
+        if "uuid / ext4;" not in fstab or "/home" in fstab or "/boot/efi" in fstab:
+            problems.append("the file system table is not what one drive needs: " + fstab)
+        if "a file can be written there: ok" not in home_on:
+            problems.append("the account's home cannot be written to: " + home_on)
+    return problems
+
+
+def judge_installed(report, finished, layout="uefi-two"):
+    """-> the list of things in the installed system's report that are not as expected. layout: "uefi-two" is what
+    the installation of a PC with UEFI leaves when drive C and a drive D were asked for (boot partition, C, D as
+    /home), "bios-one" what an older PC gets with drive C only"""
     problems = []
     if not finished:
         problems.append("the checks inside the installed system did not finish")
-    for wanted in ("live words on the command line: 0", "secure boot: on", "uid=1000(%s)" % TEST_USER,
+    uefi = layout.startswith("uefi")
+    for wanted in ("live words on the command line: 0", "secure boot: on" if uefi else "firmware: bios",
+                   "uid=1000(%s)" % TEST_USER,
                    "administrator account: root L", "first-start hardening: success",
                    "running labwc: 1", "running waybar: 1", "running swayidle: 1",
                    "running the password prompt program: 1", "password window open (a request is waiting): 1",
@@ -3724,6 +3793,8 @@ def judge_installed(report, finished):
     def line_of(start):
         return next((line for line in lines if line.startswith(start)), "")
 
+    # What the installation did to the disk: the page about drives chose, the disk step wrote.
+    problems += judge_drives(report, layout)
     # The screen locks by itself after 5 minutes without input, and that is
     # right; it is only wrong when it happens before.
     locked = re.match(r"screen locked: (\d+) after (\d+) seconds", line_of("screen locked:"))
@@ -3773,14 +3844,23 @@ def judge_installed(report, finished):
     return problems + judge_browser(report) + judge_updates(report, True)
 
 
-def install(iso, out):
-    """Install the image on an empty virtual disk with its own installer (UEFI,
-    Secure Boot), restart from that disk, log in and check what is there.
+def install(iso, out, firmware="uefi"):
+    """Install the image on an empty virtual disk with its own installer, restart from
+    that disk, log in and check what is there. firmware "uefi": a PC with Secure Boot,
+    drive C and a drive D (the switch on the installer's page about drives is pressed), then
+    all the checks of the installed system. "bios": an older PC, drive C only (the page's
+    own answer), then the checks of what the installation left (the layout, the start-up, the
+    account), without the tour of the programs, which does not depend on the firmware.
     -> problems"""
-    print("\n=== INSTALL TEST (UEFI with Secure Boot, empty 24 GB disk) ===", flush=True)
+    uefi = firmware == "uefi"
+    name = "install" if uefi else "install-bios"
+    tag = "" if uefi else "bios-"            # pictures of the second installation are named apart
+    layout = "uefi-two" if uefi else "bios-one"
+    print("\n=== INSTALL TEST (%s, empty 24 GB disk, %s) ===" % (
+        "UEFI with Secure Boot" if uefi else "BIOS, an older PC", "drives C and D" if uefi else "drive C only"), flush=True)
     if not shutil.which("tesseract"):
         return ["tesseract is not installed, and the test needs it to read the installer's window"]
-    disk = os.path.join(out, "install-disk.img")
+    disk = os.path.join(out, name + "-disk.img")
     with open(disk, "wb") as fh:
         fh.truncate(24 * 1024 ** 3)
     serve, public, old_version, new_version, said = update_test_source(out)
@@ -3790,7 +3870,7 @@ def install(iso, out):
         server, port = serve_folder(serve)
         if server is None:
             said = "the made-up update source could not be served"
-    machine = Machine("install", iso, out, "uefi", install_script(out, (public, port) if server else None, said),
+    machine = Machine(name, iso, out, "uefi" if uefi else "bios", install_script(out, (public, port) if server else None, said),
                       target=disk)
     try:
         slow = 1 if machine.kvm else 4
@@ -3798,7 +3878,7 @@ def install(iso, out):
         shot, seconds = wait_for_desktop(machine, 300 * slow, 90 * slow)
         if seconds is None:
             show("the screen at the end", shot)
-            print_picture("no-desktop-install", *shot)
+            print_picture(tag + "no-desktop-install", *shot)
             return ["the desktop of the live session did not appear"]
         _, problem = start_checks(machine, slow)
         if problem:
@@ -3806,14 +3886,14 @@ def install(iso, out):
         text = wait_for_serial(machine, "PERSONAL-OS-INSTALL-BEGIN", 60 * slow)
         if "PERSONAL-OS-INSTALL-BEGIN" not in text:
             return ["the installer could not be started (terminal or keyboard?)"]
-        problems, took = operate_installer(machine, slow)
+        problems, took = operate_installer(machine, slow, second_drive=uefi, label=tag + "installer")
         text = wait_for_serial(machine, "PERSONAL-OS-INSTALL-END", 5 if not problems else 30)
         print("--- what the live session reported while installing")
         print(text.split("PERSONAL-OS-INSTALL-BEGIN", 1)[1].strip()[-6000:], flush=True)
         if problems:
-            shot = machine.screen("install-failed")
+            shot = machine.screen(tag + "install-failed")
             show("the screen at the end", shot)
-            print_picture("install-failed", *shot)
+            print_picture(tag + "install-failed", *shot)
             return problems
         print("the installer finished%s" % (" (copying and setting up took %d seconds)" % took if took else ""),
               flush=True)
@@ -3825,10 +3905,10 @@ def install(iso, out):
         start = time.time()
         words, how, beat = [], None, 0
         early = []                          # what was not right on the way to the desktop
-        album = Album("installed-start", folder=machine.out)
+        album = Album(tag + "installed-start", folder=machine.out)
         while time.time() - start < 300 * slow and not how:
             time.sleep(1)                   # every second: the start-up picture shows only for a few
-            shot = machine.screen("restart")
+            shot = machine.screen(tag + "restart")
             album.look(shot)
             beat += 1
             if beat % 4:
@@ -3844,17 +3924,17 @@ def install(iso, out):
         if not how:
             show_text("the screen after the restart", words)
             show("the screen after the restart", shot)
-            print_picture("after-restart", *shot, colour=True)
+            print_picture(tag + "after-restart", *shot, colour=True)
             return ["the installed system did not reach a login screen or prompt"]
         show_text("the installed system's first screen (%d seconds after the restart)" % (time.time() - start), words)
         print("the start-up picture was seen on the way: %s" % ("yes" if album.startup_picture_seen() else "NO"),
               flush=True)
         if how == "screen":
-            print_picture("installed-login", *shot, colour=True)
+            print_picture(tag + "installed-login", *shot, colour=True)
             # A wrong password first: the screen must say so and stay.
             machine.type("not-the-password\n")
             time.sleep(9 * slow)
-            shot = machine.screen("login-refused")
+            shot = machine.screen(tag + "login-refused")
             words = read_twice(*shot, folder=machine.out)
             if desktop_is_up(*shot):
                 return ["the login screen let a wrong password in"]
@@ -3863,7 +3943,7 @@ def install(iso, out):
                   flush=True)
             if not refused:
                 show_text("the login screen after a wrong password", words)
-                print_picture("login-after-wrong", *shot, colour=True)
+                print_picture(tag + "login-after-wrong", *shot, colour=True)
                 early.append("the login screen did not say that a wrong password was wrong")
             machine.type(TEST_PASSWORD + "\n")
         else:
@@ -3871,11 +3951,11 @@ def install(iso, out):
             machine.type(TEST_USER + "\n")
             time.sleep(3 * slow)
             machine.type(TEST_PASSWORD + "\n")
-        shot, seconds = wait_for_desktop(machine, 180 * slow, label="installed-starting")
+        shot, seconds = wait_for_desktop(machine, 180 * slow, label=tag + "installed-starting")
         if seconds is None:
             show_text("the screen after logging in", read_screen(*shot, folder=machine.out))
             show("the screen after logging in", shot)
-            print_picture("after-login", *shot, colour=True)
+            print_picture(tag + "after-login", *shot, colour=True)
             return early + ["no desktop after logging in to the installed system"]
         print("desktop of the installed system seen %d seconds after logging in" % seconds, flush=True)
         desktop, problem = start_checks(machine, slow, password=TEST_PASSWORD)
@@ -3885,19 +3965,19 @@ def install(iso, out):
             return [problem]
         text = wait_for_serial_with_pictures(machine, "PERSONAL-OS-TEST-END", 600 * slow, slow)
         time.sleep(3)
-        shot = machine.screen("installed-end")
+        shot = machine.screen(tag + "installed-end")
         show("the screen at the end", shot)
-        print_picture("installed-end", *shot, colour=True)
+        print_picture(tag + "installed-end", *shot, colour=True)
         if "PERSONAL-OS-TEST-BEGIN" not in text:
             show_text("the screen at the end", read_screen(*machine.screen(""), folder=machine.out))
             return ["the checks inside the installed system did not start (did sudo accept the password?)"]
         report = text.split("PERSONAL-OS-TEST-BEGIN", 1)[1].split("PERSONAL-OS-TEST-END", 1)[0].strip()
         print("--- report from inside the installed system")
         print(report, flush=True)
-        problems = early + judge_installed(report, "PERSONAL-OS-TEST-END" in text)
+        problems = early + judge_installed(report, "PERSONAL-OS-TEST-END" in text, layout)
         if not wallpaper:
             problems.append("the wallpaper is not shown")
-        if "PERSONAL-OS-TEST-END" in text:
+        if "PERSONAL-OS-TEST-END" in text and uefi:
             problems += lock_test(machine, slow)
             about_apps = apps_test(machine, slow)
             problems += about_apps
@@ -3984,7 +4064,7 @@ def main():
     iso, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     os.makedirs(out, exist_ok=True)
     # BOOT_TESTS names the parts to run (default: all three).
-    wanted = os.environ.get("BOOT_TESTS", "").split() or ["uefi", "bios", "install"]
+    wanted = os.environ.get("BOOT_TESTS", "").split() or ["uefi", "bios", "install", "install-bios"]
     failed = 0
     never_up = False
     results = []
@@ -4002,14 +4082,16 @@ def main():
             look_closer(iso, out)
         except Exception as error:
             print("the closer look itself broke: %r" % (error,))
-    if "install" in wanted:
+    for name, firmware in (("install", "uefi"), ("install-bios", "bios")):
+        if name not in wanted:
+            continue
         if never_up:
-            results.append(("install", ["not tried: the image did not even reach its desktop"]))
+            results.append((name, ["not tried: the image did not even reach its desktop"]))
         else:
             try:
-                results.append(("install", install(iso, out)))
+                results.append((name, install(iso, out, firmware)))
             except Exception as error:
-                results.append(("install", ["the test itself broke: %r" % (error,)]))
+                results.append((name, ["the test itself broke: %r" % (error,)]))
     print("\n=== RESULTS ===")
     for name, problems in results:
         for problem in problems:

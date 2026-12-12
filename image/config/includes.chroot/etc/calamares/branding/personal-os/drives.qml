@@ -153,18 +153,18 @@ Item {
 
     Column {
         id: top
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 22 }
-        spacing: 12
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
+        spacing: 10
 
         Text {
             text: "Where should Personal OS go?"
-            font.pixelSize: 22; font.bold: true; color: page.ink
+            font.pixelSize: 20; font.bold: true; color: page.ink
         }
         Text {
             width: parent.width
             wrapMode: Text.WordWrap
             font.pixelSize: 14; color: page.soft
-            text: "Choose the disk. Then decide how much room drive C: gets (the system and your programs). " +
+            text: "Choose the disk, then decide how much room drive C: (the system and your programs) gets. " +
                   "What is left can be drive D: for your files."
         }
 
@@ -172,7 +172,7 @@ Item {
         Flickable {
             id: diskScroll
             width: parent.width
-            height: Math.min(diskList.height, 3 * 54)
+            height: Math.min(diskList.height, 3 * 50)
             contentWidth: width
             contentHeight: diskList.height
             clip: true
@@ -186,7 +186,7 @@ Item {
                     delegate: Rectangle {
                         id: card
                         width: diskList.width
-                        height: 48
+                        height: 44
                         radius: 8
                         color: index === page.current ? "#e1f1fc" : "#ffffff"
                         border.width: index === page.current ? 2 : 1
@@ -339,7 +339,7 @@ Item {
                     width: 330; wrapMode: Text.WordWrap
                     font.pixelSize: 12; color: page.soft
                     text: !page.canSplit ? "This disk is too small for two drives." :
-                          page.second ? "Drive D: gets what is left (" + page.dSize + " GB). Your documents, pictures and downloads are kept there, apart from the system." :
+                          page.second ? "Drive D: gets what is left (" + page.dSize + " GB), for your documents, pictures and downloads." :
                                         "Turn this on to keep your documents, pictures and downloads apart from the system."
                 }
             }
@@ -349,7 +349,7 @@ Item {
     // the warning that never goes away
     Rectangle {
         visible: page.usable
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 22 }
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 18 }
         height: 52; radius: 8; color: "#fdecea"; border.width: 1; border.color: "#f1b0a8"
         Text {
             anchors { fill: parent; margins: 10 }
