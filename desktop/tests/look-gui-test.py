@@ -162,9 +162,9 @@ state = look_json()
 check("looks-to-choose", ["dawn", "daylight", "midnight", "forest"], list(app.look_presets))
 check("look-in-use-is-marked", ["dawn"], [n for n, b in app.look_presets.items() if b.get_active()])
 folds = [part.get_label() for part in walk(page) if isinstance(part, Gtk.Expander)]
-want = [g["title"] for g in state["groups"] if g["id"] not in ("desktop", "clock") and any(k["group"] == g["id"] for k in state["keys"])]
+want = [g["title"] for g in state["groups"] if g["id"] not in ("desktop", "clock", "pointer") and any(k["group"] == g["id"] for k in state["keys"])]
 check("a-fold-for-every-part", want + ["Your own additions"], folds)
-check("every-setting-has-a-control", sorted(k["name"] for k in state["keys"] if k["name"] not in s.WALLPAPER_KEYS and not k["name"].startswith("clock.")),
+check("every-setting-has-a-control", sorted(k["name"] for k in state["keys"] if k["name"] not in s.WALLPAPER_KEYS and not k["name"].startswith(("clock.", "pointer."))),
       sorted(app.look_widgets))
 check("the-wallpaper-has-a-page-of-its-own", [], [row for row in ("Picture (JPEG or PNG)", "How the picture fills the screen")
                                                   if row_of(page, row) is not None])

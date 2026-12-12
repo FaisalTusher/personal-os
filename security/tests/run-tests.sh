@@ -3103,6 +3103,8 @@ start-up files hold: our picture 1, drivers that should stay out 0; graphics dri
 start-up picture: active; it stays until the next screen draws: 1
 screen locked: 0
 screen size program: exit status 0; 1 screen(s), the first now at 1280x800 (the screen itself asks for 1280x800), offers 14 size(s), says it is a virtual PC: True
+all of the memory in parts: exit status 0; 8 parts, 100 percent, 4096 MB; whole: 4096 100
+this computer counts 3900 MB for programs; the parts say the whole is 4096 MB
 picture of the screen: exit status 0; 89504e470d0a1a0a; 51234 bytes
 locking while something plays, with nothing playing: exit status 1 (1 means that nothing plays)
 update timer: enabled active
@@ -3163,6 +3165,10 @@ for what, report, uefi, with_chrome, finished in (
         ("a kind of file still names another system", good.replace("name another system: 0 of 971", "name another system: 3 of 971 (application/x-ms-ne-executable, message/x-gnu-rmail)"), True, False, True),
         ("no picture of the screen", good.replace("exit status 0; 89504e470d0a1a0a;", "exit status 1; ;"), True, False, True),
         ("a picture that is not a PNG", good.replace("89504e470d0a1a0a", "ffd8ffe000104a46"), True, False, True),
+        ("the parts of the memory do not add up to 100", good.replace("8 parts, 100 percent", "8 parts, 99 percent"), True, False, True),
+        ("the parts of the memory do not add up to their whole", good.replace("100 percent, 4096 MB;", "100 percent, 4090 MB;"), True, False, True),
+        ("the whole of the memory is not what the computer has", good.replace("the whole is 4096 MB", "the whole is 9000 MB"), True, False, True),
+        ("no word about the memory in parts", good.replace("all of the memory in parts: exit status 0; 8 parts, 100 percent, 4096 MB; whole: 4096 100\n", ""), True, False, True),
         ("the lock thinks that something plays", good.replace("with nothing playing: exit status 1", "with nothing playing: exit status 0"), True, False, True),
         ("no word about what plays", good.replace("locking while something plays, with nothing playing: exit status 1 (1 means that nothing plays)\n", ""), True, False, True),
         ("login screen in the live session", good.replace("login manager: inactive", "login manager: active"), True, False, True),
@@ -3249,6 +3255,10 @@ the file manager says another word for a program: web browser: the file manager'
 a kind of file still names another system: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
 no picture of the screen: the program for a picture of the screen made no picture
 a picture that is not a PNG: the program for a picture of the screen made no picture
+the parts of the memory do not add up to 100: the parts of the memory in Apps and memory do not add up: all of the memory in parts: exit status 0; 8 parts, 99 percent, 4096 MB; whole: 4096 100
+the parts of the memory do not add up to their whole: the parts of the memory in Apps and memory do not add up: all of the memory in parts: exit status 0; 8 parts, 100 percent, 4090 MB; whole: 4096 100
+the whole of the memory is not what the computer has: the whole of the memory in Apps and memory is not what this computer has: this computer counts 3900 MB for programs; the parts say the whole is 9000 MB
+no word about the memory in parts: Apps and memory did not tell all of the memory in parts
 the lock thinks that something plays: the lock thinks that something plays when nothing does
 no word about what plays: the lock thinks that something plays when nothing does
 login screen in the live session: not seen: login manager: inactive

@@ -1096,6 +1096,17 @@ MADEUP
     printf 'FAIL greeter-gui\n%s\n' "$gui_bad"
   fi
   check greeter-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
+  # The Apps and memory window: all of the memory in parts that add up to 100 %, on a made-up computer
+  mkdir -p "$G/tasks"
+  gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" timeout 300 xvfb-run -a -s "-screen 0 1280x1400x24" "$GUIPY" \
+    "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" "$G/tasks" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | grep -v '^tasks-gui-test: all passed' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL tasks-gui\n%s\n' "$gui_bad"
+  fi
+  check tasks-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 70 ] && echo yes || echo no)"
   # Make a USB stick: the real window and the real writer, in a made-up computer (plain files for the sticks)
   mkdir -p "$G/usb"
   gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" timeout 240 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/usb-gui-test.py" \
@@ -1287,7 +1298,7 @@ check apps-conf-lines "" "$(grep -v '^#' "$REPO/desktop/data/apps.conf" | grep -
 check apps-conf-values "55 65 15 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
 # the desktop starts its apps through it, and is not itself among them
 check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$T/made/.config/fuzzel/fuzzel.ini")"
-check rail-uses-the-runner 10 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$T/made/.config/waybar/config")"
+check rail-uses-the-runner 11 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$T/made/.config/waybar/config")"
 check menu-uses-the-runner 5 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
 check desktop-itself-not-an-app 0 "$(grep -c 'personal-os-run' "$INC/etc/skel/.config/labwc/autostart" "$BIN/personal-os-desktop" | awk -F: '{s += $2} END {print s}')"
 check session-manager-may-share-out-the-processor 1 "$(grep -c '^Delegate=pids memory cpu$' "$INC/etc/systemd/system/user@.service.d/10-personal-os-apps.conf")"
@@ -1663,6 +1674,17 @@ check tasks-needs-a-name 2 "$(tasks --sleep >/dev/null 2>&1; echo $?)"
 check tasks-unknown-option 2 "$(tasks --sideways >/dev/null 2>&1; echo $?)"
 check_has tasks-help "$(tasks --help)" 'only stopped when its windows could be put away first'
 nodesk
+
+# all of the memory, in parts that add up to the whole (100 %): made-up copies of the kernel's files (see memory-test.py)
+memory_out=$(timeout 120 python3 "$HERE/memory-test.py" "$BIN/personal-os-tasks" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$memory_out" | grep -c '^ok ')))
+memory_bad=$(printf '%s\n' "$memory_out" | grep -v '^ok ' | grep -v '^memory-test: all passed' | head -n 40)
+if [ -n "$memory_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL memory-parts\n%s\n' "$memory_bad"
+fi
+check memory-parts-ran-all-its-checks yes "$([ "$(printf '%s\n' "$memory_out" | grep -c '^ok ')" -ge 90 ] && echo yes || echo no)"
+check tasks-help-tells-about-the-parts yes "$(tasks --help | grep -q -e '--memory' && echo yes || echo no)"
 
 # it is reachable: the rail's dial, the dial on every window's title, the desktop's menu, the launcher
 check rail-has-the-dial 1 "$(grep -c '"on-click": "personal-os-run personal-os-tasks"' "$T/made/.config/waybar/config")"
@@ -2070,12 +2092,12 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
-  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
   check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi
