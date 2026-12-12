@@ -57,6 +57,17 @@ def tile(a, b, glyph, gradient=None):
 
 
 BATTERY = '<rect x="3" y="8" width="16" height="8" rx="2.2"/><path d="M21 10.8v2.4"/>'
+
+
+def bar(width, colour):
+    """what is in the battery: a bar inside the outline, 11.6 wide when it is full"""
+    return '<rect x="5.2" y="10.2" width="%s" height="3.6" rx="0.8" fill="%s" stroke="none"/>' % (width, colour)
+
+
+# a battery that is all one colour (it is being charged, or it is full), and the mark that is cut out of it in the dark of the rail
+BATTERY_SOLID = ('<rect x="3" y="8" width="16" height="8" rx="2.2" fill="%s" stroke="%s"/><path d="M21 10.8v2.4" stroke="%s"/>'
+                 % (GOOD, GOOD, GOOD))
+BOLT = '<path d="M12.4 9.2l-2.8 3.2h3.6l-2.8 3.2" stroke-width="1.5" stroke="%s"/>'
 # A dial: what is using the computer (the rail's button and the one at the left of every window's title)
 DIAL = '<path d="M4.6 16.4a8.4 8.4 0 1 1 14.8 0"/><path d="M12 14.2l3.6-4.4"/><circle cx="12" cy="14.6" r="1.1" fill="%s"/>'
 WAVES = '<path d="M3.5 9.5a12.5 12.5 0 0 1 17 0M6.6 12.9a8 8 0 0 1 10.8 0M9.6 16.2a3.6 3.6 0 0 1 4.8 0'
@@ -77,9 +88,20 @@ SHELL = {
     "net-off": line(WAVES + 'M4.5 4.5l15 15"/>', MUTED),
     "vol": line(SPEAKER + 'M15 9.2a4 4 0 0 1 0 5.6M17.6 6.6a7.6 7.6 0 0 1 0 10.8"/>'),
     "vol-muted": line(SPEAKER + 'M15.5 9.5l5 5M20.5 9.5l-5 5"/>', MUTED),
-    "battery": line(BATTERY + '<rect x="5.2" y="10.2" width="8" height="3.6" rx="0.8" fill="%s" stroke="none"/>' % TEXT),
-    "battery-charging": line(BATTERY + '<path d="M11.8 9.4l-2.6 3h3.6l-2.6 3" stroke="%s"/>' % GOOD),
-    "battery-low": line(BATTERY + '<rect x="5.2" y="10.2" width="2.6" height="3.6" rx="0.8" fill="%s" stroke="none"/>' % BAD),
+    "battery": line(BATTERY + bar(8, TEXT)),
+    # on battery: a quarter, a half, three quarters, full; running low (amber) and nearly gone (red)
+    "battery-25": line(BATTERY + bar(2.9, TEXT)),
+    "battery-50": line(BATTERY + bar(5.8, TEXT)),
+    "battery-75": line(BATTERY + bar(8.7, TEXT)),
+    "battery-100": line(BATTERY + bar(11.6, TEXT)),
+    "battery-warn": line(BATTERY + bar(2.9, WARN)),
+    "battery-low": line(BATTERY + bar(2.6, BAD)),
+    # with the charger: charging (green, a bolt), full (green, a tick), connected but nothing goes in (amber outline and bolt),
+    # connected and still going down (red outline and bolt)
+    "battery-charging": line(BATTERY_SOLID + BOLT % INK),
+    "battery-full": line(BATTERY_SOLID + '<path d="M8.6 12.2l2.3 2.3 4.5-4.7" stroke-width="1.6" stroke="%s"/>' % INK),
+    "battery-hold": line(BATTERY + BOLT % WARN, WARN),
+    "battery-weak": line(BATTERY + BOLT % BAD, BAD),
     "power": line('<path d="M12 3.5v8M7 6.2a8 8 0 1 0 10 0"/>'),
     "settings": line('<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/>'
                      '<circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>'),

@@ -416,7 +416,7 @@ words("text.network.wired", "[ifname]  [ipaddr]", "Network: cable", places=("ifn
 words("text.network.wifi", "[essid]  [signal]%", "Network: Wi-Fi", places=("essid", "signal"))
 words("text.sound", "Volume [volume]%  (scroll to change, click to mute, right-click for more)", "Sound",
       places=("volume",))
-words("text.battery", "Battery [capacity]%", "Battery", places=("capacity",))
+words("text.battery", "[summary]", "Battery", places=("summary", "state", "capacity", "time"))
 words("text.dial", "Apps and memory: [used] of [total] GB in use", "Memory dial", places=("used", "total"))
 
 group("pointer", "Mouse and touchpad", "How fast the pointer follows the hand, from -1 (slowest) to 1 (fastest); 0 is what "
@@ -1226,10 +1226,11 @@ def derive(v, title, icons):
 # ---- the rail's own settings file (waybar reads JSON) ------------------------------
 
 def waybar_text(key, text):
-    """a text for the rail, written the way waybar wants it: its braces doubled, [words] filled in"""
+    """a text for the rail, written the way waybar wants it: its braces doubled, [words] filled in (the words that
+    waybar does not know are left as they are: a program of ours fills them, as for the battery)"""
     out = text.replace("{", "{{").replace("}", "}}")
     for word in key.places:
-        out = out.replace("[%s]" % word, PLACEHOLDERS[word])
+        out = out.replace("[%s]" % word, PLACEHOLDERS.get(word, "[%s]" % word))
     return out
 
 
@@ -1298,8 +1299,15 @@ def rail_json(v, d, hook):
                                        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
                                        "on-click-right": run_("personal-os-settings sound")}, **tip("text.sound")))
         elif item == "battery":
-            module("battery", dict({"format": " ", "format-charging": " ", "states": {"warning": 20, "critical": 10}},
-                                   **tip("text.battery")))
+            # a program of ours says what the battery and the charger are doing (the panel's own battery module cannot say
+            # "connected but not charging"); it says nothing at all on a computer without a battery, and then the button
+            # is not there. It looks again every few seconds and at once when the charger comes or goes (signal 9).
+            command = "personal-os-battery rail"
+            if tips and v["text.battery"] != KEYS["text.battery"].default:
+                command += " --tip " + shell_word(v["text.battery"])
+            module("custom/battery", {"format": " ", "exec": command, "return-type": "json", "interval": 10, "signal": 9,
+                                      "tooltip": tips, "hide-empty-text": True,
+                                      "on-click": run_("personal-os-settings power")})
         elif item == "updates":
             # shown only while there is something to tell (the program says nothing in its text otherwise)
             module("custom/updates", {"format": " ", "exec": "personal-os-update badge", "return-type": "json",
@@ -1491,6 +1499,14 @@ def start_screen():
         return
     quiet(["personal-os-screen", "start"])
     quiet(["personal-os-screen", "follow"], wait=False)
+
+
+def start_battery_watch():
+    """The notices about the charger and the battery (personal-os-battery watch): in the background, one at a time, and
+    it ends at once on a computer that has no battery. Not in the live session: nothing there is worth a notice."""
+    if not in_session() or not shutil.which("personal-os-battery"):
+        return
+    quiet(["personal-os-battery", "watch"], wait=False)
 
 
 def start_browser_offer():
@@ -1993,6 +2009,7 @@ def cmd_start(_args):
             quiet(["labwc", "--reconfigure"])
     show_wallpaper(values)
     start_idle(values)
+    start_battery_watch()
     start_browser_offer()
     return 0
 

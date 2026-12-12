@@ -14,7 +14,7 @@
     "wlr/taskbar",
     "network",
     "pulseaudio",
-    "battery",
+    "custom/battery",
     "custom/updates",
     "memory",
     "custom/settings",
@@ -78,14 +78,15 @@
     "on-click-right": "personal-os-run personal-os-settings sound",
     "tooltip-format": "Volume {volume}%  (scroll to change, click to mute, right-click for more)"
   },
-  "battery": {
+  "custom/battery": {
     "format": " ",
-    "format-charging": " ",
-    "states": {
-      "warning": 20,
-      "critical": 10
-    },
-    "tooltip-format": "Battery {capacity}%"
+    "exec": "personal-os-battery rail",
+    "return-type": "json",
+    "interval": 10,
+    "signal": 9,
+    "tooltip": true,
+    "hide-empty-text": true,
+    "on-click": "personal-os-run personal-os-settings power"
   },
   "custom/updates": {
     "format": " ",

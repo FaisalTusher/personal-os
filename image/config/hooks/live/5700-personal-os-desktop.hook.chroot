@@ -10,7 +10,7 @@ stop() {
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
          personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface \
-         personal-os-usb personal-os-usb-write; do
+         personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
@@ -38,6 +38,12 @@ python3 /usr/local/bin/personal-os-settings --help >/dev/null || stop "the Setti
 python3 /usr/local/bin/personal-os-tasks --help >/dev/null || stop "the Apps and memory program does not run."
 python3 /usr/local/bin/personal-os-usb --help >/dev/null || stop "the Make a USB stick program does not run."
 python3 -I /usr/local/bin/personal-os-usb-write --help >/dev/null || stop "the program that writes USB sticks does not run."
+python3 /usr/local/bin/personal-os-brightness --help >/dev/null || stop "the program that sets the brightness does not run."
+python3 /usr/local/bin/personal-os-battery --help >/dev/null || stop "the program that tells what the battery does does not run."
+# ... and the pictures it names: a state of the battery with no picture would leave the rail's button empty.
+for f in battery battery-25 battery-50 battery-75 battery-100 battery-warn battery-low battery-charging battery-full battery-hold battery-weak mouse bluetooth; do
+  [ -s "/usr/share/personal-os/shell/$f.png" ] || stop "the picture $f.png is not in the image."
+done
 # What may write a stick is a polkit action that always asks for the password (see the audit's check of the actions).
 grep -q 'org.personal-os.usb-write' /usr/share/polkit-1/actions/org.personal-os.policy ||
   stop "the password action for writing USB sticks is not in the image."

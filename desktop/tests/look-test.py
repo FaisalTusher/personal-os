@@ -966,6 +966,30 @@ def rail_tests():
     config = json.load(open(cfg(home, "waybar", "config")))
     ok("tooltips-off", config["custom/orb"]["tooltip"] is False and "tooltip-format" not in config["custom/orb"] and
        config["network"]["tooltip"] is False)
+    # the battery button: a program of ours says what the battery and the charger do; the words of the tooltip are its own
+    # default (the whole sentence) unless a person wrote others, which the program is then given, quoted for the shell
+    setup(home, "reset", "all")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    eq("battery-button-is-the-program", {"format": " ", "exec": "personal-os-battery rail", "return-type": "json", "interval": 10, "signal": 9,
+                                         "tooltip": True, "hide-empty-text": True, "on-click": "personal-os-run personal-os-settings power"},
+       config["custom/battery"])
+    ok("battery-is-not-the-panels-own-module-any-more", "battery" not in config and "battery" not in things(config))
+    setup(home, "set", "text.battery", "It's [capacity]% ([state]) [time] - [summary]")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    eq("battery-words-are-given-to-the-program", "personal-os-battery rail --tip 'It'\\''s [capacity]% ([state]) [time] - [summary]'",
+       config["custom/battery"]["exec"])
+    setup(home, "set", "rail.tooltips", "no")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    ok("battery-without-tooltips-says-nothing-and-is-not-asked-for-words", config["custom/battery"]["tooltip"] is False and
+       "--tip" not in config["custom/battery"]["exec"], config["custom/battery"])
+    setup(home, "reset", "all")
+    css = read(cfg(home, "waybar", "style.css"))
+    for state in ("lvl-25", "lvl-50", "lvl-75", "lvl-100", "warning", "critical", "charging", "full", "hold", "weak", "none"):
+        ok("battery-style-for-%s" % state, "#custom-battery.%s" % state in css, state)
+    for picture in ("battery-25", "battery-50", "battery-75", "battery-100", "battery-warn", "battery-low", "battery-charging", "battery-full",
+                    "battery-hold", "battery-weak", "battery"):
+        ok("battery-picture-%s-is-there" % picture, os.path.isfile(os.path.join(ICONS, picture + ".png")), picture)
+        ok("battery-style-uses-picture-%s" % picture, "/%s.png" % picture in css, picture)
     # the memory dial's two levels
     setup(home, "reset", "all")
     setup(home, "set", "rail.dial.tight", "70", "rail.dial.full", "85")
@@ -985,7 +1009,7 @@ def bar_tests():
     eq("bar-touches-the-edge", 0, config["margin-bottom"])
     ok("bar-has-one-margin-only", [k for k in config if k.startswith("margin-")] == ["margin-bottom"], sorted(config))
     eq("bar-start", ["custom/orb", "custom/files", "custom/web", "custom/terminal", "wlr/taskbar"], config["modules-left"])
-    eq("bar-end", ["network", "pulseaudio", "battery", "custom/updates", "memory", "custom/settings", "clock#hour", "clock#minute"],
+    eq("bar-end", ["network", "pulseaudio", "custom/battery", "custom/updates", "memory", "custom/settings", "clock#hour", "clock#minute"],
        config["modules-right"])
     eq("bar-has-nothing-in-the-middle", [], config["modules-center"])
     css = read(cfg(home, "waybar", "style.css"))
@@ -1843,6 +1867,24 @@ def start_tests():
     run(home, "start", session=True)
     time.sleep(0.3)
     lacks("start-without-the-browser-program-no-offer", calls(), r"personal-os-browser")
+    # the notices about the charger and the battery are started in the background in a desktop session (the program ends at
+    # once on a computer without a battery, and runs once at a time)
+    watchbin = os.path.join(TMP, "watchbin")
+    os.makedirs(watchbin, exist_ok=True)
+    write(os.path.join(watchbin, "personal-os-battery"), '#!/bin/sh\necho "personal-os-battery $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(watchbin, "personal-os-battery"), 0o755)
+    with_watch = {"PATH": watchbin + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_watch)
+    ok("start-watches-the-battery-in-a-session", wait_for_call(r"^personal-os-battery watch$"), calls())
+    clear_calls()
+    run(home, "start", extra=with_watch)
+    time.sleep(0.3)
+    lacks("start-without-a-desktop-no-battery-watch", calls(), r"personal-os-battery")
+    clear_calls()
+    run(home, "start", session=True)
+    time.sleep(0.3)
+    lacks("start-without-the-battery-program-no-watch", calls(), r"personal-os-battery")
     # a wallpaper chosen is the one shown
     setup(home, "reset", "lock.timeout")
     setup(home, "wallpaper", MINE_PNG)

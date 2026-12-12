@@ -1065,6 +1065,17 @@ MADEUP
     printf 'FAIL settings-gui-pointer\n%s\n' "$gui_bad"
   fi
   check settings-gui-pointer-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 40 ] && echo yes || echo no)"
+  # ---- 7j. Settings: the battery card of the Power page (a made-up personal-os-battery) ----
+  mkdir -p "$G/battery"
+  gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 240 xvfb-run -a -s "-screen 0 1280x1000x24" "$GUIPY" "$HERE/battery-gui-test.py" "$BIN/personal-os-settings" "$G/battery" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-battery\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-battery-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 45 ] && echo yes || echo no)"
   # The login screen's password box and a key that is held down (or seems to be): one letter for each tap
   gui=$(timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/greeter-gui-test.py" "$BIN/personal-os-greeter" 2>&1)
   PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
@@ -1973,6 +1984,20 @@ check brightness-keys-use-the-program 2 "$(grep -c '<command>personal-os-brightn
 check brightness-keys-do-not-pick-one-backlight-any-more 0 "$(grep -c '<command>brightnessctl' "$RC")"
 check brightness-package-brightnessctl 1 "$(grep -cx brightnessctl "$REPO/image/config/package-lists/personal-os.list.chroot")"
 
+# ---- 8f3. the battery and the charger: personal-os-battery ---------------------------------------------------
+# (a made-up folder of power sources, made-up notify-send and pkill; the checks are in battery-test.py)
+battery_out=$(timeout 300 "$PY" "$HERE/battery-test.py" "$BIN/personal-os-battery" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$battery_out" | grep -c '^ok ')))
+battery_bad=$(printf '%s\n' "$battery_out" | grep -v '^ok ' | head -n 40)
+if [ -n "$battery_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL battery-program\n%s\n' "$battery_bad"
+fi
+check battery-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$battery_out" | grep -c '^ok ')" -ge 120 ] && echo yes || echo no)"
+check battery-program-is-shipped yes "$([ -x "$BIN/personal-os-battery" ] && echo yes || echo no)"
+check battery-pictures-are-shipped "" "$(for f in battery battery-25 battery-50 battery-75 battery-100 battery-warn battery-low battery-charging battery-full battery-hold battery-weak; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done)"
+check battery-rail-button-is-the-program yes "$(grep -q '"exec": "personal-os-battery rail"' "$REPO/desktop/tests/data/waybar-default.json" && echo yes || echo no)"
+
 # ---- 8g. the mouse pointers: a set of Personal OS's own, which is the system's own ------------------
 # (cursor-check.py reads every file the way the pointer library of the system does, and counts its own checks)
 CURSORS=$INC/usr/share/icons/PersonalOS
@@ -2014,12 +2039,12 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
-  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
   check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi

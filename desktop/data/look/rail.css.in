@@ -52,6 +52,22 @@ window#waybar { @_window_style@ }
 #battery { background-size: @rail.icon:px@; @_small_dims@ background-image: url("@_icons@/battery.png"); }
 #battery.charging, #battery.plugged { background-image: url("@_icons@/battery-charging.png"); }
 #battery.warning:not(.charging), #battery.critical:not(.charging) { background-image: url("@_icons@/battery-low.png"); }
+/* The battery: personal-os-battery gives the button its classes. On battery it is a quarter, a half, three quarters or full,
+   amber when it is getting low and red when it is nearly gone; with the charger it is green with a bolt (charging) or a tick
+   (full), amber with a bolt (connected, and nothing goes in) or red with a bolt (connected, and still going down). On a
+   computer without a battery the program says nothing and the button is not there. */
+#custom-battery { background-size: @rail.icon:px@; @_small_dims@ background-image: url("@_icons@/battery.png"); }
+#custom-battery.lvl-25 { background-image: url("@_icons@/battery-25.png"); }
+#custom-battery.lvl-50 { background-image: url("@_icons@/battery-50.png"); }
+#custom-battery.lvl-75 { background-image: url("@_icons@/battery-75.png"); }
+#custom-battery.lvl-100 { background-image: url("@_icons@/battery-100.png"); }
+#custom-battery.warning { background-image: url("@_icons@/battery-warn.png"); }
+#custom-battery.critical { background-image: url("@_icons@/battery-low.png"); }
+#custom-battery.charging { background-image: url("@_icons@/battery-charging.png"); }
+#custom-battery.full { background-image: url("@_icons@/battery-full.png"); }
+#custom-battery.hold, #custom-battery.plugged { background-image: url("@_icons@/battery-hold.png"); }
+#custom-battery.weak { background-image: url("@_icons@/battery-weak.png"); }
+#custom-battery.none { background-image: none; background-color: transparent; min-width: 0; min-height: 0; margin: 0; padding: 0; }
 /* Updates: a mark that is there only when something is ready (the panel hides the module while the update
    program's text is empty, which is what "hide-empty-text" in its settings says), and another when a
    restart finishes the job. The rule for the idle class is for a panel program that does not know that

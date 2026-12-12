@@ -81,6 +81,7 @@ CLOCK_DESIGNS = (("stacked", "Digits", "The hour above the minutes"),
 RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
 POWER = shlex.split(os.environ.get("PERSONAL_OS_POWER", "personal-os-power"))
 BRIGHTNESS = shlex.split(os.environ.get("PERSONAL_OS_BRIGHTNESS", "personal-os-brightness"))
+BATTERY = shlex.split(os.environ.get("PERSONAL_OS_BATTERY", "personal-os-battery"))
 PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
          ("pointer", "Mouse and touchpad", "mouse"), ("wallpaper", "Wallpaper", "wallpaper"), ("clock", "Clock", "clock"), ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"),
          ("about", "About", "about"))
@@ -838,6 +839,34 @@ def rgba_hex(red, green, blue):
     return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(part * 255)))) for part in (red, green, blue))
 
 
+def battery_facts(text):
+    """What "personal-os-battery status --json" said -> its facts (a dict) when this computer has a battery and the answer
+    is whole and sane; None on a computer without a battery or when the answer is anything else"""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("present") is not True:
+        return None
+    percent = data.get("percent")
+    if not isinstance(percent, int) or isinstance(percent, bool) or not 0 <= percent <= 100:
+        return None
+    facts = {"percent": percent}
+    for name in ("words", "detail", "summary", "time"):
+        value = data.get(name, "")
+        if not isinstance(value, str) or len(value) > 300 or re.search(r"[\x00-\x08\x0b-\x1f\x7f]", value):
+            return None
+        facts[name] = value
+    if not facts["words"]:
+        return None
+    icon = data.get("icon", "battery")
+    facts["icon"] = icon if isinstance(icon, str) and re.fullmatch(r"[a-z0-9-]{1,32}", icon) else "battery"
+    for name in ("health", "limit"):
+        value = data.get(name)
+        facts[name] = value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100 else None
+    return facts
+
+
 def pointer_speed(text):
     """What "personal-os-look get pointer.mouse.speed" printed -> the number, from -1 to 1 (0 when it is anything else)"""
     try:
@@ -907,6 +936,8 @@ class Settings:
         self.updates_timer = None
         self.updates_shown = None       # the status the page was drawn from
         self.pointer_state = None       # the Mouse and touchpad page: changes waiting for their moment
+        self.power_timer = None         # the Power page looks at the battery again every few seconds
+        self.power_parts = None         # ... and these are the parts of its battery card that change
         self.look_state = None          # what the look tool said last (see fill_look)
         self.look_widgets = {}          # setting name -> its controls
         self.look_loading = False       # controls are being put to a value, not used
@@ -1135,6 +1166,9 @@ class Settings:
         if self.updates_timer is not None and entry.page != "updates":
             self.GLib.source_remove(self.updates_timer)
             self.updates_timer = None
+        if self.power_timer is not None and entry.page != "power":
+            self.GLib.source_remove(self.power_timer)
+            self.power_timer = None
         getattr(self, "fill_" + entry.page)(self.page_boxes[entry.page])
         self.page_boxes[entry.page].show_all()
 
@@ -2728,11 +2762,72 @@ class Settings:
         self.heading(box, "Power", "Lock the screen, leave this session, or switch the computer off. They are kept here, "
                                    "out of the way, so that one slip of the pointer cannot end your work. "
                                    "Ctrl + Alt + Delete shows the same four in a short list.")
+        status, text = run(BATTERY + ["status", "--json"], timeout=8)
+        found = battery_facts(text) if status == 0 else None
+        if self.power_timer is not None:
+            self.GLib.source_remove(self.power_timer)
+            self.power_timer = None
+        self.power_parts = None
+        if found is not None:
+            self.battery_card(box, found)
+            self.heading_small(box, "Leave this session, or switch off", "")
         card = self.card(box)
         for word, title, below, button_label, question in self.POWER_WORDS:
             button = Gtk.Button(label=button_label)
             button.connect("clicked", lambda _b, w=word: self.on_power(w))
             self.row(card, title, below, button)
+
+    def battery_card(self, box, facts):
+        """What the battery and the charger are doing, in words, kept up to date for as long as the page is open"""
+        Gtk = self.Gtk
+        self.heading_small(box, "Battery", "")
+        card = self.card(box)
+        right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        image = self.picture(facts["icon"] + ".png", 28)
+        percent = self.label("", "name", wrap=False)
+        right.pack_start(percent, False, False, 0)
+        right.pack_start(image, False, False, 0)
+        line, under = self.row(card, facts["words"], facts["detail"] or " ", right)       # (a line with words is shown: the words can come later)
+        title = line.words.get_children()[0]
+        extra = self.label("", "muted")
+        line.words.pack_start(extra, False, False, 0)
+        parts = self.power_parts = {"title": title, "under": under, "percent": percent, "image": image, "extra": extra,
+                                    "icon": None, "row": line}
+        self.battery_show(facts)
+
+        def tick():
+            if self.stack.get_visible_child_name() != "power":
+                self.power_timer = None
+                return False
+
+            def done(result, parts=parts):
+                code, said = result
+                fresh = battery_facts(said) if code == 0 else None
+                if fresh is not None and self.power_parts is parts:
+                    self.battery_show(fresh)
+            self.background(lambda: run(BATTERY + ["status", "--json"], timeout=8), done)
+            return True
+        self.power_timer = self.GLib.timeout_add_seconds(5, tick)
+
+    def battery_show(self, facts):
+        """put what the battery says into the card (the words, the percentage, the picture, the health)"""
+        parts = self.power_parts
+        parts["title"].set_text(facts["words"])
+        parts["under"].set_text(facts["detail"])
+        parts["under"].set_visible(bool(facts["detail"]))
+        parts["percent"].set_text("%d%%" % facts["percent"])
+        if parts["icon"] != facts["icon"]:
+            fresh = self.picture(facts["icon"] + ".png", 28)
+            if fresh.get_pixbuf() is not None:
+                parts["image"].set_from_pixbuf(fresh.get_pixbuf())
+            parts["icon"] = facts["icon"]
+        more = []
+        if facts["health"] is not None:
+            more.append("The battery holds %d%% of what it held when it was new." % facts["health"])
+        if facts["limit"] is not None:
+            more.append("It is set to charge only up to %d%%, to last longer." % facts["limit"])
+        parts["extra"].set_text("\n".join(more))
+        parts["extra"].set_visible(bool(more))
 
     def on_power(self, word):
         """One of the four: after a question when it ends something, then the program that does it"""
