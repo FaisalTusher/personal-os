@@ -70,6 +70,7 @@ click() { # NAME
 }
 
 last_choice() { grep 'personal-os: drives chosen' "$LOG" | tail -n 1 | sed 's/.*personal-os: //'; }
+choice_file() { tr '\n' ' ' < /run/personal-os-install/choice.ini 2>/dev/null; }   # what the page left for the step
 
 step "A. the disk step: real tools, Debian's own later steps"
 python3 "$REPO/desktop/tests/installer-step-check.py" "$STEP/main.py" || FAILS=$((FAILS + 1))
@@ -141,13 +142,29 @@ case $(last_choice) in
   *"/dev/nvme0n1"*"D 1"*) pass "the best disk is chosen at first, with a drive D" ;;
   *) fail "the first choice is not the internal disk with a drive D: $(last_choice)" ;;
 esac
+echo "--- the file the page left for the step: $(choice_file)"
+case $(choice_file) in
+  *"[drives]"*"device=/dev/nvme0n1"*"secondDrive=true"*) pass "the page left its first choice in the file" ;;
+  *) fail "the page left no usable choice in the file: $(choice_file)" ;;
+esac
 click toggle; shot installer-2-without-d
 case $(last_choice) in *"D 0 GB"*) pass "the switch takes drive D away" ;; *) fail "the switch did not take drive D away: $(last_choice)" ;; esac
+case $(choice_file) in *"secondDrive=false"*) pass "the file follows the switch" ;; *) fail "the file did not follow the switch: $(choice_file)" ;; esac
 click toggle; click minus; click minus; shot installer-3-smaller-c
 case $(last_choice) in *"D 1"*) pass "drive D is back after the switch is pressed again" ;; *) fail "drive D is not back: $(last_choice)" ;; esac
+case $(choice_file) in *"secondDrive=true"*) pass "the file follows the switch again" ;; *) fail "the file did not follow the switch again: $(choice_file)" ;; esac
+size_before=$(choice_file | sed -n 's/.*systemGiB=\([0-9]*\).*/\1/p')
 click plus; click plus; click plus
 shot installer-4-bigger-c
 echo "--- what the page chose at last: $(last_choice)"
+echo "--- the file the page left for the step: $(choice_file)"
+size_after=$(choice_file | sed -n 's/.*systemGiB=\([0-9]*\).*/\1/p')
+if [ -n "$size_before" ] && [ -n "$size_after" ] && [ "$size_after" -eq $((size_before + 15)) ]; then
+  pass "three presses of the plus button made drive C 15 GB bigger in the file ($size_before to $size_after)"
+else
+  fail "the file did not follow the size buttons (before: ${size_before:-none}, after: ${size_after:-none})"
+fi
+ls -la /run/personal-os-install
 
 step "the installer's own window and buttons"
 xdotool search --onlyvisible --name '.' 2>/dev/null | while read -r w; do echo "$w $(xdotool getwindowname "$w" 2>/dev/null) $(xdotool getwindowgeometry "$w" 2>/dev/null | tr '\n' ' ')"; done | head -n 12
@@ -170,8 +187,10 @@ fi
 sleep 2
 shot installer-5-after-install
 grep -E 'disk step|Starting job|personal-os-disk|ERROR|Installation' "$LOG" | tail -n 20 | cut -c 1-300
-if grep -q 'disk step: The disk you chose' "$LOG" || grep -q 'disk step: The disk is not there' "$LOG" || grep -q 'is not in this computer' "$LOG"; then
+if grep -q 'disk step: The disk you chose' "$LOG" || grep -q 'is not in this computer' "$LOG"; then
   pass "the step ran, read the page's choice and refused a disk that is not there"
+elif grep -q 'disk step: The page about drives was not filled in' "$LOG"; then
+  fail "the step ran but found no choice in the page's file"
 else
   fail "the step did not run (or did not say what it should)"
 fi

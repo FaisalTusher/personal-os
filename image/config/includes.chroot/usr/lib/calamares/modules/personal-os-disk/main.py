@@ -3,8 +3,9 @@
 #
 # The installer's own partition page is replaced by a page of ours (drives.qml in the installer's
 # look): the person picks a disk, says how big drive C (the system) should be, and whether the rest is
-# drive D (their files). That page only writes the choice into the installer's shared store. This file is
-# the step that acts on it, in the part of the installation that changes the disk:
+# drive D (their files). That page only writes the choice into a small file (choice.ini, in the folder that
+# the launcher makes for the installer). This file is the step that acts on it, in the part of the
+# installation that changes the disk:
 #
 #   1. read the choice and check it against the disks that are really there; the disk that the
 #      installer itself runs from is refused whatever the choice says,
@@ -26,6 +27,7 @@
 #         main.py --disks             the list of disks, as JSON
 #         main.py --plan FIRMWARE BYTES SECTOR SYSTEM_GB SECOND   the plan for one disk, as JSON
 
+import configparser
 import json
 import os
 import re
@@ -40,6 +42,8 @@ except ImportError:          # the launcher and the tests
 
 MIB = 1 << 20
 GIB = 1 << 30
+
+CHOICE_FILE = "/run/personal-os-install/choice.ini"   # written by the page about drives
 
 BOOT_BYTES = 512 * MIB            # the boot partition of a UEFI PC
 GAP_BYTES = 1 * MIB               # the boot gap of a BIOS PC with a GPT table
@@ -382,18 +386,40 @@ def partition_paths(disk, count, do, wait=60):
     raise DiskError("The disk could not be set up", "The new drives did not show up on %s." % disk)
 
 
+def read_choice(path):
+    """-> (device, system GB, second drive?) from the file the page writes, or None when the file is missing
+    or does not say all three. (Qt writes it in the usual settings form: [drives] device=... systemGiB=...
+    secondDrive=true; a word may be in quotation marks.)"""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read(20000)
+    except OSError:
+        return None
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.optionxform = str.lower
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return None
+    if not parser.has_section("drives"):
+        return None
+    values = {key: value.strip().strip('"') for key, value in parser.items("drives")}
+    device = values.get("device", "")
+    if not device or not values.get("systemgib", "").strip().lstrip("-").isdigit():
+        return None
+    return device, int(values["systemgib"]), values.get("seconddrive", "").lower() in ("true", "1", "yes")
+
+
 def run():
     """The step. Returns None when it worked, or (title, text) when it did not."""
     gs = libcalamares.globalstorage
     try:
         do = Doer()
-        choice = gs.value("personalOsDisk")
-        if not isinstance(choice, dict) or choice.get("version") != 1:
-            raise DiskError("No disk was chosen", "The disk page was not filled in, so nothing was changed. "
+        choice = read_choice(CHOICE_FILE)
+        if choice is None:
+            raise DiskError("No disk was chosen", "The page about drives was not filled in, so nothing was changed. "
                             "Go back to the page about drives and choose a disk.")
-        device = str(choice.get("device") or "")
-        system_gib = _int(round(float(choice.get("systemGiB") or 0)))
-        second = bool(choice.get("secondDrive"))
+        device, system_gib, second = choice
         disks = {d["path"]: d for d in list_disks(read_blocks())}
         disk = disks.get(device)
         if disk is None:

@@ -1,8 +1,10 @@
 /* Personal OS: the installer's page about drives.
  *
  * The person picks a disk, then says how big drive C (the system and the programs) is; what is left can be
- * drive D (their files). Nothing is changed here: the page writes its choice into the installer's shared store
- * ("personalOsDisk"), and the step "personal-os-disk" acts on it when the installation starts.
+ * drive D (their files). Nothing is changed here: the page writes its choice into a small file
+ * (/run/personal-os-install/choice.ini; the installer runs as administrator, so only the administrator's
+ * programs can change that folder), and the step "personal-os-disk" reads it when the installation starts.
+ * (A page cannot write into the installer's shared store; it can only read it.)
  *
  * The disks come from a data file that the launcher writes before the installer starts
  * (/run/personal-os-install/disks.qml, made by the disk step's own program from what the computer reports).
@@ -10,7 +12,7 @@
  */
 
 import QtQuick
-import io.calamares.core 1.0
+import QtCore
 
 Item {
     id: page
@@ -70,12 +72,24 @@ Item {
         publish()
     }
 
+    // What is chosen, kept in a file by Qt itself (a few moments after each change).
+    Settings {
+        id: choice
+        location: "file:///run/personal-os-install/choice.ini"
+        category: "drives"
+        property string device: ""
+        property int systemGiB: 0
+        property bool secondDrive: false
+    }
+
     function publish() {
         if (usable) {
-            Global.insert("personalOsDisk", { version: 1, device: disk.path, systemGiB: cSize, secondDrive: second })
+            choice.device = disk.path
+            choice.systemGiB = cSize
+            choice.secondDrive = second
             console.log("personal-os: drives chosen: " + disk.path + ", C " + cSize + " GB, D " + dSize + " GB")
         } else {
-            Global.insert("personalOsDisk", null)
+            choice.device = ""
         }
     }
 

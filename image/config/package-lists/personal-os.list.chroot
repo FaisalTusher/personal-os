@@ -143,6 +143,10 @@ calamares-settings-debian
 # the Qt 5 ones, which the Qt 6 installer cannot use, and the page stayed empty.
 qml6-module-qtquick
 qml6-module-qtquick-window
+# The installer's page about drives keeps what the person chose in a small
+# file, which the settings part of Qt's QML writes (see
+# /etc/calamares/branding/personal-os/drives.qml).
+qml6-module-qtcore
 # The word list the installer checks new passwords against. Without it the
 # check refuses every password, and no installation could get past the
 # account page (only recommended by the library, so it must be named here).

@@ -8,6 +8,7 @@
 # menu's entry for the installer is handled in image/build.sh, because that
 # file also belongs to the installed system.
 etc/calamares
+usr/lib/calamares
 usr/share/calamares
 usr/local/bin/personal-os-install
 usr/local/share/applications/calamares-install-debian.desktop
