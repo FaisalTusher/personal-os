@@ -806,6 +806,9 @@ for tool in mkfs.ext4 e2fsck mkfs.fat sfdisk grub-install update-initramfs wipef
 for tool in rsync unsquashfs lsblk udevadm; do : > "$IMG/usr/bin/$tool"; done
 # the installer's settings as they are after the image's own build step:
 # Debian's two files with our branding named and no link buttons
+# a step of Debian's installer as it is after the build's hook: it wants nothing before it
+mkdir -p "$IMG/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader"
+printf -- '---\ntype:       "job"\nname:       "bootloader"\ninterface:  "python"\nrequires:   []\nscript:     "main.py"\n' > "$IMG/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"
 printf -- '---\nmodules-search: [ local, /usr/lib/calamares/modules ]\nsequence:\n- show:\n  - welcome\n  - notesqml@drives\n  - users\n- exec:\n  - personal-os-disk\n  - mount\nbranding: personal-os\nprompt-install: true\n\ninstances:\n- id:       drives\n  module:   notesqml\n  config:   drives.conf\n' > "$IMG/etc/calamares/settings.conf"
 printf -- '---\nshowSupportUrl:         false\nshowKnownIssuesUrl:     false\nshowReleaseNotesUrl:    false\nrequirements:\n    requiredStorage:    15\n' > "$IMG/etc/calamares/modules/welcome.conf"
 # a rule as Debian ships them: "yes" only for named actions
@@ -824,6 +827,7 @@ check_has image-installer-word-list "$OUT" '^PASS +INSTALLER +the word list the 
 check_has image-installer-tools "$OUT" '^PASS +INSTALLER +the tools an installation needs are present'
 check_has image-installer-drives "$OUT" '^PASS +INSTALLER +the page about drives and the installer.s disk step are complete'
 check_has image-installer-drives-settings-module "$OUT" '^PASS +INSTALLER +the page about drives can keep its choice'
+check_has image-installer-no-lonely-requirement "$OUT" '^PASS +INSTALLER +no step of the installer waits for a partition step'
 m_no_mkfs()        { rm -f "$M/usr/sbin/mkfs.ext4" "$M/usr/sbin/e2fsck"; }
 m_no_rsync()       { rm -f "$M/usr/bin/rsync"; }
 mutated installer-no-file-system-tools INSTALLER 'these tools are missing: mkfs.ext4 \(package e2fsprogs\) e2fsck \(package e2fsprogs\)$' m_no_mkfs image
@@ -841,6 +845,8 @@ m_no_qtcore() {
   # shellcheck disable=SC2086
   mkstatus "$M/var/lib/dpkg/status" $REQUIRED
 }
+m_wants_partition() { sed -i 's/^requires:.*/requires:   ["partition"]/' "$M/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/module.desc"; }
+mutated installer-step-wants-partition INSTALLER 'these steps need the partition step before them, and its sequence has none: bootloader$' m_wants_partition image
 mutated installer-drives-page-missing  INSTALLER 'these are missing: drives\.qml$' m_no_drives_qml image
 mutated installer-drives-conf-missing  INSTALLER 'these are missing: drives\.conf$' m_no_drives_conf image
 mutated installer-disk-step-missing    INSTALLER 'these are missing: main\.py$' m_no_disk_step image
@@ -3125,6 +3131,8 @@ for what, report, uefi, with_chrome, finished in (
         ("no update package", good.replace("update package: installed 0.2.0", "update package: not-installed "), True, False, True),
         ("update client silent", good.replace('update client badge: {"text":"","class":"none","tooltip":""}', "update client badge: "), True, False, True),
         ("no version kept for going back", good.replace("personal-os_0.2.0_all.deb ", ""), True, False, True),
+        ("the installer reports an error at its start", good.replace("running calamares: 1\n", "running calamares: 1\ninstaller says: 11:06:52 [1]: bool Calamares::ModuleManager::checkModuleDependencies(const Calamares::Module&)\ninstaller says:     ERROR: Module \"bootloader\" requires \"partition\" before it in sequence. \ninstaller log: 2026-12-12 - 11:06:52 [2]:     WARNING: No config file for \"locale\" found anywhere at \n"), True, False, True),
+        ("a warning of the installer is not an error", good.replace("running calamares: 1\n", "running calamares: 1\ninstaller log: 2026-12-12 - 11:06:52 [2]:     WARNING: No config file for \"locale\" found anywhere at \ninstaller says: WARNING: Running setxkbmap against an Xwayland server\n"), True, False, True),
         ("chrome missing", good, False, True, True),
         ("chrome failed", chrome.replace("add-chrome: exit status 0", "add-chrome: exit status 5"), False, True, True)):
     print(what + ":", "; ".join(bt.judge(report, uefi, with_chrome, finished)))
@@ -3197,6 +3205,8 @@ no notices program: not seen: notices program running: 1
 no update package: the package personal-os is not installed
 update client silent: the update client does not answer for the rail's mark: update client badge: 
 no version kept for going back: the version of Personal OS that came with the image is not kept for going back
+the installer reports an error at its start: the installer reported an error when it started: installer says: ERROR: Module \"bootloader\" requires \"partition\" before it in sequence.
+a warning of the installer is not an error: 
 chrome missing: not seen: add-chrome: exit status 0; Google Chrome did not show a test page
 chrome failed: not seen: add-chrome: exit status 0
 fits the script disk with room to spare: True True

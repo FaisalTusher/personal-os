@@ -948,6 +948,20 @@ check_installer() {
       else
         fail INSTALLER "the installer cannot show the page about drives or run its disk step, these are missing:$lacking"
       fi
+      # A step that wants the partition step before it stops the installer when it starts ("Module bootloader
+      # requires partition before it in sequence"); the sequence with the page about drives has no partition step.
+      if ! grep -Eq '^[[:space:]]*-[[:space:]]*partition[[:space:]]*$' "$settings"; then
+        wants=
+        for f in "$(p /usr/lib/calamares/modules)"/*/module.desc "$(p /usr/lib)"/*/calamares/modules/*/module.desc; do
+          [ -f "$f" ] || continue
+          if grep -Eq '^requires:.*partition' "$f"; then wants="$wants $(basename "$(dirname "$f")")"; fi
+        done
+        if [ -z "$wants" ]; then
+          pass INSTALLER "no step of the installer waits for a partition step that its sequence does not have"
+        else
+          fail INSTALLER "the installer would stop when it starts: these steps need the partition step before them, and its sequence has none:$wants"
+        fi
+      fi
       if is_image; then
         package_state qml6-module-qtcore
         case $? in

@@ -144,7 +144,8 @@ while [ "$i" -lt 60 ] && ! pgrep -x calamares >/dev/null; do sleep 1; i=$((i + 1
 sleep 15
 echo "running calamares: $(pgrep -c -x calamares)"
 head -n 5 /tmp/install.log | sed 's/^/installer says: /'
-grep -E 'ERROR|FATAL|WARNING' /root/.cache/calamares/session.log 2>/dev/null | head -n 12 | cut -c 1-220 | sed 's/^/installer log: /'
+grep -E 'ERROR|FATAL' /root/.cache/calamares/session.log 2>/dev/null | head -n 12 | cut -c 1-220 | sed 's/^/installer log: /'
+grep -E 'WARNING' /root/.cache/calamares/session.log 2>/dev/null | head -n 12 | cut -c 1-220 | sed 's/^/installer log: /'
 echo "--- start-up"
 echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: $(find /sys/class/drm -maxdepth 1 -name 'card*' -printf '%f ' 2>/dev/null)"
 dmesg 2>/dev/null | grep -i -E 'simple-framebuffer|simpledrm|efifb|bochs|fbcon|fb0:' | head -n 8 | cut -c 1-170 | sed 's/^/kernel: /'
@@ -2609,6 +2610,12 @@ def judge(report, uefi, with_chrome, finished):
             problems.append(" ".join(line.split()[:3]))
     if "running calamares: 1" not in report:
         problems.append("the installer did not open")
+    for line in lines:
+        # The installer that is running can still have stopped at its start (a step that needs another step
+        # before it, a step that cannot be loaded): its window then says so, and its log has an ERROR line.
+        if line.startswith(("installer says:", "installer log:")) and re.search(r"\b(ERROR|FATAL)\b", line):
+            problems.append("the installer reported an error when it started: " + " ".join(line.split())[-170:])
+            break
     for line in lines:
         # A part of the rail that cannot show itself says so: "[error] clock: ..."
         # or, when it could not even be made, "[warning] module clock: ...".

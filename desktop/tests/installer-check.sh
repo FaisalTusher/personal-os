@@ -93,6 +93,17 @@ cp /etc/calamares/modules/welcome.conf /tmp/welcome.debian
 for hook in 5150-personal-os-installer 5160-personal-os-installer-look 5165-personal-os-installer-drives; do
   if sh "$REPO/image/config/hooks/live/$hook.hook.chroot"; then pass "hook $hook"; else fail "hook $hook"; fi
 done
+echo "--- what Debian's steps require before them (after the hook):"
+for d in /usr/lib/*/calamares/modules /usr/lib/calamares/modules; do
+  for f in "$d"/*/module.desc; do
+    [ -f "$f" ] && grep -H '^requires' "$f" | sed 's#/module.desc:# #; s#.*/##'
+  done
+done | sort -u | tr '\n' ';'; echo
+if grep -rEl --include=module.desc '^requires:.*partition' /usr/lib/calamares/modules /usr/lib/x86_64-linux-gnu/calamares/modules 2>/dev/null | grep -q .; then
+  fail "a step of the installer still requires the partition step"
+else
+  pass "no step of the installer requires the partition step any more"
+fi
 echo "--- Debian's pages and steps, and ours:"
 grep -v '^[[:space:]]*#' /etc/calamares/settings.conf | grep -v '^[[:space:]]*$' | tr '\n' ' ' | cut -c 1-900; echo
 echo "--- the first page's checks:"
@@ -213,6 +224,47 @@ else
   else
     pass "the step did not start any work on the disk that is not there"
   fi
+fi
+
+kill "$CAL" 2>/dev/null
+sleep 2
+
+step "D. the real installer with all its pages and steps, as the build leaves them (the first build with the page about drives stopped here)"
+# Nothing is cut out of the sequence this time. A step that needs another step before it, a step that cannot be
+# loaded or a page that is not there makes the installer stop at once, with a window that says so.
+cp /tmp/settings.ours /etc/calamares/settings.conf
+rm -f /run/personal-os-install/choice.ini
+: > "$LOG"
+calamares -d >"$LOG" 2>&1 &
+CAL=$!
+i=0
+while [ "$i" -lt 90 ] && ! grep -q 'Starting\|ViewManager\|initFailed' "$LOG" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+sleep 15
+echo "--- the installer's errors (if any) after its start:"
+grep -E 'ERROR' "$LOG" | head -n 20 | cut -c 1-260
+if grep -E 'initFailed|failed modules|before it in sequence|could not be loaded|Bad main script|Error while loading|unable to load' "$LOG" >/dev/null; then
+  fail "the installer did not start with all its steps: $(grep -E 'initFailed|failed modules|before it in sequence|could not be loaded|Bad main script|Error while loading|unable to load' "$LOG" | head -n 3 | tr '\n' ' ' | cut -c 1-400)"
+elif kill -0 "$CAL" 2>/dev/null; then
+  pass "the installer started with all its pages and steps and is running"
+else
+  fail "the installer is not running after its start"
+fi
+shot installer-6-all-pages
+# on to the page about drives: Next three times (welcome, region, keyboard)
+WIN=$(xdotool search --onlyvisible --class calamares 2>/dev/null | head -n 1)
+n=0
+while [ "$n" -lt 4 ] && ! grep -q 'personal-os: places' "$LOG"; do
+  if [ -n "$WIN" ]; then DISPLAY=:99 xdotool windowfocus "$WIN" 2>/dev/null; fi
+  DISPLAY=:99 xdotool key alt+n
+  n=$((n + 1))
+  sleep 6
+done
+shot installer-7-on-the-way
+if grep -q 'personal-os: places' "$LOG"; then
+  pass "the page about drives opened in the whole sequence (after $n presses of Next)"
+else
+  fail "the page about drives was not reached with $n presses of Next"
+  grep -E 'WARNING|ERROR' "$LOG" | tail -n 12 | cut -c 1-240
 fi
 
 kill "$CAL" 2>/dev/null
