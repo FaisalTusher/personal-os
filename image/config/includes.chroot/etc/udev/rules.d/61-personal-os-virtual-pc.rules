@@ -1,0 +1,10 @@
+# Personal OS: the virtual PC's own device.
+#
+# A virtual PC made by VirtualBox gives the system two devices for talking to it: one for the system itself (it
+# stays for the administrator alone, as it comes) and one with the few things that any program of a person may ask
+# (/dev/vboxuser). The desktop uses the second one to tell the virtual PC that the screen's size can follow the size
+# of its window (personal-os-screen follow). The driver keeps what a program may do there to that small set, as it is
+# meant to, which is why the device is open to every account.
+#
+# On a computer that is not a virtual PC of this kind there is no such device, and this rule does nothing.
+KERNEL=="vboxuser", SUBSYSTEM=="misc", MODE="0666"
