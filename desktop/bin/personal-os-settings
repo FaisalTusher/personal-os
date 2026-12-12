@@ -58,6 +58,7 @@ from xml.sax.saxutils import escape
 PROG = "personal-os-settings"
 EXTRA_RESPONSE = 4                   # the answer of the "ask" window's button of its own (--extra)
 SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
+DEVELOPER_LINE = "Developed by FaisalTusher-info@faisaltusher.com"      # shown under the system's name on the About page
 MODULE = os.environ.get("PERSONAL_OS_MODULE", "personal-os-module")
 LOOK = os.environ.get("PERSONAL_OS_LOOK", "personal-os-look")
 VM = os.environ.get("PERSONAL_OS_VM", "personal-os-vm")
@@ -364,6 +365,18 @@ def screen_state(text):
         return found
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def about_rows():
+    """-> [(what, value), ...] for the About page: the facts about this computer, and under the system's name who made it"""
+    rows = about_facts()
+    for index, (what, value) in enumerate(rows):
+        if what == "System":
+            rows[index] = (what, "%s\n%s" % (value, DEVELOPER_LINE))
+            break
+    else:
+        rows.insert(0, ("System", "Personal OS\n%s" % DEVELOPER_LINE))
+    return rows
 
 
 def about_facts():
@@ -2649,7 +2662,7 @@ class Settings:
         top.pack_start(words, True, True, 0)
         box.pack_start(top, False, False, 0)
         card = self.card(box)
-        for what, value in about_facts():
+        for what, value in about_rows():
             self.row(card, what, value)
         card = self.card(box)
         check = Gtk.Button(label="Check now")

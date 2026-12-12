@@ -640,6 +640,8 @@ print("original sheet:", sheet_again == "", "window#settings" in sheet_again)
 print("icons:", s.icons_folder().endswith("shell"))
 facts = dict(s.about_facts())
 print("about:", sorted(facts) == sorted(set(facts)), "System" in facts, "Kernel" in facts, "Built on" in facts, "Memory" in facts)
+rows = dict(s.about_rows())
+print("about credit:", rows["System"].splitlines()[-1] == "Developed by FaisalTusher-info@faisaltusher.com", len(rows["System"].splitlines()), len(s.about_rows()) == len(facts))
 EOF
 )
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
@@ -675,7 +677,8 @@ spin: 10 0.97 1 0.5
 style sheet: True False True
 original sheet: False True
 icons: True
-about: True True False False True" "$got"
+about: True True False False True
+about credit: True 2 True" "$got"
 # what the Updates page works out from the status, the history and the clock
 got=$(TZ=UTC PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$T/no-config" python3 - "$BIN/personal-os-settings" <<'EOF'
 import importlib.machinery, importlib.util, sys
