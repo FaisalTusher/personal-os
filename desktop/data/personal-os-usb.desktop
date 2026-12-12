@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Make a USB stick
+Comment=Put a disk image (.iso or .img) on a USB stick, so that a computer can start from it
+Exec=personal-os-usb %f
+Icon=personal-os-usb
+Terminal=false
+Categories=System;Filesystem;
+MimeType=application/x-iso9660-image;application/x-cd-image;application/vnd.efi.iso;application/x-raw-disk-image;
+Keywords=usb;stick;flash;iso;img;image;write;bootable;installer;rufus;etcher;sd;card;
+StartupWMClass=personal-os-usb

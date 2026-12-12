@@ -1,0 +1,17 @@
+// Personal OS: the login screen may restart the computer or shut it down.
+//
+// The login screen has a Restart and a Shut down button. It runs as the
+// system account _greetd (see /etc/greetd/config.toml), and for that account
+// polkit asks for an administrator's password, which nobody can type on that
+// screen, so the buttons did nothing. This rule lets that one account, and
+// only that one, ask for those two things and for nothing else: not to
+// suspend, not to change the clock, not to touch anybody's session.
+polkit.addRule(function(action, subject) {
+    if (subject.user === "_greetd" &&
+        (action.id === "org.freedesktop.login1.reboot" ||
+         action.id === "org.freedesktop.login1.reboot-multiple-sessions" ||
+         action.id === "org.freedesktop.login1.power-off" ||
+         action.id === "org.freedesktop.login1.power-off-multiple-sessions")) {
+        return polkit.Result.YES;
+    }
+});

@@ -1,0 +1,615 @@
+#!/usr/bin/python3
+"""personal-os-usb - "Make a USB stick": put a disk image (an .iso or .img file) on a USB stick or an SD card.
+
+Usage: personal-os-usb [IMAGE]       the window; IMAGE is a file to start with (the file manager hands one over when a disc
+                                     image is opened with this program)
+       personal-os-usb -h | --help
+
+The window has two steps: the image file, and the stick. Only USB sticks and SD cards are offered; a disk inside the
+computer is never shown, and a stick that is in use (mounted somewhere but under /run/media or /media, used as swap, or the
+one that this computer started from) is shown greyed out with the reason. A big red note says that everything on the
+stick is erased, and a question names the stick and the file once more before anything happens.
+
+The window itself has no special rights. It opens the image file as the person who chose it, and starts
+personal-os-usb-write through pkexec (the polkit action org.personal-os.usb-write: the system's password window, every
+time) with that file as its standard input; the size of the stick that was shown goes with it, so that another disk
+that has taken the stick's name by now is refused. What may be written, and every check, is the work of that program
+(see there). It says what it is doing in lines, and this window shows them as a bar: first "Writing", then "Checking"
+(the stick is read back and compared with what was written). "Stop" ends the program at its next line of progress and
+says plainly what the stick holds then.
+
+Exit codes: 0 closed, 2 bad usage, 3 the window toolkit is missing or there is no screen.
+
+For the tests: PERSONAL_OS_USB_WRITER names another writer program, PERSONAL_OS_PKEXEC another pkexec, PERSONAL_OS_SHARE
+the folder of the style sheets, PERSONAL_OS_USB_POLL the seconds between two looks at what is plugged in.
+"""
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+PROG = "personal-os-usb"
+WRITER = os.environ.get("PERSONAL_OS_USB_WRITER", "/usr/local/bin/personal-os-usb-write")
+PKEXEC = os.environ.get("PERSONAL_OS_PKEXEC", "pkexec")
+SHARE = os.environ.get("PERSONAL_OS_SHARE", "/usr/share/personal-os")
+try:
+    POLL = max(1, int(os.environ.get("PERSONAL_OS_USB_POLL", "3")))
+except ValueError:
+    POLL = 3
+WRITER_NAME = "personal-os-usb-write"
+DISMISSED = (126, 127)                        # what pkexec ends with when the password was not given or not accepted
+HEADLINE = "Make a USB stick"
+ERASES = "Everything on the USB stick will be erased."
+
+
+# ---- plain functions: what the window asks the writer ----------------------------------------------------------------
+
+def human(count):
+    """-> a size in the words that sticks are sold in (powers of ten)"""
+    for unit, size in (("GB", 10 ** 9), ("MB", 10 ** 6)):
+        if count >= size:
+            return "%.1f %s" % (count / size, unit) if count < 100 * size else "%d %s" % (count // size, unit)
+    return "%d bytes" % count
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def css_text():
+    """-> the style sheet of this window: the look in use (personal-os-look css tasks), or the original one"""
+    look = shutil.which("personal-os-look")
+    if look:
+        try:
+            done = subprocess.run([look, "css", "tasks"], capture_output=True, text=True, timeout=10, check=False)
+            if done.returncode == 0 and done.stdout.strip():
+                return done.stdout
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return read_text(os.path.join(SHARE, "settings.css")) + read_text(os.path.join(SHARE, "tasks.css"))
+
+
+def sticks():
+    """-> [{"ok", "device", "bytes", "name", "why"}] for every USB stick and SD card that is plugged in, None when the
+    writer cannot be asked"""
+    try:
+        done = subprocess.run([WRITER, "--list"], capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    found = []
+    for line in done.stdout.splitlines():
+        part = line.split("\t")
+        if len(part) >= 4 and part[0] in ("ok", "no") and part[2].isdigit():
+            found.append({"ok": part[0] == "ok", "device": part[1], "bytes": int(part[2]), "name": part[3] or "USB stick",
+                          "why": part[4] if len(part) > 4 else ""})
+    return found
+
+
+def image_check(path):
+    """-> (bytes, None) for a file that can start a computer from a stick, (None, reason in words) for any other"""
+    try:
+        with open(path, "rb") as handle:
+            done = subprocess.run([WRITER, "--check-image"], stdin=handle, capture_output=True, text=True, timeout=15, check=False)
+    except OSError as error:
+        return None, "that file cannot be read (%s)" % (error.strerror or "no reason given")
+    except subprocess.SubprocessError:
+        return None, "the check of that file took too long"
+    said = done.stdout.strip()
+    if done.returncode == 0 and said.isdigit():
+        return int(said), None
+    lines = [line for line in done.stderr.splitlines() if line.strip()]
+    return None, re.sub(r"^%s: " % re.escape(WRITER_NAME), "", lines[-1]) if lines else "that file cannot be put on a stick"
+
+
+def start_write(path, device, size):
+    """-> the running writer (through pkexec), its standard output and error in one pipe; the image is its standard input"""
+    with open(path, "rb") as image:
+        return subprocess.Popen([PKEXEC, WRITER, "write", device, str(size)], stdin=image, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, bufsize=0, close_fds=True)
+
+
+def parse(line):
+    """-> ("step", name), ("progress", phase, done, total), ("done",) or ("text", line) for one line of the writer"""
+    line = line.strip()
+    found = re.fullmatch(r"STEP (prepare|write|check)", line)
+    if found:
+        return ("step", found.group(1))
+    found = re.fullmatch(r"PROGRESS (write|check) ([0-9]+) ([0-9]+)", line)
+    if found and int(found.group(3)) > 0:
+        return ("progress", found.group(1), int(found.group(2)), int(found.group(3)))
+    if line == "DONE":
+        return ("done",)
+    return ("text", re.sub(r"^%s: " % re.escape(WRITER_NAME), "", line))
+
+
+def left_words(done, total, started, now):
+    """-> "about 3 minutes left" when the speed so far allows a guess, else an empty text"""
+    spent = now - started
+    if spent < 4 or done <= 0 or done >= total:
+        return ""
+    seconds = spent * (total - done) / done
+    if seconds < 60:
+        return "less than a minute left"
+    minutes = max(1, int(seconds / 60 + 0.5))
+    return "about %d minute%s left" % (minutes, "" if minutes == 1 else "s")
+
+
+def sentence(text):
+    """-> the text, with a full stop at its end when it has no mark there"""
+    text = text.strip()
+    return text if not text or text[-1] in ".!?" else text + "."
+
+
+def outcome(code, phase, saw_done, last_text):
+    """-> (worked, words) for the end of the writer: its exit code, the phase that it had reached, whether it said DONE, and
+    the last sentence it said"""
+    if code == 0 and saw_done:
+        return True, ("Done. The stick is ready, and it was read back and compared with the image. You can take it out now. "
+                      "To start a computer from it, plug it in, switch the computer on and press the key that chooses "
+                      "the start-up drive (often F12, F11, F2 or Esc).")
+    if code in DISMISSED and phase is None:
+        return False, "The password was not given or not accepted, so nothing was written."
+    if code in (4, -signal.SIGTERM) or (code is not None and code < 0):
+        if phase in (None, "prepare"):
+            return False, "Stopped. Nothing was written."
+        if phase == "write":
+            return False, "Stopped. The stick holds only a part of the image now and will not start a computer. Write it again to use it."
+        return False, "Stopped before the check. The image was written, but the stick was not read back."
+    if code == 3:
+        return False, "The stick does not hold what was written. It may be faulty: try another stick or card."
+    if code == 5:
+        return False, "%s The stick holds only a part of the image now." % sentence(last_text or "Writing failed.")
+    if code == 1:
+        return False, "%s Nothing was written." % sentence(last_text or "The stick or the file was refused.")
+    return False, sentence(last_text) or "It did not work (status %s)." % code
+
+
+# ---- the window -----------------------------------------------------------------------------------------------------
+
+class Window:
+    def __init__(self, gi_modules, image=None):
+        self.Gtk, self.GLib, self.Gdk = gi_modules
+        Gtk = self.Gtk
+        self.image = None                 # the file that was chosen and passed the check
+        self.image_bytes = 0
+        self.found = []                   # what sticks() found the last time
+        self.job = None                   # the running writer
+        self.watch = None
+        self.buffer = b""
+        self.phase = None                 # the last step the writer named
+        self.saw_done = False
+        self.texts = []                   # what the writer said that is neither a step nor progress
+        self.phase_started = 0.0
+        self.stopping = False
+        self.close_when_ended = False
+        self.looking = False              # true while the list of sticks is being made again (nothing is "changed" then)
+        provider = Gtk.CssProvider()
+        try:
+            provider.load_from_data(css_text().encode())
+            Gtk.StyleContext.add_provider_for_screen(self.Gdk.Screen.get_default(), provider,
+                                                     Gtk.STYLE_PROVIDER_PRIORITY_USER + 5)
+        except self.GLib.Error:
+            pass
+        self.window = Gtk.Window(title=HEADLINE)
+        self.window.set_name("settings")
+        self.window.set_icon_name("drive-removable-media")
+        self.window.set_default_size(560, -1)
+        self.gone = False                 # true when the window was closed (the timer that looks for sticks then stops)
+        self.window.connect("delete-event", self.on_delete)
+        self.window.connect("destroy", self.on_destroy)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        outer.set_border_width(22)
+        heading = Gtk.Label(label=HEADLINE, xalign=0)
+        heading.get_style_context().add_class("title")
+        outer.pack_start(heading, False, False, 0)
+        about = Gtk.Label(xalign=0, label="Put a disk image (an .iso or .img file) on a USB stick or an SD card, so that a "
+                                          "computer can start from it: to install Personal OS on another computer, for example.")
+        about.set_line_wrap(True)
+        about.get_style_context().add_class("muted")
+        outer.pack_start(about, False, False, 0)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.get_style_context().add_class("card")
+        outer.pack_start(card, False, False, 4)
+
+        first = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        first.get_style_context().add_class("row")
+        first_head = Gtk.Label(label="1.  The disk image", xalign=0)
+        first_head.get_style_context().add_class("name")
+        first.pack_start(first_head, False, False, 0)
+        pick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.choose = Gtk.Button(label="Choose a file ...")
+        self.choose.set_valign(Gtk.Align.START)
+        self.choose.connect("clicked", self.on_choose)
+        pick.pack_start(self.choose, False, False, 0)
+        self.image_words = Gtk.Label(label="No file chosen yet.", xalign=0)
+        self.image_words.set_line_wrap(True)
+        self.image_words.set_selectable(False)
+        self.image_words.get_style_context().add_class("muted")
+        pick.pack_start(self.image_words, True, True, 0)
+        first.pack_start(pick, False, False, 0)
+        card.pack_start(first, False, False, 0)
+
+        second = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        second.get_style_context().add_class("row")
+        second_head = Gtk.Label(label="2.  The USB stick", xalign=0)
+        second_head.get_style_context().add_class("name")
+        second.pack_start(second_head, False, False, 0)
+        pick_stick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.combo = Gtk.ComboBoxText()
+        self.combo.connect("changed", self.on_stick_changed)
+        pick_stick.pack_start(self.combo, True, True, 0)
+        self.look_again = Gtk.Button(label="Look again")
+        self.look_again.set_valign(Gtk.Align.CENTER)
+        self.look_again.connect("clicked", lambda _button: self.refresh_sticks())
+        pick_stick.pack_start(self.look_again, False, False, 0)
+        second.pack_start(pick_stick, False, False, 0)
+        self.stick_words = Gtk.Label(xalign=0)
+        self.stick_words.set_line_wrap(True)
+        self.stick_words.get_style_context().add_class("small")
+        second.pack_start(self.stick_words, False, False, 0)
+        card.pack_start(second, False, False, 0)
+
+        self.warning = Gtk.Label(label=ERASES, xalign=0)
+        self.warning.set_line_wrap(True)
+        self.warning.get_style_context().add_class("notice")
+        outer.pack_start(self.warning, False, False, 0)
+
+        self.bar_words = Gtk.Label(xalign=0)                  # what is being done, above the bar (the bar's own text is faint)
+        self.bar_words.get_style_context().add_class("small")
+        self.bar_words.set_no_show_all(True)
+        outer.pack_start(self.bar_words, False, False, 0)
+        self.bar = Gtk.ProgressBar()
+        self.bar.set_no_show_all(True)
+        outer.pack_start(self.bar, False, False, 0)
+        self.result = Gtk.Label(xalign=0)
+        self.result.set_line_wrap(True)
+        self.result.set_no_show_all(True)
+        outer.pack_start(self.result, False, False, 0)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        buttons.set_halign(Gtk.Align.END)
+        self.close = Gtk.Button(label="Close")
+        self.close.connect("clicked", self.on_close)
+        buttons.pack_start(self.close, False, False, 0)
+        self.start = Gtk.Button(label="Erase the stick and write the image")
+        self.start.get_style_context().add_class("go")
+        self.start.connect("clicked", self.on_start)
+        buttons.pack_start(self.start, False, False, 0)
+        outer.pack_start(buttons, False, False, 4)
+        self.window.add(outer)
+        self.window.show_all()
+        self.bar_words.hide()
+        self.bar.hide()
+        self.result.hide()
+        self.refresh_sticks()
+        self.update()
+        self.GLib.timeout_add_seconds(POLL, self.on_poll)
+        if image:
+            self.set_image(image)
+
+    # -- the two steps -------------------------------------------------------------
+
+    def on_choose(self, _button):
+        Gtk = self.Gtk
+        dialog = Gtk.FileChooserDialog(title="Choose a disk image", parent=self.window, action=Gtk.FileChooserAction.OPEN)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Open", Gtk.ResponseType.OK)
+        images = Gtk.FileFilter()
+        images.set_name("Disk images (.iso, .img)")
+        for pattern in ("*.iso", "*.ISO", "*.img", "*.IMG"):
+            images.add_pattern(pattern)
+        everything = Gtk.FileFilter()
+        everything.set_name("All files")
+        everything.add_pattern("*")
+        dialog.add_filter(images)
+        dialog.add_filter(everything)
+        downloads = os.path.expanduser("~/Downloads")
+        if os.path.isdir(downloads):
+            dialog.set_current_folder(downloads)
+        chosen = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        if chosen:
+            self.set_image(chosen)
+
+    def set_image(self, path):
+        """check the file, and say what it is (or why it cannot be used)"""
+        self.image = None
+        self.image_bytes = 0
+        self.result.hide()                # what came of the last writing is about another file
+        size, reason = image_check(path)
+        name = os.path.basename(path)
+        if size is None:
+            self.image_words.set_text("%s: %s" % (name, reason))
+        else:
+            self.image = path
+            self.image_bytes = size
+            self.image_words.set_text("%s  (%s)" % (name, human(size)))
+        self.update()
+        return size is not None
+
+    def refresh_sticks(self):
+        """ask the writer what is plugged in, and keep the chosen stick chosen"""
+        keep = self.chosen()
+        found = sticks()
+        self.found = found or []
+        self.looking = True
+        self.combo.remove_all()
+        usable = [stick for stick in self.found if stick["ok"]]
+        for stick in usable:
+            self.combo.append(stick["device"], "%s, %s  (%s)" % (stick["name"], human(stick["bytes"]), stick["device"][5:]))
+        wanted = None
+        for stick in usable:
+            if keep and (stick["device"], stick["bytes"]) == keep:
+                wanted = stick["device"]
+        if wanted is not None:
+            self.combo.set_active_id(wanted)
+        elif len(usable) == 1:
+            self.combo.set_active(0)
+        self.looking = False
+        if found is None:
+            self.stick_words.set_text("The program that writes sticks is missing, so no stick can be offered.")
+        elif not found:
+            self.stick_words.set_text("No USB stick or SD card found. Plug one in: it appears here by itself.")
+        else:
+            left_out = ["%s, %s: %s" % (stick["name"], human(stick["bytes"]), stick["why"]) for stick in self.found if not stick["ok"]]
+            self.stick_words.set_text("Cannot be used: " + "; ".join(left_out) + "." if left_out else
+                                      ("Choose the stick that is to be erased." if len(usable) > 1 else ""))
+        self.update()
+
+    def chosen(self):
+        """-> (device, bytes) of the stick that is chosen, None when none is"""
+        device = self.combo.get_active_id()
+        for stick in self.found:
+            if stick["ok"] and stick["device"] == device:
+                return (stick["device"], stick["bytes"])
+        return None
+
+    def chosen_stick(self):
+        device = self.combo.get_active_id()
+        return next((stick for stick in self.found if stick["ok"] and stick["device"] == device), None)
+
+    def on_stick_changed(self, _combo):
+        if not self.looking:
+            if self.job is None:
+                self.result.hide()        # what came of the last writing is about another stick
+            self.update()
+
+    def on_poll(self):
+        if self.gone:
+            return False
+        if self.job is None:
+            self.refresh_sticks()
+        return True
+
+    def on_destroy(self, _window):
+        self.gone = True
+        self.Gtk.main_quit()
+
+    def update(self):
+        """what can be pressed now"""
+        working = self.job is not None
+        stick = self.chosen_stick()
+        self.start.set_sensitive(not working and self.image is not None and stick is not None)
+        self.choose.set_sensitive(not working)
+        self.combo.set_sensitive(not working)
+        self.look_again.set_sensitive(not working)
+        self.close.set_label("Stop" if working else "Close")
+        self.close.set_sensitive(not self.stopping)
+
+    # -- the questions ---------------------------------------------------------------
+
+    def ask(self, primary, secondary, ok, danger=True):
+        """-> True when the person pressed the button OK (the other button, Cancel, is the one that is set to be pressed)"""
+        Gtk = self.Gtk
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.WARNING,
+                                   text=primary)
+        dialog.format_secondary_text(secondary)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        button = dialog.add_button(ok, Gtk.ResponseType.OK)
+        if danger:
+            button.get_style_context().add_class("destructive-action")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        answer = dialog.run()
+        dialog.destroy()
+        return answer == Gtk.ResponseType.OK
+
+    def question_words(self):
+        """-> (the question, what follows from it) that is asked before anything is written"""
+        stick = self.chosen_stick()
+        return ("Erase %s (%s) and write %s on it?" % (stick["name"], human(stick["bytes"]), os.path.basename(self.image)),
+                "Everything that is on the stick now will be lost. This cannot be undone. Your password is asked next.")
+
+    # -- writing -----------------------------------------------------------------------
+
+    def on_start(self, _button):
+        if self.job is not None or self.image is None or self.chosen_stick() is None:
+            return
+        question, rest = self.question_words()
+        if not self.ask(question, rest, "Erase and write"):
+            return
+        self.begin()
+
+    def begin(self):
+        """start the writer on the chosen stick and the chosen file"""
+        stick = self.chosen_stick()
+        self.result.hide()
+        self.phase = None
+        self.saw_done = False
+        self.texts = []
+        self.buffer = b""
+        self.stopping = False
+        try:
+            self.job = start_write(self.image, stick["device"], stick["bytes"])
+        except OSError as error:
+            self.job = None
+            self.show_result(False, "The writing could not be started (%s)." % (error.strerror or "no reason given"))
+            return
+        self.phase_started = time.monotonic()
+        self.bar.set_fraction(0)
+        self.bar_words.set_text("Waiting for your password ...")
+        self.bar_words.show()
+        self.bar.show()
+        self.watch = self.GLib.io_add_watch(self.job.stdout.fileno(), self.GLib.PRIORITY_DEFAULT,
+                                            self.GLib.IO_IN | self.GLib.IO_HUP | self.GLib.IO_ERR, self.on_output)
+        self.update()
+
+    def on_output(self, _source, _condition):
+        try:
+            data = os.read(self.job.stdout.fileno(), 65536)
+        except OSError:
+            data = b""
+        if not data:
+            self.watch = None
+            self.ended()
+            return False
+        self.buffer += data
+        lines = self.buffer.split(b"\n")
+        self.buffer = lines.pop()
+        for line in lines:
+            self.line(line.decode("utf-8", "replace"))
+        return True
+
+    def line(self, text):
+        found = parse(text)
+        if found[0] == "step":
+            self.phase = found[1]
+            self.phase_started = time.monotonic()
+            self.bar.set_fraction(0)
+            self.bar_words.set_text({"prepare": "Getting the stick ready ...", "write": "Writing the image ...",
+                                     "check": "Checking what was written ..."}[found[1]])
+        elif found[0] == "progress":
+            _word, which, done, total = found
+            fraction = min(1.0, done / total)
+            self.bar.set_fraction(fraction)
+            left = left_words(done, total, self.phase_started, time.monotonic())
+            self.bar_words.set_text("%s  %d%%%s" % ("Writing the image ..." if which == "write" else "Checking what was written ...",
+                                                    int(fraction * 100), ", " + left if left else ""))
+        elif found[0] == "done":
+            self.saw_done = True
+        elif found[1].strip():
+            self.texts = (self.texts + [found[1].strip()])[-3:]
+
+    def ended(self):
+        """the writer is gone: say what came of it"""
+        job, self.job = self.job, None
+        try:
+            job.stdout.close()
+        except OSError:
+            pass
+        try:
+            code = job.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            job.kill()
+            code = job.wait()
+        worked, words = outcome(code, self.phase, self.saw_done, self.texts[-1] if self.texts else "")
+        self.stopping = False
+        self.bar.hide()
+        self.bar_words.hide()
+        self.show_result(worked, words)
+        self.update()
+        if self.close_when_ended:
+            self.window.destroy()
+
+    def show_result(self, worked, words):
+        self.result.set_text(words)
+        context = self.result.get_style_context()
+        context.remove_class("notice")
+        context.remove_class("front")
+        context.add_class("front" if worked else "notice")
+        self.result.show()
+
+    # -- stopping ----------------------------------------------------------------------
+
+    def stop(self):
+        """end the writer: before the password was given it can be told (it is still this person's process), later it ends
+        at its next line of progress because nobody reads them any more"""
+        if self.job is None or self.stopping:
+            return
+        self.stopping = True
+        self.bar_words.set_text("Stopping ...")
+        try:
+            self.job.send_signal(signal.SIGTERM)
+        except (OSError, ProcessLookupError, PermissionError):
+            pass
+        if self.watch is not None:
+            self.GLib.source_remove(self.watch)
+            self.watch = None
+        try:
+            self.job.stdout.close()
+        except OSError:
+            pass
+        self.update()
+        self.GLib.timeout_add(250, self.on_stopping)
+
+    def on_stopping(self):
+        if self.job is None:
+            return False
+        if self.job.poll() is None:
+            return True
+        self.ended()
+        return False
+
+    def on_close(self, _button):
+        if self.job is not None:
+            if self.ask("Stop writing the stick?", "The stick is left with only a part of the image and will not start a computer. "
+                        "Writing it again makes it good.", "Stop writing"):
+                self.stop()
+            return
+        self.window.destroy()
+
+    def on_delete(self, _window, _event):
+        if self.job is None:
+            return False
+        if self.ask("Stop writing the stick?", "The stick is left with only a part of the image and will not start a computer. "
+                    "Writing it again makes it good.", "Stop writing"):
+            self.close_when_ended = True
+            self.stop()
+        return True
+
+
+def show_window(image=None):
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, GLib, Gtk
+    except (ImportError, ValueError) as problem:
+        print("%s: the window toolkit is missing: %s" % (PROG, problem), file=sys.stderr)
+        return 3
+    GLib.set_prgname(PROG)
+    if not Gtk.init_check(None)[0]:
+        print("%s: no screen to show a window on" % PROG, file=sys.stderr)
+        return 3
+    Window((Gtk, GLib, Gdk), image)
+    Gtk.main()
+    return 0
+
+
+def main(arguments):
+    if arguments and arguments[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if len(arguments) > 1 or (arguments and arguments[0].startswith("-")):
+        print("%s: usage: %s [IMAGE-FILE]" % (PROG, PROG), file=sys.stderr)
+        return 2
+    image = None
+    if arguments:
+        image = arguments[0]
+        if image.startswith("file://"):
+            from urllib.parse import unquote, urlparse
+            image = unquote(urlparse(image).path)
+    return show_window(image)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

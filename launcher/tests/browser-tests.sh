@@ -148,6 +148,7 @@ case $1 in
     fi
     exit 0 ;;
   busy)
+    echo busy-shown >> "${W_LOG}/events.log"
     trap 'echo busy-ended >> "$log"; exit 0' TERM
     sleep 30 &
     wait $! ;;
@@ -164,6 +165,9 @@ MADEUP
   cat > "$B/installer" <<'MADEUP'
 #!/bin/sh
 echo "installer" >> "${W_LOG:?}/pkexec.log"
+echo "installer-started" >> "${W_LOG}/events.log"
+echo "personal-os-browser-install-started"
+sleep 2
 s=0
 [ -s "${W_LOG}/installer-status" ] && s=$(cat "${W_LOG}/installer-status")
 if [ "$s" != 0 ]; then
@@ -180,6 +184,10 @@ MADEUP
 #!/bin/sh
 echo "notify-send $*" >> "${W_LOG:?}/notify.log"
 MADEUP
+  # the two programs that lower the priority of a running program: they write down how they were asked
+  for _prio in renice ionice; do
+    printf '#!/bin/sh\necho "%s $*" >> "${W_LOG:?}/priority.log"\n' "$_prio" > "$B/$_prio"
+  done
   chmod +x "$B"/*
   W_LOG=$W
   DPKG_DB=$W/dpkg.db
@@ -379,8 +387,13 @@ offer_world; echo 0 > "$W/answers"
 out=$(run_window "$BROWSER" --offer); check offer-yes-exit "0" "${out##*|}"
 check offer-yes-installs "pkexec $B/installer
 installer" "$(cat "$W/pkexec.log")"
-check_has offer-yes-shows-the-work "$(settings_log)" '^settings \[busy\] \[--title\] \[Adding Google Chrome\] \[--seconds\] \[1800\] \[--text\] \[First your password'
+check_has offer-yes-shows-the-work "$(settings_log)" '^settings \[busy\] \[--title\] \[Adding Google Chrome\] \[--seconds\] \[1800\] \[--text\] \[Google Chrome is being downloaded'
 check_has offer-yes-ends-the-work-window "$(settings_log)" '^busy-ended$'
+# the window that says "this takes a few minutes" comes after the password was accepted, never before: it would stand
+# over the password window, and the person would see a window that hangs and nowhere to type the password
+check offer-yes-work-window-only-after-the-password "installer-started
+busy-shown" "$(cat "$W/events.log")"
+check_lacks offer-yes-work-window-does-not-ask-for-the-password "$(settings_log)" 'First your password'
 check_has offer-yes-says-it-is-ready "$(cat "$W/notify.log")" '^notify-send Google Chrome is ready'
 check offer-yes-chrome-is-there yes "$([ -x "$R/usr/bin/google-chrome-stable" ] && echo yes || echo no)"
 check offer-yes-keeps-no-answer no "$([ -e "$W/cfg/personal-os/browser-offer" ] && echo yes || echo no)"
@@ -415,6 +428,8 @@ exit 126
 MADEUP
 run_window "$BROWSER" --offer >/dev/null
 check_has offer-no-password-says-so "$(settings_log)" 'the password was not given, or the change did not work \(status 126\)'
+# (nobody gave a password: there was nothing to wait for, so no window that says "this takes a few minutes" either)
+check offer-no-password-no-work-window 0 "$(grep -c '^settings \[busy\]' "$W/settings.log")"
 
 # one offer at a time
 offer_world; mkdir -p "$W/cfg/personal-os/browser-offer.lock"; echo "$$" > "$W/cfg/personal-os/browser-offer.lock/pid"
@@ -486,6 +501,7 @@ install_world; printf 'boot=live quiet\n' > "$R/proc/cmdline"
 out=$(as_root); check install-live-exit "3" "${out##*|}"
 check_has install-live-says "$out" 'this is the live session'
 check install-live-did-nothing "" "$(cat "$W/addchrome.log")"
+check_lacks install-live-has-not-started "$out" 'install-started'
 install_world
 out=$(PATH=$B:$PATH PERSONAL_OS_ROOT=$R PERSONAL_OS_TEST_UID=0 PERSONAL_OS_ADD_CHROME=$W/not-here PERSONAL_OS_CMDLINE=$R/proc/cmdline "$INSTALL" 2>&1; printf '|%s' "$?")
 check install-no-add-chrome-exit "3" "${out##*|}"
@@ -495,6 +511,8 @@ install_world; echo 3 > "$W/browser-open"
 out=$(as_root); check install-open-exit "8" "${out##*|}"
 check_has install-open-says "$out" 'is open'
 check install-open-did-nothing "" "$(cat "$W/addchrome.log")$(cat "$W/apt.log")"
+check_lacks install-open-has-not-started "$out" 'install-started'
+check install-open-changes-no-priority no "$([ -e "$W/priority.log" ] && echo yes || echo no)"
 # ... unless it stays
 install_world; echo 3 > "$W/browser-open"
 out=$(as_root --keep-old-browser); check install-open-kept-exit "0" "${out##*|}"
@@ -504,6 +522,11 @@ check install-open-kept-adds-chrome "add-chrome --yes" "$(cat "$W/addchrome.log"
 install_world
 out=$(as_root); check install-exit "0" "${out##*|}"
 check install-runs-add-chrome-with-yes "add-chrome --yes" "$(cat "$W/addchrome.log")"
+# its first line tells personal-os-browser that the password was accepted and the heavy work begins (and the work is
+# done at a low priority, so that a small computer, or a virtual one on a busy computer, does not stall under it)
+check install-says-that-it-started-first "personal-os-browser-install-started" "$(printf '%s\n' "$out" | sed -n '1p')"
+check install-works-at-a-low-priority "renice -n 10 -p PID
+ionice -c 2 -n 7 -p PID" "$(sed 's/-p [0-9]*/-p PID/' "$W/priority.log")"
 check install-takes-the-old-browser-away "apt-get purge -y chromium chromium-common chromium-sandbox chromium-l10n" "$(cat "$W/apt.log")"
 check install-leaves-chrome "google-chrome-stable installed 143.0.7499.109-1" "$(cat "$DPKG_DB")"
 check_has install-says-done "$out" 'Done\. Google Chrome is this computer.s web browser'

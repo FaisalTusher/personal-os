@@ -1,8 +1,14 @@
-- Nothing changes on the screen of a computer that is already installed.
-  This version is for what a new installation is made of: the system's
-  self-check (personal-os-audit) now also looks at the installer's new page
-  for drives and the tools it needs, and the clean-up that the first start
-  after an installation does also takes the installer's drive step away,
-  with the rest of the installer.
+- The login screen's Restart and Shut down buttons work now.
+- A key that is held down no longer types the same letter again and again on
+  the login screen.
+- Program windows have a minimize button again, in Chrome and in the others.
+- Adding Google Chrome no longer looks as if the computer had hung: the
+  "please wait" window shows only after the password was given, and the work
+  goes on quietly in the background.
+- New program "Make a USB stick" (in the menu): it puts a disk image on a USB
+  stick or SD card. It asks for your password every time, and says plainly
+  that everything on the stick will be erased. When a program such as Rufus is
+  opened and stops, its message now offers this one.
+- The system's self-check also looks at these new parts.
 
 Nothing to do after this update.

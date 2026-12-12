@@ -532,6 +532,61 @@ if command -v update-mime-database >/dev/null 2>&1; then
   check mime-real-program-again-changes-nothing "$before" "$after"
 fi
 
+# ---- 11b. the settings store's defaults (schemas_now in the postinst) -------------------------------------------------
+# The file that gives the windows their minimize button is put in place from the package's overrides, which the system's own
+# trigger for schemas does not see, so the postinst has to make the store's compiled list again.
+sed -n '/^# schemas-begin/,/^# schemas-end/p' "$UPD/postinst" > "$T/schemas-fn.sh"
+check_has schemas-function-cut-out "$(cat "$T/schemas-fn.sh")" '^schemas_now\(\) \{'
+SC="$T/schemasnow"
+mkdir -p "$SC/bin" "$SC/empty" "$SC/dir" "$SC/nofile"
+cat > "$SC/bin/glib-compile-schemas" <<'STUB'
+#!/bin/sh
+echo "glib-compile-schemas $*" >> "$SC_LOG"
+exit "${SC_EXIT:-0}"
+STUB
+chmod +x "$SC/bin/glib-compile-schemas"
+: > "$SC/dir/90_personal-os.gschema.override"
+sc_run() { # DIR [PATH]
+  : > "$SC/log"
+  SC_LOG="$SC/log" PATH="${2:-$SC/bin:/usr/bin:/bin}" PERSONAL_OS_SCHEMAS_DIR="$1" /bin/sh -c '. "$1"; schemas_now' sh "$T/schemas-fn.sh"
+}
+sc_run "$SC/dir"; rc=$?
+check schemas-exit 0 "$rc"
+check schemas-makes-the-list-again "glib-compile-schemas $SC/dir" "$(cat "$SC/log")"
+sc_run "$SC/nofile"; rc=$?
+check schemas-no-file-exit 0 "$rc"
+check schemas-no-file-asks-nothing "" "$(cat "$SC/log")"
+sc_run "$SC/dir" "$SC/empty"; rc=$?
+check schemas-no-program-exit 0 "$rc"
+# a list that cannot be made does not stop the update (the postinst calls it with "|| true")
+SC_EXIT=1 sc_run "$SC/dir"; rc=$?
+check schemas-program-fails-is-passed-on-to-the-postinst 1 "$rc"
+check_has schemas-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'schemas_now >/dev/null 2>&1 \|\| true'
+check schemas-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /schemas_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check schemas-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /schemas_now >/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
+check schemas-postinst-still-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+# with the real program, in a folder of its own: the compiled list holds the defaults of the file, and asking again changes nothing
+if command -v glib-compile-schemas >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
+   && [ -f /usr/share/glib-2.0/schemas/org.gnome.desktop.wm.preferences.gschema.xml ] \
+   && [ -f /usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml ] \
+   && [ -f /usr/share/glib-2.0/schemas/org.gnome.desktop.enums.xml ]; then
+  SR="$T/schemasreal"; mkdir -p "$SR"
+  cp /usr/share/glib-2.0/schemas/org.gnome.desktop.wm.preferences.gschema.xml /usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml \
+     /usr/share/glib-2.0/schemas/org.gnome.desktop.enums.xml "$SR/"
+  cp "$UPD/../config/includes.chroot/usr/share/glib-2.0/schemas/90_personal-os.gschema.override" "$SR/"
+  PERSONAL_OS_SCHEMAS_DIR="$SR" /bin/sh -c '. "$1"; schemas_now' sh "$T/schemas-fn.sh" >/dev/null 2>&1; rc=$?
+  check schemas-real-program-exit 0 "$rc"
+  check schemas-real-program-made-the-list yes "$([ -s "$SR/gschemas.compiled" ] && echo yes || echo no)"
+  if command -v /usr/bin/python3 >/dev/null 2>&1 && /usr/bin/python3 -c 'import gi' >/dev/null 2>&1; then
+    check schemas-real-program-windows-get-minimize "appmenu:minimize,maximize,close" "$(GSETTINGS_SCHEMA_DIR="$SR" GSETTINGS_BACKEND=memory /usr/bin/python3 -c 'from gi.repository import Gio
+print(Gio.Settings.new("org.gnome.desktop.wm.preferences").get_string("button-layout"))' 2>&1 | tail -n 1)"
+  fi
+  before=$(cksum < "$SR/gschemas.compiled")
+  PERSONAL_OS_SCHEMAS_DIR="$SR" /bin/sh -c '. "$1"; schemas_now' sh "$T/schemas-fn.sh" >/dev/null 2>&1
+  after=$(cksum < "$SR/gschemas.compiled")
+  check schemas-real-program-again-changes-nothing "$before" "$after"
+fi
+
 # ---- 12. the virtual PC's device is opened to the person's programs (udev_now in the postinst) -------------------------
 # Cut out of the postinst between its marks and run with a stand-in for udevadm that writes down what it was asked.
 sed -n '/^# udev-begin/,/^# udev-end/p' "$UPD/postinst" > "$T/udev-fn.sh"

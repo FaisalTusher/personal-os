@@ -127,7 +127,7 @@ grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
 @UPDATE_STATIC@echo "--- browser"
 echo "chromium: $(asuser chromium --version 2>&1 | head -n 1)"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
-@WEB_LINES@echo "--- app sandbox"
+@WEB_LINES@@USB_LINES@echo "--- app sandbox"
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e /home/user/.config ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "--- may the administrator open a window? (what the installer needs)"
 echo "before: $(DISPLAY="${X:-:0}" xhost 2>&1 | head -n 1)"
@@ -1774,6 +1774,35 @@ except Exception as error:
     print("unreadable:", error)' 2>&1 | head -n 1 | cut -c 1-300)"
 echo "adding Chrome needs the administrator: $(asuser personal-os-browser-install 2>&1 | head -n 1 | cut -c 1-90); the password action: $(pkaction --action-id org.personal-os.browser-install 2>&1 | head -n 1); the add-on for Chrome: $(find /usr/share/chromium/extensions/personal-os-platform -maxdepth 1 -type f -printf '%f ' 2>/dev/null)"
 echo "the offer to add Chrome, in the live session or after an answer: status $(asuser personal-os-browser --offer >/dev/null 2>&1; echo $?)"
+echo "window buttons in the settings store: $(asuser python3 -c 'from gi.repository import Gio
+try:
+    shown = Gio.SettingsSchemaSource.get_default().lookup("org.gnome.desktop.wm.preferences", True)
+    print(Gio.Settings.new("org.gnome.desktop.wm.preferences").get_string("button-layout") if shown else "no schema")
+except Exception as error:
+    print("unreadable:", error)' 2>&1 | head -n 1 | cut -c 1-120)"
+"""
+
+# The stick maker (Make a USB stick) on the real kernel: QEMU gives the live PC a USB stick of 128 MB (a file of the test), the
+# program that lists sticks has to offer it and nothing else, a test image of random bytes has to arrive on it (read back by
+# the program itself, and again here), a disk that is no stick has to be refused, and the password action has to be there.
+USB_LINES = r"""echo "--- the USB stick maker"
+personal-os-usb-write --list >/tmp/usb-list.txt 2>&1
+echo "USB stick maker program: exit status $?"
+echo "USB sticks offered: $(grep -c '^ok' /tmp/usb-list.txt) usable, $(grep -c '^no' /tmp/usb-list.txt) not usable; disks that are no sticks offered: $(grep -c -E '/dev/(vd|nvme|sr|loop)' /tmp/usb-list.txt)"
+head -n 2 /tmp/usb-list.txt | tr '\t' '|' | cut -c 1-150 | sed 's/^/USB stick listed: /'
+stick=$(awk -F'\t' '$1 == "ok" { print $2 " " $3; exit }' /tmp/usb-list.txt)
+if [ -n "$stick" ]; then
+  dev=${stick% *}
+  size=${stick#* }
+  head -c 6291456 /dev/urandom >/tmp/usb-image.img
+  printf '\125\252' | dd of=/tmp/usb-image.img bs=1 seek=510 conv=notrunc 2>/dev/null
+  personal-os-usb-write write "$dev" "$size" </tmp/usb-image.img >/tmp/usb-write.out 2>&1
+  echo "writing the test image on $dev: exit status $?; last line: $(tail -n 1 /tmp/usb-write.out | cut -c 1-120)"
+  if cmp -s -n 6291456 /tmp/usb-image.img "$dev"; then echo "the stick holds the image: yes"; else echo "the stick holds the image: NO"; fi
+  echo "the stick's boot sector: $(dd if="$dev" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+  personal-os-usb-write write /dev/vda 1000000 </tmp/usb-image.img 2>&1 | head -n 1 | cut -c 1-150 | sed 's/^/refusal of a disk that is no stick: /'
+fi
+echo "password action for writing sticks: $(pkaction --action-id org.personal-os.usb-write 2>&1 | head -n 1); the window's program: $(command -v personal-os-usb)"
 """
 
 UPDATE_STATIC = r"""echo "--- Personal OS updates"
@@ -1792,6 +1821,25 @@ if [ -n "$_pk" ] && command -v pkcheck >/dev/null 2>&1; then
   echo "polkit, for the person at the screen: Update now exit $_a; changing the update settings exit $_b; session: $_si"
 else
   echo "polkit, for the person at the screen: not tried (no pkcheck, or no desktop)"
+fi
+# What polkit answers for the account of the login screen (a process of it, made here for the question): restarting
+# and shutting down need no password, whatever else it asks of the login service or the system does, and another
+# account gets no such leave.
+if command -v pkcheck >/dev/null 2>&1 && command -v setpriv >/dev/null 2>&1 && id _greetd >/dev/null 2>&1; then
+  setpriv --reuid="$(id -u _greetd)" --regid="$(id -g _greetd)" --clear-groups sleep 40 &
+  _gp=$!
+  setpriv --reuid="$(id -u nobody)" --regid="$(id -g nobody)" --clear-groups sleep 40 &
+  _np=$!
+  sleep 1
+  pkcheck --action-id org.freedesktop.login1.reboot --process "$_gp" >/dev/null 2>&1; _g1=$?
+  pkcheck --action-id org.freedesktop.login1.power-off --process "$_gp" >/dev/null 2>&1; _g2=$?
+  pkcheck --action-id org.freedesktop.login1.reboot-multiple-sessions --process "$_gp" >/dev/null 2>&1; _g3=$?
+  pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$_gp" >/dev/null 2>&1; _g4=$?
+  pkcheck --action-id org.freedesktop.login1.reboot --process "$_np" >/dev/null 2>&1; _g5=$?
+  kill "$_gp" "$_np" 2>/dev/null
+  echo "polkit, for the login screen's account: restart exit $_g1; shut down exit $_g2; restart with others logged in exit $_g3; managing the system's services exit $_g4; another account restarting exit $_g5"
+else
+  echo "polkit, for the login screen's account: not tried (no pkcheck, setpriv or account)"
 fi
 echo "notices program running: $(pgrep -c -x mako)"
 echo "rail program: $(waybar --version 2>&1 | head -n 1 | cut -c 1-80); the mark for updates is hidden while there is nothing to tell: $(grep -c '"hide-empty-text": true' "/home/${U:-user}/.config/waybar/config" 2>/dev/null)"
@@ -1891,7 +1939,7 @@ KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "
 
 def guest_script(with_chrome):
     return (GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no").replace("@UPDATE_STATIC@", UPDATE_STATIC)
-            .replace("@WEB_LINES@", WEB_LINES))
+            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES))
 
 
 def build_probe(out):
@@ -2040,7 +2088,7 @@ class Machine:
     order, and a pointer the test can click with.
     """
 
-    def __init__(self, name, iso, out, mode, script="", target=None):
+    def __init__(self, name, iso, out, mode, script="", target=None, stick=False):
         self.name, self.out = name, out
         self.mon_path = os.path.join(out, name + ".monitor")
         self.qmp_path = os.path.join(out, name + ".qmp.monitor")
@@ -2070,6 +2118,13 @@ class Machine:
         else:
             # With -kernel, QEMU itself takes the first place in the boot order.
             cmd += ["-device", "ide-cd,drive=cd" + (",bootindex=0" if mode in ("uefi", "bios") else "")]
+            if stick:
+                # a USB stick of 128 MB (an empty file) for the test of the stick maker; it is no place to start from
+                stick_file = os.path.join(out, name + "-stick.img")
+                with open(stick_file, "wb") as fh:
+                    fh.truncate(128 * 1024 * 1024)
+                cmd += ["-drive", "if=none,id=stick,format=raw,file=" + esc(stick_file),
+                        "-device", "qemu-xhci,id=usbbus", "-device", "usb-storage,bus=usbbus.0,drive=stick"]
         if mode == "uefi":
             vars_copy = os.path.join(out, name + "-vars.fd")
             shutil.copy(os.path.join(OVMF, "OVMF_VARS_4M.ms.fd"), vars_copy)
@@ -2528,6 +2583,19 @@ def judge_updates(report, whole=False):
             problems.append("polkit does not let the person at the screen press Update now without a password: " + polkit)
         if not re.search(r"changing the update settings exit [1-9]", polkit):
             problems.append("polkit lets the person at the screen change the update settings without a password: " + polkit)
+        power = line_of("polkit, for the login screen's account: ")
+        if not power or "not tried" in power:
+            problems.append("polkit was not asked what the account of the login screen may do: " + (power or "no answer"))
+        else:
+            for word, wanted in (("restart", "restart the computer"), ("shut down", "shut the computer down"),
+                                 ("restart with others logged in", "restart the computer with others logged in")):
+                if not re.search(r"(: |; )%s exit 0;" % re.escape(word), power):
+                    problems.append("polkit does not let the login screen's account %s without a password, so its button cannot work: %s"
+                                    % (wanted, power))
+            if not re.search(r"managing the system's services exit [1-9]", power):
+                problems.append("polkit lets the account of the login screen manage the system's services without a password: " + power)
+            if not re.search(r"another account restarting exit [1-9]", power):
+                problems.append("polkit lets an account that is not the login screen's restart the computer without a password: " + power)
     skipped = line_of("update test: not run")
     if skipped:
         if os.environ.get("GITHUB_ACTIONS"):
@@ -2641,7 +2709,28 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("not seen: add-chrome: exit status 0")
         if not page_shown("chrome"):
             problems.append("Google Chrome did not show a test page")
-    return problems + judge_browser(report) + judge_updates(report)
+    return problems + judge_browser(report) + judge_usb(report) + judge_updates(report)
+
+
+def judge_usb(report):
+    """-> what is wrong with the stick maker on the real kernel: the list (the stick of the test and nothing else), the test
+    image written to it and read back, the refusal of a disk that is no stick, the password action and the window's program"""
+    problems = []
+    for pattern, what in (
+            (r"^USB stick maker program: exit status 0$", "the program that lists the sticks does not run"),
+            (r"^USB sticks offered: 1 usable, 0 not usable; disks that are no sticks offered: 0$",
+             "the list is wrong: the stick that was plugged in is not the one usable stick, or a disk that is no stick is offered"),
+            (r"^USB stick listed: ok\|/dev/sd[a-z]+\|[1-9][0-9]*\|", "the stick is not listed as one that can be written"),
+            (r"^writing the test image on /dev/sd[a-z]+: exit status 0; last line: DONE$", "writing the test image on the stick did not end well"),
+            (r"^the stick holds the image: yes$", "the stick does not hold the test image after it was written"),
+            (r"^the stick's boot sector: 55aa$", "the boot sector of the test image is not on the stick"),
+            (r"^refusal of a disk that is no stick: personal-os-usb-write: /dev/vda is not the name of a whole USB stick or SD card",
+             "a disk that is no stick was not refused"),
+            (r"^password action for writing sticks: org\.personal-os\.usb-write; the window's program: /usr/local/bin/personal-os-usb$",
+             "the password action or the window's program of the stick maker is missing")):
+        if not re.search(pattern, report, re.M):
+            problems.append("USB stick maker: " + what)
+    return problems
 
 
 def judge_browser(report):
@@ -2660,7 +2749,11 @@ def judge_browser(report):
              "the file manager's words for kinds of files are not Personal OS's, or a kind still names another system"),
             (r"^adding Chrome needs the administrator: personal-os-browser-install: this changes the system.*; the password action: "
              r"org\.personal-os\.browser-install; the add-on for Chrome: .*manifest\.json", "adding Chrome is not set up (password action or add-on missing)"),
-            (r"^the offer to add Chrome, in the live session or after an answer: status 0$", "the offer to add Chrome did not stay quiet")):
+            (r"^the offer to add Chrome, in the live session or after an answer: status 0$", "the offer to add Chrome did not stay quiet"),
+            # The toolkit of the browser and of many programs reads this setting before it reads any file of ours; with only
+            # a close button in it, their windows have no minimize or maximize button (what 0.3.0 had, and the reason for the line).
+            (r"^window buttons in the settings store: [a-z]*:minimize,maximize,close$",
+             "the settings store does not give the windows a minimize and a maximize button (the schema or its override is missing)")):
         if not re.search(pattern, report, re.M):
             problems.append("web browser: " + what)
     return problems
@@ -2807,6 +2900,58 @@ def login_screen(words):
     of the screen at first and may cover a letter of it; and the words of the
     "Log in" button are dark on a bright colour.)"""
     return bool(find_text(words, "Shut down")) and bool(find_text(words, "Restart"))
+
+
+def login_power_test(machine, slow, tag):
+    """At the real login screen of the installed system: press the Restart button twice (the second press, within a
+    few seconds of the first, is what does it) as a person with a mouse would. The PC must go down and come back to
+    the login screen: before, the account of the login screen was not allowed to restart the PC and the button
+    only said that it did not work. -> a list of problems"""
+    shot = machine.screen(tag + "login-power")
+    words = read_twice(*shot, folder=machine.out)
+    where = find_text(words, "Restart")
+    if not where or not login_screen(words):
+        show_text("the login screen, before the Restart button was pressed", words)
+        print_picture(tag + "login-power-before", *shot, colour=True)
+        return ["the Restart button of the login screen was not found on the screen"]
+    print_picture(tag + "login-power-before", *shot, colour=True)
+    machine.click(where[0][0], where[0][1], shot[0], shot[1], twice=True)
+    time.sleep(2)
+    pressed = machine.screen(tag + "login-power-pressed")
+    said = read_twice(*pressed, folder=machine.out)
+    print_picture(tag + "login-power-pressed", *pressed, colour=True)
+    show_text("the login screen just after two presses of Restart", said)
+    refusal = [line for line in as_lines(said) if "did not work" in line.lower()]
+    if refusal:
+        return ["the Restart button of the login screen did not restart the PC: " + refusal[0][:160]]
+    start = time.time()
+    went = None                             # seconds after the presses when the login screen was gone
+    away = beat = 0
+    while True:
+        time.sleep(1)
+        beat += 1
+        waited = time.time() - start
+        if went is None and waited > 150 * slow:
+            show("the screen long after the presses", machine.screen(tag + "login-power-no-restart"))
+            return ["two presses of the Restart button of the login screen did not restart the PC (150 seconds later "
+                    "the login screen was still there)"]
+        if went is not None and waited - went > 420 * slow:
+            show("the screen long after the restart", machine.screen(tag + "login-power-no-return"))
+            return ["the PC went down after the Restart button of the login screen, but did not come back to a login screen"]
+        if beat % 4:
+            continue
+        now = machine.screen("")
+        looked = read_twice(*now, folder=machine.out)
+        here = login_screen(looked)
+        if went is None:
+            away = 0 if here else away + 1
+            if away >= 2:                   # gone for two looks in a row: not a word the reader missed
+                went = waited
+                print("the login screen went away %d seconds after the two presses of Restart" % waited, flush=True)
+        elif here:
+            print("the login screen was back %d seconds after it went away (the PC restarted)" % (waited - went), flush=True)
+            time.sleep(3 * slow)
+            return []
 
 
 def start_checks(machine, slow, password=None):
@@ -3497,7 +3642,7 @@ def run(name, iso, out, with_chrome):
     # Without KVM everything takes several times longer, so the Chrome part is
     # left out there to stay inside the time the cloud build allows.
     with_chrome = with_chrome and os.access("/dev/kvm", os.R_OK | os.W_OK)
-    machine = Machine(name, iso, out, name, guest_script(with_chrome))
+    machine = Machine(name, iso, out, name, guest_script(with_chrome), stick=True)
     try:
         slow = 1 if machine.kvm else 4
         print("hardware help for the virtual PC (KVM): %s" % ("yes" if machine.kvm else "NO, so this is slow"))
@@ -3562,7 +3707,15 @@ PAGES = (
 # one disk of the test chosen already. Its switch for a drive D has this beside it; once it is on, the
 # sentence under it says what drive D gets.
 DRIVE_D_SWITCH = "separate drive"
-DRIVE_D_IS_ON = "gets what is left"
+# (Not "gets what is left": the page's first paragraph says "... drive C: gets. What is left can be drive D:" too, and
+# the words are read without their punctuation, so that phrase was "found" before the switch was ever pressed.)
+# Either sentence is enough: the line under drive D's switch, and the line under the size of drive C, which says "all the
+# room" while the switch is off and "at least 16 GB; steps of 5 GB, or drag the bar" once it is on.
+DRIVE_D_IS_ON = ("D: gets what is left", "steps of 5 GB")
+
+
+def drive_d_is_on(words):
+    return any(find_text(words, phrase) for phrase in DRIVE_D_IS_ON)
 
 BUTTONS = ("back", "next", "cancel", "install", "done")
 
@@ -3687,7 +3840,7 @@ def operate_installer(machine, slow, second_drive=False, label="installer"):
             show_text("the account page after typing", read_screen(*machine.screen(prefix + "-account"),
                                                                     folder=machine.out))
             continue
-        if on["drives"] and second_drive and not any(find_text(words, DRIVE_D_IS_ON)):
+        if on["drives"] and second_drive and not drive_d_is_on(words):
             # The switch for a drive D is not on yet: its words are clicked (the whole row is the switch).
             # The first look at the page may come before the page has drawn everything, so it is tried a few times.
             spots = find_text(words, DRIVE_D_SWITCH)
@@ -3959,6 +4112,12 @@ def install(iso, out, firmware="uefi"):
                 show_text("the login screen after a wrong password", words)
                 print_picture(tag + "login-after-wrong", *shot, colour=True)
                 early.append("the login screen did not say that a wrong password was wrong")
+            if uefi:
+                # the Restart button, pressed for real; the PC comes back to this screen
+                power = login_power_test(machine, slow, tag)
+                early += power
+                if any("did not come back" in problem for problem in power):
+                    return early
             machine.type(TEST_PASSWORD + "\n")
         else:
             early.append("the login screen did not appear: the text login was there instead")

@@ -9,12 +9,14 @@ stop() {
 }
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
-         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface; do
+         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface \
+         personal-os-usb personal-os-usb-write; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
          /etc/personal-os/apps.conf /usr/lib/personal-os/patient-desktop.so \
          /usr/share/applications/personal-os-settings.desktop /usr/share/applications/personal-os-wallpaper.desktop \
+         /usr/share/applications/personal-os-usb.desktop \
          /usr/share/personal-os/mark.png /usr/share/personal-os/wallpapers/index.txt; do
   [ -s "$f" ] || stop "$f is not in the image."
 done
@@ -34,6 +36,11 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango' ||
   stop "Python cannot load the GTK toolkit (packages python3-gi and gir1.2-gtk-3.0)."
 python3 /usr/local/bin/personal-os-settings --help >/dev/null || stop "the Settings program does not run."
 python3 /usr/local/bin/personal-os-tasks --help >/dev/null || stop "the Apps and memory program does not run."
+python3 /usr/local/bin/personal-os-usb --help >/dev/null || stop "the Make a USB stick program does not run."
+python3 -I /usr/local/bin/personal-os-usb-write --help >/dev/null || stop "the program that writes USB sticks does not run."
+# What may write a stick is a polkit action that always asks for the password (see the audit's check of the actions).
+grep -q 'org.personal-os.usb-write' /usr/share/polkit-1/actions/org.personal-os.policy ||
+  stop "the password action for writing USB sticks is not in the image."
 
 # The round watch of the clock is a picture that a small program draws and the rail shows: the program has to make one,
 # and the toolkit has to be able to read it (the package librsvg2-common).
@@ -62,6 +69,19 @@ if [ -e /usr/share/personal-os/greeter.css ]; then
   [ -s /usr/share/personal-os/look/greeter.css.in ] || stop "the login screen's template greeter.css.in is not in the image."
 fi
 python3 /usr/local/bin/personal-os-look render --check / || stop "the files that came with the system are not what personal-os-look makes for the original look."
+
+# The settings store: the toolkit's programs, and the web browser, read their window buttons, typeface, icon set and pointer
+# from it when its schemas are installed, and then do not read the files of Personal OS at all. Its defaults are our file,
+# /usr/share/glib-2.0/schemas/90_personal-os.gschema.override. Nothing compiles the store's list again after the files of
+# the image are put in place, so this does, and then asks the store: the windows must have a minimize and a maximize button.
+glib-compile-schemas /usr/share/glib-2.0/schemas || stop "the settings store's list of schemas cannot be made again."
+layout=$(GSETTINGS_BACKEND=memory python3 -c 'from gi.repository import Gio
+print(Gio.Settings.new("org.gnome.desktop.wm.preferences").get_string("button-layout"))') ||
+  stop "the settings store cannot be read (the package gsettings-desktop-schemas and Personal OS's defaults for it)."
+case $layout in
+  *minimize*maximize*) ;;
+  *) stop "the settings store gives the windows these buttons: $layout (it has to have minimize and maximize)." ;;
+esac
 
 # The kinds of apps: the list can be read, and nothing is on that was not asked for.
 layers=$(personal-os-module list) || stop "personal-os-module cannot list the kinds of apps."

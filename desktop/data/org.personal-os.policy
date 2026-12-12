@@ -70,4 +70,14 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-browser-install</annotate>
   </action>
+  <action id="org.personal-os.usb-write">
+    <description>Put a disk image on a USB stick</description>
+    <message>Your password is needed to erase a USB stick and put a disk image on it</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/personal-os-usb-write</annotate>
+  </action>
 </policyconfig>
