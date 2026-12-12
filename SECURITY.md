@@ -418,8 +418,18 @@ Get-FileHash .\personal-os-YYYYMMDD-amd64.iso -Algorithm SHA256
 13. **Extra packages are not reviewed.** `EXTRA_PACKAGES` (and `apt install` on a
     running system) can add anything in Debian. The audit still fails an image
     that contains a forbidden network service, but it does not judge other
-    software. Bluetooth is left out by default because a radio that strangers
-    nearby can talk to is more to defend; the README shows how to add it.
+    software. Bluetooth (the BlueZ service and the sound system's Bluetooth
+    plug-in) has been in the image since 0.3.2, because mice, keyboards and
+    headphones are what people expect, but a radio that strangers nearby can
+    talk to is more to defend, so it is **off until the person switches it on**
+    in Settings, Bluetooth. Off is kept by the system's switch for radios (it
+    remembers across restarts); the first start of a desktop after the update
+    that brought Bluetooth switches it off, and so does that update itself. The
+    computer is never made visible to other devices: it looks for devices only
+    when asked, and pairs only with the one picked, showing the pairing code.
+    What is not known: how this behaves on real radios (it was tried against a
+    made-up service only), and a radio that is on is reachable by a nearby
+    attacker through whatever BlueZ and the kernel's Bluetooth code get wrong.
 14. **A cloud build adds parties you must trust**: GitHub's computers, the
     `debian:trixie` container image from Docker's registry, and two GitHub
     actions (`actions/checkout`, `actions/upload-artifact`) that are named by
@@ -723,7 +733,7 @@ repository.
 | The login screen's Restart and Shut down | Work without a password: the screen's own account may restart and power off, nothing else | Delete `/usr/share/polkit-1/rules.d/50-personal-os-login-power.rules` (or build with `WITH_LOGIN_SCREEN=0`, which leaves it out); the buttons then fail, and the computer is restarted from the rail's power button after logging in |
 | Writing USB sticks | The password window asks every time (`org.personal-os.usb-write`) | Delete `personal-os-usb` and `personal-os-usb-write` for a computer with no such program |
 | Documentation and manual pages | Left out to save space | Build with `KEEP_DOCS=1` |
-| Bluetooth | Not installed | Build with `EXTRA_PACKAGES="bluez libspa-0.2-bluetooth"` (README, "Adding things") |
+| Bluetooth | Installed, off until switched on in Settings, Bluetooth | Take `bluez` and `libspa-0.2-bluetooth` out of the package list and of `image/update/needs.list` for an image without it; on a running system `sudo systemctl mask bluetooth` |
 | Fonts | Most of the world's scripts (`fonts-noto-core`), not Chinese, Japanese, Korean | Build with `EXTRA_PACKAGES="fonts-noto-cjk"`, or delete `fonts-noto-core` from the package list for a smaller image |
 | Account password in the installer | At least 8 characters | `image/config/includes.chroot/etc/calamares/modules/users.conf` |
 | Installing a `.deb` file | Never by double-click; `open-app FILE.deb` in a terminal asks for the administrator password | `launcher/data/personal-os-open.desktop` |

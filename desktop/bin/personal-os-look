@@ -1509,6 +1509,16 @@ def start_battery_watch():
     quiet(["personal-os-battery", "watch"], wait=False)
 
 
+def start_bluetooth():
+    """Bluetooth keeps to what was chosen in Settings (personal-os-bluetooth restore): it is off until it is switched on there.
+    The first time on a computer it is switched off and that is written down; after that nothing is done, the system keeps the
+    switch. In the background (the radio can be a little late, so the program waits for it), only in a desktop, and nothing
+    happens where the program or the radio is not there."""
+    if not in_session() or not shutil.which("personal-os-bluetooth"):
+        return
+    quiet(["personal-os-bluetooth", "restore"], wait=False)
+
+
 def start_browser_offer():
     """The offer to add Google Chrome (personal-os-browser --offer): it waits for the network and a quiet moment, asks
     once, and asks again after a week when the answer was "Not now". It does nothing in the live session, on a computer
@@ -2010,6 +2020,7 @@ def cmd_start(_args):
     show_wallpaper(values)
     start_idle(values)
     start_battery_watch()
+    start_bluetooth()
     start_browser_offer()
     return 0
 

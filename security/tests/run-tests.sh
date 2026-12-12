@@ -2584,7 +2584,7 @@ while read -r u; do
   [ -s "$OV$u" ] || missing="$missing $u"
 done < "$T/rail-pictures"
 check look-rail-pictures-present "" "$missing"
-check_has look-rail-has-pictures "$(grep -c 'url("/usr/share/personal-os/shell/' "$RAILCSS")" '^1[0-9]$'
+check_has look-rail-has-pictures "$(grep -c 'url("/usr/share/personal-os/shell/' "$RAILCSS")" '^[1-9][0-9]$'
 
 # what the rail starts is either in the package lists or a program of ours
 sed -n 's/.*"on-click": "\([^" ]*\).*/\1/p' "$RAIL" | sort -u > "$T/rail-programs"

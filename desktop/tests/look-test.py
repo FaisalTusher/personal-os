@@ -1885,6 +1885,24 @@ def start_tests():
     run(home, "start", session=True)
     time.sleep(0.3)
     lacks("start-without-the-battery-program-no-watch", calls(), r"personal-os-battery")
+    # Bluetooth is put back as it was chosen (off until it is switched on in Settings): the program is asked once at the start of
+    # a desktop session, in the background, and not in a console or where it is not installed
+    blue = os.path.join(TMP, "bluebin")
+    os.makedirs(blue, exist_ok=True)
+    write(os.path.join(blue, "personal-os-bluetooth"), '#!/bin/sh\necho "personal-os-bluetooth $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(blue, "personal-os-bluetooth"), 0o755)
+    with_blue = {"PATH": blue + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_blue)
+    ok("start-puts-bluetooth-back-in-a-session", wait_for_call(r"^personal-os-bluetooth restore$"), calls())
+    clear_calls()
+    run(home, "start", extra=with_blue)
+    time.sleep(0.3)
+    lacks("start-without-a-desktop-no-bluetooth", calls(), r"personal-os-bluetooth")
+    clear_calls()
+    run(home, "start", session=True)
+    time.sleep(0.3)
+    lacks("start-without-the-bluetooth-program-nothing", calls(), r"personal-os-bluetooth")
     # a wallpaper chosen is the one shown
     setup(home, "reset", "lock.timeout")
     setup(home, "wallpaper", MINE_PNG)

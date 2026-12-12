@@ -131,6 +131,12 @@ SHELL = {
     "mouse": line('<rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 3v6.500M6.500 9.500h11"/>'),
     # Bluetooth (its page of Settings): the plain shape of a letter that is a knot of two arrows
     "bluetooth": line('<path d="M7 7.500l10 9-5 4.500V3l5 4.500-10 9"/>'),
+    # what a Bluetooth device can be (the page's list): headphones, a keyboard, a phone
+    "headphones": line('<path d="M4.500 14.500v-2.500a7.500 7.500 0 0 1 15 0v2.500"/><rect x="3.500" y="13.500" width="4" height="7" rx="1.700"/>'
+                       '<rect x="16.500" y="13.500" width="4" height="7" rx="1.700"/>'),
+    "keyboard": line('<rect x="3" y="6.500" width="18" height="11" rx="2.500"/><path d="M7 10.200h1.200M10.700 10.200h1.200M14.400 10.200h1.200"/>'
+                     '<path d="M8 14h8"/>'),
+    "phone": line('<rect x="7" y="3" width="10" height="18" rx="2.600"/><path d="M10.500 17.800h3"/>'),
 }
 
 # The three window buttons: a bar (put away), a ring (full size), a dot (close).

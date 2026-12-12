@@ -101,6 +101,11 @@ wireplumber
 alsa-ucm-conf
 # The screen-brightness keys of a laptop keyboard call this (45 kB).
 brightnessctl
+# Bluetooth (Settings, Bluetooth): the service that talks to the radio (bluez), and the part of the sound system that
+# carries sound over it, for headphones and speakers (libspa-0.2-bluetooth). About 6 MB together. Bluetooth is off
+# until it is switched on in Settings, and the computer is never visible to other devices (personal-os-bluetooth).
+bluez
+libspa-0.2-bluetooth
 # Personal OS's own windows (the login screen, Settings) are written in
 # Python with the GTK 3 toolkit, which the file manager and the rail use
 # already. These two packages connect the two (Python itself comes along).

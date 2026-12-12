@@ -1,0 +1,819 @@
+#!/usr/bin/python3
+"""personal-os-bluetooth - Bluetooth: switch it on or off, look for devices, pair them, connect them, forget them.
+
+Usage: personal-os-bluetooth status [--json]
+       personal-os-bluetooth power on|off
+       personal-os-bluetooth scan [SECONDS]
+       personal-os-bluetooth pair ADDRESS
+       personal-os-bluetooth connect ADDRESS
+       personal-os-bluetooth disconnect ADDRESS
+       personal-os-bluetooth remove ADDRESS
+       personal-os-bluetooth restore
+
+  status      what Bluetooth is doing, in a sentence (--json: every fact, for programs: whether there is Bluetooth at
+              all, whether it is on, and the list of devices with their name, kind, and whether each is paired,
+              connected or only nearby)
+  power       switches Bluetooth on or off. "Off" is kept until you switch it on again, also after a restart.
+  scan        looks for devices for SECONDS seconds (12 by default, 1 to 60) and then says what it found (as status
+              --json does). While it looks, "status" shows the devices as they turn up.
+  pair        pairs with the device at ADDRESS (like AA:BB:CC:DD:EE:FF). The questions that the pairing asks
+              (compare a number, type a code) are written to the standard output, one line of JSON each, and the
+              answers are read from the standard input, one line each:
+                {"event": "confirm", "code": "123456"}    answer "yes" or "no"
+                {"event": "pin"}                           answer the code (1 to 16 characters), or "cancel"
+                {"event": "passkey"}                       answer the number (0 to 999999), or "cancel"
+                {"event": "show", "code": "123456"}        nothing to answer: type this on the device itself
+              and at the end one line {"event": "done", "ok": true or false, "connected": ..., "message": "..."}.
+              The word "cancel" on the standard input (or closing it) stops the pairing. A device that is paired is
+              also trusted, and then connected.
+  connect     connects a device that is paired.
+  disconnect  disconnects it (it stays paired).
+  remove      forgets it: it is unpaired and has to be paired again.
+  restore     run when you log in: if you have never chosen, Bluetooth is switched off (it waits a little for the radio
+              to show up); if you have chosen, nothing is changed (the system keeps what you chose).
+
+Bluetooth is off until it is switched on here, and the computer is never visible to other devices: it only looks for
+devices and pairs with the one you pick. While a pairing runs, this program is the one that answers the pairing's
+questions, and it answers only for the device being paired; a request about any other device is refused. The names
+that devices call themselves are text from strangers: control characters are taken out and they are cut at 60
+characters before anyone sees them.
+
+Where it talks to: the system's Bluetooth service (BlueZ) over the system message bus (PERSONAL_OS_BLUEZ_BUS to use
+another bus), and the radio switch /dev/rfkill (PERSONAL_OS_RFKILL_DEV; the switches are read in
+PERSONAL_OS_RFKILL_SYS, /sys/class/rfkill). What you chose is kept in PERSONAL_OS_BLUETOOTH_CONF
+(~/.config/personal-os/bluetooth.conf).
+
+Exit status: 0 done, 1 not done (the reason is written), 2 words that are not understood, 3 there is no Bluetooth."""
+import json
+import os
+import re
+import signal
+import struct
+import sys
+import time
+import unicodedata
+
+PROG = "personal-os-bluetooth"
+BUS_NAME = "org.bluez"
+ADAPTER = "org.bluez.Adapter1"
+DEVICE = "org.bluez.Device1"
+BATTERY = "org.bluez.Battery1"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+ADDRESS_OK = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
+AGENT_PATH = "/org/personalos/bluetooth/agent"
+NAME_LIMIT = 60
+SCAN_DEFAULT, SCAN_MAX = 12, 60
+RESTORE_WAIT = 20                    # seconds that "restore" may wait for the radio and its service
+INSTALLED_FILES = ("/usr/share/dbus-1/system-services/org.bluez.service", "/usr/libexec/bluetooth/bluetoothd",
+                   "/usr/lib/bluetooth/bluetoothd")
+RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE_ALL = 2, 3
+AGENT_XML = """<node><interface name="org.bluez.Agent1">
+  <method name="Release"/>
+  <method name="RequestPinCode"><arg type="o" direction="in"/><arg type="s" direction="out"/></method>
+  <method name="DisplayPinCode"><arg type="o" direction="in"/><arg type="s" direction="in"/></method>
+  <method name="RequestPasskey"><arg type="o" direction="in"/><arg type="u" direction="out"/></method>
+  <method name="DisplayPasskey"><arg type="o" direction="in"/><arg type="u" direction="in"/><arg type="q" direction="in"/></method>
+  <method name="RequestConfirmation"><arg type="o" direction="in"/><arg type="u" direction="in"/></method>
+  <method name="RequestAuthorization"><arg type="o" direction="in"/></method>
+  <method name="AuthorizeService"><arg type="o" direction="in"/><arg type="s" direction="in"/></method>
+  <method name="Cancel"/>
+</interface></node>"""
+
+WORDS = {
+    "org.bluez.Error.AuthenticationFailed": "The other device did not accept the pairing. Check the code and try again.",
+    "org.bluez.Error.AuthenticationCanceled": "The pairing was cancelled.",
+    "org.bluez.Error.AuthenticationRejected": "The other device refused to pair.",
+    "org.bluez.Error.AuthenticationTimeout": "The other device did not answer in time. Put it in pairing mode and try again.",
+    "org.bluez.Error.ConnectionAttemptFailed": "The device could not be reached. Is it switched on, and close by?",
+    "org.bluez.Error.AlreadyExists": "This device is already paired.",
+    "org.bluez.Error.AlreadyConnected": "This device is already connected.",
+    "org.bluez.Error.NotConnected": "This device is not connected.",
+    "org.bluez.Error.DoesNotExist": "That device is not there any more. Look for devices again.",
+    "org.bluez.Error.NotReady": "Bluetooth is not ready yet. Try again in a moment.",
+    "org.bluez.Error.InProgress": "Bluetooth is busy with something else. Try again in a moment.",
+    "org.bluez.Error.NotAvailable": "That device cannot do this.",
+    "org.bluez.Error.NotSupported": "This computer's Bluetooth cannot do that.",
+    "org.bluez.Error.Rejected": "The request was refused.",
+    "org.freedesktop.DBus.Error.AccessDenied": "You are not allowed to use Bluetooth on this computer.",
+    "org.freedesktop.DBus.Error.ServiceUnknown": "Bluetooth is not running.",
+    "org.freedesktop.DBus.Error.NoReply": "Bluetooth did not answer in time.",
+    "org.freedesktop.DBus.Error.Timeout": "Bluetooth did not answer in time.",
+    "org.freedesktop.DBus.Error.TimedOut": "Bluetooth did not answer in time.",
+}
+HARD_WORDS = "Bluetooth is switched off by a switch or a key on the computer (often the aeroplane key). Switch it on there first."
+NOT_INSTALLED_WORDS = "Bluetooth is not installed on this computer."
+NO_ADAPTER_WORDS = "This computer has no Bluetooth."
+
+
+class Refused(Exception):
+    """Something that cannot be done; the words are for the person."""
+
+    def __init__(self, words, code=1):
+        Exception.__init__(self, words)
+        self.words = words
+        self.code = code
+
+
+class Usage(Exception):
+    pass
+
+
+# ---- plain facts ---------------------------------------------------------------------------------------------------
+
+def clean(text, limit=NAME_LIMIT):
+    """Text that a stranger's device sent, made safe to show: no control or format characters (they could hide or
+    reorder what is written), the white space made single, and cut at LIMIT characters."""
+    if not isinstance(text, str):
+        return ""
+    kept = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category in ("Zs", "Zl", "Zp") or char in "\t\n\r":
+            kept.append(" ")
+        elif category[0] != "C":
+            kept.append(char)
+    return " ".join("".join(kept).split())[:limit].strip()
+
+
+def env_number(name, default):
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def conf_path():
+    given = os.environ.get("PERSONAL_OS_BLUETOOTH_CONF")
+    if given:
+        return given
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "personal-os", "bluetooth.conf")
+
+
+def installed_files():
+    given = os.environ.get("PERSONAL_OS_BLUEZ_FILES")
+    return given.split(":") if given is not None else list(INSTALLED_FILES)
+
+
+def adapter_nodes():
+    """The Bluetooth radios the kernel has (hci0, hci1, ...)."""
+    folder = os.environ.get("PERSONAL_OS_BLUETOOTH_SYS", "/sys/class/bluetooth")
+    try:
+        return sorted(name for name in os.listdir(folder) if re.fullmatch(r"hci[0-9]+", name))
+    except OSError:
+        return []
+
+
+def remembered():
+    try:
+        with open(conf_path(), encoding="utf-8") as handle:
+            for line in handle:
+                key, _, value = line.strip().partition("=")
+                if key == "power" and value in ("on", "off"):
+                    return value
+    except OSError:
+        pass
+    return None
+
+
+def remember(choice):
+    path = conf_path()
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        tmp = "%s.%d.new" % (path, os.getpid())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("power=%s\n" % choice)
+        os.replace(tmp, path)
+    except OSError:
+        pass                                      # what was chosen is then forgotten at the next login: not a reason to stop
+
+
+# ---- the radio switch ----------------------------------------------------------------------------------------------
+
+def rfkill_state():
+    """-> "none" (not switched off), "soft" (switched off by software), "hard" (a switch or key on the computer), or
+    None where the kernel lists no Bluetooth radio switch."""
+    folder = os.environ.get("PERSONAL_OS_RFKILL_SYS", "/sys/class/rfkill")
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return None
+    found = None
+    for name in names:
+        base = os.path.join(folder, name)
+        try:
+            with open(os.path.join(base, "type"), encoding="utf-8") as handle:
+                if handle.read(32).strip() != "bluetooth":
+                    continue
+            with open(os.path.join(base, "hard"), encoding="utf-8") as handle:
+                hard = handle.read(8).strip()
+            with open(os.path.join(base, "soft"), encoding="utf-8") as handle:
+                soft = handle.read(8).strip()
+        except OSError:
+            continue
+        if hard == "1":
+            return "hard"
+        if soft == "1":
+            found = "soft"
+        elif found is None:
+            found = "none"
+    return found
+
+
+def rfkill_set(blocked):
+    """Switches every Bluetooth radio off (blocked) or on, the way the system's own tool for it does: one event
+    written to /dev/rfkill. The system remembers the state for the next start. True when it was written."""
+    path = os.environ.get("PERSONAL_OS_RFKILL_DEV", "/dev/rfkill")
+    event = struct.pack("=IBBBB", 0, RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE_ALL, 1 if blocked else 0, 0)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        return os.write(fd, event) == len(event)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+# ---- the Bluetooth service ---------------------------------------------------------------------------------------------
+
+class Bus:
+    """The conversation with the Bluetooth service (BlueZ) on the system's message bus."""
+
+    def __init__(self):
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+        self.Gio, self.GLib = Gio, GLib
+        address = os.environ.get("PERSONAL_OS_BLUEZ_BUS")
+        try:
+            if address:
+                flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+                self.conn = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+            else:
+                self.conn = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        except GLib.Error:
+            raise Refused("Bluetooth is not running.")
+
+    def words_of(self, error):
+        """The sentence for a failed call."""
+        Gio = self.Gio
+        name = None
+        try:
+            name = Gio.DBusError.get_remote_error(error)
+        except (TypeError, ValueError):
+            pass
+        if name in WORDS:
+            return WORDS[name]
+        if name == "org.bluez.Error.Failed" or (name or "").startswith("org.bluez.Error."):
+            detail = clean(re.sub(r"^GDBus\.Error:[^:]*:\s*", "", error.message or ""), 80)
+            if "rfkill" in detail.lower():
+                return "Bluetooth is switched off by the system. Switch it on first."
+            return "Bluetooth could not do that%s." % (" (%s)" % detail if detail else "")
+        if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT):
+            return "Bluetooth did not answer in time."
+        return "Bluetooth is not answering."
+
+    def call(self, path, interface, method, params=None, reply=None, timeout=6000):
+        Gio, GLib = self.Gio, self.GLib
+        try:
+            return self.conn.call_sync(BUS_NAME, path, interface, method, params,
+                                       GLib.VariantType.new(reply) if reply else None, Gio.DBusCallFlags.NONE, timeout, None)
+        except GLib.Error as error:
+            raise Refused(self.words_of(error))
+
+    def objects(self):
+        """-> {path: {interface: {property: value}}} of everything the service has."""
+        reply = self.call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", None, "(a{oa{sa{sv}}})")
+        return reply.unpack()[0]
+
+    def set_property(self, path, interface, name, variant):
+        self.call(path, PROPERTIES, "Set", self.GLib.Variant("(ssv)", (interface, name, variant)))
+
+    def owner(self):
+        """The name that the service has on the bus (the sender of its calls to the agent)."""
+        reply = self.conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+                                    self.GLib.Variant("(s)", (BUS_NAME,)), None, self.Gio.DBusCallFlags.NONE, 3000, None)
+        return reply.unpack()[0]
+
+
+def check_there():
+    """Stops, with the reason, where there can be no Bluetooth to talk to."""
+    if not any(os.path.exists(path) for path in installed_files()):
+        raise Refused(NOT_INSTALLED_WORDS, 3)
+    if not adapter_nodes():
+        raise Refused(NO_ADAPTER_WORDS, 3)
+
+
+def adapters_of(objects):
+    return sorted(path for path, ifaces in objects.items() if ADAPTER in ifaces)
+
+
+def kind_of(icon):
+    # (headphones and speakers: their sound travels through the sound system's Bluetooth part, libspa-0.2-bluetooth)
+    icon = icon if isinstance(icon, str) else ""
+    if icon.startswith("audio-"):
+        return "audio"
+    return {"input-keyboard": "keyboard", "input-mouse": "mouse", "input-tablet": "mouse", "input-gaming": "gamepad",
+            "phone": "phone", "computer": "computer"}.get(icon, "other")
+
+
+def device_facts(path, ifaces):
+    device = ifaces[DEVICE]
+    address = str(device.get("Address", "")).upper()
+    plain = address.replace(":", "-")
+    name = clean(device.get("Alias") or device.get("Name") or "")
+    named = bool(name) and name.upper() != plain and (bool(device.get("Name")) or bool(device.get("Alias")))
+    rssi = device.get("RSSI")
+    battery = ifaces.get(BATTERY, {}).get("Percentage")
+    return {
+        "address": address,
+        "name": name if named else "",
+        "kind": kind_of(device.get("Icon")),
+        "paired": bool(device.get("Paired")),
+        "connected": bool(device.get("Connected")),
+        "trusted": bool(device.get("Trusted")),
+        "rssi": rssi if isinstance(rssi, int) and not isinstance(rssi, bool) else None,
+        "battery": battery if isinstance(battery, int) and 0 <= battery <= 100 else None,
+    }
+
+
+def snapshot(bus):
+    """-> the facts of Bluetooth now, for a program or a sentence."""
+    objects = bus.objects()
+    paths = adapters_of(objects)
+    if not paths:
+        raise Refused(NO_ADAPTER_WORDS, 3)
+    first = objects[paths[0]][ADAPTER]
+    devices = [device_facts(path, ifaces) for path, ifaces in objects.items() if DEVICE in ifaces]
+    devices = [d for d in devices if ADDRESS_OK.fullmatch(d["address"])]
+    devices.sort(key=lambda d: (not d["connected"], not d["paired"], -(d["rssi"] if d["rssi"] is not None else -200),
+                                d["name"].lower(), d["address"]))
+    powered = any(objects[p][ADAPTER].get("Powered") for p in paths)
+    blocked = rfkill_state() or "none"
+    facts = {
+        "present": True,
+        "powered": bool(powered),
+        "blocked": blocked,
+        "discovering": any(objects[p][ADAPTER].get("Discovering") for p in paths),
+        "name": clean(first.get("Alias") or first.get("Name") or ""),
+        "devices": devices,
+    }
+    facts["summary"] = summary_of(facts)
+    return facts
+
+
+def summary_of(facts):
+    if facts["blocked"] == "hard":
+        return "Bluetooth is switched off by a switch or a key on the computer."
+    if not facts["powered"]:
+        return "Bluetooth is off."
+    connected = [d for d in facts["devices"] if d["connected"]]
+    if not connected:
+        return "Bluetooth is on. No device is connected."
+    if len(connected) == 1:
+        return "Bluetooth is on. Connected: %s." % (connected[0]["name"] or connected[0]["address"])
+    return "Bluetooth is on. %d devices are connected." % len(connected)
+
+
+def absent(error):
+    """What the facts say where there is no Bluetooth to ask."""
+    reason = {NOT_INSTALLED_WORDS: "not-installed", NO_ADAPTER_WORDS: "no-adapter"}.get(error.words, "service")
+    if error.words == WORDS["org.freedesktop.DBus.Error.AccessDenied"]:
+        reason = "access"
+    return {"present": False, "reason": reason, "summary": error.words, "devices": []}
+
+
+# ---- commands ------------------------------------------------------------------------------------------------------
+
+def parse_address(args):
+    if len(args) != 1:
+        raise Usage("this needs one address, like AA:BB:CC:DD:EE:FF")
+    address = args[0].upper()
+    if not ADDRESS_OK.fullmatch(address):
+        raise Usage("'%s' is not a device address (like AA:BB:CC:DD:EE:FF)" % clean(args[0], 40))
+    return address
+
+
+def find_device(objects, address):
+    for path, ifaces in objects.items():
+        if DEVICE in ifaces and str(ifaces[DEVICE].get("Address", "")).upper() == address:
+            return path, ifaces
+    raise Refused("That device is not in the list. Look for devices again.")
+
+
+def name_of(ifaces, address):
+    return device_facts("", ifaces)["name"] or address
+
+
+def cmd_status(args):
+    as_json = False
+    for word in args:
+        if word == "--json":
+            as_json = True
+        else:
+            raise Usage("status: '%s' is not understood" % clean(word, 40))
+    try:
+        check_there()
+        facts = snapshot(Bus())
+    except Refused as error:
+        facts = absent(error)
+    if as_json:
+        print(json.dumps(facts, ensure_ascii=True))
+    else:
+        print(facts["summary"])
+    return 0
+
+
+def switch_on(bus):
+    if rfkill_state() == "hard":
+        raise Refused(HARD_WORDS)
+    if rfkill_state() == "soft":
+        rfkill_set(False)
+    deadline = time.time() + env_number("PERSONAL_OS_BLUETOOTH_POWER_WAIT", 5.0)
+    problem = None
+    while True:
+        objects = bus.objects()
+        paths = adapters_of(objects)
+        if not paths:
+            raise Refused(NO_ADAPTER_WORDS, 3)
+        for path in paths:
+            if not objects[path][ADAPTER].get("Powered"):
+                try:
+                    bus.set_property(path, ADAPTER, "Powered", bus.GLib.Variant("b", True))
+                except Refused as error:
+                    problem = error
+        objects = bus.objects()
+        if all(objects[p][ADAPTER].get("Powered") for p in adapters_of(objects)):
+            return
+        if time.time() > deadline:
+            raise problem or Refused("Bluetooth did not switch on.")
+        time.sleep(0.25)
+
+
+def switch_off(bus):
+    objects = bus.objects()
+    for path in adapters_of(objects):
+        if objects[path][ADAPTER].get("Powered"):
+            bus.set_property(path, ADAPTER, "Powered", bus.GLib.Variant("b", False))
+    rfkill_set(True)                              # kept off at the next start, too (the system remembers this one)
+
+
+def cmd_power(args):
+    if len(args) != 1 or args[0] not in ("on", "off"):
+        raise Usage("power: say on or off")
+    check_there()
+    bus = Bus()
+    if args[0] == "on":
+        switch_on(bus)
+        remember("on")
+        print("Bluetooth is on.")
+    else:
+        switch_off(bus)
+        remember("off")
+        print("Bluetooth is off.")
+    return 0
+
+
+def cmd_scan(args):
+    seconds = SCAN_DEFAULT
+    if len(args) > 1:
+        raise Usage("scan: one number of seconds at most")
+    if args:
+        try:
+            seconds = float(args[0])
+        except ValueError:
+            raise Usage("scan: '%s' is not a number of seconds" % clean(args[0], 40))
+        if not 1 <= seconds <= SCAN_MAX:
+            raise Usage("scan: the time is from 1 to %d seconds" % SCAN_MAX)
+    check_there()
+    bus = Bus()
+    objects = bus.objects()
+    paths = [p for p in adapters_of(objects) if objects[p][ADAPTER].get("Powered")]
+    if not paths:
+        raise Refused("Bluetooth is off. Switch it on first.")
+    stop = []
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: stop.append(1))
+    started = []
+    for path in paths:
+        try:
+            bus.call(path, ADAPTER, "StartDiscovery")
+        except Refused as error:
+            if error.words != WORDS["org.bluez.Error.InProgress"]:
+                raise
+        started.append(path)
+    end = time.time() + seconds
+    try:
+        while time.time() < end and not stop:
+            time.sleep(0.1)
+    finally:
+        for path in started:
+            try:
+                bus.call(path, ADAPTER, "StopDiscovery")
+            except Refused:
+                pass
+    print(json.dumps(snapshot(bus), ensure_ascii=True))
+    return 0
+
+
+def cmd_connect(args):
+    address = parse_address(args)
+    check_there()
+    bus = Bus()
+    path, ifaces = find_device(bus.objects(), address)
+    name = name_of(ifaces, address)
+    if not ifaces[DEVICE].get("Paired"):
+        raise Refused("%s is not paired yet. Pair it first." % name)
+    bus.call(path, DEVICE, "Connect", None, None, int(env_number("PERSONAL_OS_BLUETOOTH_CONNECT_WAIT", 30) * 1000))
+    print("Connected to %s." % name)
+    return 0
+
+
+def cmd_disconnect(args):
+    address = parse_address(args)
+    check_there()
+    bus = Bus()
+    path, ifaces = find_device(bus.objects(), address)
+    bus.call(path, DEVICE, "Disconnect", None, None, 15000)
+    print("Disconnected from %s." % name_of(ifaces, address))
+    return 0
+
+
+def cmd_remove(args):
+    address = parse_address(args)
+    check_there()
+    bus = Bus()
+    objects = bus.objects()
+    path, ifaces = find_device(objects, address)
+    adapter = path.rsplit("/", 1)[0]
+    bus.call(adapter, ADAPTER, "RemoveDevice", bus.GLib.Variant("(o)", (path,)))
+    print("Forgot %s." % name_of(ifaces, address))
+    return 0
+
+
+def cmd_restore(args):
+    """At the start of a session. The first time on this computer Bluetooth is switched off and that is written down, so it
+    stays off until it is switched on in Settings; once a choice is written nothing is done here (the system keeps the
+    switch itself). The radio and its service can be a little late at the start of a session, so this waits for them: it
+    runs in the background."""
+    if args:
+        raise Usage("restore: nothing to add")
+    if remembered() is not None or not any(os.path.exists(path) for path in installed_files()):
+        return 0
+    end = time.monotonic() + env_number("PERSONAL_OS_BLUETOOTH_RESTORE_WAIT", RESTORE_WAIT)
+    while True:
+        if adapter_nodes():
+            try:
+                switch_off(Bus())
+            except Refused:
+                pass                              # not ready yet: tried again below
+            else:
+                remember("off")
+                return 0
+        if time.monotonic() >= end:
+            return 0                              # nothing was switched off: nothing is written, and the next login tries again
+        time.sleep(0.5)
+
+
+# ---- pairing: this program is the agent that answers the questions of one pairing ---------------------------------------
+
+class Pairing:
+    def __init__(self, bus, path, address, name):
+        self.bus, self.path, self.address, self.name = bus, path, address, name
+        self.GLib, self.Gio = bus.GLib, bus.Gio
+        self.loop = self.GLib.MainLoop()
+        self.waiting = None                       # (kind, invocation) of the question that waits for an answer
+        self.timer = None
+        self.finished = False
+        self.problem = None
+        self.registered = None
+        self.buffer = b""
+        self.owner = None
+
+    def emit(self, **event):
+        sys.stdout.write(json.dumps(event, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+
+    # what the service asks
+    def on_call(self, connection, sender, path, interface, method, parameters, invocation):
+        if sender != self.owner:                  # only the Bluetooth service itself may ask this agent anything
+            invocation.return_dbus_error("org.bluez.Error.Rejected", "not allowed")
+            return
+        args = parameters.unpack()
+        if method == "Release":
+            invocation.return_value(None)
+            return
+        if method == "Cancel":
+            self.drop_question("cancelled")
+            invocation.return_value(None)
+            return
+        if not args or args[0] != self.path:      # a request about any device but the one being paired
+            invocation.return_dbus_error("org.bluez.Error.Rejected", "not the device being paired")
+            return
+        if method == "RequestConfirmation":
+            self.ask("confirm", invocation, code="%06d" % args[1])
+        elif method == "RequestPinCode":
+            self.ask("pin", invocation)
+        elif method == "RequestPasskey":
+            self.ask("passkey", invocation)
+        elif method == "DisplayPasskey":
+            self.emit(event="show", code="%06d" % args[1], entered=int(args[2]))
+            invocation.return_value(None)
+        elif method == "DisplayPinCode":
+            self.emit(event="show", code=clean(args[1], 16))
+            invocation.return_value(None)
+        elif method in ("RequestAuthorization", "AuthorizeService"):
+            invocation.return_value(None)         # the person asked for this very pairing
+        else:
+            invocation.return_dbus_error("org.bluez.Error.Rejected", "not understood")
+
+    def ask(self, kind, invocation, **more):
+        self.drop_question("replaced")
+        self.waiting = (kind, invocation)
+        self.timer = self.GLib.timeout_add(int(env_number("PERSONAL_OS_BLUETOOTH_ANSWER_WAIT", 60) * 1000), self.on_late)
+        self.emit(event=kind, **more)
+
+    def drop_question(self, why):
+        if self.timer is not None:
+            self.GLib.source_remove(self.timer)
+            self.timer = None
+        if self.waiting is not None:
+            self.waiting[1].return_dbus_error("org.bluez.Error.Rejected", why)
+            self.waiting = None
+
+    def on_late(self):
+        self.timer = None
+        self.problem = "Nobody answered in time."
+        self.drop_question("no answer")
+        return False
+
+    # what the person answers
+    def on_input(self, fd, condition):
+        data = b""
+        if condition & self.GLib.IOCondition.IN:
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                data = b""
+        if not data:                              # the other end was closed: the person is gone
+            self.cancel("cancelled")
+            return False
+        self.buffer += data
+        while b"\n" in self.buffer:
+            line, self.buffer = self.buffer.split(b"\n", 1)
+            self.answer(line.decode("utf-8", "replace").strip())
+        if len(self.buffer) > 4096:
+            self.buffer = b""
+        return True
+
+    def answer(self, line):
+        if line == "cancel":
+            self.cancel("cancelled")
+            return
+        if self.waiting is None:
+            return
+        kind, invocation = self.waiting
+        if kind == "confirm":
+            if line == "yes":
+                value = None
+            elif line == "no":
+                self.problem = "The numbers did not match, so nothing was paired."
+                value = False
+            else:
+                return
+        elif kind == "pin":
+            if not re.fullmatch(r"[\x20-\x7e]{1,16}", line):
+                return
+            value = self.GLib.Variant("(s)", (line,))
+        else:
+            if not re.fullmatch(r"[0-9]{1,6}", line):
+                return
+            value = self.GLib.Variant("(u)", (int(line),))
+        if self.timer is not None:
+            self.GLib.source_remove(self.timer)
+            self.timer = None
+        self.waiting = None
+        if value is False:
+            invocation.return_dbus_error("org.bluez.Error.Rejected", "the person said no")
+        else:
+            invocation.return_value(value)
+
+    def cancel(self, why):
+        if self.finished:
+            return
+        self.problem = self.problem or "The pairing was cancelled."
+        self.drop_question(why)
+        try:
+            self.bus.call(self.path, DEVICE, "CancelPairing", None, None, 3000)
+        except Refused:
+            pass
+
+    def on_signal(self):
+        self.cancel("cancelled")
+        return True
+
+    def on_paired(self, source, result):
+        self.finished = True
+        try:
+            source.call_finish(result)
+        except self.GLib.Error as error:
+            if not self.problem:                  # what this program knows (no answer in time, cancelled) is the better reason
+                self.problem = self.bus.words_of(error)
+            self.ok = False
+        else:
+            self.ok = True
+        self.drop_question("finished")
+        self.loop.quit()
+
+    def run(self):
+        GLib, Gio = self.GLib, self.Gio
+        self.ok = False
+        node = Gio.DBusNodeInfo.new_for_xml(AGENT_XML)
+        self.owner = self.bus.owner()
+        self.registered = self.bus.conn.register_object(AGENT_PATH, node.interfaces[0], self.on_call, None, None)
+        try:
+            self.bus.call("/org/bluez", "org.bluez.AgentManager1", "RegisterAgent", GLib.Variant("(os)", (AGENT_PATH, "KeyboardDisplay")))
+            self.bus.call("/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent", GLib.Variant("(o)", (AGENT_PATH,)))
+            GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, self.on_input)
+            for number in (signal.SIGTERM, signal.SIGINT):
+                GLib.unix_signal_add(GLib.PRIORITY_HIGH, number, self.on_signal)
+            self.bus.conn.call(BUS_NAME, self.path, DEVICE, "Pair", None, None, Gio.DBusCallFlags.NONE,
+                               int(env_number("PERSONAL_OS_BLUETOOTH_PAIR_WAIT", 90) * 1000), None, self.on_paired)
+            self.loop.run()
+        finally:
+            for step in (lambda: self.bus.call("/org/bluez", "org.bluez.AgentManager1", "UnregisterAgent", GLib.Variant("(o)", (AGENT_PATH,))),
+                         lambda: self.bus.conn.unregister_object(self.registered)):
+                try:
+                    step()
+                except (Refused, GLib.Error):
+                    pass
+        return self.ok
+
+
+def cmd_pair(args):
+    address = parse_address(args)
+    check_there()
+    bus = Bus()
+    objects = bus.objects()
+    path, ifaces = find_device(objects, address)
+    name = name_of(ifaces, address)
+    if not any(objects[p][ADAPTER].get("Powered") for p in adapters_of(objects)):
+        raise Refused("Bluetooth is off. Switch it on first.")
+    if ifaces[DEVICE].get("Paired"):
+        raise Refused("%s is already paired." % name)
+    pairing = Pairing(bus, path, address, name)
+    try:
+        ok = pairing.run()
+    except Refused as error:
+        print(json.dumps({"event": "done", "ok": False, "connected": False, "message": error.words}))
+        return 1
+    if not ok:
+        print(json.dumps({"event": "done", "ok": False, "connected": False,
+                          "message": pairing.problem or "Pairing did not work."}, ensure_ascii=True))
+        return 1
+    connected = False
+    message = "Paired with %s." % name
+    try:                                          # the person chose this device: from now on it connects by itself
+        bus.set_property(path, DEVICE, "Trusted", bus.GLib.Variant("b", True))
+    except Refused:
+        pass
+    try:
+        bus.call(path, DEVICE, "Connect", None, None, int(env_number("PERSONAL_OS_BLUETOOTH_CONNECT_WAIT", 30) * 1000))
+        connected = True
+        message = "Paired with %s and connected." % name
+    except Refused as error:
+        message = "Paired with %s, but it did not connect. %s" % (name, error.words)
+    print(json.dumps({"event": "done", "ok": True, "connected": connected, "message": message}, ensure_ascii=True))
+    return 0
+
+
+COMMANDS = {"status": cmd_status, "power": cmd_power, "scan": cmd_scan, "pair": cmd_pair, "connect": cmd_connect,
+            "disconnect": cmd_disconnect, "remove": cmd_remove, "restore": cmd_restore}
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0 if argv else 2
+    command = COMMANDS.get(argv[0])
+    try:
+        if command is None:
+            raise Usage("'%s' is not understood (say --help)" % clean(argv[0], 40))
+        return command(argv[1:])
+    except Usage as error:
+        sys.stderr.write("%s: %s\n" % (PROG, error))
+        return 2
+    except Refused as error:
+        sys.stderr.write("%s\n" % error.words)
+        return error.code
+    except (BrokenPipeError, KeyboardInterrupt):
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -53,6 +53,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from xml.sax.saxutils import escape
 
 PROG = "personal-os-settings"
@@ -82,7 +83,17 @@ RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
 POWER = shlex.split(os.environ.get("PERSONAL_OS_POWER", "personal-os-power"))
 BRIGHTNESS = shlex.split(os.environ.get("PERSONAL_OS_BRIGHTNESS", "personal-os-brightness"))
 BATTERY = shlex.split(os.environ.get("PERSONAL_OS_BATTERY", "personal-os-battery"))
-PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
+BLUETOOTH = shlex.split(os.environ.get("PERSONAL_OS_BLUETOOTH", "personal-os-bluetooth"))
+BT_SCAN_SECONDS = 15                # how long "Look for devices" looks
+BT_KINDS = {"audio": ("headphones.png", "Headphones or speaker"), "keyboard": ("keyboard.png", "Keyboard"), "mouse": ("mouse.png", "Mouse"),
+            "phone": ("phone.png", "Phone"), "gamepad": ("bluetooth.png", "Game controller"), "computer": ("screen.png", "Computer"),
+            "other": ("bluetooth.png", "Device")}
+BT_ABSENT = {"not-installed": "Bluetooth is not installed in this system. An update that brings it installs it by itself.",
+             "no-adapter": "Some computers have none. A small Bluetooth stick in a USB socket adds it.",
+             "service": "The Bluetooth service is starting, or has stopped. Try this page again in a moment.",
+             "access": "Your account is not allowed to use it. The person who set this computer up can allow it."}
+PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("bluetooth", "Bluetooth", "bluetooth"),
+         ("sound", "Sound and screen", "vol"),
          ("pointer", "Mouse and touchpad", "mouse"), ("wallpaper", "Wallpaper", "wallpaper"), ("clock", "Clock", "clock"), ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"),
          ("about", "About", "about"))
 UPDATE_MODES = (("notify", "Tell me", "Every night at 3, and soon after the computer starts, Personal OS looks for updates "
@@ -867,6 +878,63 @@ def battery_facts(text):
     return facts
 
 
+def plain(text, limit=60):
+    """Text that a stranger's device sent, safe to show: no control or format characters, one space between words, cut at LIMIT"""
+    if not isinstance(text, str):
+        return ""
+    kept = [" " if unicodedata.category(char) in ("Zs", "Zl", "Zp") or char in "\t\n\r" else char
+            for char in text if unicodedata.category(char)[0] != "C" or char in "\t\n\r"]
+    return " ".join("".join(kept).split())[:limit].strip()
+
+
+def bluetooth_facts(text):
+    """What "personal-os-bluetooth status --json" said -> its facts (a dict), or None when the answer is not whole and sane.
+    Where there is no Bluetooth at all the facts say {"present": False, "reason": ..., "summary": ...}."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("present"), bool):
+        return None
+    summary = plain(data.get("summary", ""), 200)
+    if not data["present"]:
+        reason = data.get("reason")
+        return {"present": False, "reason": reason if reason in BT_ABSENT else "service", "summary": summary}
+    facts = {"present": True, "summary": summary, "name": plain(data.get("name", ""), 60)}
+    for name in ("powered", "discovering"):
+        if not isinstance(data.get(name), bool):
+            return None
+        facts[name] = data[name]
+    if data.get("blocked") not in ("none", "soft", "hard"):
+        return None
+    facts["blocked"] = data["blocked"]
+    listed = data.get("devices")
+    if not isinstance(listed, list) or len(listed) > 300:
+        return None
+    facts["devices"] = []
+    for item in listed:
+        if not isinstance(item, dict) or not isinstance(item.get("address"), str) or \
+                not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", item["address"]):
+            continue
+        device = {"address": item["address"], "name": plain(item.get("name", ""), 60),
+                  "kind": item.get("kind") if item.get("kind") in BT_KINDS else "other"}
+        for name in ("paired", "connected", "trusted"):
+            device[name] = item.get(name) is True
+        for name, high in (("rssi", None), ("battery", 100)):
+            value = item.get(name)
+            ok = isinstance(value, int) and not isinstance(value, bool) and (high is None or 0 <= value <= high)
+            device[name] = value if ok else None
+        facts["devices"].append(device)
+    return facts
+
+
+def signal_words(rssi):
+    """How near a device is, from the strength of its signal (a number below zero; closer to zero is stronger)"""
+    if rssi is None:
+        return ""
+    return "Very close" if rssi >= -55 else ("Close" if rssi >= -70 else "Far away")
+
+
 def pointer_speed(text):
     """What "personal-os-look get pointer.mouse.speed" printed -> the number, from -1 to 1 (0 when it is anything else)"""
     try:
@@ -936,6 +1004,17 @@ class Settings:
         self.updates_timer = None
         self.updates_shown = None       # the status the page was drawn from
         self.pointer_state = None       # the Mouse and touchpad page: changes waiting for their moment
+        self.bt_timer = None            # the Bluetooth page looks at the devices again every few seconds
+        self.bt_shown = None            # what the page was drawn from (it is drawn again only when that changes)
+        self.bt_loading = False
+        self.bt_scanning = False        # "Look for devices" is looking
+        self.bt_scan_proc = None
+        self.bt_pairing = None          # the program that is pairing a device, while it runs
+        self.bt_note = ""               # the last thing that did not work, in words
+        self.bt_working = False         # the switch was used and the program has not answered yet
+        self.bt_box = None
+        self.bt_pair_dialog = None      # the window of a pairing that is going on (and what feeds it, for the tests)
+        self.bt_pair_events = None
         self.power_timer = None         # the Power page looks at the battery again every few seconds
         self.power_parts = None         # ... and these are the parts of its battery card that change
         self.look_state = None          # what the look tool said last (see fill_look)
@@ -960,7 +1039,7 @@ class Settings:
         size = re.fullmatch(r"([0-9]{3,4})x([0-9]{3,4})", os.environ.get("PERSONAL_OS_SETTINGS_SIZE", ""))
         window.set_default_size(int(size.group(1)) if size else 940, int(size.group(2)) if size else 640)
         window.set_icon_name("personal-os-settings")
-        window.connect("destroy", lambda *_: Gtk.main_quit())
+        window.connect("destroy", lambda *_: (self.bt_stop(), Gtk.main_quit()))
         self.window = window
 
         outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
@@ -1169,6 +1248,8 @@ class Settings:
         if self.power_timer is not None and entry.page != "power":
             self.GLib.source_remove(self.power_timer)
             self.power_timer = None
+        if entry.page != "bluetooth":
+            self.bt_stop()
         getattr(self, "fill_" + entry.page)(self.page_boxes[entry.page])
         self.page_boxes[entry.page].show_all()
 
@@ -1664,6 +1745,345 @@ class Settings:
                           "That password did not work." if wrong else text[-400:], True)
             self.load_network(False)
         self.background(work, done)
+
+    # ---- Bluetooth ---------------------------------------------------------------
+
+    def fill_bluetooth(self, box):
+        """Bluetooth: the switch, the devices that are paired, and the ones nearby that can be. The program that talks to the
+        system's Bluetooth service is personal-os-bluetooth; this page only shows what it says and asks it to do things."""
+        self.clear(box)
+        Gtk = self.Gtk
+        self.heading(box, "Bluetooth", "Mice, keyboards, headphones, speakers and phones that connect without a cable. It is off "
+                                       "until you switch it on. Other devices cannot see this computer: it only looks for devices "
+                                       "when you ask, and pairs with the one you pick.")
+        self.bt_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.pack_start(self.bt_box, False, False, 0)
+        self.bt_shown = None
+        self.bt_loading = False
+        self.bt_note = ""
+        self.bt_load()
+        if self.bt_timer is None:
+            self.bt_timer = self.GLib.timeout_add_seconds(3, self.bt_tick)
+
+    def bt_tick(self):
+        if self.stack.get_visible_child_name() != "bluetooth":
+            self.bt_timer = None
+            return False
+        self.bt_load()
+        return True
+
+    def bt_stop(self):
+        """The page is left (or the window closed): the timer, a look for devices and a pairing end with it"""
+        if self.bt_timer is not None:
+            self.GLib.source_remove(self.bt_timer)
+            self.bt_timer = None
+        for proc in (self.bt_scan_proc, self.bt_pairing):
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+
+    def bt_load(self):
+        if self.bt_loading:
+            return
+        self.bt_loading = True
+
+        def done(result):
+            self.bt_loading = False
+            status, said = result
+            self.bt_show(bluetooth_facts(said) if status == 0 else None)
+        self.background(lambda: run_out(BLUETOOTH + ["status", "--json"], timeout=15), done)
+
+    def bt_show(self, facts):
+        if self.stack.get_visible_child_name() != "bluetooth" or self.bt_box is None:
+            return
+        key = json.dumps([facts, self.bt_scanning, self.bt_note, self.bt_working], sort_keys=True)
+        if key == self.bt_shown:
+            return
+        self.bt_shown = key
+        self.bt_build(facts)
+        self.bt_box.show_all()
+
+    def bt_device_line(self, card, device, below, right):
+        line, _under = self.row(card, device["name"] or device["address"], below, right)
+        icon = self.picture(BT_KINDS[device["kind"]][0], 28)
+        line.pack_start(icon, False, False, 0)
+        line.reorder_child(icon, 0)
+        return line
+
+    def bt_build(self, facts):
+        Gtk = self.Gtk
+        box = self.bt_box
+        self.clear(box)
+        if facts is None:
+            box.pack_start(self.label("The Bluetooth program does not answer. Try this page again in a moment.", "notice"), False, False, 0)
+            return
+        card = self.card(box)
+        if not facts["present"]:
+            self.row(card, facts["summary"] or "Bluetooth is not available.", BT_ABSENT[facts["reason"]])
+            return
+        switch = Gtk.Switch()
+        switch.set_active(facts["powered"])
+        switch.set_sensitive(facts["blocked"] != "hard" and not self.bt_working)
+        switch.connect("state-set", self.on_bt_switch)
+        if facts["blocked"] == "hard":
+            below = "Switched off by a switch or a key on the computer (often the aeroplane key). Switch it on there first."
+        elif facts["powered"]:
+            below = "On. This computer cannot be seen by other devices."
+        else:
+            below = "Off"
+        self.row(card, "Bluetooth", below, switch)
+        if self.bt_note:
+            box.pack_start(self.label(self.bt_note, "notice"), False, False, 0)
+        if not facts["powered"]:
+            return
+        known = [d for d in facts["devices"] if d["paired"]]
+        nearby = [d for d in facts["devices"] if not d["paired"] and d["name"]]
+        unnamed = len([d for d in facts["devices"] if not d["paired"] and not d["name"]])
+        self.heading_small(box, "Your devices", "")
+        card = self.card(box)
+        if not known:
+            self.row(card, "No device yet", "Put a device in pairing mode, then look for it below.")
+        for device in known:
+            right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            if device["battery"] is not None:
+                right.pack_start(self.chip("Battery %d%%" % device["battery"]), False, False, 0)
+            first = Gtk.Button(label="Disconnect" if device["connected"] else "Connect")
+            first.connect("clicked", self.on_bt_action, ["disconnect" if device["connected"] else "connect"], device)
+            if not device["connected"]:
+                first.get_style_context().add_class("suggested-action")
+            forget = Gtk.Button(label="Forget")
+            forget.connect("clicked", self.on_bt_forget, device)
+            right.pack_start(first, False, False, 0)
+            right.pack_start(forget, False, False, 0)
+            self.bt_device_line(card, device, ("Connected" if device["connected"] else "Not connected") + " · " + BT_KINDS[device["kind"]][1], right)
+        self.heading_small(box, "Add a device", "Put it in pairing mode (often by holding its button until a light blinks), then press Look for devices.")
+        button = Gtk.Button(label="Looking..." if self.bt_scanning else "Look for devices")
+        button.set_sensitive(not self.bt_scanning and not self.bt_pairing)
+        button.set_halign(Gtk.Align.START)
+        button.connect("clicked", self.on_bt_scan)
+        box.pack_start(button, False, False, 0)
+        if nearby:
+            card = self.card(box)
+            for device in nearby:
+                pair = Gtk.Button(label="Pair")
+                pair.get_style_context().add_class("suggested-action")
+                pair.set_sensitive(not self.bt_pairing)
+                pair.connect("clicked", self.on_bt_pair, device)
+                below = " · ".join(part for part in (BT_KINDS[device["kind"]][1], signal_words(device["rssi"])) if part)
+                self.bt_device_line(card, device, below, pair)
+        elif self.bt_scanning:
+            box.pack_start(self.label("Looking for devices...", "muted"), False, False, 0)
+        if unnamed:
+            box.pack_start(self.label("%d more nearby %s no name, so %s not shown." % (
+                unnamed, "device has" if unnamed == 1 else "devices have", "it is" if unnamed == 1 else "they are"), "small"), False, False, 0)
+
+    def on_bt_switch(self, _switch, state):
+        self.bt_working = True
+        self.bt_note = ""
+
+        def done(result):
+            self.bt_working = False
+            status, text = result
+            self.bt_note = "" if status == 0 else (text or "Bluetooth did not change.")[-300:]
+            self.bt_shown = None
+            self.bt_load()
+        self.background(lambda: run(BLUETOOTH + ["power", "on" if state else "off"], timeout=30), done)
+        return False
+
+    def on_bt_scan(self, _button):
+        if self.bt_scanning:
+            return
+        self.bt_scanning = True
+        self.bt_note = ""
+        self.bt_shown = None
+        self.bt_load()
+
+        def work():
+            try:
+                proc = subprocess.Popen(BLUETOOTH + ["scan", str(BT_SCAN_SECONDS)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, text=True, start_new_session=True)
+            except OSError as problem:
+                return 126, str(problem)
+            self.bt_scan_proc = proc
+            try:
+                _out, err = proc.communicate(timeout=BT_SCAN_SECONDS + 30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                _out, err = proc.communicate()
+            return proc.returncode, (err or "").strip()
+
+        def done(result):
+            self.bt_scanning = False
+            self.bt_scan_proc = None
+            status, text = result
+            if status not in (0, -15):               # (-15: this page ended it)
+                self.bt_note = (text or "Looking for devices did not work.")[-300:]
+            self.bt_shown = None
+            self.bt_load()
+        self.background(work, done)
+
+    def on_bt_action(self, _button, words, device):
+        def done(result):
+            status, text = result
+            self.bt_note = "" if status == 0 else (text or "That did not work.")[-300:]
+            self.bt_shown = None
+            self.bt_load()
+        self.bt_note = ""
+        self.background(lambda: run(BLUETOOTH + words + [device["address"]], timeout=60), done)
+
+    def on_bt_forget(self, _button, device):
+        name = device["name"] or device["address"]
+        if self.ask("Forget %s?" % name, "It is unpaired. To use it again it has to be paired again.", ok="Forget"):
+            self.on_bt_action(None, ["remove"], device)
+
+    def on_bt_pair(self, _button, device):
+        """Pairing: the program asks its questions in lines of JSON, this window shows them and sends back the answers"""
+        Gtk, GLib = self.Gtk, self.GLib
+        name = device["name"] or device["address"]
+        try:
+            proc = subprocess.Popen(BLUETOOTH + ["pair", device["address"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
+        except OSError as problem:
+            self.tell("Could not pair with %s" % name, "%s could not be started: %s" % (BLUETOOTH[0], problem), warning=True)
+            return
+        self.bt_pairing = proc
+        self.bt_shown = None
+        self.bt_load()
+        dialog = Gtk.Dialog(title="Pair with %s" % name, transient_for=self.window, modal=True)
+        area = dialog.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(16)
+        area.pack_start(self.label("Pair with %s" % name, "name"), False, False, 0)
+        message = self.label("Waiting for %s..." % name, "muted")
+        message.set_max_width_chars(48)
+        area.pack_start(message, False, False, 0)
+        entry = Gtk.Entry()
+        entry.set_activates_default(True)
+        area.pack_start(entry, False, False, 0)
+        cancel = dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        no = dialog.add_button("No, they differ", Gtk.ResponseType.NO)
+        ok = dialog.add_button("OK", Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("suggested-action")
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.show_all()
+        for part in (entry, no, ok):
+            part.hide()
+        dialog.bt_parts = {"message": message, "entry": entry, "ok": ok, "no": no, "cancel": cancel}
+        mood = {"kind": None, "finished": False, "cancelled": False}
+
+        def send(line):
+            try:
+                proc.stdin.write(line + "\n")
+                proc.stdin.flush()
+            except (OSError, ValueError):
+                pass
+
+        def waiting(text):
+            message.set_text(text)
+            entry.hide()
+            entry.set_text("")
+            no.hide()
+            ok.hide()
+            mood["kind"] = "waiting"
+
+        def finish(ok_done, text):
+            if mood["finished"]:
+                return
+            mood["finished"] = True
+            self.bt_pairing = None
+            dialog.destroy()
+            self.bt_note = ""
+            if not ok_done and not mood["cancelled"]:
+                self.tell("Could not pair with %s" % name, text or "Pairing did not work.", warning=True)
+            elif ok_done and text:
+                self.bt_note = text
+            self.bt_shown = None
+            self.bt_load()
+
+        def on_event(event):
+            kind = event.get("event")
+            if mood["finished"]:
+                return
+            if kind == "confirm":
+                code = plain(str(event.get("code", "")), 12)
+                message.set_text("Does %s show this number?\n\n%s" % (name, code))
+                no.set_label("No, they differ")
+                ok.set_label("Yes, they match")
+                no.show()
+                ok.show()
+                entry.hide()
+                mood["kind"] = "confirm"
+            elif kind in ("pin", "passkey"):
+                message.set_text("Type the code of %s%s." % (name, " (often 0000 or 1234)" if kind == "pin" else ""))
+                entry.set_max_length(16 if kind == "pin" else 6)
+                entry.set_input_purpose(Gtk.InputPurpose.DIGITS if kind == "passkey" else Gtk.InputPurpose.FREE_FORM)
+                entry.set_text("")
+                entry.show()
+                entry.grab_focus()
+                no.hide()
+                ok.set_label("OK")
+                ok.show()
+                mood["kind"] = kind
+            elif kind == "show":
+                message.set_text("On %s, type this and press Enter:\n\n%s" % (name, plain(str(event.get("code", "")), 20)))
+                entry.hide()
+                no.hide()
+                ok.hide()
+                mood["kind"] = "show"
+            elif kind == "done":
+                finish(event.get("ok") is True, plain(str(event.get("message", "")), 300))
+            elif kind == "eof":
+                finish(False, event.get("message") or "Pairing stopped.")
+
+        def reader():
+            seen_done = False
+            try:
+                for line in proc.stdout:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict):
+                        seen_done = seen_done or event.get("event") == "done"
+                        GLib.idle_add(lambda e=event: (on_event(e), False)[1])
+            except (OSError, ValueError):
+                pass
+            if not seen_done:
+                try:
+                    proc.wait(timeout=5)
+                    error = (proc.stderr.read() or "").strip()[-300:]
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    error = ""
+                GLib.idle_add(lambda: (on_event({"event": "eof", "message": error}), False)[1])
+        threading.Thread(target=reader, daemon=True).start()
+
+        def on_response(_dialog, response):
+            kind = mood["kind"]
+            if mood["finished"]:
+                return
+            if response == Gtk.ResponseType.OK and kind == "confirm":
+                send("yes")
+                waiting("Waiting for %s..." % name)
+            elif response == Gtk.ResponseType.NO and kind == "confirm":
+                send("no")
+                waiting("Waiting for %s..." % name)
+            elif response == Gtk.ResponseType.OK and kind in ("pin", "passkey"):
+                text = entry.get_text().strip()
+                if text:
+                    send(text)
+                    waiting("Waiting for %s..." % name)
+            else:                                    # Cancel, or the window closed: the program is told, and ends the pairing
+                mood["cancelled"] = True
+                send("cancel")
+                waiting("Stopping...")
+                cancel.set_sensitive(False)
+                GLib.timeout_add_seconds(5, lambda: (finish(False, "The pairing was cancelled.") if not mood["finished"] else None, False)[1])
+        dialog.connect("response", on_response)
+        dialog.connect("destroy", lambda *_: proc.poll() is None and proc.terminate())
+        self.bt_pair_dialog = dialog
+        self.bt_pair_events = on_event
 
     # ---- Sound and screen -----------------------------------------------------
 

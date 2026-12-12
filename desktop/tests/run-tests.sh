@@ -1076,6 +1076,17 @@ MADEUP
     printf 'FAIL settings-gui-battery\n%s\n' "$gui_bad"
   fi
   check settings-gui-battery-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 45 ] && echo yes || echo no)"
+  # ---- 7k. Settings: the Bluetooth page (a made-up personal-os-bluetooth that this test steers) ----
+  mkdir -p "$G/bluetooth"
+  gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 420 xvfb-run -a -s "-screen 0 1280x1000x24" "$GUIPY" "$HERE/bluetooth-gui-test.py" "$BIN/personal-os-settings" "$G/bluetooth" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-bluetooth\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-bluetooth-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 110 ] && echo yes || echo no)"
   # The login screen's password box and a key that is held down (or seems to be): one letter for each tap
   gui=$(timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/greeter-gui-test.py" "$BIN/personal-os-greeter" 2>&1)
   PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
@@ -1998,6 +2009,26 @@ check battery-program-is-shipped yes "$([ -x "$BIN/personal-os-battery" ] && ech
 check battery-pictures-are-shipped "" "$(for f in battery battery-25 battery-50 battery-75 battery-100 battery-warn battery-low battery-charging battery-full battery-hold battery-weak; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done)"
 check battery-rail-button-is-the-program yes "$(grep -q '"exec": "personal-os-battery rail"' "$REPO/desktop/tests/data/waybar-default.json" && echo yes || echo no)"
 
+# ---- 8f4. Bluetooth: personal-os-bluetooth ---------------------------------------------------------------------
+# (a made-up Bluetooth service on a private bus of its own, a made-up switch for radios and made-up folders of the kernel's;
+# the checks are in bluetooth-test.py, and it needs Python with GLib's bus (GIO) and dbus-daemon)
+if [ -n "$GUIPY" ] && command -v dbus-daemon >/dev/null 2>&1 && "$GUIPY" -c 'from gi.repository import Gio' >/dev/null 2>&1; then
+  bluetooth_out=$(timeout 420 "$GUIPY" "$HERE/bluetooth-test.py" "$BIN/personal-os-bluetooth" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$bluetooth_out" | grep -c '^ok ')))
+  bluetooth_bad=$(printf '%s\n' "$bluetooth_out" | grep -v '^ok ' | head -n 40)
+  if [ -n "$bluetooth_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL bluetooth-program\n%s\n' "$bluetooth_bad"
+  fi
+  check bluetooth-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$bluetooth_out" | grep -c '^ok ')" -ge 130 ] && echo yes || echo no)"
+else
+  printf 'skipped: the Bluetooth program (needs GTK for Python and dbus-daemon)\n'
+fi
+check bluetooth-program-is-shipped yes "$([ -x "$BIN/personal-os-bluetooth" ] && echo yes || echo no)"
+check bluetooth-pictures-are-shipped "" "$(for f in bluetooth mouse headphones keyboard phone; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done)"
+check bluetooth-is-in-the-image-list 2 "$(grep -cx -e 'bluez' -e 'libspa-0.2-bluetooth' "$REPO/image/config/package-lists/personal-os.list.chroot")"
+check bluetooth-page-comes-after-network yes "$(grep -q '("network", "Network", "net-wifi"), ("bluetooth", "Bluetooth", "bluetooth")' "$BIN/personal-os-settings" && echo yes || echo no)"
+
 # ---- 8g. the mouse pointers: a set of Personal OS's own, which is the system's own ------------------
 # (cursor-check.py reads every file the way the pointer library of the system does, and counts its own checks)
 CURSORS=$INC/usr/share/icons/PersonalOS
@@ -2039,12 +2070,12 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
-  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
   check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi

@@ -500,7 +500,7 @@ pictures/`) but has only been run on GitHub's computers.
 Pass them through `sudo` with `env`, because `sudo` drops your environment:
 
 ```sh
-sudo env WITH_BROWSER=0 EXTRA_PACKAGES="bluez libspa-0.2-bluetooth" sh image/build.sh
+sudo env WITH_BROWSER=0 EXTRA_PACKAGES="fwupd" sh image/build.sh
 ```
 
 | Variable | Meaning |
@@ -529,15 +529,14 @@ seconds. Some common additions:
 
 | You want | Add |
 |---|---|
-| Bluetooth mice, keyboards and headphones | `bluez libspa-0.2-bluetooth` |
 | Firmware updates from the PC's maker, including new Secure Boot certificates (`fwupdmgr update`) | `fwupd` |
 | Chinese, Japanese and Korean fonts (large, about 90 MB installed) | `fonts-noto-cjk` |
 
-Bluetooth is left out by default because it adds attack surface; with it, pair
-a device in a terminal with `bluetoothctl` (`power on`, `scan on`, then `pair`,
-`trust` and `connect` followed by the device's address). Packages you add are
-not reviewed by Personal OS, and `verify-iso.sh` reports a `FAIL` if one is a
-network service that Personal OS forbids (see SECURITY.md).
+Bluetooth (mice, keyboards, headphones, speakers, phones) is in the image
+already: Settings, Bluetooth. It is off until you switch it on there, and other
+devices cannot see the computer (see SECURITY.md, item 13). Packages you add
+are not reviewed by Personal OS, and `verify-iso.sh` reports a `FAIL` if one is
+a network service that Personal OS forbids (see SECURITY.md).
 You can also install packages in a running system with `sudo apt install ...`.
 
 ## Try it, safest order
@@ -618,7 +617,10 @@ real laptop yet.
 - **Graphics:** Intel and AMD use the included open drivers. NVIDIA cards use the
   open `nouveau` driver, which may be slow for games and video; NVIDIA's own
   driver is not included.
-- **Bluetooth:** not included (see "Adding things").
+- **Bluetooth:** included, off until you switch it on (Settings, Bluetooth).
+  It has been tried against a made-up Bluetooth service only, not yet on real
+  radios. A Bluetooth keyboard or mouse cannot be used before it is switched
+  on, so keep a wired or built-in one for the first time.
 - **Languages:** the fonts in the image cover most of the world's scripts
   (Bengali, Hindi, Arabic and many more). Chinese, Japanese and Korean show
   empty boxes until you add their fonts (see "Adding things"). You choose a keyboard layout at install,
