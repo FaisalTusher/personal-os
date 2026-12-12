@@ -244,6 +244,12 @@ app.go_to("look")
 check("the-look-page-is-shown-again", True, until(lambda: app.stack.get_visible_child_name() == "look"))
 page = look_page
 
+def on_the_rail():
+    """-> everything that the rail shows: a bar along the bottom has a list at each end, a strip at the side one in the middle"""
+    config = json.loads(read("waybar", "config"))
+    return config.get("modules-left", []) + config.get("modules-center", []) + config.get("modules-right", [])
+
+
 # ---- the accent colours, a list of what is on the rail ------------------------------------------------------------------
 coral = [part for part in walk(page) if isinstance(part, Gtk.Button) and part.get_style_context().has_class("colour-coral")]
 check("accent-buttons-are-there", 1, len(coral))
@@ -258,13 +264,13 @@ check("rail-list-has-it-off-from-the-start", [False], [part.get_active() for par
 power[0].set_active(True)
 check("rail-list-reaches-the-settings-file", True, until(lambda: "power" in chosen().get("rail.items", "").split(",")))
 settle()
-check("rail-list-puts-it-on-the-rail", True, "custom/power" in json.loads(read("waybar", "config")).get("modules-center", []))
+check("rail-list-puts-it-on-the-rail", True, "custom/power" in on_the_rail())
 power = [part for part in walk(row_of(page, "What is on the rail, in this order")) if isinstance(part, Gtk.CheckButton) and part.get_label() == "power"]
 check("rail-list-shows-it-on", [True], [part.get_active() for part in power])
 power[0].set_active(False)
 check("rail-list-takes-it-off-again", True, until(lambda: "rail.items" not in chosen()))        # the look's own list again: nothing to keep
 settle()
-check("rail-list-takes-it-off-the-rail", False, "custom/power" in json.loads(read("waybar", "config")).get("modules-center", []))
+check("rail-list-takes-it-off-the-rail", False, "custom/power" in on_the_rail())
 
 # ---- a look to choose, Undo, "Reset this part", "Original look" ---------------------------------------------------------------
 before = app.provider.to_string()

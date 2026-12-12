@@ -2512,7 +2512,11 @@ check desktop-sound-keys-are-ours 0 "$(grep -c '<command>.*\(amixer\|bemenu\)' "
 for key in XF86_AudioRaiseVolume XF86_AudioLowerVolume XF86_AudioMute XF86_MonBrightnessUp XF86_MonBrightnessDown C-A-Delete; do
   check "desktop-key-$key" 1 "$(grep -c "<keybind key=\"$key\">" "$OV/etc/skel/.config/labwc/rc.xml")"
 done
-check_has look-rail-is-at-the-left "$(cat "$RAIL")" '"position": "left"'
+# The rail the way it comes is a bar along the bottom of the screen, as a taskbar is: no width of its own (it takes the screen's),
+# and a list at each end (the launcher and the open windows at the left; the network, the sound and the clock at the right)
+check_has look-rail-is-at-the-bottom "$(cat "$RAIL")" '"position": "bottom"'
+check look-rail-bar-takes-the-whole-width 0 "$(grep -c '"width"' "$RAIL" | tr -d ' ')"
+check look-rail-bar-keeps-the-edge-clear 1 "$(grep -c '"margin-bottom": 0,' "$RAIL" | tr -d ' ')"
 
 # The clock: the hour over the minutes, as two parts. Each text has to begin
 # with a time code right after "{:"; the panel on the image (0.12) shows
@@ -2522,7 +2526,7 @@ check_has look-rail-leaves-out-password-window "$(tr -d ' \n' < "$RAIL")" '"igno
 check look-rail-clock-parts "clock#hour clock#minute {:%H} {:%M}" "$(python3 - "$RAIL" <<'EOF'
 import json, sys
 rail = json.load(open(sys.argv[1]))
-clocks = [m for m in rail["modules-center"] if m.split("#")[0] == "clock"]
+clocks = [m for key in ("modules-left", "modules-center", "modules-right") for m in rail.get(key, []) if m.split("#")[0] == "clock"]
 print(" ".join(clocks), " ".join(rail[m]["format"] for m in clocks))
 EOF
 )"
@@ -4017,6 +4021,146 @@ layer not taken away: the virtual PC layer could not be taken away
 made without the layer: a virtual PC could be made, or failed in another way, without the layer
 unfinished: ['the part about the virtual PC did not finish']
 nothing: 18" "$got"
+
+# ---- 22. the boot test's judge of the desktop: a bar along the bottom, or a strip at the side -----------------
+# desktop_is_up looks at a picture of the screen (raw dots, no library) for the round button of the rail with the
+# rail's own colour around it. The pictures here are drawn in the test: a wallpaper that is a blue of the mark's kind
+# at the bottom left too (as the real one is), and a rail of either shape. Only the bar and the strip are "up".
+
+got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+
+RAIL = (19, 29, 45)
+
+
+class Screen:
+    def __init__(self, width, height):
+        self.w, self.h = width, height
+        self.dots = bytearray(width * height * 3)
+        for y in range(height):
+            for x in range(width):
+                # the wallpaper: a deep blue down to two thirds of the screen, then a lighter blue (a blue of the mark's
+                # kind, as at the real wallpaper's bottom left), and pale gold at the lower right
+                blue = 125 + 20 * y // height + max(0, 60 * (10 * y - 7 * height) // (3 * height))
+                self.put(x, y, (25 + 15 * x // width + (190 * x * y // (width * height)), 80 + 30 * y // height, blue))
+
+    def put(self, x, y, colour):
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = (y * self.w + x) * 3
+            self.dots[i:i + 3] = bytes(colour)
+
+    def box(self, left, top, right, bottom, colour):
+        for y in range(top, bottom):
+            for x in range(left, right):
+                self.put(x, y, colour)
+
+    def button(self, cx, cy, size=30):
+        """the round button: sky blue above, light gold below"""
+        r = size // 2
+        for y in range(cy - r, cy + r):
+            for x in range(cx - r, cx + r):
+                if (x - cx) ** 2 + (y - cy) ** 2 <= r * r:
+                    self.put(x, y, (120, 197, 253) if y < cy + 3 else (240, 205, 120))
+
+    def icons(self, cx, cy, count, gap=38):
+        for i in range(count):
+            self.box(cx + i * gap - 6, cy - 6, cx + i * gap + 6, cy + 6, (225, 228, 235))
+
+    def strip(self, left=6, top=222):
+        self.box(left, top, left + 44, top + 356, RAIL)
+        self.button(left + 22, top + 26)
+        self.icons(left + 22, top + 66, 1)
+        for i in range(1, 8):
+            self.box(left + 16, top + 40 + 40 * i, left + 28, top + 52 + 40 * i, (225, 228, 235))
+
+    def bar(self, height=44, button=True, to=None):
+        top = self.h - height
+        self.box(0, top, self.w if to is None else to, self.h, RAIL)
+        self.box(0, top, self.w if to is None else to, top + 1, (44, 59, 85))      # the line along its edge
+        if button:
+            self.button(25, top + height // 2)
+        for i in range(3):
+            self.box(60 + 38 * i - 6, top + 16, 60 + 38 * i + 6, top + 28, (225, 228, 235))
+        if to is None:
+            for i in range(4):                  # at the other end: the network, the sound, the clock
+                x = self.w - 170 + 34 * i
+                self.box(x - 6, top + 16, x + 6, top + 28, (225, 228, 235))
+
+    def shot(self):
+        return (self.w, self.h, bytes(self.dots))
+
+
+def up(screen):
+    return bt.desktop_is_up(*screen.shot())
+
+
+results = []
+for size in ((1280, 800), (1024, 768), (1920, 1080)):
+    w, h = size
+    name = "%dx%d" % size
+    s = Screen(w, h); s.bar()
+    results.append("%s bar: %s" % (name, up(s)))
+    s = Screen(w, h); s.strip()
+    results.append("%s strip: %s" % (name, up(s)))
+    s = Screen(w, h)
+    results.append("%s nothing but the wallpaper: %s" % (name, up(s)))
+    s = Screen(w, h); s.bar(button=False)
+    results.append("%s bar without its button: %s" % (name, up(s)))
+    s = Screen(w, h); s.bar(to=70)
+    results.append("%s the button and a stub of a bar, no bar along the screen: %s" % (name, up(s)))
+    s = Screen(w, h); s.box(0, 0, w, h, (0, 0, 0))
+    results.append("%s black: %s" % (name, up(s)))
+# a window button of the same colours as the mark, next to the round button: the round button is still the first
+s = Screen(1280, 800); s.bar(); s.button(190, 778, 26)
+results.append("bar with the mark of a window beside the button: %s" % up(s))
+# the buttons of seven windows after the buttons of the rail (each one 38 dots wide): the middle of the bar is still bare
+s = Screen(1280, 800); s.bar()
+for i in range(7):
+    s.box(170 + 38 * i, 764, 170 + 38 * i + 36, 794, (60, 80, 110))
+results.append("bar with seven window buttons: %s" % up(s))
+# a bar and a button, but something that is not the rail's colour touches the button: at its left, at its right, above, below
+# (the button of 1280x800 is at columns 10..40, rows 763..793; the judge looks 3 dots beside it, 4 above and below)
+for where, spot in (("left of", (6, 774, 10, 782)), ("right of", (41, 774, 46, 782)), ("above", (22, 757, 28, 761)), ("below", (22, 795, 28, 799))):
+    s = Screen(1280, 800); s.bar(); s.box(*spot, (225, 228, 235))
+    results.append("bar with something else %s the button: %s" % (where, up(s)))
+# the button in the middle of a plain wallpaper, as a boot menu might have it
+s = Screen(1280, 800); s.button(25, 778)
+results.append("the button alone on the wallpaper: %s" % up(s))
+# a screen that is too small
+results.append("too small: %s" % bt.desktop_is_up(100, 100, bytes(100 * 100 * 3)))
+print("\n".join(results))
+EOF
+)
+check boot-test-desktop-judge "1280x800 bar: True
+1280x800 strip: True
+1280x800 nothing but the wallpaper: False
+1280x800 bar without its button: False
+1280x800 the button and a stub of a bar, no bar along the screen: False
+1280x800 black: False
+1024x768 bar: True
+1024x768 strip: True
+1024x768 nothing but the wallpaper: False
+1024x768 bar without its button: False
+1024x768 the button and a stub of a bar, no bar along the screen: False
+1024x768 black: False
+1920x1080 bar: True
+1920x1080 strip: True
+1920x1080 nothing but the wallpaper: False
+1920x1080 bar without its button: False
+1920x1080 the button and a stub of a bar, no bar along the screen: False
+1920x1080 black: False
+bar with the mark of a window beside the button: True
+bar with seven window buttons: True
+bar with something else left of the button: False
+bar with something else right of the button: False
+bar with something else above the button: False
+bar with something else below the button: False
+the button alone on the wallpaper: False
+too small: False" "$got"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

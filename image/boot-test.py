@@ -9,7 +9,7 @@ Two starts, each with 4 GB of memory and two processor cores:
   bios   an old-style BIOS start
 
 For each one it waits for the desktop (it recognises the round button at
-the top of the rail by its colours), opens a terminal with the desktop's own keyboard shortcut, types
+the left end of the bar along the bottom, or the top of a strip at the side, by its colours), opens a terminal with the desktop's own keyboard shortcut, types
 one command, and that command runs the checks in GUEST_SCRIPT inside the
 running system: who is logged in, which desktop programs run, memory use, the
 security audit, the update servers, the browser, the app sandbox, and whether
@@ -791,8 +791,8 @@ echo "wallpaper back to the picture that came with the system: exit status $?"
 sleep 3
 echo "the wallpaper program then: $(pgrep -c -x swaybg) running; $(pgrep -a -x swaybg | cut -d' ' -f2- | tr '\n' ';' | cut -c 1-200)"
 echo "the look helper: $(asuser personal-os-look show 2>&1 | tr '\n' ' ' | cut -c 1-200)"
-# The Start menu, the launcher that the round button at the top of the rail opens, as the person gets it: the picture
-# shows where it opens (the bottom, beside the rail) and how big it is (about half of what it was).
+# The Start menu, the launcher that the round button of the rail opens, as the person gets it: the picture
+# shows where it opens (the bottom left, above the bar) and how big it is (about half of what it was).
 asuser fuzzel >/dev/null 2>&1 &
 sleep 5
 shot start-menu-open
@@ -2276,33 +2276,76 @@ def bright_mark(colour):
 RAIL = (19, 29, 45)          # the rail's own colour (#131d2d)
 
 
-def desktop_is_up(width, height, pixels):
-    """Is the rail there? Its round button stands at the left edge: one spot of the mark's colours about 30
-    to 50 dots across, with the rail's own dark colour beside and below it. (The colours alone are not
-    enough: a boot menu has them too.)"""
-    if width < 200 or height < 200:
-        return False
-    columns, rows = [], []
-    for y in range(int(height * 0.05), int(height * 0.65), 2):
-        for x in range(8, 78, 2):
+def mark_spot(width, height, pixels, xs, ys, first):
+    """-> (left, top, right, bottom) of the round button, found among the dots of the mark's colours in these columns and
+    rows (sampled every second dot), or None. The button is the first thing of the rail in those colours (`first` says
+    which: the one with the smallest row, for a strip at the side, or the smallest column, for a bar along the bottom);
+    further along the mark of the window in use, and the update sign, have colours of the same kind. It is one spot
+    about 30 to 50 dots across."""
+    found = []
+    for y in ys:
+        for x in xs:
             if bright_mark(pixel(width, pixels, x, y)):
-                columns.append(x)
-                rows.append(y)
-    if len(columns) < 60:
-        return False
-    # The button is the topmost thing of the rail in those colours; further down the mark
-    # of the window in use, and the update sign, have colours of the same kind.
-    top = min(rows)
-    spot = [(x, y) for x, y in zip(columns, rows) if y <= top + 52]
-    left, right, bottom = min(x for x, _ in spot), max(x for x, _ in spot), max(y for _, y in spot)
+                found.append((x, y))
+    if len(found) < 60:
+        return None
+    if first == "row":
+        top = min(y for _, y in found)
+        spot = [(x, y) for x, y in found if y <= top + 52]
+    else:
+        left = min(x for x, _ in found)
+        spot = [(x, y) for x, y in found if x <= left + 52]
+    left, right = min(x for x, _ in spot), max(x for x, _ in spot)
+    top, bottom = min(y for _, y in spot), max(y for _, y in spot)
     if len(spot) < 60 or not (24 <= right - left <= 52 and 24 <= bottom - top <= 52):
+        return None
+    return left, top, right, bottom
+
+
+def is_rail_colour(width, pixels, x, y):
+    return all(abs(a - b) <= 4 for a, b in zip(pixel(width, pixels, x, y), RAIL))
+
+
+def strip_is_up(width, height, pixels):
+    """Is the rail there as a strip at the left edge? Its round button stands at the top: one spot of the mark's colours
+    about 30 to 50 dots across, with the rail's own dark colour beside and below it."""
+    spot = mark_spot(width, height, pixels, range(8, 78, 2), range(int(height * 0.05), int(height * 0.65), 2), "row")
+    if spot is None:
         return False
+    left, top, right, bottom = spot
     across, down = (left + right) // 2, (top + bottom) // 2
     edge = (right - left) // 2 + 3
+    return (is_rail_colour(width, pixels, across - edge, down) and is_rail_colour(width, pixels, across + edge, down)
+            and is_rail_colour(width, pixels, across, bottom + 5))
 
-    def rail(x, y):
-        return all(abs(a - b) <= 4 for a, b in zip(pixel(width, pixels, x, y), RAIL))
-    return rail(across - edge, down) and rail(across + edge, down) and rail(across, bottom + 5)
+
+def bar_is_up(width, height, pixels):
+    """Is the rail there as a bar along the bottom of the screen (the way it comes, like a taskbar)? Its round button
+    stands at the left end: one spot of the mark's colours about 30 to 50 dots across, with the rail's own dark colour
+    beside it, above it and below it, and the same dark colour along the bar, in the middle of the screen, where nothing
+    is drawn but now and then the button of a window. (The colours of the button alone are not enough: a boot menu has
+    them too.)"""
+    # only the rows of the bar itself, 44 dots high (above it is the wallpaper, and its blue is a blue of the mark too)
+    spot = mark_spot(width, height, pixels, range(2, 150, 2), range(height - 42, height, 2), "column")
+    if spot is None:
+        return False
+    left, top, right, bottom = spot
+    across, down = (left + right) // 2, (top + bottom) // 2
+    edge = (right - left) // 2 + 3
+    if not (is_rail_colour(width, pixels, across - edge, down) and is_rail_colour(width, pixels, across + edge, down)
+            and is_rail_colour(width, pixels, across, top - 4) and is_rail_colour(width, pixels, across, bottom + 4)):
+        return False
+    # the bar goes on to the right: at least seven of ten places between the middle of the screen and its three quarters
+    # (the buttons of open windows stand at the left, next to the round button; the clock and the others at the right)
+    along = [width * (45 + 3 * i) // 100 for i in range(10)]
+    return sum(is_rail_colour(width, pixels, x, down) for x in along) >= 7
+
+
+def desktop_is_up(width, height, pixels):
+    """Is the rail there, at the bottom of the screen (a bar) or at the left edge (a strip)?"""
+    if width < 200 or height < 200:
+        return False
+    return bar_is_up(width, height, pixels) or strip_is_up(width, height, pixels)
 
 
 def wallpaper_shown(width, height, pixels):
