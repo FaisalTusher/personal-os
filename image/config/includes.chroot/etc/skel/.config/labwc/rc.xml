@@ -92,11 +92,14 @@
     <keybind key="XF86_AudioMicMute">
       <action name="Execute"><command>wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle</command></action>
     </keybind>
+    <!-- The brightness keys use personal-os-brightness, which sets every backlight the laptop
+         lists (one of them can be a decoy that does nothing), checks the number was taken, and
+         says in a notice when it was not. -->
     <keybind key="XF86_MonBrightnessUp">
-      <action name="Execute"><command>brightnessctl set +10%</command></action>
+      <action name="Execute"><command>personal-os-brightness up --notify</command></action>
     </keybind>
     <keybind key="XF86_MonBrightnessDown">
-      <action name="Execute"><command>brightnessctl set 10%-</command></action>
+      <action name="Execute"><command>personal-os-brightness down --notify</command></action>
     </keybind>
     <!-- Ctrl + Alt + Delete: lock, log out, restart, shut down -->
     <keybind key="C-A-Delete">

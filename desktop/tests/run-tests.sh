@@ -333,6 +333,67 @@ EOF
 )
 check greeter-asks-the-screen-program "start
 survived a missing program" "$got"
+# the login screen draws its sizes bigger on a screen with many dots for its size (and does not do it twice when the compositor did)
+got=$(python3 - "$BIN/personal-os-greeter" "$T" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("greeter", sys.argv[1])
+spec = importlib.util.spec_from_loader("greeter", loader)
+g = importlib.util.module_from_spec(spec)
+loader.exec_module(g)
+tmp = sys.argv[2]
+css = 'a { font-size: 24px; margin: 0 16px -4px 8.5px; background: url("x12px.png"); width: calc(100% - 4px); color: rgba(1, 2, 3, 0.3); } #a12px { min-width: 300px; border: 1px solid }'
+print(g.scale_css(css, 1.25))
+print(g.scale_css(css, 1.0) == css, g.scale_css(css, 0.5) == css)
+print(g.scale_css("a { border: 1px; margin: 2px 6px }", 1.5))
+sheet = os.path.join(tmp, "factor.css")
+open(sheet, "w").write('window { padding: 10px; background-image: linear-gradient(red, blue), url("@WALLPAPER@"); }')
+g.CSS_FILES = (sheet,)
+print(g.css_text({"wallpaper": "none"}, 2))
+print(g.css_text({"wallpaper": "none"}) == 'window { padding: 10px; background-image: linear-gradient(red, blue); }')
+stub = os.path.join(tmp, "screen-factor-stub")
+def stub_says(text):
+    with open(stub, "w") as handle:
+        handle.write("#!/bin/sh\ncat <<'END'\n%s\nEND\n" % text)
+    os.chmod(stub, 0o755)
+os.environ["PERSONAL_OS_SCREEN"] = stub
+for label, text in (("laptop", '{"outputs": [{"name": "eDP-1", "enabled": true, "recommended_scale": 1.25, "scale": 1.0}], "virtual": false}'),
+                    ("compositor-took-it", '{"outputs": [{"name": "eDP-1", "enabled": true, "recommended_scale": 1.25, "scale": 1.25}], "virtual": false}'),
+                    ("took-part-of-it", '{"outputs": [{"name": "eDP-1", "enabled": true, "recommended_scale": 1.5, "scale": 1.25}], "virtual": false}'),
+                    ("first-screen-that-is-on", '{"outputs": [{"name": "A", "enabled": false, "recommended_scale": 2, "scale": 1}, {"name": "B", "enabled": true, "recommended_scale": 1.5, "scale": 1}], "virtual": false}'),
+                    ("virtual-pc", '{"outputs": [{"name": "Virtual-1", "enabled": true, "recommended_scale": 1.0, "scale": 1.0}], "virtual": true}'),
+                    ("no-screens", '{"outputs": []}'),
+                    ("rubbish", 'not json at all'),
+                    ("odd-numbers", '{"outputs": [{"name": "X", "enabled": true, "recommended_scale": 9, "scale": 1}]}'),
+                    ("no-numbers", '{"outputs": [{"name": "X", "enabled": true}]}')):
+    stub_says(text)
+    print(label, g.screen_factor())
+os.environ["PERSONAL_OS_SCREEN"] = os.path.join(tmp, "not-there")
+print("no-program", g.screen_factor())
+for said in ("1.5", "9", "0.5", "x"):
+    os.environ["PERSONAL_OS_GREETER_FACTOR"] = said
+    print("said", said, g.screen_factor())
+EOF
+)
+check greeter-sizes-follow-the-screen "a { font-size: 30px; margin: 0 20px -5px 11px; background: url(\"x12px.png\"); width: calc(100% - 5px); color: rgba(1, 2, 3, 0.3); } #a12px { min-width: 375px; border: 1px solid }
+True True
+a { border: 2px; margin: 3px 9px }
+window { padding: 20px; background-image: linear-gradient(red, blue); }
+True
+laptop 1.25
+compositor-took-it 1.0
+took-part-of-it 1.2
+first-screen-that-is-on 1.5
+virtual-pc 1.0
+no-screens 1.0
+rubbish 1.0
+odd-numbers 1.0
+no-numbers 1.0
+no-program 1.0
+said 1.5 1.5
+said 9 3.0
+said 0.5 1.0
+said x 1.0" "$got"
 check greeter-resizes-before-the-window-and-not-in-the-demo 1 "$(awk '/^    if not demo:$/ {getline nxt; if (nxt ~ /make_screen_roomy\(\)/) n++} END {print n+0}' "$BIN/personal-os-greeter")"
 check greeter-resizes-before-the-toolkit 1 "$(awk '/make_screen_roomy\(\)  / {a = NR} /import gi$/ {b = NR} END {print (a && b && a < b) ? 1 : 0}' "$BIN/personal-os-greeter")"
 out=$(python3 "$BIN/personal-os-greeter" --nonsense 2>&1); check greeter-bad-option 2 "$?"
@@ -608,7 +669,9 @@ print("wifi:", [(e["ssid"], e["signal"], e["in_use"]) for e in found])
 print("keys:", [s.key_management(v) for v in ("", "--", "WPA2", "WPA1 WPA2", "WPA3", "WPA2 WPA3", "WEP", "WPA2 802.1X", "OWE")])
 print("bars:", [s.bars(v) for v in (0, 25, 26, 50, 51, 75, 76, 100)])
 print("volume:", s.volume_of("Volume: 0.45"), s.volume_of("Volume: 1.00 [MUTED]"), s.volume_of("no such node"))
-print("brightness:", s.brightness_of("intel_backlight,backlight,12000,50%,24000"), s.brightness_of("led,leds,0,0%,1"), s.brightness_of(""))
+print("brightness:", s.brightness_state('{"present": true, "percent": 50, "devices": [{"name": "intel_backlight", "percent": 50}, {"name": "acpi_video0", "percent": 40}, {"name": "bad name;"}]}'),
+      s.brightness_state('{"present": false, "percent": null, "devices": []}'), s.brightness_state('{"present": true, "percent": 150, "devices": [{"name": "x"}]}'),
+      s.brightness_state('{"present": true, "percent": 5, "devices": []}'), s.brightness_state("not json"), s.brightness_state(""))
 print("screen:", s.size_label("1920x1080"), "|", s.size_label("1280x800", True), "|", s.size_label("1366x768"), "|", s.size_label("1000x1000"), "|", s.size_label("big"), "|", repr(s.size_label(None)))
 shown = s.screen_state('{"outputs": [{"name": "VGA-1", "title": "T", "enabled": true, "current": "1024x768", "chosen": "", "sizes": [{"size": "1024x768", "preferred": true}, {"size": "bad"}, {"size": "800x600"}]}, {"name": "OFF-1", "enabled": false, "sizes": []}, {"name": "bad name", "sizes": []}]}')
 print("screens:", s.screen_state("not json"), s.screen_state("{}"), s.screen_state('{"outputs": []}'), [(o["name"], o["current"], [e["size"] for e in o["sizes"]], [e["preferred"] for e in o["sizes"]]) for o in shown])
@@ -661,7 +724,7 @@ wifi: [('Home: up', 51, True), ('Cafe', 70, False), ('Open', 47, False), ('Weak'
 keys: ['open', 'open', 'wpa-psk', 'wpa-psk', 'sae', 'wpa-psk', 'wep', 'other', 'other']
 bars: [1, 1, 2, 2, 3, 3, 4, 4]
 volume: (45, False) (100, True) (None, False)
-brightness: 50 None None
+brightness: (50, ['intel_backlight', 'acpi_video0']) None None None None None
 screen: 1920 × 1080 (16:9) | 1280 × 800 (16:10), recommended | 1366 × 768 (16:9) | 1000 × 1000 | big | ''
 screens: None None [] [('VGA-1', '1024x768', ['1024x768', '800x600'], [True, False])]
 arguments: apps network there is no page called 'nowhere' | /a b/x.exe | Go ask needs --text | unknown option: --sideways | --want needs a value
