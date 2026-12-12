@@ -515,6 +515,41 @@ if asuser timeout 180 wget -q -O "$Z" https://www.7-zip.org/a/7z2409-x64.exe && 
   shot apps-4-7zip
   pkill -x 7zFM.exe
   calm
+  # The Start menu of the PC programs: what the installer left in the drive is made into entries of the Start menu, and
+  # one of them is started the way the Start menu starts it (its Exec line, as the person). If an installer leaves no
+  # shortcut, the one that 7-Zip's installer makes is made by hand (a plain shortcut to the file manager, laid out the
+  # way Wine's shell writes it), so that the rest is still tried.
+  echo "--- the Start menu of the PC programs"
+  SMD="/home/$U/.local/share/applications"
+  SHORTCUTS=$(find "$D/drive_c/ProgramData" "$D/drive_c/users" -iname '*.lnk' 2>/dev/null | grep -i '7-zip' | sed "s|^$D/drive_c/||" | sort | tr '\n' '|')
+  echo "7-Zip shortcuts that the installer made: ${SHORTCUTS:-none}"
+  if [ -z "$SHORTCUTS" ]; then
+    SMP="$D/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/7-Zip"
+    asuser mkdir -p "$SMP"
+    asuser python3 -c 'import sys; open(sys.argv[2], "wb").write(bytes.fromhex(sys.argv[1]))' \
+      4c0000000114020000000000c00000000000004682000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004e0000001c000000010000001c0000002d000000000000004d0000001100000003000000cdab34121000000000433a5c50726f6772616d2046696c65735c372d5a69705c377a464d2e6578650000 \
+      "$SMP/7-Zip File Manager.lnk"
+    echo "the test made a shortcut to the file manager, as the installer would: $(find "$SMP" -type f -printf '%f|')"
+  fi
+  asuser personal-os-pc-menu update 2>&1 | head -n 3 | cut -c 1-200 | sed 's/^/the Start menu program says: /'
+  asuser personal-os-pc-menu list 2>&1 | head -n 12 | cut -c 1-170 | sed 's/^/Start menu list: /'
+  echo "Start menu entries: $(grep -l '^X-Personal-OS-PC-Menu=1' "$SMD"/personal-os-pc-*.desktop 2>/dev/null | wc -l); names: $(sed -n 's/^Name=//p' "$SMD"/personal-os-pc-*.desktop 2>/dev/null | sort | tr '\n' '|')"
+  ENT=$(grep -l '^Name=7-Zip File Manager$' "$SMD"/personal-os-pc-*.desktop 2>/dev/null | head -n 1)
+  if [ -n "$ENT" ]; then
+    RUN7=$(sed -n 's/^Exec=//p' "$ENT" | head -n 1)
+    echo "Start menu entry of 7-Zip: Exec=$RUN7; Icon=$(sed -n 's/^Icon=//p' "$ENT" | head -n 1); rights $(stat -c '%a' "$ENT")"
+    asuser env PERSONAL_OS_NO_WINDOW=1 sh -c "$RUN7" >/tmp/menu-run.log 2>&1 &
+    i=0
+    while [ "$i" -lt 60 ] && ! pgrep -x 7zFM.exe >/dev/null; do sleep 1; i=$((i + 1)); done
+    sleep 4
+    echo "7-Zip started from its Start menu entry: running: $(pgrep -c -x 7zFM.exe)"
+    shot apps-5-startmenu
+    tail -n 3 /tmp/menu-run.log | cut -c 1-200 | sed 's/^/the Start menu entry says: /'
+    pkill -x 7zFM.exe
+    calm
+  else
+    echo "7-Zip started from its Start menu entry: no entry"
+  fi
 else
   echo "7-Zip installer: could not be downloaded, so this part was not tried"
 fi
@@ -3338,6 +3373,17 @@ def judge_apps(report, finished):
             problems.append("7-Zip, installed by its own installer, did not run")
         if not re.match(r"7-Zip window program running: [1-9]", line_of("7-Zip window program running:")):
             problems.append("7-Zip's window program did not start")
+        # the Start menu of the PC programs: what the installer left in the drive is in the Start menu, and starts from there
+        menu_line = line_of("Start menu entries:")
+        if not re.match(r"Start menu entries: [1-9]", menu_line) or "7-Zip File Manager|" not in menu_line:
+            problems.append("the Start menu has no entry for 7-Zip, a program that was installed by its own installer (%s)"
+                            % (menu_line or "no line"))
+        elif re.search(r"(?i)uninstall|\bhelp\b|read ?me|licen[cs]e", menu_line):
+            problems.append("the Start menu holds entries that are no programs (uninstall, help, notes): " + menu_line[:100])
+        if not re.match(r"7-Zip started from its Start menu entry: running: [1-9]",
+                        line_of("7-Zip started from its Start menu entry:")):
+            problems.append("7-Zip did not start from its entry in the Start menu (%s)"
+                            % (line_of("the Start menu entry says:") or line_of("7-Zip started from") or "no word"))
     if "not tried" in line_of("the .NET test program:"):
         print("the Windows extras: the .NET test program was not built on the test computer, so .NET "
               "and sound were not tried", flush=True)
