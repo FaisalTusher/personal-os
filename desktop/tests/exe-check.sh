@@ -170,6 +170,13 @@ if su tester -c "sh $SANDBOX -- /bin/true" >/tmp/sandbox-try.log 2>&1; then SAND
 echo "the sandbox works in this container: $SANDBOX_WORKS"
 [ "$SANDBOX_WORKS" = yes ] || head -n 3 /tmp/sandbox-try.log | sed 's/^/    sandbox said: /'
 
+# how long the steps of starting a program take (making the drive, copying it, the starts): exe-speed-check.sh, first,
+# while nothing else runs on this computer
+SPEED_SCREEN=:77 SPEED_OUT="$OUT/speed" DL="$DL" SANDBOX="$SANDBOX" SANDBOX_WORKS="$SANDBOX_WORKS" \
+  sh "$REPO/desktop/tests/exe-speed-check.sh" 2>&1 || echo "the speed measures did not finish"
+pkill -u tester >/dev/null 2>&1
+sleep 1
+
 # the first look: every program plainly; and in the sandbox the plain window, the USB writer and the editor
 matrix_layer() {
   for f in plain-window rufus-4.16 notepad-plus-plus putty 7zr; do
