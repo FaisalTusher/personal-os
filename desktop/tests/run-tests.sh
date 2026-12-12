@@ -529,7 +529,9 @@ for f in package-lists/splash.list.chroot package-lists/login.list.chroot hooks/
   check "stage-all-has-${f##*/}" yes "$([ -s "$A/$f" ] && echo yes || echo no)"
 done
 for f in usr/local/bin/personal-os-greeter usr/local/bin/personal-os-desktop etc/greetd/config.toml \
-         usr/share/personal-os/greeter.css etc/personal-os/greeter.conf usr/share/plymouth/themes/personal-os/watermark.png; do
+         usr/share/personal-os/greeter.css etc/personal-os/greeter.conf usr/share/plymouth/themes/personal-os/watermark.png \
+         usr/share/polkit-1/rules.d/50-personal-os-login-power.rules usr/local/bin/personal-os-usb usr/local/bin/personal-os-usb-write \
+         usr/share/applications/personal-os-usb.desktop; do
   check "stage-all-has-${f##*/}" yes "$([ -s "$I/$f" ] && echo yes || echo no)"
 done
 check stage-all-makes-the-package yes "$([ -s "$A/includes.chroot_after_packages/usr/share/personal-os-build/personal-os.deb" ] && echo yes || echo no)"
@@ -742,7 +744,8 @@ every = {"allow_any": "auth_admin", "allow_inactive": "auth_admin", "allow_activ
 wanted = {"org.personal-os.module": "/usr/local/bin/personal-os-module", "org.personal-os.audit": "/usr/local/sbin/personal-os-audit",
           "org.personal-os.update": "/usr/local/bin/personal-os-update", "org.personal-os.look": "/usr/local/bin/personal-os-look",
           "org.personal-os.update-now": "/usr/local/bin/personal-os-update-now",
-          "org.personal-os.browser-install": "/usr/local/bin/personal-os-browser-install"}
+          "org.personal-os.browser-install": "/usr/local/bin/personal-os-browser-install",
+          "org.personal-os.usb-write": "/usr/local/bin/personal-os-usb-write"}
 now = dict(every, allow_active="yes")                 # the one thing that needs no password: a person at this computer
 ok = {k: v[0] for k, v in found.items()} == wanted and all(v[1] == (now if k == "org.personal-os.update-now" else every) for k, v in found.items())
 print("ok" if ok else found)' "$POL" 2>&1)"
@@ -772,6 +775,18 @@ check_has wallpaper-entry-exec "$(cat "$WALLENTRY")" '^Exec=personal-os-settings
 check_has wallpaper-entry-name "$(cat "$WALLENTRY")" '^Name=Wallpaper$'
 check_has wallpaper-entry-icon "$(cat "$WALLENTRY")" '^Icon=personal-os-settings$'
 check wallpaper-entry-is-copied 1 "$(grep -c 'personal-os-wallpaper.desktop' "$REPO/image/build.sh")"
+USBENTRY=$REPO/desktop/data/personal-os-usb.desktop
+check_has usb-entry-exec "$(cat "$USBENTRY")" '^Exec=personal-os-usb %f$'
+check_has usb-entry-name "$(cat "$USBENTRY")" '^Name=Make a USB stick$'
+check_has usb-entry-opens-disc-images "$(cat "$USBENTRY")" '^MimeType=.*application/x-iso9660-image;'
+check usb-entry-is-copied 1 "$(grep -c 'personal-os-usb.desktop' "$REPO/image/build.sh")"
+check_has usb-entry-icon-is-ours "$(cat "$USBENTRY")" '^Icon=personal-os-usb$'
+for size in 48 64 128; do
+  check "usb-entry-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-usb.png" ] && echo yes || echo no)"
+done
+check usb-entry-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$USBENTRY")"
+check usb-hook-checks-the-programs yes "$(grep -q 'personal-os-usb personal-os-usb-write' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+  grep -q 'personal-os-usb.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check wallpapers-are-copied 1 "$(grep -c 'desktop/data/wallpapers/\*.jpg' "$REPO/image/build.sh")"
 check_has wallpapers-are-checked-by-the-image-hook "$(cat "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot")" '^done < /usr/share/personal-os/wallpapers/index\.txt$'
 # the ready-made wallpapers: every picture the list names is there and is a picture, and no picture is left out of the list
@@ -969,6 +984,26 @@ MADEUP
     printf 'FAIL settings-gui-clock\n%s\n' "$gui_bad"
   fi
   check settings-gui-clock-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 130 ] && echo yes || echo no)"
+  # The login screen's password box and a key that is held down (or seems to be): one letter for each tap
+  gui=$(timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/greeter-gui-test.py" "$BIN/personal-os-greeter" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL greeter-gui\n%s\n' "$gui_bad"
+  fi
+  check greeter-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
+  # Make a USB stick: the real window and the real writer, in a made-up computer (plain files for the sticks)
+  mkdir -p "$G/usb"
+  gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" timeout 240 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/usb-gui-test.py" \
+    "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$G/usb" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL usb-gui\n%s\n' "$gui_bad"
+  fi
+  check usb-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 120 ] && echo yes || echo no)"
 else
   printf 'skipped: the Virtual PCs and Updates pages in a window (needs GTK for Python and xvfb-run)\n'
 fi
@@ -1019,6 +1054,40 @@ out=$(env -i PATH="/usr/bin:/bin" PERSONAL_OS_LOOK_TEMPLATES="$REPO/desktop/data
   "$PY" "$L" render --check "$INC" 2>&1); rc=$?
 check look-shipped-files-are-the-original-look 0 "$rc"
 check look-shipped-files-no-difference "" "$out"
+# What the settings store says when nobody has chosen otherwise (the file that sets its defaults). On this desktop the
+# toolkit's programs and the web browser read their window buttons, typeface, icon set and pointer from the store when
+# the system has the schemas for it (it does: the file manager's libraries need them), and then they do not read the
+# settings.ini files at all. The schemas' own default for the window buttons is the close button alone, which is how the
+# browser's title bar came to have only that one.
+OVR=$INC/usr/share/glib-2.0/schemas/90_personal-os.gschema.override
+check store-defaults-file-is-shipped yes "$([ -f "$OVR" ] && echo yes || echo no)"
+check_has store-defaults-all-three-buttons "$(cat "$OVR")" "^button-layout='appmenu:minimize,maximize,close'\$"
+check_has store-defaults-typeface "$(cat "$OVR")" "^font-name='Inter Variable 10\.5'\$"
+check_has store-defaults-pointer "$(cat "$OVR")" "^cursor-theme='PersonalOS'\$"
+check store-defaults-names-no-other-system 0 "$(grep -Ecw 'Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS' "$OVR")"
+if command -v glib-compile-schemas >/dev/null 2>&1 && command -v gsettings >/dev/null 2>&1 \
+   && [ -f /usr/share/glib-2.0/schemas/org.gnome.desktop.wm.preferences.gschema.xml ] \
+   && [ -f /usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml ]; then
+  S=$T/store-schemas
+  mkdir -p "$S"
+  cp /usr/share/glib-2.0/schemas/*.xml "$S/"
+  cp "$OVR" "$S/"
+  out=$(glib-compile-schemas --strict "$S" 2>&1); rc=$?
+  check store-defaults-compile-with-the-systems-schemas 0 "$rc"
+  check store-defaults-compile-says-nothing "" "$out"
+  for _pair in "org.gnome.desktop.wm.preferences button-layout|appmenu:minimize,maximize,close" \
+               "org.gnome.desktop.interface font-name|Inter Variable 10.5" \
+               "org.gnome.desktop.interface icon-theme|Adwaita" \
+               "org.gnome.desktop.interface color-scheme|prefer-dark" \
+               "org.gnome.desktop.interface cursor-theme|PersonalOS"; do
+    _key=${_pair%%|*}; _want=${_pair#*|}
+    # shellcheck disable=SC2086  # the schema and the key are two words
+    _got=$(GSETTINGS_SCHEMA_DIR=$S GSETTINGS_BACKEND=memory gsettings get $_key 2>&1)
+    check "store-defaults-say-${_key##* }" "'$_want'" "$_got"
+  done
+else
+  printf 'skipped: the settings store defaults are not compiled here (needs glib-compile-schemas, gsettings and the desktop schemas)\n'
+fi
 
 # ---- 8b. one app cannot take the whole computer: personal-os-run ------------------
 
@@ -1534,6 +1603,7 @@ check dial-pictures "" "$missing"
 if command -v desktop-file-validate >/dev/null 2>&1; then
   check tasks-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-tasks.desktop" 2>&1)"
   check wallpaper-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-wallpaper.desktop" 2>&1)"
+  check usb-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-usb.desktop" 2>&1)"
 fi
 
 # ---- 8d. the screen is not locked while a song or a video plays: personal-os-idle ---------------------
@@ -1850,7 +1920,8 @@ fi
 check python-compiles "" "$(python3 -c 'import ast, sys
 for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
-  check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
+  check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"

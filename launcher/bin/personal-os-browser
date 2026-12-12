@@ -38,6 +38,8 @@
 set -u
 
 PROG=personal-os-browser
+# the line that personal-os-browser-install prints first, as soon as it runs with the administrator's rights
+INSTALL_STARTED=personal-os-browser-install-started
 ROOT=${PERSONAL_OS_ROOT:-}
 CHROME=$ROOT/usr/bin/google-chrome-stable
 CHROMIUM=$ROOT/usr/bin/chromium
@@ -160,17 +162,30 @@ install_chrome() {
   done
   _log=$(mktemp "${TMPDIR:-/tmp}/personal-os-browser.XXXXXX" 2>/dev/null) || _log=/dev/null
   _busy=
-  if [ "$_window" = 1 ]; then
-    "$SETTINGS" busy --title "Adding Google Chrome" --seconds 1800 \
-      --text "First your password, then Google Chrome is downloaded and set up. This takes a few minutes; you can go on working." >/dev/null 2>&1 &
-    _busy=$!
-  fi
   if [ -t 2 ]; then
     "$PKEXEC" "$INSTALLER"
+    _rc=$?
+  elif [ "$_window" = 1 ] && [ "$_log" != /dev/null ]; then
+    # The window that says "this takes a few minutes" is shown only once the password has been accepted: the
+    # installer's first line says so (INSTALL_STARTED). A window that is already there while the password window is
+    # asked for stands over it, and the person sees a window that seems to hang, with no place to type the password.
+    "$PKEXEC" "$INSTALLER" > "$_log" 2>&1 &
+    _pk=$!
+    while kill -0 "$_pk" 2>/dev/null; do
+      if grep -qx "$INSTALL_STARTED" "$_log" 2>/dev/null; then
+        "$SETTINGS" busy --title "Adding Google Chrome" --seconds 1800 \
+          --text "Google Chrome is being downloaded and set up. This takes a few minutes; you can go on working." >/dev/null 2>&1 &
+        _busy=$!
+        break
+      fi
+      sleep 1
+    done
+    wait "$_pk"
+    _rc=$?
   else
     "$PKEXEC" "$INSTALLER" > "$_log" 2>&1
+    _rc=$?
   fi
-  _rc=$?
   [ -z "$_busy" ] || kill "$_busy" 2>/dev/null
   if [ "$_rc" -eq 0 ]; then
     if [ "$_window" = 1 ]; then

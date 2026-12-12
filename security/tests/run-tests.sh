@@ -540,10 +540,35 @@ mutated policy-writable                 PERMS 'org.personal-os.policy can be cha
 # what is loaded into the desktop program itself
 m_patient_perm() { mkdir -p "$M/usr/lib/personal-os"; : > "$M/usr/lib/personal-os/patient-desktop.so"; chmod 664 "$M/usr/lib/personal-os/patient-desktop.so"; }
 mutated desktop-library-writable        PERMS 'patient-desktop.so can be changed' m_patient_perm
+# the Restart and Shut down buttons of the login screen: one polkit rule, for the screen's account and four actions
+LPR=usr/share/polkit-1/rules.d/50-personal-os-login-power.rules
+m_lpr_more()      { sed -i 's/action.id === "org.freedesktop.login1.power-off" ||/action.id === "org.freedesktop.login1.power-off" || action.id === "org.freedesktop.login1.suspend" ||/' "$M/$LPR"; }
+m_lpr_all_login() { sed -i 's/action.id === "org.freedesktop.login1.reboot" ||/action.id.indexOf("org.freedesktop.login1.") === 0 ||/' "$M/$LPR"; }
+m_lpr_everybody() { sed -i 's/subject.user === "_greetd"/subject.isInGroup("users")/' "$M/$LPR"; }
+m_lpr_nobody()    { sed -i 's/subject.user === "_greetd"/subject.user === "nobody"/' "$M/$LPR"; }
+m_lpr_or_user()   { sed -i 's/subject.user === "_greetd" \&\&/subject.user === "_greetd" || subject.user === "user" \&\&/' "$M/$LPR"; }
+m_lpr_ignore()    { sed -i 's/action.id === "org.freedesktop.login1.power-off" ||/action.id === "org.freedesktop.login1.power-off" || action.id === "org.freedesktop.login1.power-off-ignore-inhibit" ||/' "$M/$LPR"; }
+m_lpr_block()     { printf '/* a second rule\n*/\npolkit.addRule(function(a, s) { return polkit.Result.YES; });\n' >> "$M/$LPR"; }
+m_lpr_second()    { printf 'polkit.addRule(function(action, subject) {\n  if (action.id === "org.freedesktop.systemd1.manage-units") { return polkit.Result.YES; }\n});\n' >> "$M/$LPR"; }
+m_lpr_gone()      { rm -f "$M/$LPR"; }
+m_lpr_perm()      { chmod 0666 "$M/$LPR"; }
+m_lpr_otheruser() { sed -i 's/^user = "_greetd"$/user = "greeter"/' "$M/etc/greetd/config.toml"; }
+mutated login-power-rule-more-actions      LOGIN 'gives more than restarting and shutting down' m_lpr_more
+mutated login-power-rule-all-login-actions LOGIN 'gives more than restarting and shutting down' m_lpr_all_login
+mutated login-power-rule-for-everybody     LOGIN 'gives more than restarting and shutting down' m_lpr_everybody
+mutated login-power-rule-for-somebody-else LOGIN 'gives more than restarting and shutting down' m_lpr_nobody
+mutated login-power-rule-for-two-accounts  LOGIN 'gives more than restarting and shutting down' m_lpr_or_user
+mutated login-power-rule-past-inhibitors   LOGIN 'gives more than restarting and shutting down' m_lpr_ignore
+mutated login-power-rule-hidden-block      LOGIN 'gives more than restarting and shutting down' m_lpr_block
+mutated login-power-rule-second-rule       LOGIN 'gives more than restarting and shutting down' m_lpr_second
+mutated login-power-rule-writable          PERMS '50-personal-os-login-power.rules can be changed' m_lpr_perm
+warned  login-power-rule-missing           LOGIN 'buttons of the login screen are not allowed to work' m_lpr_gone
+warned  login-power-rule-for-another-screen-account LOGIN "is for the account _greetd, but the login screen runs as 'greeter'" m_lpr_otheruser
 run_audit --profile overlay --root "$OV"
 check_has login-good-no-auto "$OUT" '^PASS +LOGIN +nobody is logged in automatically'
 check_has login-good-account "$OUT" '^PASS +LOGIN +the login screen runs as the account _greetd'
 check_has login-good-not-live "$OUT" '^PASS +LOGIN +the login screen stays out of the live session'
+check_has login-good-power-rule "$OUT" "^PASS +LOGIN +the login screen's account may restart and shut down the computer, and nothing else without a password"
 rm -rf "$T/m"; cp -R "$OV" "$T/m"; chmod -R u+rwX "$T/m"; rm -rf "$T/m/etc/greetd"
 run_audit --profile overlay --root "$T/m"
 check_has login-none-is-skipped "$OUT" '^SKIP +LOGIN +no login screen in this system'
@@ -2667,7 +2692,7 @@ check look-theme-lines-wellformed "" "$(grep -v '^#' "$THEME/themerc" | grep -v 
 # program icons, in three sizes, and the general names that point to them
 missing=
 for size in 48 64 128; do
-  for n in personal-os personal-os-files personal-os-terminal personal-os-web personal-os-settings system-file-manager utilities-terminal; do
+  for n in personal-os personal-os-files personal-os-terminal personal-os-web personal-os-settings personal-os-usb system-file-manager utilities-terminal; do
     [ -s "$OV/usr/share/icons/hicolor/${size}x${size}/apps/$n.png" ] || missing="$missing $size/$n"
   done
 done
@@ -3063,6 +3088,15 @@ the Web button of the rail: personal-os-run personal-os-browser
 words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; kinds that name another system: 0 of 971
 adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
 the offer to add Chrome, in the live session or after an answer: status 0
+window buttons in the settings store: appmenu:minimize,maximize,close
+USB stick maker program: exit status 0
+USB sticks offered: 1 usable, 0 not usable; disks that are no sticks offered: 0
+USB stick listed: ok|/dev/sda|134217728|QEMU QEMU HARDDISK
+writing the test image on /dev/sda: exit status 0; last line: DONE
+the stick holds the image: yes
+the stick's boot sector: 55aa
+refusal of a disk that is no stick: personal-os-usb-write: /dev/vda is not the name of a whole USB stick or SD card (such as /dev/sdb or /dev/mmcblk0)
+password action for writing sticks: org.personal-os.usb-write; the window's program: /usr/local/bin/personal-os-usb
 running calamares: 1
 login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
@@ -3113,6 +3147,18 @@ for what, report, uefi, with_chrome, finished in (
         ("the rail's Web button starts Chromium itself", good.replace("the Web button of the rail: personal-os-run personal-os-browser", "the Web button of the rail: personal-os-run chromium"), True, False, True),
         ("no password action for adding Chrome", good.replace("the password action: org.personal-os.browser-install", "the password action: "), True, False, True),
         ("the offer to add Chrome speaks in the live session", good.replace("after an answer: status 0", "after an answer: status 1"), True, False, True),
+        ("the settings store gives the windows only a close button", good.replace("settings store: appmenu:minimize,maximize,close", "settings store: appmenu:close"), True, False, True),
+        ("the settings schema is missing", good.replace("settings store: appmenu:minimize,maximize,close", "settings store: no schema"), True, False, True),
+        ("the stick program does not run", good.replace("USB stick maker program: exit status 0", "USB stick maker program: exit status 1"), True, False, True),
+        ("no stick is offered", good.replace("USB sticks offered: 1 usable", "USB sticks offered: 0 usable"), True, False, True),
+        ("a disk that is no stick is offered", good.replace("disks that are no sticks offered: 0", "disks that are no sticks offered: 1"), True, False, True),
+        ("the stick is listed as unusable", good.replace("USB stick listed: ok|", "USB stick listed: no|"), True, False, True),
+        ("the test image does not arrive", good.replace("exit status 0; last line: DONE", "exit status 5; last line: personal-os-usb-write: Writing failed"), True, False, True),
+        ("the stick does not hold the image", good.replace("the stick holds the image: yes", "the stick holds the image: NO"), True, False, True),
+        ("the boot sector is missing", good.replace("boot sector: 55aa", "boot sector: 0000"), True, False, True),
+        ("a disk that is no stick is not refused", good.replace("refusal of a disk that is no stick: personal-os-usb-write: /dev/vda is not the name of a whole USB stick or SD card (such as /dev/sdb or /dev/mmcblk0)", "refusal of a disk that is no stick: DONE"), True, False, True),
+        ("no password action for sticks", good.replace("password action for writing sticks: org.personal-os.usb-write", "password action for writing sticks: "), True, False, True),
+        ("no window program for sticks", good.replace("the window's program: /usr/local/bin/personal-os-usb", "the window's program: "), True, False, True),
         ("the file manager says another word for a program", good.replace("words for kinds of files: PC program /", "words for kinds of files: Windows or DOS program /"), True, False, True),
         ("a kind of file still names another system", good.replace("name another system: 0 of 971", "name another system: 3 of 971 (application/x-ms-ne-executable, message/x-gnu-rmail)"), True, False, True),
         ("no picture of the screen", good.replace("exit status 0; 89504e470d0a1a0a;", "exit status 1; ;"), True, False, True),
@@ -3187,6 +3233,18 @@ a browser's own entry stays in the menu: web browser: the Web entry or the hidin
 the rail's Web button starts Chromium itself: web browser: the rail's Web button does not start the web browser program
 no password action for adding Chrome: web browser: adding Chrome is not set up (password action or add-on missing)
 the offer to add Chrome speaks in the live session: web browser: the offer to add Chrome did not stay quiet
+the settings store gives the windows only a close button: web browser: the settings store does not give the windows a minimize and a maximize button (the schema or its override is missing)
+the settings schema is missing: web browser: the settings store does not give the windows a minimize and a maximize button (the schema or its override is missing)
+the stick program does not run: USB stick maker: the program that lists the sticks does not run
+no stick is offered: USB stick maker: the list is wrong: the stick that was plugged in is not the one usable stick, or a disk that is no stick is offered
+a disk that is no stick is offered: USB stick maker: the list is wrong: the stick that was plugged in is not the one usable stick, or a disk that is no stick is offered
+the stick is listed as unusable: USB stick maker: the stick is not listed as one that can be written
+the test image does not arrive: USB stick maker: writing the test image on the stick did not end well
+the stick does not hold the image: USB stick maker: the stick does not hold the test image after it was written
+the boot sector is missing: USB stick maker: the boot sector of the test image is not on the stick
+a disk that is no stick is not refused: USB stick maker: a disk that is no stick was not refused
+no password action for sticks: USB stick maker: the password action or the window's program of the stick maker is missing
+no window program for sticks: USB stick maker: the password action or the window's program of the stick maker is missing
 the file manager says another word for a program: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
 a kind of file still names another system: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
 no picture of the screen: the program for a picture of the screen made no picture
@@ -3401,6 +3459,7 @@ the Web button of the rail: personal-os-run personal-os-browser
 words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; kinds that name another system: 0 of 971
 adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
 the offer to add Chrome, in the live session or after an answer: status 0
+window buttons in the settings store: appmenu:minimize,maximize,close
 login manager: active; its screen still running: 0; text login on the first console: inactive
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
@@ -3411,6 +3470,7 @@ update notice unit: enabled
 update settings of the image: MODE=auto SECURITY=yes 
 update timer times: { OnCalendar=*-*-* 03:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }
 polkit, for the person at the screen: Update now exit 0; changing the update settings exit 3; session: Active=yes Remote=no Type=wayland 
+polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting exit 3
 notices program running: 1
 update package: installed 0.2.0
 update client says: No check has been made yet.
@@ -3487,6 +3547,13 @@ for what, old, new in (
         ("Update now asks for a password", "Update now exit 0;", "Update now exit 3;"),
         ("the update settings need no password", "update settings exit 3;", "update settings exit 0;"),
         ("polkit not tried", "polkit, for the person at the screen: Update now exit 0; changing the update settings exit 3; session: Active=yes Remote=no Type=wayland \n", "polkit, for the person at the screen: not tried (no pkcheck, or no desktop)\n"),
+        ("login screen may not restart", "account: restart exit 0;", "account: restart exit 3;"),
+        ("login screen may not shut down", "shut down exit 0;", "shut down exit 3;"),
+        ("login screen may not restart with others logged in", "others logged in exit 0;", "others logged in exit 3;"),
+        ("login screen manages the services", "services exit 3;", "services exit 0;"),
+        ("another account restarts", "another account restarting exit 3", "another account restarting exit 0"),
+        ("login screen's polkit not tried", "polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting exit 3\n", "polkit, for the login screen's account: not tried (no pkcheck, setpriv or account)\n"),
+        ("login screen's polkit silent", "polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting exit 3\n", ""),
         ("no notices program", "notices program running: 1", "notices program running: 0"),
         ("no version kept for going back", "personal-os_0.2.0_all.deb\n", "\n"),
         ("installer back after an update", "the installer after the install: files back: 0", "the installer after the install: files back: 3"),
@@ -3630,6 +3697,13 @@ updates not set to install by themselves: updates are not set to install by them
 Update now asks for a password: polkit does not let the person at the screen press Update now without a password: polkit, for the person at th
 the update settings need no password: polkit lets the person at the screen change the update settings without a password: polkit, for the person at 
 polkit not tried: polkit does not let the person at the screen press Update now without a password: polkit, for the person at th
+login screen may not restart: polkit does not let the login screen's account restart the computer without a password, so its button cannot w
+login screen may not shut down: polkit does not let the login screen's account shut the computer down without a password, so its button cannot
+login screen may not restart with others logged in: polkit does not let the login screen's account restart the computer with others logged in without a password, 
+login screen manages the services: polkit lets the account of the login screen manage the system's services without a password: polkit, for the l
+another account restarts: polkit lets an account that is not the login screen's restart the computer without a password: polkit, for the
+login screen's polkit not tried: polkit was not asked what the account of the login screen may do: polkit, for the login screen's account: not 
+login screen's polkit silent: polkit was not asked what the account of the login screen may do: no answer
 no notices program: not seen: notices program running: 1
 no version kept for going back: the version of Personal OS that came with the image is not kept for going back
 installer back after an update: update: after the installation the installer's files, or its entry in the menu, are back: update test, the ins

@@ -1,0 +1,13 @@
+# Personal OS: what the settings store says until somebody chooses otherwise. These are the same values as the lines
+# of /etc/gtk-3.0/settings.ini and /etc/gtk-4.0/settings.ini. Programs built with the GTK toolkit, and the web browser,
+# take their window buttons, typeface, icon set and mouse pointer from the settings store when the schemas for it are
+# installed, and then do not read those files at all; without these lines the browser's title bar has only the close
+# button. Made by personal-os-look from your look settings (Settings, Look, Programs).
+[org.gnome.desktop.wm.preferences]
+button-layout=@_store_buttons@
+
+[org.gnome.desktop.interface]
+font-name=@_store_font@
+icon-theme=@_store_icons@
+color-scheme=@_store_scheme@
+@_store_cursor_lines@

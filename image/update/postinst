@@ -71,6 +71,23 @@ mime_now() {
 }
 # mime-end
 
+# schemas-begin
+# The settings store's defaults (/usr/share/glib-2.0/schemas/90_personal-os.gschema.override, a file of this package): the
+# toolkit's programs, and the web browser, read their window buttons, typeface, icon set and mouse pointer from the settings
+# store when its schemas are installed, and then do not read the files of Personal OS at all. The store keeps a compiled
+# list of its schemas and their defaults. A package that owns a file in that folder makes the system compile it again by
+# itself; this package puts its file there from /usr/share/personal-os/overrides, which the system does not know about, so
+# this makes the list again, and the defaults of this package are the ones in it. Asking again changes nothing; where the
+# file or the program is not there, nothing is made. (When the package is taken away the list keeps the defaults, harmlessly:
+# they are the same as the lines of the files.)
+schemas_now() {
+  _schemas_dir=${PERSONAL_OS_SCHEMAS_DIR:-/usr/share/glib-2.0/schemas}
+  [ -f "$_schemas_dir/90_personal-os.gschema.override" ] || return 0
+  command -v glib-compile-schemas >/dev/null 2>&1 || return 0
+  glib-compile-schemas "$_schemas_dir"
+}
+# schemas-end
+
 # addon-begin
 # The small add-on that tells web sites this is a PC (the one in /usr/share/chromium/extensions/personal-os-platform)
 # is packed for Google Chrome once, when Chrome is added (personal-os-browser-install). An update that brings a newer
@@ -115,6 +132,7 @@ case "$1" in
       binfmt_now >/dev/null 2>&1 || true
       cursor_now >/dev/null 2>&1 || true
       mime_now >/dev/null 2>&1 || true
+      schemas_now >/dev/null 2>&1 || true
       udev_now >/dev/null 2>&1 || true
       grub_now >/dev/null 2>&1 || true
       addon_now >/dev/null 2>&1 || true

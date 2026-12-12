@@ -1294,6 +1294,55 @@ def program_tests():
     setup(home, "reset", "window.buttons")
     ok("gtk-scroll-bars-are-always-shown", "gtk-overlay-scrolling = false" in ini)
     setup(home, "reset", "all")
+    # The same values are put in the settings store: on this desktop the toolkit's programs and the web browser read
+    # their window buttons, typeface, icon set and pointer from there when the system has the schemas for it, and then
+    # do not look at the settings.ini files (without this the browser's title bar had only the close button). The store
+    # of the test is a file that takes a line for each value, the way the tool puts them.
+    store_file = os.path.join(TMP, "settings-store")
+    for stale in (store_file,):
+        if os.path.exists(stale):
+            os.unlink(stale)
+    via = {"extra": {"PERSONAL_OS_LOOK_STORE": store_file}}
+
+    def in_store():
+        found = {}
+        for line in (read(store_file) or "").splitlines():
+            schema, key, value = line.split(" ", 2)
+            found[(schema, key)] = value
+        return found
+
+    interface, wm = "org.gnome.desktop.interface", "org.gnome.desktop.wm.preferences"
+    setup(home, "apply", **via)
+    got = in_store()
+    eq("store-buttons-as-the-original-look", got.get((wm, "button-layout")), json.dumps("appmenu:minimize,maximize,close"))
+    eq("store-font-as-the-original-look", got.get((interface, "font-name")), json.dumps("Inter Variable 10.5"))
+    eq("store-icons-as-the-original-look", got.get((interface, "icon-theme")), json.dumps("Adwaita"))
+    eq("store-dark-as-the-original-look", got.get((interface, "color-scheme")), json.dumps("prefer-dark"))
+    eq("store-pointer-as-the-original-look", got.get((interface, "cursor-theme")), json.dumps("PersonalOS"))
+    eq("store-pointer-size-is-the-systems-own", got.get((interface, "cursor-size")), "default")
+    setup(home, "set", "gtk.font", "Noto Sans", "gtk.font.size", "12", "gtk.dark", "no", "gtk.cursor", "Bibata-Modern",
+          "gtk.cursor.size", "32", **via)
+    got = in_store()
+    eq("store-font-is-what-look-says", got.get((interface, "font-name")), json.dumps("Noto Sans 12"))
+    eq("store-light-is-what-look-says", got.get((interface, "color-scheme")), json.dumps("default"))
+    eq("store-pointer-is-what-look-says", got.get((interface, "cursor-theme")), json.dumps("Bibata-Modern"))
+    eq("store-pointer-size-is-what-look-says", got.get((interface, "cursor-size")), "32")
+    setup(home, "set", "gtk.cursor", "", "gtk.cursor.size", "0", **via)
+    got = in_store()
+    eq("store-no-pointer-is-the-systems-own", got.get((interface, "cursor-theme")), "default")
+    eq("store-no-pointer-size-is-the-systems-own", got.get((interface, "cursor-size")), "default")
+    # the toolkit turns the store's "appmenu" into its "menu" and the store's "menu" into its "icon", so the store is
+    # told the layout the other way round; the buttons themselves are the ones of gtk-decoration-layout
+    for asked, wanted in (("icon:shade,iconify,max,desk,close", "menu:minimize,maximize,close"), (":close", ":close"),
+                          ("menu,iconify,max,close", "appmenu,minimize,maximize,close:"),
+                          ("iconify,max,close:menu", "minimize,maximize,close:appmenu")):
+        setup(home, "set", "window.buttons", asked, **via)
+        eq("store-buttons-%s" % asked.replace(":", "-").replace(",", "-"), in_store().get((wm, "button-layout")), json.dumps(wanted))
+    setup(home, "reset", "all", **via)
+    eq("store-buttons-back-to-the-original", in_store().get((wm, "button-layout")), json.dumps("appmenu:minimize,maximize,close"))
+    # no session and no administrator's rights over the store: nothing is started, nothing breaks
+    rc, _out, err = run(home, "apply")
+    ok("store-without-a-session-says-nothing", rc == 0 and not err.strip(), err.strip())
     # the terminal
     setup(home, "set", "terminal.bg", "#000000", "terminal.opacity", "0.9", "terminal.size", "14", "terminal.title", "My terminal")
     foot = read(cfg(home, "foot", "foot.ini"))
@@ -1974,7 +2023,8 @@ def render_tests():
     eq("render-the-shipped-files-are-the-original-look", (0, "", ""), (rc, out, err))
     root = os.path.join(TMP, "render-root")
     wanted = ["usr/share/themes/PersonalOS/labwc/themerc", "etc/xdg/foot/foot.ini", "etc/swaylock/config", "etc/gtk-3.0/settings.ini",
-              "etc/gtk-4.0/settings.ini", "usr/share/personal-os/settings.css", "usr/share/personal-os/tasks.css",
+              "etc/gtk-4.0/settings.ini", "usr/share/glib-2.0/schemas/90_personal-os.gschema.override",
+              "usr/share/personal-os/settings.css", "usr/share/personal-os/tasks.css",
               "usr/share/personal-os/greeter.css", "etc/skel/.config/labwc/rc.xml"]
     for name in wanted:
         write(os.path.join(root, name), read(os.path.join(INC, name)))

@@ -210,7 +210,8 @@ stage() {
   if [ "$WITH_LOGIN_SCREEN" != 1 ]; then
     rm -rf "$inc/etc/greetd" "$inc/etc/systemd/system/greetd.service.d" \
       "$inc/usr/lib/systemd/system/getty@tty1.service.d"
-    rm -f "$cfg/hooks/live/5600-personal-os-login.hook.chroot"
+    rm -f "$cfg/hooks/live/5600-personal-os-login.hook.chroot" \
+      "$inc/usr/share/polkit-1/rules.d/50-personal-os-login-power.rules"
   fi
 
   mkdir -p "$inc/etc/default/grub.d" "$inc/usr/share/personal-os" \
@@ -261,7 +262,8 @@ stage() {
   # The Settings window: its entry in the list of programs, and what the
   # password window says when it asks for the administrator.
   cp "$REPO/desktop/data/personal-os-settings.desktop" "$REPO/desktop/data/personal-os-tasks.desktop" \
-    "$REPO/desktop/data/personal-os-wallpaper.desktop" "$inc/usr/share/applications/"
+    "$REPO/desktop/data/personal-os-wallpaper.desktop" "$REPO/desktop/data/personal-os-usb.desktop" \
+    "$inc/usr/share/applications/"
   mkdir -p "$inc/usr/share/polkit-1/actions"
   cp "$REPO/desktop/data/org.personal-os.policy" "$inc/usr/share/polkit-1/actions/org.personal-os.policy"
   mkdir -p "$inc/etc/personal-os"

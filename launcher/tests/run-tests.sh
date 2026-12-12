@@ -351,6 +351,44 @@ esac
 rm -f "$T/window.log"
 PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo env -u WAYLAND_DISPLAY -u DISPLAY "$OA" "$T/app.exe" >/dev/null 2>&1
 check quick-stop-no-window-without-a-screen no "$([ -e "$T/window.log" ] && echo yes || echo no)"
+# a program that writes USB sticks (it cannot work here: it needs the disks themselves) is pointed to the one that does
+cp "$T/app.exe" "$T/rufus-4.16.exe"
+cp "$T/app.exe" "$T/Etcher-Setup.exe"
+out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rufus-4.16.exe" 2>&1); rc=$?
+check quick-stop-usb-tool-code-is-passed-on 5 "$rc"
+case $out in *"rufus-4.16.exe ended after "*"with the code 5."*"use \"Make a USB stick\" from the menu"*) check quick-stop-usb-tool-points-to-ours ok ok ;; *) check quick-stop-usb-tool-points-to-ours "the hint" "$out" ;; esac
+case $out in *indows*|*Wine*) check quick-stop-usb-tool-names-no-other-system "no name" "$out" ;; *) check quick-stop-usb-tool-names-no-other-system ok ok ;; esac
+out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/Etcher-Setup.exe" 2>&1)
+case $out in *"use \"Make a USB stick\" from the menu"*) check quick-stop-usb-tool-name-in-any-case ok ok ;; *) check quick-stop-usb-tool-name-in-any-case "the hint" "$out" ;; esac
+out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
+case $out in *"Make a USB stick"*) check quick-stop-other-programs-get-no-usb-hint "no hint" "$out" ;; *) check quick-stop-other-programs-get-no-usb-hint ok ok ;; esac
+# in a window: the first button opens the stick maker (through personal-os-run), the other only closes. The stand-ins live in
+# a folder of their own: personal-os-run is also what open-app starts programs with, so the stand-in passes those on
+FW=$T/fake-window-usb
+mkdir -p "$FW"
+printf '#!/bin/sh\nprintf "%%s|" "$@" > "%s/window.log"\nexit "${FAKE_ASK_ANSWER:-0}"\n' "$T" > "$FW/personal-os-settings"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/run.log"\ncase $1 in personal-os-usb) exit 0 ;; esac\nexec "$@"\n' "$T" > "$FW/personal-os-run"
+chmod +x "$FW/personal-os-settings" "$FW/personal-os-run"
+rm -f "$T/window.log" "$T/run.log"
+FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rufus-4.16.exe" >/dev/null 2>&1
+sleep 1
+case $(cat "$T/window.log" 2>/dev/null) in
+  "ask|--title|This program stopped|--text|rufus-4.16.exe ended after "*"|--ok|Make a USB stick|--cancel|Close|") check quick-stop-usb-tool-window ok ok ;;
+  *) check quick-stop-usb-tool-window "a window with a button for the stick maker" "$(cat "$T/window.log" 2>/dev/null)" ;;
+esac
+check quick-stop-usb-tool-first-button-opens-the-stick-maker 1 "$(grep -c '^personal-os-usb$' "$T/run.log" 2>/dev/null)"
+rm -f "$T/window.log" "$T/run.log"
+FAKE_ASK_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rufus-4.16.exe" >/dev/null 2>&1
+sleep 1
+check quick-stop-usb-tool-other-button-opens-nothing 0 "$(grep -c '^personal-os-usb$' "$T/run.log" 2>/dev/null)"
+rm -f "$T/window.log" "$T/run.log"
+FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+sleep 1
+check quick-stop-other-programs-open-nothing 0 "$(grep -c '^personal-os-usb$' "$T/run.log" 2>/dev/null)"
+case $(cat "$T/window.log" 2>/dev/null) in
+  "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||") check quick-stop-other-programs-keep-their-window ok ok ;;
+  *) check quick-stop-other-programs-keep-their-window "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;;
+esac
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/wine.log"\n' "$T" > "$FAKE/wine"
 
 # ---- a kind of app that is switched off is not used -----------------------------

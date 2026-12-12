@@ -263,12 +263,51 @@ def css_text(conf):
     return text.replace(', url("@WALLPAPER@")', "").replace("@WALLPAPER@", "")
 
 
+# The keys that go on repeating while they are held down: they only delete or move in the password box.
+REPEATING_KEYS = ("BackSpace", "Delete", "Left", "Right")
+
+# The two buttons in the corner: the word on each, and what a first press says. A second press, within this many
+# seconds, does it (a slow computer needs more than a few seconds between two clicks).
+POWER_LABELS = {"reboot": "Restart", "poweroff": "Shut down"}
+POWER_HINTS = {"reboot": "Press Restart again to restart this PC.", "poweroff": "Press Shut down again to shut this PC down."}
+POWER_SECONDS = 10
+
+
+class HeldKeys:
+    """Tells a key that is pressed again while it is still down from a key that is pressed anew.
+
+    The toolkit repeats a held key by sending it again and again, and it goes on until it is told that the
+    key was let go. A virtual PC that stops for a moment (the real computer under it is short of memory) tells
+    the program too late that a quick tap is over, and that one tap then types a dozen letters. The password
+    box shows nothing, so a wrong password would not even be seen: only the keys that delete or move go on
+    repeating, and a letter, a digit or Enter counts once for each time its key goes down and up."""
+
+    def __init__(self):
+        self.down = set()
+
+    def press(self, code, name):
+        """-> True when this press is a repeat that is to be dropped"""
+        if not code:                        # a key made up by a program (no place on the keyboard): never dropped
+            return False
+        if code in self.down:
+            return name not in REPEATING_KEYS
+        self.down.add(code)
+        return False
+
+    def release(self, code):
+        self.down.discard(code)
+
+    def reset(self):
+        self.down.clear()
+
+
 class Screen:
     """The window and what happens in it."""
 
     def __init__(self, gtk, glib, gdk, pixbuf, greetd, conf, whole_screen, demo):
-        self.Gtk, self.GLib = gtk, glib
+        self.Gtk, self.GLib, self.Gdk = gtk, glib, gdk
         self.greetd, self.conf, self.demo = greetd, conf, demo
+        self.held = HeldKeys()
         self.status = 3
         self.busy = False
         self.replies = queue.Queue()
@@ -277,6 +316,9 @@ class Screen:
         self.people = people()
         self.user = self.people[0][0] if self.people else ""
         self.armed = None               # the power button that was pressed once
+        self.hint = ""                  # what the screen said when it was
+        self.presses = 0                # counts first presses: an old timer must not undo a newer one
+        self.power_busy = False         # the login service is being asked
 
         provider = gtk.CssProvider()
         try:
@@ -291,6 +333,8 @@ class Screen:
         window.set_default_size(1280, 800)
         window.connect("destroy", lambda *_: gtk.main_quit())
         window.connect("key-press-event", self.on_key)
+        window.connect("key-release-event", self.on_key_up)
+        window.connect("focus-out-event", self.on_focus_out)
         self.window = window
 
         overlay = gtk.Overlay()
@@ -433,7 +477,11 @@ class Screen:
     # ---- what the person does --------------------------------------------
 
     def on_key(self, _window, event):
+        if self.held.press(event.hardware_keycode, self.Gdk.keyval_name(event.keyval) or ""):
+            return True                 # a key that is held (or seems to be) typing again: not here
         if event.keyval == 0xff1b:      # Escape: start over
+            if self.armed:
+                self.disarm(self.armed)
             if self.waiting:
                 self.waiting = False
                 self.replies.put(None)
@@ -441,6 +489,14 @@ class Screen:
                 self.entry.set_text("")
                 self.say("")
             return True
+        return False
+
+    def on_key_up(self, _window, event):
+        self.held.release(event.hardware_keycode)
+        return False
+
+    def on_focus_out(self, *_):
+        self.held.reset()               # the key-up of a key that was down may never come to this window
         return False
 
     def on_person(self, _button, name):
@@ -471,31 +527,67 @@ class Screen:
         self.set_busy(True)
         threading.Thread(target=self.work, args=(self.user,), daemon=True).start()
 
+    def power_labels(self):
+        """Every power button back to its own word."""
+        for order, button in self.power.items():
+            button.set_label(POWER_LABELS[order])
+
     def on_power(self, button, label, order):
+        if self.power_busy:
+            return
         if self.armed != order:
             # A second press within a few seconds does it; one stray click does not.
-            for other_order, other in self.power.items():
-                other.set_label("Restart" if other_order == "reboot" else "Shut down")
+            self.power_labels()
             self.armed = order
+            self.presses += 1
             button.set_label("%s: press again" % label)
-            self.GLib.timeout_add_seconds(5, self.disarm, order, label)
+            self.hint = POWER_HINTS[order]
+            self.say(self.hint, calm=True)
+            self.GLib.timeout_add_seconds(POWER_SECONDS, self.time_is_up, order, self.presses)
             return
         self.armed = None
+        self.power_labels()
         self.say("%s..." % ("Restarting" if order == "reboot" else "Shutting down"), calm=True)
         if self.demo:
             print("would run: systemctl %s" % order)
             return
+        self.power_busy = True
+        for each in self.power.values():
+            each.set_sensitive(False)
+        threading.Thread(target=self.power_work, args=(order,), daemon=True).start()
+
+    def power_work(self, order):
+        """Away from the window's own thread: the login service takes the order at once, or says why not."""
+        problem = ""
         try:
             done = subprocess.run(["systemctl", order], capture_output=True, text=True, timeout=30, check=False)
             if done.returncode != 0:
-                self.say("That did not work: %s" % (done.stderr.strip().splitlines() or ["no reason given"])[-1][:160])
-        except (OSError, subprocess.SubprocessError) as problem:
-            self.say("That did not work: %s" % str(problem)[:160])
+                lines = [line.strip() for line in done.stderr.splitlines() if line.strip()]
+                problem = (lines or ["no reason given"])[0][:160]
+        except (OSError, subprocess.SubprocessError) as trouble:
+            problem = str(trouble)[:160] or "no reason given"
+        if problem:
+            self.GLib.idle_add(self.power_failed, problem)
 
-    def disarm(self, order, label):
+    def power_failed(self, problem):
+        self.power_busy = False
+        for each in self.power.values():
+            each.set_sensitive(True)
+        self.say("That did not work: %s" % problem)
+        return False
+
+    def disarm(self, order):
         if self.armed == order:
             self.armed = None
-            self.power[order].set_label(label)
+            self.power_labels()
+            if self.message.get_text() == self.hint:
+                self.say("")
+        return False
+
+    def time_is_up(self, order, press):
+        """The few seconds after a first press are over (unless a newer first press has started its own)."""
+        if press == self.presses:
+            self.disarm(order)
         return False
 
     # ---- the login itself, away from the window's own thread --------------

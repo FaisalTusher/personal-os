@@ -1,0 +1,521 @@
+#!/usr/bin/python3 -I
+"""personal-os-usb-write - put a disk image on a USB stick (or an SD card), and read it back to be sure.
+
+Usage: personal-os-usb-write --list                      the USB sticks and SD cards that are plugged in (anybody may ask)
+       personal-os-usb-write --check-image < FILE        say whether FILE is an image that can start a computer from a stick
+       personal-os-usb-write write DEVICE BYTES < FILE   erase the stick DEVICE (/dev/sdb, /dev/mmcblk0) and put the image on it
+       personal-os-usb-write -h | --help
+
+"write" changes a disk, so it is started with the administrator's password (pkexec, the polkit action
+org.personal-os.usb-write) by the window "Make a USB stick" (personal-os-usb). The image arrives on the standard input:
+the window opens the file as the person who chose it, so this program never opens a path that somebody named, only the
+stick. BYTES is the size that the window showed for the stick; a stick that is another one by now (the first was pulled
+out and a bigger drive took its name) has another size and is refused.
+
+What is refused (nothing is written, exit 1), and each time with the reason in plain words:
+  - a name that is not a whole USB stick or SD card (/dev/sda, a partition such as /dev/sdb1, a disk inside the computer,
+    a disk on a card of the computer's own: only disks that the kernel lists as attached by USB, or as an SD card)
+  - a stick that is write-protected, empty (no card in the reader), smaller than 64 MB or bigger than 512 GiB (a drive
+    that big is more likely a backup drive than a stick)
+  - a stick that is in use: used as swap, held by another disk layer, or mounted anywhere except /run/media and /media,
+    where a file manager puts a stick that was plugged in (those mounts are let go first); so the disk that the
+    computer runs from, or that the live session started from, is never touched
+  - an image that is smaller than 1 MB, bigger than the stick, kept on the stick itself, or without a boot sector (no
+    MBR signature and no GPT): a setup disc of some systems is a plain disc image that does not start a computer from a
+    stick when it is copied like this
+The stick is then opened for writing with O_EXCL, which the kernel refuses while any part of the disk is in use. The first
+and the last megabyte are wiped (an old partition table, and the copy of it at the end), the image is written in 4 MB
+pieces with a sync every 16 MB, and the stick is read back (after the kernel's copy of it was dropped) and compared with
+what was written, by SHA-256.
+
+What it says on the standard output, one line each time, flushed at once:
+  STEP prepare | write | check
+  PROGRESS write DONE TOTAL   and   PROGRESS check DONE TOTAL      (bytes)
+  DONE
+and, on the standard error, "personal-os-usb-write: " and a sentence when something is wrong. When the other end of the
+standard output is closed (the window was closed or "Cancel" was pressed), it stops, and says so.
+
+--list prints one line for each USB stick or SD card, fields separated by tabs:
+  ok  DEVICE  BYTES  NAME                 a stick that can be written
+  no  DEVICE  BYTES  NAME  REASON         a stick that was found, and why it cannot be used
+Disks that are not USB sticks or SD cards are not mentioned.
+
+Exit codes: 0 done, 1 refused (nothing was written), 2 bad usage, 3 the stick does not hold what was written, 4 stopped
+(the stick holds half an image), 5 a read or write error (the stick holds half an image), 6 not run as root.
+
+The variable PERSONAL_OS_ROOT (with PERSONAL_OS_TEST_UID and PERSONAL_OS_USB_TEST) exists for the tests: it moves /sys,
+/dev and /proc under a made-up folder, lets a plain file stand for the stick, pretends to be root, and (PERSONAL_OS_USB_TEST
+= corrupt or fail) makes the stick change a byte after it was written, or fail a write, so that the two ways to end badly
+can be tried. They are read only when the program was not started by pkexec (PKEXEC_UID is not set), and pkexec cleans the
+environment anyway, so a run on a real computer takes nothing from it.
+
+Status: launcher/tests/usb-tests.sh covers every refusal, the write, the read-back (also of a stick that changes what
+is written) and the stopping, with plain files for sticks and a made-up /sys.
+"""
+import errno
+import fcntl
+import hashlib
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+PROG = "personal-os-usb-write"
+CHUNK = 4 * 1024 * 1024
+SYNC_EVERY = 16 * 1024 * 1024
+WIPE = 1024 * 1024
+MIN_IMAGE = 1024 * 1024
+MIN_DISK = 64 * 1000 * 1000
+MAX_DISK = 512 * 2 ** 30
+MEDIA_FOLDERS = ("/run/media/", "/media/")
+NAME_RE = re.compile(r"(sd[a-z]{1,2}|mmcblk[0-9]{1,2})")
+DEVICE_RE = re.compile(r"/dev/(sd[a-z]{1,2}|mmcblk[0-9]{1,2})")
+BLKFLSBUF = 0x1261
+PROGRESS_EVERY = 0.1               # seconds between two progress lines (the first and the last one are always sent)
+
+ROOT = ""
+RUN_UID = os.geteuid()
+if os.environ.get("PERSONAL_OS_ROOT") and "PKEXEC_UID" not in os.environ:
+    ROOT = os.environ["PERSONAL_OS_ROOT"]
+    try:
+        RUN_UID = int(os.environ.get("PERSONAL_OS_TEST_UID", RUN_UID))
+    except ValueError:
+        pass
+TEST = os.environ.get("PERSONAL_OS_USB_TEST", "") if ROOT else ""      # "corrupt" or "fail": what the tests ask for
+SYS = ROOT + "/sys"
+DEV = ROOT + "/dev"
+MOUNTINFO = ROOT + "/proc/self/mountinfo"
+SWAPS = ROOT + "/proc/swaps"
+
+
+PHASE = {"now": "prepare"}         # prepare (nothing was written), write (half an image), check (written, not read back yet)
+
+
+class Refused(Exception):
+    """nothing was written: the sentence says why"""
+
+
+class Stopped(Exception):
+    """the window went away or the program was told to stop"""
+
+
+class Failed(Exception):
+    """a read or write went wrong after the stick was touched"""
+
+
+def say(text):
+    sys.stderr.write("%s: %s\n" % (PROG, text))
+    sys.stderr.flush()
+
+
+def tell(line):
+    """one line for the window; when nobody reads it any more, that is the "Cancel"."""
+    try:
+        os.write(1, (line + "\n").encode("utf-8", "replace"))
+    except OSError:
+        raise Stopped("the window that started this was closed")
+
+
+def read_text(*parts):
+    try:
+        with open(os.path.join(*parts), encoding="utf-8", errors="replace") as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def read_int(*parts):
+    text = read_text(*parts)
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def tidy(text):
+    """a name from the kernel (the vendor and the model, padded with spaces), without anything but plain text"""
+    return " ".join(re.sub(r"[^ -~]", " ", text or "").split())
+
+
+def unescape(text):
+    return re.sub(r"\\([0-7]{3})", lambda found: chr(int(found.group(1), 8)), text)
+
+
+def human(count):
+    for unit, size in (("GB", 10 ** 9), ("MB", 10 ** 6)):
+        if count >= size:
+            return "%.1f %s" % (count / size, unit) if count < 100 * size else "%d %s" % (count // size, unit)
+    return "%d bytes" % count
+
+
+# ---- what is plugged in ---------------------------------------------------------------------------------------------
+
+def mounts():
+    """-> [(major:minor, mount point, source)] of what is mounted, None when that cannot be read"""
+    found = []
+    try:
+        with open(MOUNTINFO, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                left, separator, right = line.partition(" - ")
+                fields = left.split()
+                if not separator or len(fields) < 5:
+                    continue
+                after = right.split()
+                found.append((fields[2], unescape(fields[4]), unescape(after[1]) if len(after) > 1 else ""))
+    except OSError:
+        return None
+    return found
+
+
+def swaps():
+    """-> the paths of the swap areas, None when that cannot be read"""
+    try:
+        with open(SWAPS, encoding="utf-8", errors="replace") as handle:
+            return [unescape(line.split()[0]) for line in list(handle)[1:] if line.split()]
+    except OSError:
+        return None
+
+
+def parts_of(name):
+    """-> the names of the partitions of the disk"""
+    base = os.path.join(SYS, "block", name)
+    try:
+        entries = sorted(os.listdir(base))
+    except OSError:
+        return []
+    return [entry for entry in entries if entry.startswith(name) and os.path.exists(os.path.join(base, entry, "partition"))]
+
+
+def ids_of(name):
+    """-> the "major:minor" numbers of the disk and of each of its partitions"""
+    found = {read_text(SYS, "block", name, "dev")}
+    found.update(read_text(SYS, "block", name, part, "dev") for part in parts_of(name))
+    found.discard(None)
+    return found
+
+
+def how_attached(name):
+    """-> "usb", "sd", or None for every other kind of disk"""
+    base = os.path.join(SYS, "block", name)
+    try:
+        real = os.path.realpath(base)
+        top = os.path.realpath(SYS)
+    except OSError:
+        return None
+    relative = os.path.relpath(real, top).split(os.sep)
+    if any(re.fullmatch(r"usb[0-9]+", part) for part in relative):
+        return "usb"
+    if name.startswith("mmcblk") and read_text(base, "device", "type") == "SD":
+        return "sd"
+    return None
+
+
+def name_of(name, kind):
+    base = os.path.join(SYS, "block", name, "device")
+    if kind == "sd":
+        text = tidy(read_text(base, "name"))
+        return "SD card %s" % text if text else "SD card"
+    text = tidy("%s %s" % (read_text(base, "vendor") or "", read_text(base, "model") or ""))
+    return text or "USB stick"
+
+
+def judge(name):
+    """-> (kind, bytes, name, reason, mounted): reason is None when the disk can be written; mounted is the list of mount
+    points (under /run/media or /media) that are let go before it is written. The kind is None for a disk that is neither
+    a stick nor an SD card."""
+    base = os.path.join(SYS, "block", name)
+    kind = how_attached(name)
+    if kind is None:
+        return None, 0, "", "this is not a USB stick or an SD card", []
+    sectors = read_int(base, "size")
+    size = sectors * 512 if sectors is not None else 0
+    label = name_of(name, kind)
+    here = [name] + parts_of(name)
+    ids = ids_of(name)
+    if size <= 0:
+        return kind, size, label, "there is nothing in it (no card in the reader?)", []
+    if read_int(base, "ro"):
+        return kind, size, label, "it is write-protected (look for a small switch on it)", []
+    if size < MIN_DISK:
+        return kind, size, label, "it is too small (%s)" % human(size), []
+    if size > MAX_DISK:
+        return kind, size, label, "it is bigger than 512 GiB: more likely a backup drive than a stick", []
+    in_use = mounts()
+    swap = swaps()
+    if in_use is None or swap is None:
+        return kind, size, label, "what is mounted on this computer cannot be read", []
+    let_go = []
+    for ident, point, source in in_use:
+        if ident in ids or (source.startswith("/dev/") and source[5:] in here):
+            if any(point.startswith(folder) for folder in MEDIA_FOLDERS):
+                let_go.append(point)
+            else:
+                return kind, size, label, "it is in use (its files are at %s)" % point, []
+    if any(path.startswith("/dev/") and path[5:] in here for path in swap):
+        return kind, size, label, "it is used as swap space", []
+    for part in here:
+        try:
+            holders = os.listdir(os.path.join(base, "holders" if part == name else os.path.join(part, "holders")))
+        except OSError:
+            holders = []
+        if holders:
+            return kind, size, label, "another disk layer is using it (%s)" % holders[0], []
+    return kind, size, label, None, let_go
+
+
+def listing():
+    """-> [(name, kind, bytes, label, reason)] of every USB stick and SD card that is plugged in"""
+    try:
+        names = sorted(os.listdir(os.path.join(SYS, "block")))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        if not NAME_RE.fullmatch(name):
+            continue
+        kind, size, label, reason, _ = judge(name)
+        if kind is not None:
+            found.append((name, kind, size, label, reason))
+    return found
+
+
+# ---- the image ------------------------------------------------------------------------------------------------------
+
+def check_image(fd):
+    """-> the size of the image on the descriptor, or Refused"""
+    try:
+        info = os.fstat(fd)
+    except OSError:
+        raise Refused("there is no image file on the standard input")
+    if not stat.S_ISREG(info.st_mode):
+        raise Refused("the image has to be a file")
+    if info.st_size < MIN_IMAGE:
+        raise Refused("that file is too small to be a disk image (%d bytes)" % info.st_size)
+    head = os.pread(fd, 1024, 0)
+    if head[510:512] != b"\x55\xaa" and head[512:520] != b"EFI PART":
+        raise Refused("that file does not start a computer from a stick when it is copied like this (it has no boot "
+                      "sector). Some setup discs are plain disc images of that kind; use the program that comes with them.")
+    return info.st_size
+
+
+# ---- the writing ----------------------------------------------------------------------------------------------------
+
+class Pace:
+    def __init__(self):
+        self.last = 0.0
+
+    def send(self, what, done, total, force=False):
+        now = time.monotonic()
+        if force or done >= total or now - self.last >= PROGRESS_EVERY:
+            self.last = now
+            tell("PROGRESS %s %d %d" % (what, done, total))
+
+
+def read_exactly(fd, count):
+    parts = []
+    while count > 0:
+        piece = os.read(fd, count)
+        if not piece:
+            break
+        parts.append(piece)
+        count -= len(piece)
+    return b"".join(parts)
+
+
+def write_exactly(fd, data):
+    view = memoryview(data)
+    while len(view):
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def let_go(points):
+    """unmount what a file manager mounted of the stick; Refused when one of them does not let go"""
+    for point in points:
+        result = subprocess.run(["umount", "--", point], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, check=False)
+        if result.returncode != 0:
+            said = result.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise Refused("the stick could not be let go (%s is open somewhere)%s" % (point, ": " + said[-1] if said else ""))
+
+
+def write_stick(name, device_bytes, image_fd):
+    """the whole job; returns when the stick holds the image and it was read back and compared"""
+    path = os.path.join(DEV, name)
+    kind, size, label, reason, points = judge(name)
+    if kind is None or reason is not None:
+        raise Refused("%s cannot be written: %s" % ("/dev/" + name, reason))
+    if size != device_bytes:
+        raise Refused("/dev/%s is not the stick that was chosen (it is %s, not %s): plug it in again and choose it again"
+                      % (name, human(size), human(device_bytes)))
+    total = check_image(image_fd)
+    if total > size:
+        raise Refused("the image (%s) does not fit on the stick (%s)" % (human(total), human(size)))
+    own = os.fstat(image_fd).st_dev
+    if "%d:%d" % (os.major(own), os.minor(own)) in ids_of(name):
+        raise Refused("the image file is kept on that stick: it would be erased while it is read. Copy it elsewhere first.")
+    PHASE["now"] = "prepare"
+    tell("STEP prepare")
+    let_go(points)
+    flags = os.O_WRONLY | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+    try:
+        out = os.open(path, flags)
+    except OSError as error:
+        if error.errno == errno.EBUSY:
+            raise Refused("the stick is in use by another program (close its files, or take it out and plug it in again)")
+        raise Refused("the stick cannot be opened for writing: %s" % os.strerror(error.errno))
+    try:
+        shape = os.fstat(out)
+        if not ROOT:
+            if not stat.S_ISBLK(shape.st_mode):
+                raise Refused("/dev/%s is not a disk" % name)
+            want = read_text(SYS, "block", name, "dev")
+            if want != "%d:%d" % (os.major(shape.st_rdev), os.minor(shape.st_rdev)):
+                raise Refused("/dev/%s is not the disk that the kernel lists under that name" % name)
+        elif not stat.S_ISREG(shape.st_mode):
+            raise Refused("in a test, the stick is a plain file")
+        end = os.lseek(out, 0, os.SEEK_END)
+        os.lseek(out, 0, os.SEEK_SET)
+        if end != size:
+            raise Refused("the stick changed its size while it was opened (%d, not %d)" % (end, size))
+        pace = Pace()
+        try:
+            PHASE["now"] = "write"
+            write_exactly(out, b"\0" * WIPE)
+            os.lseek(out, max(size - WIPE, 0), os.SEEK_SET)
+            write_exactly(out, b"\0" * min(WIPE, size))
+            os.fdatasync(out)
+            os.lseek(out, 0, os.SEEK_SET)
+            os.lseek(image_fd, 0, os.SEEK_SET)
+            tell("STEP write")
+            pace.send("write", 0, total, force=True)
+            digest = hashlib.sha256()
+            done = 0
+            since = 0
+            while done < total:
+                piece = read_exactly(image_fd, min(CHUNK, total - done))
+                if not piece:
+                    raise Failed("the image file got shorter while it was being written")
+                if TEST == "fail" and done >= CHUNK:
+                    raise OSError(errno.ENOSPC, "made-up failure")
+                write_exactly(out, piece)
+                digest.update(piece)
+                done += len(piece)
+                since += len(piece)
+                if since >= SYNC_EVERY:
+                    os.fdatasync(out)
+                    since = 0
+                pace.send("write", done, total)
+            os.fsync(out)
+            if TEST == "corrupt":
+                os.pwrite(out, b"Z", total // 2)
+                os.fsync(out)
+        except OSError as error:
+            raise Failed("writing to the stick failed: %s (the stick may be faulty, or was taken out)" % os.strerror(error.errno))
+    finally:
+        os.close(out)
+    PHASE["now"] = "check"
+    tell("STEP check")
+    try:
+        back = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except OSError as error:
+        raise Failed("the stick cannot be read back: %s" % os.strerror(error.errno))
+    try:
+        try:
+            fcntl.ioctl(back, BLKFLSBUF, 0)           # drop the kernel's copy, so that it is the stick that is read
+        except OSError:
+            pass
+        try:
+            os.posix_fadvise(back, 0, 0, os.POSIX_FADV_DONTNEED)
+        except (OSError, AttributeError):
+            pass
+        check = hashlib.sha256()
+        done = 0
+        pace.send("check", 0, total, force=True)
+        while done < total:
+            piece = read_exactly(back, min(CHUNK, total - done))
+            if not piece:
+                raise Failed("the stick is shorter than what was written")
+            check.update(piece)
+            done += len(piece)
+            pace.send("check", done, total)
+    except OSError as error:
+        raise Failed("reading the stick back failed: %s" % os.strerror(error.errno))
+    finally:
+        os.close(back)
+    if check.digest() != digest.digest():
+        return False
+    return True
+
+
+# ---- what the program is asked to do --------------------------------------------------------------------------------
+
+def stop_now(_number, _frame):
+    raise Stopped("it was told to stop")
+
+
+def main(argv):
+    if len(argv) == 1 and argv[0] in ("-h", "--help"):
+        sys.stdout.write("\n\n".join(__doc__.split("\n\n")[:2]) + "\n")
+        return 0
+    if argv == ["--list"]:
+        for name, kind, size, label, reason in listing():
+            label = label.replace("\t", " ")
+            if reason is None:
+                print("ok\t/dev/%s\t%d\t%s" % (name, size, label))
+            else:
+                print("no\t/dev/%s\t%d\t%s\t%s" % (name, size, label, reason))
+        return 0
+    if argv == ["--check-image"]:
+        try:
+            print(check_image(0))
+        except Refused as error:
+            say(str(error))
+            return 1
+        return 0
+    if len(argv) == 3 and argv[0] == "write":
+        device, wanted = argv[1], argv[2]
+        if not re.fullmatch(r"[0-9]{1,15}", wanted):
+            say("the size of the stick is a number of bytes, not %r" % wanted)
+            return 2
+        if RUN_UID != 0:
+            say("this erases a disk; it is started with the administrator's password (the window Make a USB stick does that)")
+            return 6
+        if not DEVICE_RE.fullmatch(device):
+            say("%s is not the name of a whole USB stick or SD card (such as /dev/sdb or /dev/mmcblk0)" % device)
+            return 1
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(number, stop_now)
+        try:
+            good = write_stick(device[5:], int(wanted), 0)
+        except Refused as error:
+            say(str(error))
+            return 1
+        except Stopped as error:
+            if PHASE["now"] == "prepare":
+                say("stopped (%s): nothing was written" % error)
+            elif PHASE["now"] == "write":
+                say("stopped (%s): the stick holds half an image and will not start a computer; write it again" % error)
+            else:
+                say("stopped (%s) before the stick was read back: it was written, but not checked" % error)
+            return 4
+        except Failed as error:
+            say(str(error))
+            return 5
+        if not good:
+            say("the stick does not hold what was written (a faulty stick or card; try another)")
+            return 3
+        try:
+            tell("DONE")
+        except Stopped:
+            pass
+        return 0
+    sys.stderr.write("usage: %s --list | --check-image | write DEVICE BYTES   (image on the standard input; --help says more)\n" % PROG)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -433,9 +433,26 @@ quick_stop() {
   [ "$2" -le "${PERSONAL_OS_QUICK_STOP_SECONDS:-20}" ] || return 0
   _qs_name=${ABS##*/}
   _qs_text="$_qs_name ended after $2 second(s), with the code $1. If you did not close it yourself, it could not work here. Some PC programs cannot: mostly those that need to reach the computer's disks, USB sticks or other devices (a program that writes USB sticks, for example) or that need a driver of their own. A virtual PC (Settings, Virtual PCs) can run a whole other system for them."
+  # a program that writes USB sticks (the best known ones are named): the menu has one that does work here
+  _qs_usb=0
+  case $(printf '%s' "$_qs_name" | tr 'A-Z' 'a-z') in
+    rufus*|*etcher*|ventoy*|unetbootin*|*diskimager*|*usbwriter*|*usb-creator*|*usbcreator*|*isoburn*|*isoflash*) _qs_usb=1 ;;
+  esac
+  if [ "$_qs_usb" -eq 1 ]; then
+    _qs_text="$_qs_text To put a disk image on a USB stick, use \"Make a USB stick\" from the menu: it is made for this computer."
+  fi
   say "$_qs_text"
   if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
-    personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" >/dev/null 2>&1 || true
+    if [ "$_qs_usb" -eq 1 ]; then
+      # the first button opens that program (the exit code of "ask" is 0 for the first button)
+      if personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok "Make a USB stick" --cancel "Close" >/dev/null 2>&1; then
+        if command -v personal-os-run >/dev/null 2>&1; then
+          personal-os-run personal-os-usb >/dev/null 2>&1 &
+        fi
+      fi
+    else
+      personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" >/dev/null 2>&1 || true
+    fi
   fi
 }
 

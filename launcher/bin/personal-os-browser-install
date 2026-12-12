@@ -25,6 +25,10 @@
 #                       nothing said, when it is not or when the file is up to date); never installs or removes anything
 #   -h, --help
 #
+# The first line it prints for the whole change is "personal-os-browser-install-started", after the checks that can
+# refuse and before the heavy work; personal-os-browser waits for it to show its "this takes a few minutes" window.
+# The work runs at a low priority (nice 10, best-effort I/O class, level 7), so that the desktop stays usable.
+#
 # Exit codes: 0 done (or --addon-only had nothing to do), 2 bad usage, 3 not possible on this computer (the live
 # session, or a computer that Google's package is not made for), 4 the key did not match the pinned fingerprint,
 # 5 download, free space or package problem, 6 not run as root, 8 the old browser is open (close it, then try again).
@@ -44,6 +48,7 @@ LC_ALL=C
 export LC_ALL
 
 PROG=personal-os-browser-install
+STARTED=personal-os-browser-install-started
 
 ROOT=
 ADD_CHROME=/usr/local/bin/personal-os-add-chrome
@@ -242,6 +247,16 @@ fi
 if [ "$KEEP_OLD" = 0 ] && [ -n "$(old_packages)" ] && pgrep -x chromium >/dev/null 2>&1; then
   die 8 "the browser that came with Personal OS is open. It is replaced by Chrome, so close it first, then try again; nothing was changed"
 fi
+
+# The first line of the work, for personal-os-browser: the password has been accepted and everything that could be
+# refused is behind us, so it can show its window that says "this takes a few minutes" (before this line that window
+# would stand over the password window).
+echo "$STARTED"
+# The work is heavy for the disk and the processor (some 400 MB are unpacked and the old browser is taken away), and a
+# small computer, or a virtual one on a busy computer, stalls under it. It runs at a low priority, so that the desktop
+# stays usable; it still gets its share whenever nothing else wants it.
+if command -v renice >/dev/null 2>&1; then renice -n 10 -p $$ >/dev/null 2>&1 || true; fi
+if command -v ionice >/dev/null 2>&1; then ionice -c 2 -n 7 -p $$ >/dev/null 2>&1 || true; fi
 
 if ! chrome_installed; then
   echo "== adding Google Chrome (personal-os-add-chrome)"

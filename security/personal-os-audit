@@ -708,7 +708,8 @@ check_perms() {
            /etc/greetd/config.toml /etc/personal-os/greeter.conf /etc/personal-os/greeter.css \
            /etc/personal-os/apps.conf /etc/personal-os/update.conf /var/lib/personal-os/update/status /etc/default/earlyoom \
            /usr/share/personal-os/greeter.css /etc/systemd/system/greetd.service.d/personal-os.conf \
-           /usr/share/polkit-1/actions/org.personal-os.policy /usr/share/personal-os/initramfs/plymouth-hook; do
+           /usr/share/polkit-1/actions/org.personal-os.policy /usr/share/polkit-1/rules.d/50-personal-os-login-power.rules \
+           /usr/share/personal-os/initramfs/plymouth-hook; do
     perm_one "$f"
   done
   # Package sources, their keys and the rules about them: whoever can change
@@ -803,6 +804,9 @@ check_services() {
 
 # ---- the login screen -------------------------------------------------------
 
+# What the polkit rule for the login screen's buttons says, without spaces and without its lines of comment.
+LOGIN_POWER_RULE='polkit.addRule(function(action,subject){if(subject.user==="_greetd"&&(action.id==="org.freedesktop.login1.reboot"||action.id==="org.freedesktop.login1.reboot-multiple-sessions"||action.id==="org.freedesktop.login1.power-off"||action.id==="org.freedesktop.login1.power-off-multiple-sessions")){returnpolkit.Result.YES;}});'
+
 # The login manager's settings decide who gets in without a password and what
 # rights the screen that asks for it has.
 check_login() {
@@ -828,6 +832,20 @@ check_login() {
     pass LOGIN "the login screen stays out of the live session"
   else
     warn LOGIN "nothing keeps the login screen out of the live session (/etc/systemd/system/greetd.service.d/personal-os.conf)"
+  fi
+  # The screen's Restart and Shut down buttons work because of one polkit rule, made for the account the screen
+  # runs as and for four actions of the login service: restarting and shutting down, with other people logged in
+  # or not. Nothing else. The rule is compared with what it must say, word for word (spaces and the lines of
+  # comment left out): whoever adds to it, or changes who it is for, gets a FAIL.
+  _r=$(p /usr/share/polkit-1/rules.d/50-personal-os-login-power.rules)
+  if [ ! -f "$_r" ]; then
+    warn LOGIN "the Restart and Shut down buttons of the login screen are not allowed to work (no rule in /usr/share/polkit-1/rules.d/50-personal-os-login-power.rules)"
+  elif [ "$(grep -v '^[[:space:]]*//' "$_r" | tr -d ' \t\r\n')" != "$LOGIN_POWER_RULE" ]; then
+    fail LOGIN "the polkit rule 50-personal-os-login-power.rules gives more than restarting and shutting down to the login screen's account, or it is for somebody else"
+  elif [ "$_u" != _greetd ]; then
+    warn LOGIN "the rule for the Restart and Shut down buttons is for the account _greetd, but the login screen runs as '${_u:-nobody named}'"
+  else
+    pass LOGIN "the login screen's account may restart and shut down the computer, and nothing else without a password (the rule 50-personal-os-login-power.rules)"
   fi
 }
 

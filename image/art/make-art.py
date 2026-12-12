@@ -142,6 +142,11 @@ APPS = {
                               '<path d="M34 84a34 34 0 1 1 60 0" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
                               '<path d="M64 76l15-19" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
                               '<circle cx="64" cy="78" r="7" fill="#fff"/>'),
+    # a USB stick: the plug with its two contacts, the body with a hole for a cord
+    "personal-os-usb": tile("#a58bff", "#5b4fd6",
+                            '<rect x="52" y="22" width="24" height="28" rx="5" fill="none" stroke="#fff" stroke-width="6"/>'
+                            '<rect x="58" y="30" width="5" height="9" rx="1.5" fill="#fff"/><rect x="66" y="30" width="5" height="9" rx="1.5" fill="#fff"/>'
+                            '<rect x="42" y="50" width="44" height="58" rx="12" fill="#fff"/><circle cx="64" cy="88" r="6" fill="#5b4fd6"/>'),
 }
 # Names other programs ask for; the general icon theme has no picture for them.
 ALIASES = {"system-file-manager": "personal-os-files", "utilities-terminal": "personal-os-terminal",

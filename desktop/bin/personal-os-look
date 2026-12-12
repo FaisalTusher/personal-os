@@ -1072,6 +1072,21 @@ def gtk_buttons(layout):
     return "%s:%s" % (side(left), side(right))
 
 
+def store_layout(layout):
+    """-> the window buttons as the settings store writes them. The toolkit turns what the store says into its own
+    words on the way (the store's "appmenu" becomes "menu", and its "menu" becomes "icon"), so the layout that the
+    toolkit is to see (gtk-decoration-layout) is written the other way round here."""
+    word = {"menu": "appmenu", "icon": "menu"}
+    left, colon, right = layout.partition(":")
+    side = lambda text: ",".join(word.get(name, name) for name in text.split(",") if name)
+    return "%s%s%s" % (side(left), colon, side(right))
+
+
+def store_text(text):
+    """-> text as the settings store (and the files that set its defaults) write a text: in single quotes"""
+    return "'" + str(text).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 def derive(v, title, icons):
     """the values the templates need that are worked out from several settings"""
     def n(name):
@@ -1180,6 +1195,17 @@ def derive(v, title, icons):
     if n("gtk.cursor.size"):
         cursor += "gtk-cursor-theme-size = %d\n" % n("gtk.cursor.size")
     d["_gtk_cursor_lines"] = cursor
+    # the same values as the settings store writes them (a text in single quotes)
+    d["_store_buttons"] = store_text(store_layout(d["_gtk_buttons"]))
+    d["_store_font"] = store_text("%s %s" % (v["gtk.font"], v["gtk.font.size"]))
+    d["_store_icons"] = store_text(v["gtk.icons"])
+    d["_store_scheme"] = store_text("prefer-dark" if yes("gtk.dark") else "default")
+    store_cursor = ""
+    if v["gtk.cursor"]:
+        store_cursor += "cursor-theme=%s\n" % store_text(v["gtk.cursor"])
+    if n("gtk.cursor.size"):
+        store_cursor += "cursor-size=%d\n" % n("gtk.cursor.size")
+    d["_store_cursor_lines"] = store_cursor
     d["_foot_alpha"] = "" if v["terminal.opacity"] == "1" else "alpha=%s\n" % v["terminal.opacity"]
     d["_notices_icons"] = "1" if yes("notices.icons") else "0"
     d["_notices_timeout"] = n("notices.timeout") * 1000
@@ -1486,6 +1512,64 @@ def start_idle(v):
     quiet(command, wait=False)
 
 
+# ---- the settings store -----------------------------------------------------------------
+
+# Programs built with the GTK toolkit, and the web browser, take their window buttons, typeface, icon set and mouse
+# pointer from the settings store (dconf) when the system has the schemas for it, and then do not read the settings.ini
+# files at all. So the values that Settings, Look, Programs decides are put in the store as well. (What the store says
+# when nobody has put anything in it is set by the file usr/share/glib-2.0/schemas/90_personal-os.gschema.override, made
+# from the same values: see default_files.)
+STORE_PROGRAM = r'''
+import json, sys
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+source = Gio.SettingsSchemaSource.get_default()
+if source is None:
+    sys.exit(0)
+for schema_id, key, value in json.loads(sys.argv[1]):
+    schema = source.lookup(schema_id, True)
+    if schema is None or not schema.has_key(key):
+        continue
+    store = Gio.Settings.new_full(schema, None, None)
+    if value is None:
+        if store.get_user_value(key) is not None:
+            store.reset(key)
+        continue
+    want = GLib.Variant(schema.get_key(key).get_value_type().dup_string(), value)
+    if store.get_value(key) != want:
+        store.set_value(key, want)
+Gio.Settings.sync()
+'''
+
+
+def store_items(v, d):
+    """-> [(schema, key, value)] that the settings store is to hold; a value of None is "what the system says"
+    (the mouse pointer and its size are only put there when Look says which)"""
+    size = int(v["gtk.cursor.size"])
+    return [("org.gnome.desktop.wm.preferences", "button-layout", store_layout(d["_gtk_buttons"])),
+            ("org.gnome.desktop.interface", "font-name", "%s %s" % (v["gtk.font"], v["gtk.font.size"])),
+            ("org.gnome.desktop.interface", "icon-theme", v["gtk.icons"]),
+            ("org.gnome.desktop.interface", "color-scheme", "prefer-dark" if d["_gtk_dark"] == "true" else "default"),
+            ("org.gnome.desktop.interface", "cursor-theme", v["gtk.cursor"] or None),
+            ("org.gnome.desktop.interface", "cursor-size", size or None)]
+
+
+def put_in_store(items):
+    """put the values in the settings store of this session, in the background (the desktop must not wait for it);
+    nothing happens where there is no session, for the administrator, or where the system has no schemas for it.
+    PERSONAL_OS_LOOK_STORE (for the tests) names a file that takes the lines in the place of the store."""
+    fake = os.environ.get("PERSONAL_OS_LOOK_STORE")
+    if fake:
+        with open(fake, "a", encoding="utf-8") as out:
+            for schema, key, value in items:
+                out.write("%s %s %s\n" % (schema, key, "default" if value is None else json.dumps(value)))
+        return
+    if os.geteuid() == 0 or not in_session():
+        return
+    quiet([sys.executable, "-c", STORE_PROGRAM, json.dumps(items)], wait=False)
+
+
 def apply(look, reload=True, force=False):
     """make every file from the settings; -> (what was changed, notes). force: let the programs
     that are open read their files again even when no file is different"""
@@ -1506,6 +1590,7 @@ def apply(look, reload=True, force=False):
             changed.add("windows")
     if force:
         changed.update(("rail", "notices", "windows"))
+    put_in_store(store_items(values, derived))
     if reload:
         if "rail" in changed:
             refresh_rail()
@@ -1982,6 +2067,9 @@ def cmd_check(_args):
 
 # ---- the original look, for the build and the tests ------------------------------------
 
+STORE_DEFAULTS = "usr/share/glib-2.0/schemas/90_personal-os.gschema.override"
+
+
 def default_files():
     look = Look()
     values = look.values()
@@ -1991,6 +2079,7 @@ def default_files():
              ("etc/swaylock/config", render("swaylock.in", values, derived)),
              ("etc/gtk-3.0/settings.ini", render("gtk-settings.ini.in", values, derived)),
              ("etc/gtk-4.0/settings.ini", render("gtk-settings.ini.in", values, derived)),
+             (STORE_DEFAULTS, render("gsettings.override.in", values, derived)),
              ("usr/share/personal-os/settings.css", render("settings.css.in", values, derived)),
              ("usr/share/personal-os/tasks.css", render("tasks.css.in", values, derived))]
     if has_login_screen():
