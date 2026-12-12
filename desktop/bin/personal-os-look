@@ -178,6 +178,7 @@ RAIL_CHOICES = ("orb", "files", "web", "terminal", "taskbar", "network", "sound"
 RAIL_ITEMS = tuple(item for item in RAIL_CHOICES if item != "power")
 SIDES = ("left", "right", "top", "bottom")
 MODES = ("fill", "fit", "stretch", "center", "tile")
+CLOCK_DESIGNS = ("stacked", "line", "card", "round")      # the hour above the minutes, one line, two cards, a round watch
 CORNERS = ("center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right")
 NOTICE_CORNERS = ("top-right", "top-center", "top-left", "bottom-right", "bottom-center", "bottom-left",
                   "center-right", "center-left", "center")
@@ -249,16 +250,18 @@ number("rail.dial.tight", 80, 30, 99, "Memory in use that turns the dial to the 
 number("rail.dial.full", 92, 40, 100, "Memory in use that turns the dial to the danger colour (%)", theme=False)
 yesno("rail.tooltips", "yes", "Say what a button does when the pointer rests on it", theme=False)
 
-group("clock", "Clock", "The clock on the rail: its colours, its typeface and what it shows.")
-colour("clock.hour.color", "=color.text", "Colour of the hour")
-colour("clock.minute.color", "=color.gold", "Colour of the minutes")
-colour("clock.second.color", "=color.muted", "Colour of the seconds")
+group("clock", "Clock", "The clock on the rail: its design, its colours, its typeface and what it shows.")
+choose("clock.layout", "stacked", CLOCK_DESIGNS, "Design: the hour above the minutes, in one line, on two cards, or a round watch", theme=False)
+colour("clock.hour.color", "=color.text", "Colour of the hour (the short hand of the watch)")
+colour("clock.minute.color", "=color.gold", "Colour of the minutes (the long hand)")
+colour("clock.second.color", "=color.muted", "Colour of the seconds (the thin hand)")
 colour("clock.date.color", "=color.muted", "Colour of the date")
 colour("clock.ampm.color", "=color.muted", "Colour of AM or PM")
+colour("clock.card.color", "=color.ink3", "Colour of the cards, and of the face of the watch")
+colour("clock.face.color", "=color.muted", "Colour of the rim and the marks of the watch")
 typeface("clock.font", "=rail.font", "Typeface")
-number("clock.size", 14, 8, 48, "Size of the digits (px)")
+number("clock.size", 14, 8, 48, "Size of the digits (px); the watch is about twice as big")
 number("clock.weight", 700, 100, 900, "Thickness of the digits (100 thin, 400 normal, 700 bold)")
-choose("clock.layout", "stacked", ("stacked", "line"), "The hour above the minutes, or in one line", theme=False)
 choose("clock.hours", "24", ("24", "12"), "24 hours, or 12 with AM and PM", theme=False)
 yesno("clock.seconds", "no", "Show the seconds", theme=False)
 yesno("clock.date", "no", "Show the date under the time", theme=False)
@@ -1106,19 +1109,47 @@ def derive(v, title, icons):
     ms_ = n("ui.transition")
     d["_transition"] = "all %dms ease" % ms_ if ms_ else "none"
     d["_radius_small"] = max(int(round(n("shape.radius") * 0.8)), 0)
-    # the clock
+    # the clock: the hour above the minutes (stacked), the time in one line, the hour and the minutes on two cards,
+    # or a round watch (a picture that personal-os-clockface draws, see rail_json)
     layout, twelve = v["clock.layout"], v["clock.hours"] == "12"
-    parts = ["hour"] if layout == "line" else ["hour", "minute"] + (["ampm"] if twelve else []) + (["second"] if yes("clock.seconds") else [])
+    if layout == "round":
+        parts = ["face"]
+    elif layout == "line":
+        # the hour and the minutes share one line; beside the screen's edge the seconds and AM or PM would not fit in
+        # it (the rail is as thin as its buttons), so there they stay under it, as they do in the other designs
+        parts = ["hour"] + ((["ampm"] if twelve else []) + (["second"] if yes("clock.seconds") else []) if vertical else [])
+    else:
+        parts = ["hour", "minute"] + (["ampm"] if twelve else []) + (["second"] if yes("clock.seconds") else [])
     if yes("clock.date"):
         parts.append("date")
     gap_clock = max(sp - 2, 2)
     gap = "margin-bottom: %dpx;" % gap_clock if vertical else "margin-right: %dpx;" % gap_clock
-    for part in ("hour", "minute", "ampm", "second", "date"):
+    for part in ("hour", "minute", "ampm", "second", "date", "face"):
         d["_gap_" + part] = gap if parts and parts[-1] == part else ""
     cline = line if yes("clock.line") else "none"
-    d["_hour_edge"] = ("margin-top: %dpx; padding-top: %dpx; border-top: %s;" if vertical
-                       else "margin-left: %dpx; padding-left: %dpx; border-left: %s;") % (gap_group, gap_group, cline)
+    edge = ("margin-top: %dpx; padding-top: %dpx; border-top: %s;" if vertical
+            else "margin-left: %dpx; padding-left: %dpx; border-left: %s;") % (gap_group, gap_group, cline)
+    d["_hour_edge"] = d["_face_edge"] = edge
+    d["_card_hour"] = d["_card_minute"] = ""
+    # the hour and the minutes side by side (a rail along the top or the bottom) are two numbers, not one: a little space
+    if layout == "stacked" and not vertical:
+        d["_hour_edge"] += " margin-right: 5px;"
+    if layout == "card":
+        # two cards that touch, with a thin gap between them like the two halves of a flip clock; they have no dividing
+        # line before them (the card is its own mark), only the space
+        radius = min(n("shape.radius"), 14)
+        side = max(btn - 6, 16)
+        colour_card = v["clock.card.color"]
+        if vertical:
+            d["_hour_edge"] = "margin-top: %dpx;" % gap_group
+            d["_card_hour"] = "background: %s; border-radius: %dpx %dpx 0 0; min-width: %dpx; padding: 3px 0 2px 0;" % (colour_card, radius, radius, side)
+            d["_card_minute"] = "background: %s; border-radius: 0 0 %dpx %dpx; min-width: %dpx; padding: 2px 0 3px 0; margin-top: 1px;" % (colour_card, radius, radius, side)
+        else:
+            d["_hour_edge"] = "margin-left: %dpx;" % gap_group
+            d["_card_hour"] = "background: %s; border-radius: %dpx 0 0 %dpx; min-height: %dpx; padding: 0 2px 0 3px;" % (colour_card, radius, radius, side)
+            d["_card_minute"] = "background: %s; border-radius: 0 %dpx %dpx 0; min-height: %dpx; padding: 0 3px 0 2px; margin-left: 1px;" % (colour_card, radius, radius, side)
     d["_small_clock"] = max(n("clock.size") - 4, 7)
+    d["_face_size"] = max(12, min(int(round(n("clock.size") * 2.2)), btn))
     d["_clock_parts"] = parts
     # windows
     d["_title_weight"] = v["window.title.weight"]
@@ -1151,6 +1182,11 @@ def waybar_text(key, text):
     for word in key.places:
         out = out.replace("[%s]" % word, PLACEHOLDERS[word])
     return out
+
+
+def shell_word(text):
+    """a word for a command line, in single quotes (the rail runs the command of a picture module with a shell)"""
+    return "'" + text.replace("'", "'\\''") + "'"
 
 
 def merge(base, extra):
@@ -1225,15 +1261,35 @@ def rail_json(v, d, hook):
             twelve = v["clock.hours"] == "12"
             hour_f = "%I" if twelve else "%H"
             when = {"tooltip-format": "{:%s}" % v["clock.tooltip"]} if tips else {"tooltip": False}
-            if v["clock.layout"] == "line":
+            when["on-click"] = run_("personal-os-settings clock")
+            if v["clock.layout"] == "round":
+                # a picture: the program draws the watch for this moment into a file and says where it is (and what the
+                # pointer resting on it shows); the rail reads it again every few seconds, every second with the second hand
+                seconds = v["clock.seconds"] == "yes"
+                size = int(d["_face_size"])
+                command = ["personal-os-clockface", "face", "--size", str(size), "--fill", v["clock.card.color"],
+                           "--ring", v["clock.face.color"], "--hour", v["clock.hour.color"], "--minute", v["clock.minute.color"],
+                           "--second", v["clock.second.color"], "--seconds", v["clock.seconds"]]
+                if tips:
+                    command += ["--tip", v["clock.tooltip"]]
+                module("image#face", {"exec": " ".join(shell_word(word) for word in command), "size": size,
+                                      "interval": 1 if seconds else 5, "tooltip": tips, "on-click": when["on-click"]})
+            elif v["clock.layout"] == "line":
+                # one moment is the 0th thing that the rail hands to a format: a format with several {} (that count 0, 1, 2
+                # one after the other) would ask for things that are not there, and the clock would stay empty
                 def span(colour_, text):
                     return "<span color='%s'>%s</span>" % (colour_, text)
-                text = span(v["clock.hour.color"], "{:%s}" % hour_f) + span(v["clock.hour.color"], ":") + span(v["clock.minute.color"], "{:%M}")
-                if v["clock.seconds"] == "yes":
-                    text += span(v["clock.second.color"], ":{:%S}")
-                if twelve:
-                    text += span(v["clock.ampm.color"], " {:%p}")
-                module("clock#hour", dict({"format": text, "interval": 1 if v["clock.seconds"] == "yes" else 60}, **when))
+                seconds = v["clock.seconds"] == "yes"
+                text = span(v["clock.hour.color"], "{0:%s}" % hour_f) + span(v["clock.hour.color"], ":") + span(v["clock.minute.color"], "{0:%M}")
+                if seconds and not vertical:
+                    text += span(v["clock.second.color"], ":{0:%S}")
+                if twelve and not vertical:
+                    text += span(v["clock.ampm.color"], " {0:%p}")
+                module("clock#hour", dict({"format": text, "interval": 1 if seconds and not vertical else 60}, **when))
+                if vertical and twelve:
+                    module("clock#ampm", dict({"format": "{:%p}"}, **when))
+                if vertical and seconds:
+                    module("clock#second", dict({"format": "{:%S}", "interval": 1}, **when))
             else:
                 module("clock#hour", dict({"format": "{:%s}" % hour_f}, **when))
                 module("clock#minute", dict({"format": "{:%M}"}, **when))
@@ -1337,6 +1393,26 @@ def live_session():
     return "boot=live" in text.split()
 
 
+def refresh_rail():
+    """Make the rail that is open show what its files say now. In a desktop the rail is stopped and started again: a
+    rail that is only told to read its files again (the signal USR2) keeps part of what it had - its list of things
+    stays as it was when the new list is not longer, and what the old style file said stays where the new one says
+    nothing - so a clock that was a watch would stay a watch. Nothing is started when no rail was running; without
+    a desktop (a program run from a console) the rail is only told to read its files again."""
+    uid = str(os.getuid())
+    if not in_session() or not shutil.which("waybar"):
+        quiet(["pkill", "-u", uid, "-USR2", "-x", "waybar"])
+        return
+    if not quiet(["pkill", "-u", uid, "-x", "waybar"]):
+        return
+    # the old rail has to be gone before the new one starts: two rails would sit on each other
+    for _ in range(60):
+        if not quiet(["pkill", "-u", uid, "-0", "-x", "waybar"]):
+            break
+        time.sleep(0.05)
+    quiet(["waybar"], wait=False)
+
+
 def show_wallpaper(v):
     if not in_session() or not shutil.which("swaybg"):
         return
@@ -1404,7 +1480,7 @@ def apply(look, reload=True, force=False):
         changed.update(("rail", "notices", "windows"))
     if reload:
         if "rail" in changed:
-            quiet(["pkill", "-u", str(os.getuid()), "-USR2", "-x", "waybar"])
+            refresh_rail()
         if "notices" in changed:
             quiet(["makoctl", "reload"])
         if "windows" in changed and in_session():

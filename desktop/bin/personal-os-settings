@@ -53,6 +53,7 @@ import sys
 import tempfile
 import threading
 import time
+from xml.sax.saxutils import escape
 
 PROG = "personal-os-settings"
 EXTRA_RESPONSE = 4                   # the answer of the "ask" window's button of its own (--extra)
@@ -69,10 +70,17 @@ WALLPAPERS = os.environ.get("PERSONAL_OS_WALLPAPERS", os.path.join(SHARE, "wallp
 WALLPAPER_KEYS = ("wallpaper", "wallpaper.color", "wallpaper.mode")      # the look settings of the Wallpaper page
 WALLPAPER_PREVIEW = (320, 180)      # the picture in use, as shown on the page (largest width, height in px)
 WALLPAPER_TILE = (176, 99)          # one of the ready-made pictures
+CLOCKFACE = os.environ.get("PERSONAL_OS_CLOCKFACE", "personal-os-clockface")     # draws the round watch
+CLOCK_PREFIX = "clock."             # the look settings of the Clock page are the ones that start like this
+CLOCK_TILE = (112, 112)             # the small picture of one design (px)
+CLOCK_DESIGNS = (("stacked", "Digits", "The hour above the minutes"),
+                 ("line", "One line", "The hour and the minutes in a row"),
+                 ("card", "Cards", "The hour and the minutes each on a card, like a flip clock"),
+                 ("round", "Watch", "A round watch with hands"))
 RESTART = shlex.split(os.environ.get("PERSONAL_OS_RESTART", "systemctl reboot"))
 POWER = shlex.split(os.environ.get("PERSONAL_OS_POWER", "personal-os-power"))
 PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("sound", "Sound and screen", "vol"),
-         ("wallpaper", "Wallpaper", "wallpaper"), ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"),
+         ("wallpaper", "Wallpaper", "wallpaper"), ("clock", "Clock", "clock"), ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"),
          ("about", "About", "about"))
 UPDATE_MODES = (("notify", "Tell me", "Every night at 3, and soon after the computer starts, Personal OS looks for updates "
                                        "and tells you when something is ready. You press Update now to install."),
@@ -699,6 +707,65 @@ def wallpaper_words(value, pictures):
     return os.path.basename(value), "A picture of your own, from %s" % (os.path.dirname(value) or "/")
 
 
+def clock_values(state):
+    """-> {setting: value} of every setting the look tool listed"""
+    return {key["name"]: key["value"] for key in state.get("keys", [])}
+
+
+def clock_face_lines(values):
+    """-> the inside of the picture of the round watch (what is between its <svg> and </svg>), drawn by the watch's own
+    program in the person's colours at ten past ten, or "" when that program cannot be run"""
+    command = [CLOCKFACE, "svg", "--size", "100", "--at", "10:10:30",
+               "--fill", values.get("clock.card.color", "#243249"), "--ring", values.get("clock.face.color", "#95a5bf"),
+               "--hour", values.get("clock.hour.color", "#eef3fa"), "--minute", values.get("clock.minute.color", "#f2d48a"),
+               "--second", values.get("clock.second.color", "#95a5bf"), "--seconds", "yes"]
+    status, text = run(command, timeout=10)
+    if status != 0 or "<svg" not in text:
+        return ""
+    return "\n".join(line for line in text.splitlines() if not line.startswith(("<svg", "</svg")))
+
+
+def clock_svg(design, values, face, size=CLOCK_TILE[0]):
+    """-> the small picture of one design of the clock, as the rail draws it but twice as big, in the person's colours,
+    on the rail's own colour. face: the inside of the picture of the round watch (see clock_face_lines)"""
+    def word(text):
+        return escape(str(text), {'"': "&quot;"})
+
+    bar = word(values.get("rail.bg", "#131d2d"))
+    edge = word(values.get("rail.border", "#2c3b55"))
+    hour, minute = word(values.get("clock.hour.color", "#eef3fa")), word(values.get("clock.minute.color", "#f2d48a"))
+    card = word(values.get("clock.card.color", "#243249"))
+    try:
+        digits = max(14, min(int(values.get("clock.size", "14")) * 2, 44))
+        corner = max(0, min(int(values.get("shape.radius", "10")), 14)) * 1.6
+    except ValueError:
+        digits, corner = 28, 16
+    middle = size // 2
+    font = 'text-anchor="middle" font-family="%s, Inter, Noto Sans, sans-serif" font-weight="%s" font-size="%%d"' % (
+        word(values.get("clock.font", "Inter Variable")), word(values.get("clock.weight", "700")))
+    out = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">' % (size, size, size, size),
+           '<rect x="0.5" y="0.5" width="%d" height="%d" rx="18" fill="%s" stroke="%s"/>' % (size - 1, size - 1, bar, edge)]
+    if design == "round":
+        out.append('<g transform="translate(%.1f %.1f) scale(0.72)">%s</g>' % ((size - 72) / 2.0, (size - 72) / 2.0, face))
+    elif design == "line":
+        small = int(digits * 0.85)
+        out.append('<text x="%d" y="%d" %s><tspan fill="%s">10:</tspan><tspan fill="%s">10</tspan></text>' % (
+            middle, middle + int(small * 0.365), font % small, hour, minute))
+    elif design == "card":
+        wide, high = max(60, int(digits * 2.2)), 2 * int(digits * 0.73 + 14)
+        left, top = (size - wide) // 2, (size - high) // 2
+        out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="%.1f" fill="%s"/>' % (left, top, wide, high, corner, card))
+        out.append('<rect x="%d" y="%d" width="%d" height="2" fill="%s"/>' % (left, middle - 1, wide, bar))
+        half = high // 2
+        out.append('<text x="%d" y="%d" %s fill="%s">10</text>' % (middle, top + half // 2 + int(digits * 0.365), font % digits, hour))
+        out.append('<text x="%d" y="%d" %s fill="%s">10</text>' % (middle, top + half + half // 2 + int(digits * 0.365), font % digits, minute))
+    else:
+        out.append('<text x="%d" y="%d" %s fill="%s">10</text>' % (middle, middle - int(digits * 0.185), font % digits, hour))
+        out.append('<text x="%d" y="%d" %s fill="%s">10</text>' % (middle, middle + int(digits * 0.915), font % digits, minute))
+    out.append("</svg>")
+    return "\n".join(out)
+
+
 def rail_order(items, everything):
     """-> [(name, on)]: what is on the rail in its order, then what could be"""
     chosen = [name for name in items if name in everything]
@@ -798,6 +865,7 @@ class Settings:
         self.look_presets = {}
         self.wallpaper_parts = None     # what the Wallpaper page is made of while it is on show (see fill_wallpaper)
         self.wallpaper_tiles = {}       # picture file -> its small picture, kept while the window is open
+        self.clock_parts = None         # what the Clock page is made of while it is on show (see fill_clock)
         facts = look_facts()
         self.icons = icons_folder(facts)
         self.side_icons = []            # (picture, file name) of the icons of the side list
@@ -1725,7 +1793,8 @@ class Settings:
     def fill_look(self, box):
         self.clear(box)
         Gtk = self.Gtk
-        self.look_widgets = {n: w for n, w in self.look_widgets.items() if n in WALLPAPER_KEYS}     # the Wallpaper page's stay
+        self.look_widgets = {n: w for n, w in self.look_widgets.items()
+                             if n in WALLPAPER_KEYS or n.startswith(CLOCK_PREFIX)}      # the pages of the wallpaper and the clock keep theirs
         self.look_presets = {}
         self.heading(box, "Look", "Every colour, typeface, size, corner, place and text of the desktop and of this window. "
                                   "A change shows at once; programs that are already open take it when they are started again.")
@@ -1772,9 +1841,12 @@ class Settings:
         change = Gtk.Button(label="Change the wallpaper")
         change.connect("clicked", lambda *_: self.go_to("wallpaper"))
         self.row(card, "Wallpaper", "The picture behind the windows has a page of its own, with pictures to choose from.", change)
+        change = Gtk.Button(label="Change the clock")
+        change.connect("clicked", lambda *_: self.go_to("clock"))
+        self.row(card, "Clock", "The clock on the rail has a page of its own, with designs to choose from.", change)
 
         # one fold-out for each part of the look
-        for group, keys in look_groups(state, leave_out=("desktop",)):
+        for group, keys in look_groups(state, leave_out=("desktop", "clock")):
             fold = Gtk.Expander(label=group["title"])
             fold.set_name("fold")
             inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -2229,6 +2301,111 @@ class Settings:
     def on_wallpaper_pick(self, _button, path, original):
         if not self.look_loading:
             self.look_run(["wallpaper", "default" if original else path])
+
+    # ---- Clock ---------------------------------------------------------------------
+
+    def clock_pixbuf(self, svg, width, height):
+        """-> the picture that an SVG text draws, width x height, or None when it cannot be drawn"""
+        try:
+            loader = self.Pixbuf.PixbufLoader.new_with_type("svg")
+            loader.set_size(width, height)
+            loader.write(svg.encode("utf-8"))
+            loader.close()
+            return loader.get_pixbuf()
+        except self.GLib.Error:
+            return None
+
+    def fill_clock(self, box):
+        self.clear(box)
+        Gtk = self.Gtk
+        self.look_widgets = {n: w for n, w in self.look_widgets.items() if not n.startswith(CLOCK_PREFIX)}
+        self.clock_parts = None
+        self.heading(box, "Clock", "The clock on the rail. Press a design to use it: it changes at once. "
+                                   "This page opens as well when you press the clock on the rail.")
+        state = self.look_load()
+        if state is None:
+            box.pack_start(self.label("The look could not be read (%s list --json)." % LOOK, "notice"), False, False, 0)
+            return
+        self.look_state = state
+        parts = {"tiles": [], "drawn": None}
+
+        # the designs: each one is drawn in your colours, and pressing it changes the clock on the rail
+        title = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        title.pack_start(self.label("Design", "name"), False, False, 0)
+        reset = Gtk.Button(label="Reset")
+        reset.set_no_show_all(True)
+        reset.connect("clicked", lambda *_: self.look_run(["reset", "clock.layout"]))
+        title.pack_start(reset, False, False, 0)
+        box.pack_start(title, False, False, 0)
+        card = self.card(box)
+        line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        line.get_style_context().add_class("row")
+        flow = Gtk.FlowBox()
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_homogeneous(True)
+        flow.set_min_children_per_line(2)
+        flow.set_max_children_per_line(4)
+        flow.set_column_spacing(8)
+        flow.set_row_spacing(8)
+        for design, name, about in CLOCK_DESIGNS:
+            tile = Gtk.Button()
+            tile.get_style_context().add_class("picture")
+            tile.set_tooltip_text(about)
+            inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            image = Gtk.Image()
+            image.set_size_request(CLOCK_TILE[0], CLOCK_TILE[1])
+            inside.pack_start(image, False, False, 0)
+            inside.pack_start(Gtk.Label(label=name), False, False, 0)
+            tile.add(inside)
+            tile.connect("clicked", self.on_clock_pick, design)
+            flow.add(tile)
+            parts["tiles"].append((tile, design, image))
+        line.pack_start(flow, False, False, 0)
+        card.pack_start(line, False, False, 0)
+
+        # the rest of what the look says about the clock
+        self.heading_small(box, "Colours, typeface, size and what it shows", "")
+        rest = [key for group, keys in look_groups(state) if group["id"] == "clock" for key in keys
+                if key["name"] != "clock.layout"]
+        self.look_card(box, rest)
+        more = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        back = Gtk.Button(label="Reset this part")
+        back.set_tooltip_text("Go back to the look's own values for everything about the clock")
+        back.connect("clicked", lambda *_: self.look_run(["reset", "clock"]))
+        more.pack_start(back, False, False, 0)
+        box.pack_start(more, False, False, 0)
+
+        # the look tool's "clock.layout" setting is the choice of design: it is brought up to date like the controls
+        # of the Look page are (the button "Reset" at the top stands in for the one of a row)
+        self.clock_parts = parts
+        self.look_widgets["clock.layout"] = {"put": self.clock_put, "reset": reset, "hint": Gtk.Label(), "follows": ""}
+        self.look_apply(state)
+
+    def clock_put(self, value):
+        """show which design is in use, and draw the small pictures again when a colour, the digits or the rail changed"""
+        parts = self.clock_parts
+        if parts is None:
+            return
+        for tile, design, _image in parts["tiles"]:
+            context = tile.get_style_context()
+            if design == value:
+                context.add_class("chosen")
+            else:
+                context.remove_class("chosen")
+        values = clock_values(self.look_state)
+        drawn = tuple(sorted((name, text) for name, text in values.items()
+                             if (name.startswith(CLOCK_PREFIX) and name != "clock.layout") or name in ("rail.bg", "rail.border", "shape.radius")))
+        if parts["drawn"] == drawn:
+            return
+        parts["drawn"] = drawn
+        face = clock_face_lines(values)
+        for _tile, design, image in parts["tiles"]:
+            pixbuf = self.clock_pixbuf(clock_svg(design, values, face), CLOCK_TILE[0], CLOCK_TILE[1])
+            if pixbuf is not None:
+                image.set_from_pixbuf(pixbuf)
+
+    def on_clock_pick(self, _button, design):
+        self.look_send({"clock.layout": design})
 
     # ---- Updates -------------------------------------------------------------------
 

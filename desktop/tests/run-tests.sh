@@ -751,7 +751,7 @@ check_has settings-entry-exec "$(cat "$D")" '^Exec=personal-os-settings$'
 check_has settings-entry-icon "$(cat "$D")" '^Icon=personal-os-settings$'
 check settings-entry-icon-exists yes "$([ -s "$INC/usr/share/icons/hicolor/64x64/apps/personal-os-settings.png" ] && echo yes || echo no)"
 missing=
-for i in apps net-wifi vol look wallpaper about lock-small settings updates update update-restart; do [ -s "$INC/usr/share/personal-os/shell/$i.png" ] || missing="$missing $i"; done
+for i in apps net-wifi vol look wallpaper clock about lock-small settings updates update update-restart; do [ -s "$INC/usr/share/personal-os/shell/$i.png" ] || missing="$missing $i"; done
 check settings-page-icons "" "$missing"
 # the rail and the desktop menu lead to it
 RAIL=$T/made/.config/waybar/config
@@ -953,6 +953,22 @@ MADEUP
     printf 'FAIL settings-gui-wallpaper\n%s\n' "$gui_bad"
   fi
   check settings-gui-wallpaper-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 90 ] && echo yes || echo no)"
+
+  # ---- 7h. Settings: the Clock page, with the real look tool and the real watch program ----
+  mkdir -p "$G/clock"
+  lookhome "$G/clock/home"
+  printf '#!/bin/sh\nexec env -i HOME="%s" PATH="%s/lookbin:/usr/bin:/bin" LANG=C.UTF-8 PERSONAL_OS_LOOK_ALLOW_ROOT=1 PERSONAL_OS_LOOK_TEMPLATES="%s/desktop/data/look" PERSONAL_OS_LOOK_THEMES="%s/desktop/data/themes" PERSONAL_OS_DEFAULT_WALLPAPER="%s/default.jpg" PERSONAL_OS_CMDLINE="%s/cmdline" "%s" "%s" "$@"\n' \
+    "$G/clock/home" "$T" "$REPO" "$REPO" "$T" "$T" "$PY" "$L" > "$G/bin/the-look-clock"
+  chmod +x "$G/bin/the-look-clock"
+  gui=$(PERSONAL_OS_LOOK="$G/bin/the-look-clock" PERSONAL_OS_SHARE="$INC/usr/share/personal-os" PERSONAL_OS_CLOCKFACE="$BIN/personal-os-clockface" \
+    XDG_CONFIG_HOME="$G/cfg" timeout 240 xvfb-run -a -s "-screen 0 1280x1400x24" "$GUIPY" "$HERE/clock-gui-test.py" "$BIN/personal-os-settings" "$G/clock" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-clock\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-clock-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 130 ] && echo yes || echo no)"
 else
   printf 'skipped: the Virtual PCs and Updates pages in a window (needs GTK for Python and xvfb-run)\n'
 fi
@@ -972,6 +988,18 @@ if [ -n "$look_bad" ]; then
 fi
 check look-tool-ran-all-its-checks yes "$([ "$(printf '%s\n' "$look_out" | grep -c '^ok ')" -ge 700 ] && echo yes || echo no)"
 printf '%s\n' "$look_out" | grep '^skipped' || true
+# the round watch of the rail: its program, tried in many ways (the hands, the colours, what it refuses, where it keeps
+# its picture and how, what the pointer resting on it says)
+face_out=$(PERSONAL_OS_TEST_TMP="$T" timeout 120 "$PY" "$HERE/clockface-test.py" "$BIN/personal-os-clockface" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$face_out" | grep -c '^ok ')))
+face_bad=$(printf '%s\n' "$face_out" | grep -v '^ok \|^skipped\|^clockface-test: [0-9]* passed, 0 failed' | head -n 30)
+if [ -n "$face_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL clockface\n%s\n' "$face_bad"
+fi
+check clockface-ran-all-its-checks yes "$([ "$(printf '%s\n' "$face_out" | grep -c '^ok ')" -ge 120 ] && echo yes || echo no)"
+check clockface-is-executable yes "$([ -x "$BIN/personal-os-clockface" ] && echo yes || echo no)"
+check clockface-is-shipped-by-the-image-build yes "$(grep -q 'desktop/bin' "$REPO/image/build.sh" && echo yes || echo no)"
 # the desktop starts with it, before the programs that read what it makes
 check_has look-autostart-uses-it "$(cat "$INC/etc/skel/.config/labwc/autostart")" '^  personal-os-look start$'
 check look-autostart-first "personal-os-look start" "$(grep -v '^#' "$INC/etc/skel/.config/labwc/autostart" | grep -v '^$' | sed -n 2p | sed 's/^ *//')"
@@ -1087,7 +1115,7 @@ check apps-conf-lines "" "$(grep -v '^#' "$REPO/desktop/data/apps.conf" | grep -
 check apps-conf-values "55 65 15 100" "$(sed -n 's/^[A-Z_]*=//p' "$REPO/desktop/data/apps.conf" | tr '\n' ' ' | sed 's/ $//')"
 # the desktop starts its apps through it, and is not itself among them
 check launcher-uses-the-runner 1 "$(grep -c '^launch-prefix=personal-os-run$' "$T/made/.config/fuzzel/fuzzel.ini")"
-check rail-uses-the-runner 8 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$T/made/.config/waybar/config")"
+check rail-uses-the-runner 10 "$(grep -c '"on-click[a-z-]*": "personal-os-run ' "$T/made/.config/waybar/config")"
 check menu-uses-the-runner 5 "$(grep -c '<command>personal-os-run ' "$INC/etc/skel/.config/labwc/menu.xml")"
 check desktop-itself-not-an-app 0 "$(grep -c 'personal-os-run' "$INC/etc/skel/.config/labwc/autostart" "$BIN/personal-os-desktop" | awk -F: '{s += $2} END {print s}')"
 check session-manager-may-share-out-the-processor 1 "$(grep -c '^Delegate=pids memory cpu$' "$INC/etc/systemd/system/user@.service.d/10-personal-os-apps.conf")"
@@ -1811,22 +1839,22 @@ check cursors-generator-is-in-the-repo yes "$([ -f "$REPO/desktop/tools/make-cur
 
 # ---- 9. everything is well-formed ------------------------------------------------
 
-for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
+for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-clockface" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
   check "syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)"
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-run" "$H" \
+  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-run" "$BIN/personal-os-clockface" "$H" \
     "$BIN/personal-os-idle" "$BIN/personal-os-shot" "$HERE/wine-hook-check.sh" \
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/single-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
-  check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/look-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

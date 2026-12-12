@@ -162,39 +162,51 @@ state = look_json()
 check("looks-to-choose", ["dawn", "daylight", "midnight", "forest"], list(app.look_presets))
 check("look-in-use-is-marked", ["dawn"], [n for n, b in app.look_presets.items() if b.get_active()])
 folds = [part.get_label() for part in walk(page) if isinstance(part, Gtk.Expander)]
-want = [g["title"] for g in state["groups"] if g["id"] != "desktop" and any(k["group"] == g["id"] for k in state["keys"])]
+want = [g["title"] for g in state["groups"] if g["id"] not in ("desktop", "clock") and any(k["group"] == g["id"] for k in state["keys"])]
 check("a-fold-for-every-part", want + ["Your own additions"], folds)
-check("every-setting-has-a-control", sorted(k["name"] for k in state["keys"] if k["name"] not in s.WALLPAPER_KEYS), sorted(app.look_widgets))
+check("every-setting-has-a-control", sorted(k["name"] for k in state["keys"] if k["name"] not in s.WALLPAPER_KEYS and not k["name"].startswith("clock.")),
+      sorted(app.look_widgets))
 check("the-wallpaper-has-a-page-of-its-own", [], [row for row in ("Picture (JPEG or PNG)", "How the picture fills the screen")
                                                   if row_of(page, row) is not None])
 check("the-look-page-has-the-button-to-it", True, button(page, "Change the wallpaper") is not None)
-check("clock-colours-are-there", [True] * 5, [row_of(page, n) is not None for n in (
-    "Colour of the hour", "Colour of the minutes", "Colour of the seconds", "Colour of the date", "Colour of AM or PM")])
-check("hour-colour-shown", "#eef3fa", hexed(control("Colour of the hour", Gtk.ColorButton).get_rgba()))
-check("unchanged-has-no-reset", False, app.look_widgets["clock.hour.color"]["reset"].get_visible())
+check("the-clock-has-a-page-of-its-own", [], [row for row in ("Colour of the hour (the short hand of the watch)", "Colour of the minutes (the long hand)",
+                                                              "Colour of the seconds (the thin hand)", "Colour of the date", "Colour of AM or PM",
+                                                              "Show the seconds") if row_of(page, row) is not None])
+check("the-look-page-has-the-button-to-the-clock", True, button(page, "Change the clock") is not None)
 shown = [w for w in words(page) if not w.startswith("[")]
 check("no-other-systems-name-on-the-page", [], [w for w in shown if OTHER_SYSTEMS.search(w)])
 check("page-keeps-the-buttons", True, all(button(page, label) is not None for label in (
     "Undo", "Original look", "Save as a file...", "Use a file...", "Open the folder")))
 
+# ---- the Clock page (its rows are the ones of every other page) -------------------------------------------------------
+look_page = page
+button(look_page, "Change the clock").clicked()
+check("the-button-opens-the-clock-page", True, until(lambda: app.stack.get_visible_child_name() == "clock"))
+page = app.page_boxes["clock"]
+check("clock-colours-are-there", [True] * 5, [row_of(page, n) is not None for n in (
+    "Colour of the hour (the short hand of the watch)", "Colour of the minutes (the long hand)", "Colour of the seconds (the thin hand)",
+    "Colour of the date", "Colour of AM or PM")])
+check("hour-colour-shown", "#eef3fa", hexed(control("Colour of the hour (the short hand of the watch)", Gtk.ColorButton).get_rgba()))
+check("unchanged-has-no-reset", False, app.look_widgets["clock.hour.color"]["reset"].get_visible())
+
 # ---- a colour: the clock's hour ---------------------------------------------------------------------------------
-picker = control("Colour of the hour", Gtk.ColorButton)
+picker = control("Colour of the hour (the short hand of the watch)", Gtk.ColorButton)
 picker.set_rgba(rgba_of("#12ab34"))
 picker.emit("color-set")
 check("colour-reaches-the-settings-file", True, until(lambda: chosen().get("clock.hour.color") == "#12ab34"))
 settle()
 check("colour-reaches-the-rail", True, "#12ab34" in read("waybar", "style.css"))
 check("changed-one-can-be-reset", True, app.look_widgets["clock.hour.color"]["reset"].get_visible())
-check("control-shows-what-the-tool-holds", "#12ab34", hexed(control("Colour of the hour", Gtk.ColorButton).get_rgba()))
+check("control-shows-what-the-tool-holds", "#12ab34", hexed(control("Colour of the hour (the short hand of the watch)", Gtk.ColorButton).get_rgba()))
 app.look_widgets["clock.hour.color"]["reset"].clicked()
 check("reset-removes-the-choice", True, until(lambda: "clock.hour.color" not in chosen()))
 settle()
-check("reset-brings-the-original-back", "#eef3fa", hexed(control("Colour of the hour", Gtk.ColorButton).get_rgba()))
+check("reset-brings-the-original-back", "#eef3fa", hexed(control("Colour of the hour (the short hand of the watch)", Gtk.ColorButton).get_rgba()))
 check("reset-hides-its-button", False, app.look_widgets["clock.hour.color"]["reset"].get_visible())
 check("reset-takes-it-off-the-rail", False, "#12ab34" in read("waybar", "style.css"))
 
 # ---- a number, a switch, a choice, a text -----------------------------------------------------------------------------
-spin = control("Size of the digits (px)", Gtk.SpinButton)
+spin = control("Size of the digits (px); the watch is about twice as big", Gtk.SpinButton)
 spin.set_value(21)
 check("number-reaches-the-settings-file", True, until(lambda: chosen().get("clock.size") == "21"))
 settle()
@@ -205,11 +217,11 @@ check("switch-reaches-the-settings-file", True, until(lambda: chosen().get("cloc
 settle()
 check("switch-adds-the-seconds-to-the-rail", True, "clock#second" in read("waybar", "config"))
 check("switch-stays-on", True, control("Show the seconds", Gtk.Switch).get_active())
-combo = control("The hour above the minutes, or in one line", Gtk.ComboBoxText)
-combo.set_active_id("line")
-check("choice-reaches-the-settings-file", True, until(lambda: chosen().get("clock.layout") == "line"))
+combo = control("24 hours, or 12 with AM and PM", Gtk.ComboBoxText)
+combo.set_active_id("12")
+check("choice-reaches-the-settings-file", True, until(lambda: chosen().get("clock.hours") == "12"))
 settle()
-check("choice-stays", "line", control("The hour above the minutes, or in one line", Gtk.ComboBoxText).get_active_id())
+check("choice-stays", "12", control("24 hours, or 12 with AM and PM", Gtk.ComboBoxText).get_active_id())
 check("rail-file-is-still-whole", True, bool(json.loads(read("waybar", "config"))))
 entry = control("What the pointer resting on the clock shows", Gtk.Entry)
 entry.set_text("%H:%M")
@@ -227,6 +239,10 @@ check("the-refused-text-is-not-kept", "%H:%M", chosen().get("clock.tooltip"))
 check("the-control-goes-back", "%H:%M", control("What the pointer resting on the clock shows", Gtk.Entry).get_text())
 check("rail-file-is-whole-after-a-refusal", True, bool(json.loads(read("waybar", "config"))))
 told.clear()
+# back to the Look page for the rest
+app.go_to("look")
+check("the-look-page-is-shown-again", True, until(lambda: app.stack.get_visible_child_name() == "look"))
+page = look_page
 
 # ---- the accent colours, a list of what is on the rail ------------------------------------------------------------------
 coral = [part for part in walk(page) if isinstance(part, Gtk.Button) and part.get_style_context().has_class("colour-coral")]
@@ -264,12 +280,15 @@ check("undo-takes-the-look-back", True, until(lambda: chosen().get("preset", "da
 settle()
 check("undo-brings-the-changes-back", "#ff6f5e", chosen().get("color.accent"))
 check("undo-marks-the-look", ["dawn"], [n for n, b in app.look_presets.items() if b.get_active()])
-clock_fold = [part for part in walk(page) if isinstance(part, Gtk.Expander) and part.get_label() == "Clock"][0]
 check("clock-settings-were-changed", True, any(name.startswith("clock.") for name in chosen()))
-button(clock_fold, "Reset this part").clicked()
+button(look_page, "Change the clock").clicked()
+check("the-clock-page-for-its-reset", True, until(lambda: app.stack.get_visible_child_name() == "clock"))
+button(app.page_boxes["clock"], "Reset this part").clicked()
 check("reset-this-part-clears-the-clock", True, until(lambda: not any(name.startswith("clock.") for name in chosen())))
 settle()
 check("reset-this-part-keeps-the-rest", "#ff6f5e", chosen().get("color.accent"))
+app.go_to("look")
+check("the-look-page-is-shown-once-more", True, until(lambda: app.stack.get_visible_child_name() == "look"))
 asked = []
 app.ask = lambda title, text, **more: (asked.append(title), True)[1]
 button(page, "Original look").clicked()

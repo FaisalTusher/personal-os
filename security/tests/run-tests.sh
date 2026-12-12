@@ -3641,6 +3641,12 @@ look settings count: 235; changed to begin with: 0
 making the look's files again takes (ms): 120
 look set the clock: exit status 0; 
 after the change: waybar 1, mako 1, labwc 1; the hour's colour in the rail's style: 1; the minutes': 1; seconds on the rail: 2
+the toolkit reads the watch's picture: yes; the one that draws the watch: /usr/local/bin/personal-os-clockface
+clock design round: exit status 0; rails running: 1; a new rail: yes; the watch is in the rail's list: 1; the picture of the watch: made
+clock design card: exit status 0; rails running: 1; a new rail: yes; the watch is in the rail's list: 0; the picture of the watch: made
+clock design line: exit status 0; rails running: 1; a new rail: yes; the watch is in the rail's list: 0; the picture of the watch: made
+clock design stacked: exit status 0; rails running: 1; a new rail: yes; the watch is in the rail's list: 0; the picture of the watch: made
+the clock is back to the digits: exit status 0; rails running: 1; the watch is in the rail's list: 0
 look preset daylight: exit status 0; 
 after the light look: waybar 1, mako 1, labwc 1; the notices program has the light look: 1
 look back to the original: exit status 0; changed settings left: 0
@@ -3678,6 +3684,17 @@ for what, old, new in (
         ("clock colour not on the rail", "rail's style: 1; the minutes", "rail's style: 0; the minutes"),
         ("rail stops after the light look", "after the light look: waybar 1", "after the light look: waybar 0"),
         ("look does not go back", "changed settings left: 0", "changed settings left: 3"),
+        ("toolkit cannot read the watch", "the toolkit reads the watch's picture: yes", "the toolkit reads the watch's picture: no"),
+        ("two rails after a design", "clock design card: exit status 0; rails running: 1", "clock design card: exit status 0; rails running: 2"),
+        ("the rail was not started again", "clock design line: exit status 0; rails running: 1; a new rail: yes",
+         "clock design line: exit status 0; rails running: 1; a new rail: no"),
+        ("no watch in the rail's list", "a new rail: yes; the watch is in the rail's list: 1; the picture of the watch: made",
+         "a new rail: yes; the watch is in the rail's list: 0; the picture of the watch: made"),
+        ("no picture of the watch", "the watch is in the rail's list: 1; the picture of the watch: made",
+         "the watch is in the rail's list: 1; the picture of the watch: none"),
+        ("the design does not change", "clock design stacked: exit status 0", "clock design stacked: exit status 3"),
+        ("the watch stays after going back", "the clock is back to the digits: exit status 0; rails running: 1; the watch is in the rail's list: 0",
+         "the clock is back to the digits: exit status 0; rails running: 1; the watch is in the rail's list: 1"),
         ("extras not there", "extras on the disk: wine-mono-9.4.0-x86.msi", "extras on the disk: "),
         (".NET does not run", "PROBE-NET ok", "PROBE-NET failed"),
         (".NET gives a wrong sum", "sum=338350", "sum=1"),
@@ -3714,6 +3731,8 @@ for what, old, new in (
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_apps(good.replace(old, new), True))[:105])
 no_look = "\n".join(l for l in good.splitlines() if not l.startswith(("look ", "after the ", "after going back", "making the look")))
+no_clock = "\n".join(l for l in good.splitlines() if not l.startswith(("clock design", "the clock is back", "the toolkit reads")))
+print("no clock lines at all:", "; ".join(bt.judge_apps(no_clock, True))[:105])
 print("no look lines at all:", "; ".join(bt.judge_apps(no_look, True))[:105])
 # telling the screens apart by the words read from them
 def words(*texts):
@@ -3758,6 +3777,13 @@ look is slow: making the look's files takes too long or did not run: making the 
 clock colour not on the rail: a change of the clock's colours did not reach the rail, or something stopped: after the change: waybar 1,
 rail stops after the light look: the light look did not reach the running desktop, or something stopped: after the light look: waybar 0, m
 look does not go back: the look did not go back to the original: look back to the original: exit status 0; changed settings left
+toolkit cannot read the watch: the toolkit cannot read the picture that the program of the watch makes (SVG): the toolkit reads the watc
+two rails after a design: the clock did not take the design card, or the rail did not start again as one new rail: clock design car
+the rail was not started again: the clock did not take the design line, or the rail did not start again as one new rail: clock design lin
+no watch in the rail's list: the clock did not take the design round, or the rail did not start again as one new rail: clock design ro
+no picture of the watch: the watch design was chosen, but the picture of the watch was not made: clock design round: exit status 0
+the design does not change: the clock did not take the design stacked, or the rail did not start again as one new rail: clock design 
+the watch stays after going back: the clock did not go back to the digits: the clock is back to the digits: exit status 0; rails running: 1
 extras not there: the .NET runtime was not put on the disk when PC programs were turned on (the layer said: )
 .NET does not run: a .NET program did not run in the .exe drive
 .NET gives a wrong sum: a .NET program did not run in the .exe drive
@@ -3777,12 +3803,13 @@ the Windows extras: the .NET test program was not built on the test computer, so
 test program not built: 
 Wi-Fi password left: the Wi-Fi password was left behind in a file
 no radios to try: 
+no clock lines at all: the toolkit cannot read the picture that the program of the watch makes (SVG): ; the program that draws t
 no look lines at all: the look tool found something wrong with the look of a new system: ; the list of settings is not as expec
 login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 37" "$got"
+nothing: 45" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 

@@ -5,7 +5,8 @@
 # takes the add-on from the start-up line (desktop/tests/chrome-addon-check.sh); what the desktop and the browser cost on a computer
 # without a graphics card (desktop/tests/speed-check.sh); with the real wlr-randr, the program that
 # changes the size of the screen; whether the browser draws the window buttons that the look asks for; where the Start menu opens
-# and how big it is, with the real launcher (fuzzel); and what
+# and how big it is, with the real launcher (fuzzel); how the clock of the rail looks in each of its four designs, at the left,
+# the bottom and the right of the screen, when the look tool changes it the way Settings does; and what
 # Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh); and whether well-known
 # .exe programs (a USB writer, a text editor, an SSH client) start in the .exe layer, with and without its sandbox
 # (desktop/tests/exe-check.sh); and whether the file manager's words for the kinds of files, in Debian 13's own list of
@@ -50,9 +51,9 @@ jobs:
               apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
                 labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon cage \
                 python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core fonts-inter-variable adwaita-icon-theme \
-                fuzzel procps ca-certificates chromium
+                fuzzel procps ca-certificates chromium librsvg2-common
               status=0
-              sh desktop/tests/layout-check.sh --install-share --restart --browser --buttons --screen --launcher --variants "current" \
+              sh desktop/tests/layout-check.sh --install-share --restart --browser --buttons --screen --launcher --clock --variants "current" \
                 --out /work/out/layout || status=$?
               chmod -R a+rX /work/out
               exit $status

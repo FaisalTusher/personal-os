@@ -1,0 +1,179 @@
+#!/bin/sh
+# personal-os-clockface - the picture of the round watch on the rail.
+#
+# Usage:
+#   personal-os-clockface face [options]   draw the watch for this moment, keep the picture in a file of its own and
+#                                          say where it is. This is what the rail's picture module reads: the first
+#                                          line is the file, the second line what the pointer resting on it shows.
+#   personal-os-clockface svg [options]    print the picture (the small previews in Settings are made from it)
+#
+# Options:
+#   --size N         width and height in pixels, 12 to 128 (32)
+#   --fill COLOUR    the face (#243249)
+#   --ring COLOUR    the rim and the marks (#95a5bf)
+#   --hour COLOUR    the hour hand (#eef3fa)
+#   --minute COLOUR  the minute hand (#f2d48a)
+#   --second COLOUR  the second hand (#95a5bf)
+#   --seconds yes|no show the second hand (no)
+#   --tip FORMAT     what the pointer resting on the watch says: a date format such as "%A, %d %B %Y" (nothing)
+#   --at HH:MM[:SS]  draw this time instead of the time now
+#   --out FILE       where "face" keeps the picture (default: a file in your runtime folder, or in a folder of your
+#                    own when there is none; never in a folder that other accounts can write to)
+# A COLOUR is written #rrggbb. Anything else is refused, so that nothing a setting says can end up in the picture.
+#
+# Exit codes: 0 done, 1 the picture could not be kept, 2 bad usage.
+set -u
+
+PROG=personal-os-clockface
+
+usage() {
+  sed -n '2,/^set -u/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+die() {
+  echo "$PROG: $1" >&2
+  exit 2
+}
+
+is_colour() {
+  case $1 in
+    '#'[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) return 0 ;;
+  esac
+  return 1
+}
+
+is_number() { # TEXT LOW HIGH
+  case $1 in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 4 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+mode=
+case ${1:-} in
+  face | svg) mode=$1; shift ;;
+  -h | --help | help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+size=32
+fill='#243249'
+ring='#95a5bf'
+hour='#eef3fa'
+minute='#f2d48a'
+second='#95a5bf'
+seconds=no
+tip=
+at=
+out=
+
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || die "$1 needs a value"
+  case $1 in
+    --size) is_number "$2" 12 128 || die "--size is a number from 12 to 128"; size=$2 ;;
+    --fill) is_colour "$2" || die "--fill is a colour, written #rrggbb"; fill=$2 ;;
+    --ring) is_colour "$2" || die "--ring is a colour, written #rrggbb"; ring=$2 ;;
+    --hour) is_colour "$2" || die "--hour is a colour, written #rrggbb"; hour=$2 ;;
+    --minute) is_colour "$2" || die "--minute is a colour, written #rrggbb"; minute=$2 ;;
+    --second) is_colour "$2" || die "--second is a colour, written #rrggbb"; second=$2 ;;
+    --seconds)
+      case $2 in yes | no) seconds=$2 ;; *) die "--seconds is yes or no" ;; esac ;;
+    --tip) tip=$2 ;;
+    --at)
+      case $2 in
+        [01][0-9]:[0-5][0-9] | 2[0-3]:[0-5][0-9] | [01][0-9]:[0-5][0-9]:[0-5][0-9] | 2[0-3]:[0-5][0-9]:[0-5][0-9]) at=$2 ;;
+        *) die "--at is a time, HH:MM or HH:MM:SS" ;;
+      esac ;;
+    --out) out=$2 ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift 2
+done
+
+if [ -n "$at" ]; then
+  h=${at%%:*}
+  rest=${at#*:}
+  m=${rest%%:*}
+  s=0
+  case $rest in *:*) s=${rest#*:} ;; esac
+else
+  # one call for the three numbers (the hour as 0 to 23)
+  now=$(date '+%H %M %S')
+  h=${now%% *}
+  rest=${now#* }
+  m=${rest%% *}
+  s=${rest#* }
+fi
+# 08 and 09 are not numbers in some shells and some awks: take the zero off
+h=${h#0}; m=${m#0}; s=${s#0}
+h=${h:-0}; m=${m:-0}; s=${s:-0}
+
+draw() {
+  awk -v size="$size" -v fill="$fill" -v ring="$ring" -v hc="$hour" -v mc="$minute" -v sc="$second" \
+      -v secs="$seconds" -v h="$h" -v m="$m" -v s="$s" '
+    function line(a, from, to, width, colour, cap, extra) {
+      printf "<line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke=\"%s\" stroke-width=\"%s\" stroke-linecap=\"round\"%s/>\n",
+             50 + from * sin(a), 50 - from * cos(a), 50 + to * sin(a), 50 - to * cos(a), colour, width, extra
+    }
+    BEGIN {
+      pi = atan2(0, -1)
+      printf "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"0 0 100 100\">\n", size, size
+      printf "<circle cx=\"50\" cy=\"50\" r=\"46\" fill=\"%s\" stroke=\"%s\" stroke-width=\"4\"/>\n", fill, ring
+      for (i = 0; i < 12; i++) {
+        a = i * pi / 6
+        if (i % 3 == 0) line(a, 30, 39, 5, ring, 1, "")
+        else line(a, 35, 39, 3, ring, 1, " stroke-opacity=\"0.6\"")
+      }
+      ha = (h % 12 + m / 60 + s / 3600) * pi / 6
+      ma = (m + s / 60) * pi / 30
+      line(ha, 0, 23, 7, hc, 1, "")
+      line(ma, 0, 33, 5, mc, 1, "")
+      if (secs == "yes") {
+        sa = s * pi / 30
+        line(sa, -9, 37, 2.4, sc, 1, "")
+      }
+      printf "<circle cx=\"50\" cy=\"50\" r=\"4.5\" fill=\"%s\"/>\n", mc
+      print "</svg>"
+    }'
+}
+
+if [ "$mode" = svg ]; then
+  draw
+  exit 0
+fi
+
+# "face": the picture goes to a file that is put in place whole (the rail may read it at any moment)
+fail() {
+  echo "$PROG: $1" >&2
+  exit 1
+}
+
+if [ -z "$out" ]; then
+  if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    out=$XDG_RUNTIME_DIR/personal-os-clock-face.svg
+  else
+    # no runtime folder (a console): a folder of your own, and never one that other accounts can write to (/tmp)
+    folder=${XDG_CACHE_HOME:-}
+    if [ -z "$folder" ]; then
+      [ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "there is no folder to keep the picture in"
+      folder=$HOME/.cache
+    fi
+    folder=$folder/personal-os
+    mkdir -p -- "$folder" || fail "the folder $folder could not be made"
+    chmod 700 -- "$folder" || fail "the folder $folder could not be made private"
+    out=$folder/clock-face.svg
+  fi
+fi
+# a file that is new and only yours (a name that was thought of beforehand cannot be a link to something else)
+tmp=$(mktemp -- "$out.XXXXXX") || fail "the picture could not be kept in $out"
+if ! draw > "$tmp"; then
+  rm -f -- "$tmp"
+  fail "the picture could not be drawn"
+fi
+mv -f -- "$tmp" "$out" || { rm -f -- "$tmp"; fail "the picture could not be kept in $out"; }
+printf '%s\n' "$out"
+if [ -n "$tip" ]; then
+  # the pointer's words are read as markup: the three characters that mean something there are written out
+  date "+$tip" 2>/dev/null | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' | head -n 1
+fi
+exit 0

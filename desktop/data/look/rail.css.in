@@ -61,10 +61,12 @@ window#waybar { background: transparent; }
 #custom-updates.none { background-image: none; background-color: transparent; min-width: 0; min-height: 0; margin: 0; padding: 0; }
 /* The clock. */
 #clock { font-family: "@clock.font@", "Inter", "Noto Sans", sans-serif; font-size: @clock.size:px@; font-weight: @clock.weight@; margin: 0; padding: 0; }
-#clock.hour { color: @clock.hour.color@; @_hour_edge@ @_gap_hour@ }
-#clock.minute { color: @clock.minute.color@; @_gap_minute@ }
+#clock.hour { color: @clock.hour.color@; @_hour_edge@ @_gap_hour@ @_card_hour@ }
+#clock.minute { color: @clock.minute.color@; @_gap_minute@ @_card_minute@ }
 #clock.ampm { color: @clock.ampm.color@; font-size: @_small_clock@px; @_gap_ampm@ }
 #clock.second { color: @clock.second.color@; font-size: @_small_clock@px; @_gap_second@ }
 #clock.date { color: @clock.date.color@; font-size: @_small_clock@px; @_gap_date@ }
+/* The round watch is a picture: personal-os-clockface draws it, the rail shows it. */
+#image.face { margin: 0; padding: 0; @_face_edge@ @_gap_face@ }
 tooltip { background: @rail.bg@; border: @_capsule_border@; border-radius: 10px; }
 tooltip label { color: @color.text@; font-size: @rail.font.size:px@; padding: 2px 4px; }

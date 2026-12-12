@@ -52,9 +52,13 @@ atexit.register(shutil.rmtree, TMP, True)
 BIN = os.path.join(TMP, "bin")
 CALLS = os.path.join(TMP, "calls")
 os.makedirs(BIN)
-for _name in ("swaybg", "swayidle", "pkill", "makoctl", "labwc"):
+for _name in ("swaybg", "swayidle", "pkill", "makoctl", "labwc", "waybar"):
     with open(os.path.join(BIN, _name), "w") as _f:
         _f.write('#!/bin/sh\necho "%s $*" >> "%s"\n' % (_name, CALLS))
+        if _name == "pkill":
+            # like the real one: "-0" asks whether a program is still there (it is gone: the old rail went away at once),
+            # and nothing is found for the rail when FAKE_NO_RAIL is set (no rail is running)
+            _f.write('case " $* " in\n  *" -0 "*) exit 1 ;;\n  *" -x waybar "*) if [ "${FAKE_NO_RAIL:-}" = 1 ]; then exit 1; fi ;;\nesac\nexit 0\n')
     os.chmod(os.path.join(BIN, _name), 0o755)
 with open(os.path.join(TMP, "cmdline"), "w") as _f:
     _f.write("quiet splash\n")
@@ -1000,11 +1004,27 @@ def clock_tests():
     setup(home, "set", "clock.layout", "line", "clock.hours", "12", "clock.seconds", "yes", "clock.hour.color", "#ff0000", "clock.minute.color", "#00ff00",
         "clock.second.color", "#0000ff", "clock.ampm.color", "#ff00ff")
     config = json.load(open(cfg(home, "waybar", "config")))
+    # at the side of the screen the rail is as thin as its buttons: the hour and the minutes share the line, the seconds
+    # and AM or PM stay under it, as small as in the other designs
+    eq("clock-line-at-the-side", ["clock#hour", "clock#ampm", "clock#second"], [m for m in config["modules-center"] if m.startswith("clock")])
+    eq("clock-line-text", "<span color='#ff0000'>{0:%I}</span><span color='#ff0000'>:</span><span color='#00ff00'>{0:%M}</span>",
+       config["clock#hour"]["format"])
+    eq("clock-line-the-small-ones-under-it", ("{:%p}", "{:%S}", 1), (config["clock#ampm"]["format"], config["clock#second"]["format"],
+                                                                      config["clock#second"]["interval"]))
+    # along the top or the bottom everything is in the one line, and the line ticks every second
+    setup(home, "set", "rail.position", "bottom")
+    config = json.load(open(cfg(home, "waybar", "config")))
     eq("clock-line-one-module", ["clock#hour"], [m for m in config["modules-center"] if m.startswith("clock")])
-    text = config["clock#hour"]["format"]
-    eq("clock-line-text", "<span color='#ff0000'>{:%I}</span><span color='#ff0000'>:</span><span color='#00ff00'>{:%M}</span>"
-       "<span color='#0000ff'>:{:%S}</span><span color='#ff00ff'> {:%p}</span>", text)
+    eq("clock-line-text-all-in-a-row", "<span color='#ff0000'>{0:%I}</span><span color='#ff0000'>:</span><span color='#00ff00'>{0:%M}</span>"
+       "<span color='#0000ff'>:{0:%S}</span><span color='#ff00ff'> {0:%p}</span>", config["clock#hour"]["format"])
     eq("clock-line-ticks-every-second", 1, config["clock#hour"]["interval"])
+    # a format with several fields that count 0, 1, 2 would ask the rail for things that are not there (and the clock
+    # would stay empty): every field of every clock names the one thing the rail hands over
+    for name in ("clock#hour", "clock#ampm", "clock#second", "clock#date"):
+        for form in (config.get(name) or {}).get("format", ""), (config.get(name) or {}).get("tooltip-format", ""):
+            fields = re.findall(r"\{[^{}]*\}", form)
+            ok("clock-fields-ask-for-no-more-than-one-thing %s" % name, len(fields) <= 1 or all(f.startswith("{0:") for f in fields), form)
+    setup(home, "set", "rail.position", "left")
     # what the pointer shows
     setup(home, "reset", "clock")
     eq("clock-tooltip-original", "{:%A, %d %B %Y}", json.load(open(cfg(home, "waybar", "config")))["clock#hour"]["tooltip-format"])
@@ -1018,6 +1038,126 @@ def clock_tests():
     setup(home, "set", "color.gold", "#123456")
     has("clock-minute-follows-the-second-colour", read(cfg(home, "waybar", "style.css")), r"^#clock\.minute \{ color: #123456;")
     lacks("clock-minute-does-not-follow-the-accent", read(cfg(home, "waybar", "style.css")), r"^#clock\.minute \{ color: #6cc4ff;")
+
+
+def clock_design_tests():
+    home = fresh_home("clock-designs")
+    setup(home, "apply")
+    layout = lambda: json.load(open(cfg(home, "waybar", "config")))
+    css_of = lambda: read(cfg(home, "waybar", "style.css"))
+    run_settings = "personal-os-run personal-os-settings clock"
+    # the designs there are, and nothing else
+    eq("clock-designs", ["stacked", "line", "card", "round"], [k["choices"] for k in json.loads(run(home, "list", "--json")[1])["keys"]
+                                                                if k["name"] == "clock.layout"][0])
+    eq("clock-design-nonsense-is-refused", 2, run(home, "set", "clock.layout", "square")[0])
+    setup(home, "set", "clock.layout", "Round")
+    eq("clock-design-capitals-are-made-small", "round", run(home, "get", "clock.layout")[1].strip())
+    setup(home, "reset", "clock.layout")
+    eq("clock-card-colour-nonsense-is-refused", 2, run(home, "set", "clock.card.color", "blue")[0])
+    eq("clock-face-colour-nonsense-is-refused", 2, run(home, "set", "clock.face.color", "#12345")[0])
+    # the original design has no card and no picture of a watch
+    lacks("clock-original-has-no-card", css_of(), r"^#clock\.(hour|minute) \{[^}]*background")
+    ok("clock-original-has-no-watch", "image#face" not in layout() and "image#face" not in layout()["modules-center"])
+    # a click on any part of the clock opens its page of Settings (every design, every part)
+    for design in ("stacked", "line", "card", "round"):
+        setup(home, "set", "clock.layout", design, "clock.hours", "12", "clock.seconds", "yes", "clock.date", "yes")
+        config = layout()
+        parts = [n for n in config["modules-center"] if n.startswith(("clock", "image"))]
+        ok("clock-%s-has-parts" % design, len(parts) >= 2, parts)
+        ok("clock-%s-click-opens-the-page" % design, all(config[n].get("on-click") == run_settings for n in parts),
+           [(n, config[n].get("on-click")) for n in parts])
+    # the cards: the same two parts as the digits, each on a card of the card colour, with room between and no dividing line
+    setup(home, "reset", "clock")
+    setup(home, "set", "clock.layout", "card", "clock.card.color", "#102030")
+    config, css = layout(), css_of()
+    eq("clock-card-parts", ["clock#hour", "clock#minute"], [m for m in config["modules-center"] if m.startswith(("clock", "image"))])
+    has("clock-card-hour", css, r"^#clock\.hour \{ color: #eef3fa; margin-top: \d+px;\s+background: #102030; border-radius: 10px 10px 0 0; min-width: \d+px;")
+    has("clock-card-minute", css, r"^#clock\.minute \{ color: #f2d48a;[^}]*background: #102030; border-radius: 0 0 10px 10px;")
+    lacks("clock-card-has-no-dividing-line", css, r"^#clock\.hour \{[^}]*border-top")
+    # ... and along the bottom they sit side by side, the hour card rounded on the left
+    setup(home, "set", "rail.position", "bottom")
+    css = css_of()
+    has("clock-card-side-by-side-hour", css, r"^#clock\.hour \{[^}]*background: #102030; border-radius: 10px 0 0 10px;")
+    has("clock-card-side-by-side-minute", css, r"^#clock\.minute \{[^}]*background: #102030; border-radius: 0 10px 10px 0;")
+    setup(home, "set", "rail.position", "left")
+    # the card follows the corners of the look, but never rounder than its height allows
+    setup(home, "set", "shape.radius", "30")
+    has("clock-card-corners-are-limited", css_of(), r"^#clock\.hour \{[^}]*border-radius: 14px 14px 0 0;")
+    setup(home, "reset", "shape.radius")
+    # back to the digits: nothing of the card is left in the style (what the rail drew before must not stay)
+    setup(home, "set", "clock.layout", "stacked")
+    lacks("clock-back-to-digits-leaves-no-card", css_of(), r"^#clock\.(hour|minute) \{[^}]*background")
+    # the watch: one picture, made by the program that draws it, in the colours of the clock
+    setup(home, "reset", "clock")
+    setup(home, "set", "clock.layout", "round", "clock.card.color", "#102030", "clock.face.color", "#405060", "clock.second.color", "#708090")
+    config, css = layout(), css_of()
+    eq("clock-round-is-one-picture", ["image#face"], [m for m in config["modules-center"] if m.startswith(("clock", "image"))])
+    face = config["image#face"]
+    eq("clock-round-exec", "'personal-os-clockface' 'face' '--size' '31' '--fill' '#102030' '--ring' '#405060' '--hour' '#eef3fa' "
+       "'--minute' '#f2d48a' '--second' '#708090' '--seconds' 'no' '--tip' '%A, %d %B %Y'", face["exec"])
+    eq("clock-round-size", (31, 5, True), (face["size"], face["interval"], face["tooltip"]))
+    has("clock-round-has-its-style", css, r"^#image\.face \{ margin: 0; padding: 0; margin-top: \d+px; padding-top: \d+px; border-top: 1px solid #[0-9a-f]{6};")
+    # with the seconds the hand moves: the picture is made every second, with the thin hand
+    setup(home, "set", "clock.seconds", "yes")
+    face = layout()["image#face"]
+    eq("clock-round-seconds", (1, True), (face["interval"], "'--seconds' 'yes'" in face["exec"]))
+    # the size follows the digits (the watch is about twice as big), and never wider than the buttons
+    setup(home, "set", "clock.size", "10")
+    ok("clock-round-smaller", "'--size' '22'" in layout()["image#face"]["exec"], layout()["image#face"]["exec"])
+    setup(home, "set", "clock.size", "40")
+    button = run(home, "get", "rail.button")[1].strip()
+    ok("clock-round-never-wider-than-a-button", "'--size' '%s'" % button in layout()["image#face"]["exec"], (button, layout()["image#face"]["exec"]))
+    setup(home, "reset", "clock.size")
+    # no tooltips: the watch says nothing when the pointer rests on it, and is not asked for the words
+    setup(home, "set", "rail.tooltips", "no")
+    face = layout()["image#face"]
+    ok("clock-round-without-tooltips", face["tooltip"] is False and "--tip" not in face["exec"], face)
+    setup(home, "set", "rail.tooltips", "yes")
+    # the date stays under the watch, in its own part
+    setup(home, "set", "clock.date", "yes")
+    eq("clock-round-date-under-it", ["image#face", "clock#date"], [m for m in layout()["modules-center"] if m.startswith(("clock", "image"))])
+    # a tooltip is one word to the shell: nothing in it can leave it (the program is started by the rail through the shell)
+    for hostile in ("$(touch /tmp/x)", "`id`", "a;b", "a b|c", "x\\y", "x'y", 'x"y', "x<y", "x>y", "x&y", "x{y}"):
+        rc = run(home, "set", "clock.tooltip", hostile)[0]
+        if rc == 0:
+            exec_line = layout()["image#face"]["exec"]
+            ok("clock-hostile-tooltip-stays-one-word %r" % hostile, "'--tip' '%s'" % hostile in exec_line and "'" not in hostile, exec_line)
+            setup(home, "reset", "clock.tooltip")
+    # the typeface cannot get out of the style either
+    eq("clock-font-with-a-brace-is-refused", 2, run(home, "set", "clock.font", "x}{")[0])
+    # reset the whole part: the digits again
+    setup(home, "reset", "clock")
+    eq("clock-reset-gives-the-digits-back", "stacked", run(home, "get", "clock.layout")[1].strip())
+
+
+def rail_restart_tests():
+    home = fresh_home("restart")
+    setup(home, "apply")
+    clear_calls()
+    # in a desktop: the rail goes, and when it is gone a new one starts (the old one must not be signalled to read again)
+    setup(home, "set", "clock.layout", "round", session=True)
+    text = calls()
+    has("restart-stops-the-rail", text, r"^pkill -u [0-9]+ -x waybar$")
+    has("restart-waits-until-it-is-gone", text, r"^pkill -u [0-9]+ -0 -x waybar$")
+    has("restart-starts-a-new-rail", text, r"^waybar $")
+    lacks("restart-does-not-signal-the-old-rail", text, r"-USR2")
+    order = [m.group(0) for m in re.finditer(r"^(pkill -u [0-9]+ -x waybar|pkill -u [0-9]+ -0 -x waybar|waybar )$", text, re.M)]
+    eq("restart-order", ["pkill", "pkill", "waybar"], [line.split()[0] for line in order])
+    ok("restart-stops-first", order and order[0].endswith("-x waybar") and " -0 " not in order[0], order)
+    # a change that does not touch the rail does not restart it
+    clear_calls()
+    setup(home, "set", "launcher.width", "60", session=True)
+    lacks("restart-only-when-the-rail-changed", calls(), r"waybar")
+    # no rail running: nothing is started (the look tool does not open a rail that was not there)
+    clear_calls()
+    setup(home, "set", "clock.layout", "card", session=True, extra={"FAKE_NO_RAIL": "1"})
+    lacks("restart-no-rail-no-new-rail", calls(), r"^waybar $")
+    lacks("restart-no-rail-no-signal", calls(), r"-USR2")
+    # a programme run from a console (no desktop): the rail is only told to read its files again
+    clear_calls()
+    setup(home, "set", "clock.layout", "line")
+    has("no-desktop-the-rail-is-told-to-read-again", calls(), r"^pkill -u [0-9]+ -USR2 -x waybar$")
+    lacks("no-desktop-no-new-rail", calls(), r"^waybar $")
 
 
 def program_tests():
@@ -1990,7 +2130,7 @@ def login_tests():
 def main():
     began = time.time()
     for part in (registry_tests, template_tests, preset_tests, value_tests, resolution_tests, injection_tests, usage_tests, show_tests,
-                 change_tests, apply_tests, look_tests, rail_tests, clock_tests, program_tests, wallpaper_tests, undo_tests, share_tests,
+                 change_tests, apply_tests, look_tests, rail_tests, clock_tests, clock_design_tests, rail_restart_tests, program_tests, wallpaper_tests, undo_tests, share_tests,
                  custom_tests, start_tests, refresh_tests, check_tests, concurrency_tests, render_tests, root_tests, login_tests):
         try:
             part()

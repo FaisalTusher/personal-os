@@ -114,10 +114,12 @@
   },
   "clock#hour": {
     "format": "{:%H}",
-    "tooltip-format": "{:%A, %d %B %Y}"
+    "tooltip-format": "{:%A, %d %B %Y}",
+    "on-click": "personal-os-run personal-os-settings clock"
   },
   "clock#minute": {
     "format": "{:%M}",
-    "tooltip-format": "{:%A, %d %B %Y}"
+    "tooltip-format": "{:%A, %d %B %Y}",
+    "on-click": "personal-os-run personal-os-settings clock"
   }
 }

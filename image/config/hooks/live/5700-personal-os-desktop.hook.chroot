@@ -9,7 +9,7 @@ stop() {
 }
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
-         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm; do
+         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
@@ -34,6 +34,19 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango' ||
   stop "Python cannot load the GTK toolkit (packages python3-gi and gir1.2-gtk-3.0)."
 python3 /usr/local/bin/personal-os-settings --help >/dev/null || stop "the Settings program does not run."
 python3 /usr/local/bin/personal-os-tasks --help >/dev/null || stop "the Apps and memory program does not run."
+
+# The round watch of the clock is a picture that a small program draws and the rail shows: the program has to make one,
+# and the toolkit has to be able to read it (the package librsvg2-common).
+/usr/local/bin/personal-os-clockface svg --at 10:10:30 | python3 -c 'import sys
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+loader.write(sys.stdin.buffer.read())
+loader.close()
+pixbuf = loader.get_pixbuf()
+sys.exit(0 if pixbuf is not None and pixbuf.get_width() > 0 else 1)' ||
+  stop "the toolkit cannot read the picture of the watch (the program personal-os-clockface and the package librsvg2-common)."
 
 # The look: personal-os-look makes the desktop's settings files (rail, launcher, notifications, terminal,
 # lock screen, window theme, programs' style) from the templates and looks it ships with. The templates
