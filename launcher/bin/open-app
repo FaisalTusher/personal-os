@@ -41,6 +41,7 @@ DOTNET_ONLY=0
 NOTE=
 LASTSAY=
 BUSYPID=
+MENUPID=
 EXTRA=
 LAYER=none
 LAYERNAME=
@@ -59,9 +60,10 @@ usage() {
 Usage: $PROG [options] [--] FILE [WORDS...]
 
 Opens FILE with the right layer: programs made for Personal OS (native),
-.exe and .msi files (Wine), .app programs (Darling), .apk phone apps
-(Waydroid), or, for a disc image (.iso), a virtual PC. WORDS after the
-file are given to the program (a .exe program or a native one).
+.exe and .msi files and shortcuts of installed PC programs (.lnk, Wine),
+.app programs (Darling), .apk phone apps (Waydroid), or, for a disc image
+(.iso), a virtual PC. WORDS after the file are given to the program (a .exe
+program or a native one).
 
   --detect       print the detected file type and stop
   --detect-dotnet
@@ -153,6 +155,9 @@ detect() {
       if [ "$(hex "$f" 0 8)" = 213c617263683e0a ] && has_ext "$f" deb; then
         echo native-deb; return
       fi ;;
+    4c000000)
+      # a shortcut file (.lnk): its header is 76 bytes long and holds the shortcut class's number
+      if has_ext "$f" lnk && [ "$(hex "$f" 0 20)" = 4c0000000114020000000000c000000000000046 ]; then echo lnk; return; fi ;;
     d0cf11e0)
       if has_ext "$f" msi; then echo msi; return; fi ;;
     504b0304)
@@ -234,6 +239,12 @@ plan() {
     msi)
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
       CMDSTR="wine msiexec /i $(quote "$file")" ;;
+    lnk)
+      # the shortcut of an installed PC program (the Start menu entries of the .exe drive lead here): Wine's own
+      # "start" reads it and starts what it names. /wait: this program then lasts as long as the PC program
+      # does and can say so when that ends at once (quick_stop), as it does for a .exe file
+      LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
+      CMDSTR="wine start /wait /unix $(quote "$file")" ;;
     bat)
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
       CMDSTR="wine cmd /c $(quote "$file")" ;;
@@ -454,6 +465,47 @@ quick_stop() {
       personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" >/dev/null 2>&1 || true
     fi
   fi
+}
+
+# lnk_target FILE -> prints the file of the program that the shortcut FILE starts, when it can be told (the shortcuts
+# that Wine's shell makes say where their program is). The answer is used to see whether the program is a .NET program.
+lnk_target() {
+  command -v personal-os-pc-menu >/dev/null 2>&1 || return 0
+  personal-os-pc-menu target "$1" 2>/dev/null || true
+}
+
+# The Start menu of the PC programs that were installed in the .exe drive (see personal-os-pc-menu): made again each
+# time a PC program has ended, because that is when an installer is done, and now and then while one runs, because an
+# installer that starts the new program at its end (most of them ask for that) would otherwise leave the menu without
+# it until that program is closed. Not for a program that runs outside the sandbox: it does not use the .exe drive.
+pc_menu_update() {
+  [ "$NOSANDBOX" -eq 0 ] || return 0
+  command -v personal-os-pc-menu >/dev/null 2>&1 || return 0
+  personal-os-pc-menu update --notify >/dev/null 2>&1 || true
+}
+
+pc_menu_watch_start() {
+  MENUPID=
+  [ "$NOSANDBOX" -eq 0 ] || return 0
+  command -v personal-os-pc-menu >/dev/null 2>&1 || return 0
+  _pm_me=$$
+  (
+    _pm_n=0
+    while kill -0 "$_pm_me" 2>/dev/null; do
+      sleep 1
+      _pm_n=$((_pm_n + 1))
+      if [ "$_pm_n" -ge "${PERSONAL_OS_MENU_SECONDS:-15}" ]; then
+        _pm_n=0
+        personal-os-pc-menu update --notify
+      fi
+    done
+  ) >/dev/null 2>&1 </dev/null &
+  MENUPID=$!
+}
+
+pc_menu_watch_stop() {
+  if [ -n "$MENUPID" ]; then kill "$MENUPID" 2>/dev/null || true; fi
+  MENUPID=
 }
 
 # Free-memory floor per layer, in MB. Rough starting values, to be measured.
@@ -746,8 +798,12 @@ if [ "$DETECT_ONLY" -eq 1 ]; then
   exit 0
 fi
 
+# The file to look at for ".NET": the file itself, or the program that a shortcut starts (none when that is not known).
+NETFILE=$ABS
+if [ "$KIND" = lnk ]; then NETFILE=$(lnk_target "$ABS"); fi
+
 if [ "$DOTNET_ONLY" -eq 1 ]; then
-  if needs_dotnet "$ABS"; then echo dotnet; else echo native; fi
+  if [ -n "$NETFILE" ] && needs_dotnet "$NETFILE"; then echo dotnet; else echo native; fi
   exit 0
 fi
 
@@ -801,7 +857,7 @@ fi
 
 if [ "$DRY" -eq 1 ]; then
   [ -z "$PREPSTR" ] || printf '%s\n' "$PREPSTR"
-  if [ "$LAYER" = wine ] && [ "$NOSANDBOX" -eq 0 ] && needs_dotnet "$ABS" && ! mono_in_drive; then
+  if [ "$LAYER" = wine ] && [ "$NOSANDBOX" -eq 0 ] && [ -n "$NETFILE" ] && needs_dotnet "$NETFILE" && ! mono_in_drive; then
     printf '%s\n' '# a .NET program: Wine Mono is put into the .exe drive first, once'
   fi
   printf '%s\n' "$CMDSTR"
@@ -829,11 +885,15 @@ if [ "$LAYER" = wine ]; then
   # Database") say nothing a person can use. They come from Wine's debugger, the program winedbg.exe; with
   # that switched off a program that cannot go on simply ends, and this program says so in its own words
   # (see quick_stop below). Checked in the cloud with a program that always crashes (desktop/tests/exe-check.sh).
-  WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d"
+  # The same for winemenubuilder.exe, the program that makes menu entries of the host computer for the shortcuts that
+  # an installer makes. Here it can do nothing that stays (the sandbox keeps the person's home folder away), it takes
+  # seconds and memory for each shortcut, and the Start menu of the PC programs is made from the shortcuts
+  # themselves (personal-os-pc-menu).
+  WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d;winemenubuilder.exe=d"
   export WINEDLLOVERRIDES
   if [ "$NOSANDBOX" -eq 0 ]; then
     prepare_exe || stop 5
-    if needs_dotnet "$ABS"; then ensure_mono; fi
+    if [ -n "$NETFILE" ] && needs_dotnet "$NETFILE"; then ensure_mono; fi
   fi
 fi
 
@@ -856,9 +916,12 @@ fi
 if [ "$LAYER" = wine ]; then
   # Not "exec": this program waits, to be able to say so when a PC program stops at once.
   _started=$(up_seconds)
+  pc_menu_watch_start
   # shellcheck disable=SC2086
   eval "$RUNNER$CMDSTR"
   _code=$?
+  pc_menu_watch_stop
+  pc_menu_update
   quick_stop "$_code" $(( $(up_seconds) - _started ))
   exit "$_code"
 fi

@@ -173,7 +173,7 @@ echo "the sandbox works in this container: $SANDBOX_WORKS"
 # how long the steps of starting a program take (making the drive, copying it, the starts): exe-speed-check.sh, first,
 # while nothing else runs on this computer
 SPEED_SCREEN=:77 SPEED_OUT="$OUT/speed" DL="$DL" SANDBOX="$SANDBOX" SANDBOX_WORKS="$SANDBOX_WORKS" \
-  sh "$REPO/desktop/tests/exe-speed-check.sh" 2>&1 || echo "the speed measures did not finish"
+  timeout -k 20 900 sh "$REPO/desktop/tests/exe-speed-check.sh" 2>&1 || echo "the speed measures did not finish (or took more than 15 minutes and were stopped: the checks that follow must not wait for them)"
 pkill -u tester >/dev/null 2>&1
 sleep 1
 
@@ -215,6 +215,122 @@ if [ -s "$DL/rufus-4.16.exe" ]; then
   grep -E "^[0-9a-f]+:(err|fixme):" "$work/diag.log" | cut -c 1-200 | tail -n 25
   echo "the last 12 libraries loaded:"
   grep "loaddll:build_module\|Loaded " "$work/diag.log" | cut -c 1-160 | tail -n 12
+fi
+
+# ---- a program that was "installed": the shortcut that Wine's own shell writes, and the Start menu that is made from it ---------------
+# The Start menu of the PC programs (launcher/bin/personal-os-pc-menu) reads the shortcuts (.lnk) that an installer leaves in the .exe
+# drive. This makes them the way an installer does (through the shell's own shortcut object), with Wine's own shell, and prints what
+# the program makes of them and whether Wine's "start" opens one (what open-app does with a shortcut).
+echo "--- the Start menu of the PC programs: shortcuts as Wine's own shell writes them"
+if [ -s "$DL/plain-window.exe" ]; then
+  cat > "$DL/mklink.c" <<'EOF'
+#define COBJMACROS
+#include <windows.h>
+#include <shlobj.h>
+#include <stdio.h>
+/* mklink TARGET LINKFILE [DESCRIPTION [WORKDIR]]: a shortcut, made the way an installer makes one */
+int wmain(int argc, wchar_t **argv) {
+  IShellLinkW *sl = NULL;
+  IPersistFile *pf = NULL;
+  HRESULT hr;
+  if (argc < 3) return 1;
+  CoInitialize(NULL);
+  hr = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&sl);
+  if (FAILED(hr)) { printf("no shell link object: %lx\n", (unsigned long)hr); return 2; }
+  hr = IShellLinkW_SetPath(sl, argv[1]);
+  if (FAILED(hr)) { printf("SetPath: %lx\n", (unsigned long)hr); return 3; }
+  if (argc > 3 && argv[3][0]) IShellLinkW_SetDescription(sl, argv[3]);
+  if (argc > 4 && argv[4][0]) IShellLinkW_SetWorkingDirectory(sl, argv[4]);
+  hr = IShellLinkW_QueryInterface(sl, &IID_IPersistFile, (void **)&pf);
+  if (FAILED(hr)) { printf("no IPersistFile: %lx\n", (unsigned long)hr); return 4; }
+  hr = IPersistFile_Save(pf, argv[2], TRUE);
+  if (FAILED(hr)) { printf("Save: %lx\n", (unsigned long)hr); return 5; }
+  IPersistFile_Release(pf);
+  IShellLinkW_Release(sl);
+  CoUninitialize();
+  return 0;
+}
+EOF
+  if x86_64-w64-mingw32-gcc -municode -mconsole -O1 -o "$DL/mklink.exe" "$DL/mklink.c" -lole32 -luuid 2>/tmp/mingw-link.log; then
+    echo "  made mklink.exe"
+  else
+    echo "  mklink.exe was NOT made"; head -n 8 /tmp/mingw-link.log
+  fi
+fi
+if [ -s "$DL/mklink.exe" ] && [ -s "$DL/plain-window.exe" ]; then
+  work=$OUT/menu
+  mkdir -p "$work/home" "$work/drive" "$work/apps"
+  chown -R tester "$work"
+  su tester -c "HOME=$work/home WINEPREFIX=$work/drive DISPLAY=:77 WINEDLLOVERRIDES='mscoree=d;mshtml=d' WINEDEBUG=-all timeout 180 wineboot --init" >/dev/null 2>&1
+  D=$work/drive/drive_c
+  START="$D/ProgramData/Microsoft/Windows/Start Menu/Programs/Test Program"
+  # the program that was "installed": in its own folder of the drive, with its folder in the Start menu (as an installer makes them)
+  mkdir -p "$D/Program Files/Test Program" "$START"
+  cp "$DL/plain-window.exe" "$D/Program Files/Test Program/Test Program.exe"
+  cp "$DL/mklink.exe" "$D/mklink.exe"
+  printf 'read me\n' > "$D/Program Files/Test Program/readme.txt"
+  chown -R tester "$work"
+  make_link() { # TARGET LINKFILE DESCRIPTION WORKDIR (all of them paths as a PC program writes them)
+    {
+      printf '#!/bin/sh\nexport HOME=%s WINEPREFIX=%s DISPLAY=:77 WINEDEBUG=-all\n' "$work/home" "$work/drive"
+      printf "exec timeout 60 wine 'C:\\\\mklink.exe' '%s' '%s' '%s' '%s'\n" "$1" "$2" "$3" "$4"
+    } > "$work/mk.sh"
+    chmod 755 "$work/mk.sh"
+    su tester -c "sh $work/mk.sh" 2>&1 | head -n 5 | sed 's/^/    mklink said: /'
+  }
+  make_link 'C:\Program Files\Test Program\Test Program.exe' 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Test Program\Test Program.lnk' 'A test program' 'C:\Program Files\Test Program'
+  make_link 'C:\windows\system32\notepad.exe' 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Test Program\Notepad.lnk' 'The drive notepad' ''
+  make_link 'C:\Program Files\Test Program\Test Program.exe' 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Test Program\Uninstall Test Program.lnk' 'Take it away' ''
+  make_link 'C:\Program Files\Test Program\readme.txt' 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Test Program\Test Program Readme.lnk' 'Read it' ''
+  echo "the shortcuts that Wine's shell wrote:"
+  find "$D/ProgramData/Microsoft/Windows/Start Menu" -name '*.lnk' | sort | while read -r f; do echo "  ${f#"$D"/}: $(wc -c < "$f") bytes"; done
+  LNK="$START/Test Program.lnk"
+  if [ -s "$LNK" ]; then
+    echo "the first 160 bytes of Test Program.lnk (hex, then the signs):"
+    od -An -tx1z -w16 -N 160 "$LNK" | sed 's/^/    /'
+    if command -v strings >/dev/null 2>&1; then
+      echo "the strings of it (one byte each, then two bytes each):"
+      strings -n 4 "$LNK" | head -n 8 | sed 's/^/    /'
+      strings -n 4 -e l "$LNK" | head -n 8 | sed 's/^/    /'
+    fi
+  fi
+  cat > "$work/menu.sh" <<EOF
+#!/bin/sh
+export HOME=$work/home XDG_DATA_HOME=$work/home/.local/share PERSONAL_OS_PC_DRIVE=$work/drive PERSONAL_OS_PC_APPLICATIONS=$work/apps PERSONAL_OS_NO_NOTICE=1
+exec python3 $REPO/launcher/bin/personal-os-pc-menu "\$@"
+EOF
+  chmod 755 "$work/menu.sh"
+  menu() { su tester -c "sh $work/menu.sh $*" 2>&1; }
+  echo "what the program lists (id|name|shortcut|program):"
+  menu list | sed 's/^/    /'
+  echo "update: $(menu update)"
+  names=$(for f in "$work"/apps/*.desktop; do [ -f "$f" ] && sed -n 's/^Name=//p' "$f"; done | sort | tr '\n' '|')
+  echo "RESULT menu-entries: ${names:-none}"
+  for f in "$work"/apps/*.desktop; do
+    [ -f "$f" ] || continue
+    echo "  entry ${f##*/}:"; sed 's/^/      /' "$f"
+  done
+  echo "RESULT menu-target: $(menu target "'$LNK'")"
+  # opening it the way open-app does: Wine's own "start", which waits for the program (a window of the program must appear)
+  cat > "$work/start.sh" <<EOF
+#!/bin/sh
+export HOME=$work/home WINEPREFIX=$work/drive DISPLAY=:77 WINEDEBUG=-all
+exec timeout 40 wine start /wait /unix "$LNK"
+EOF
+  chmod 755 "$work/start.sh"
+  su tester -c "sh $work/start.sh" >"$work/start.log" 2>&1 &
+  starter=$!
+  sleep 14
+  windows=$(DISPLAY=:77 xdotool search --onlyvisible --name '.' 2>/dev/null | while read -r w; do
+    printf '[%s] ' "$(DISPLAY=:77 xdotool getwindowname "$w" 2>/dev/null | cut -c 1-50)"; done)
+  if kill -0 "$starter" 2>/dev/null; then waiting=yes; else waiting=no; fi
+  echo "RESULT start-shortcut: start still waiting after 14 s: $waiting; windows: ${windows:-none}"
+  head -n 5 "$work/start.log" | cut -c 1-190 | sed 's/^/    start said: /'
+  pkill -u tester >/dev/null 2>&1
+  wait "$starter" 2>/dev/null
+  sleep 1
+else
+  echo "  (the shortcut maker was not made, so this part was not tried)"
 fi
 
 # ---- the crash windows, switched off in different ways -------------------------------------------------------------------

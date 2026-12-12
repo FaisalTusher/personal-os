@@ -1519,6 +1519,16 @@ def start_bluetooth():
     quiet(["personal-os-bluetooth", "restore"], wait=False)
 
 
+def start_pc_menu():
+    """The Start menu of the PC programs that were installed in the .exe drive (personal-os-pc-menu update): made again
+    at the start of a session, for the programs that were installed before (open-app makes it again whenever a PC
+    program ends). In the background, only in a desktop, and nothing happens where the program is not there or there
+    is no .exe drive."""
+    if not in_session() or not shutil.which("personal-os-pc-menu"):
+        return
+    quiet(["personal-os-pc-menu", "update"], wait=False)
+
+
 def start_browser_offer():
     """The offer to add Google Chrome (personal-os-browser --offer): it waits for the network and a quiet moment, asks
     once, and asks again after a week when the answer was "Not now". It does nothing in the live session, on a computer
@@ -2021,6 +2031,7 @@ def cmd_start(_args):
     start_idle(values)
     start_battery_watch()
     start_bluetooth()
+    start_pc_menu()
     start_browser_offer()
     return 0
 

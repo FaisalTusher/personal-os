@@ -853,6 +853,19 @@ done
 check usb-entry-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$USBENTRY")"
 check usb-hook-checks-the-programs yes "$(grep -q 'personal-os-usb personal-os-usb-write' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
   grep -q 'personal-os-usb.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+# the Start menu of the PC programs that were installed in the .exe drive (personal-os-pc-menu; its checks of what it does are in
+# launcher/tests/pc-menu-test.py): the program, the picture its entries show, the image's own check of both
+PCMENU=$REPO/launcher/bin/personal-os-pc-menu
+check pc-menu-program-is-executable yes "$([ -x "$PCMENU" ] && echo yes || echo no)"
+check pc-menu-program-is-copied-with-the-launcher-programs 1 "$(grep -c 'cp "\$REPO"/launcher/bin/\* ' "$REPO/image/build.sh")"
+check_has pc-menu-entry-icon-is-ours "$(cat "$PCMENU")" '"Icon=personal-os-pc-program"'
+for size in 48 64 128; do
+  check "pc-menu-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-pc-program.png" ] && echo yes || echo no)"
+done
+check pc-menu-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$PCMENU")"
+check pc-menu-hook-checks-the-program yes "$(grep -q 'personal-os-pc-menu' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+  grep -q 'personal-os-pc-program.png' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check pc-menu-start-of-a-session-asks-for-it 1 "$(grep -c 'quiet(\["personal-os-pc-menu", "update"\], wait=False)' "$BIN/personal-os-look")"
 check wallpapers-are-copied 1 "$(grep -c 'desktop/data/wallpapers/\*.jpg' "$REPO/image/build.sh")"
 check_has wallpapers-are-checked-by-the-image-hook "$(cat "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot")" '^done < /usr/share/personal-os/wallpapers/index\.txt$'
 # the ready-made wallpapers: every picture the list names is there and is a picture, and no picture is left out of the list
@@ -2095,7 +2108,7 @@ check python-compiles "" "$(python3 -c 'import ast, sys
 for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
-  check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$REPO/launcher/bin/personal-os-pc-menu" "$REPO/launcher/tests/pc-menu-test.py" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"

@@ -1903,6 +1903,27 @@ def start_tests():
     run(home, "start", session=True)
     time.sleep(0.3)
     lacks("start-without-the-bluetooth-program-nothing", calls(), r"personal-os-bluetooth")
+    # the Start menu of the PC programs that were installed is made again once at the start of a desktop session, in the
+    # background, and not in a console or where the program is not installed
+    menubin = os.path.join(TMP, "menubin")
+    os.makedirs(menubin, exist_ok=True)
+    write(os.path.join(menubin, "personal-os-pc-menu"), '#!/bin/sh\necho "personal-os-pc-menu $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(menubin, "personal-os-pc-menu"), 0o755)
+    with_menu = {"PATH": menubin + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_menu)
+    ok("start-makes-the-pc-programs-menu-in-a-session", wait_for_call(r"^personal-os-pc-menu update$"), calls())
+    clear_calls()
+    run(home, "start", extra=with_menu)
+    time.sleep(0.3)
+    lacks("start-without-a-desktop-no-pc-programs-menu", calls(), r"personal-os-pc-menu")
+    clear_calls()
+    run(home, "start", session=True)
+    time.sleep(0.3)
+    lacks("start-without-the-menu-program-nothing", calls(), r"personal-os-pc-menu")
+    clear_calls()
+    run(home, "start", session=True, extra={"PERSONAL_OS_CMDLINE": live, **with_menu})
+    ok("start-in-the-live-session-makes-the-menu-too", wait_for_call(r"^personal-os-pc-menu update$"), calls())
     # a wallpaper chosen is the one shown
     setup(home, "reset", "lock.timeout")
     setup(home, "wallpaper", MINE_PNG)
