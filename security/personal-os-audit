@@ -298,6 +298,20 @@ check_boot() {
 
 # ---- packages -------------------------------------------------------------
 
+# Is a package installed, according to the package database of the tree? 0: yes, 1: no, 2: there is no database.
+package_state() {
+  _st=$(p /var/lib/dpkg/status)
+  [ -f "$_st" ] || return 2
+  awk -v want="$1" 'BEGIN { RS = ""; FS = "\n" }
+    { n = ""; s = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^Package: /) n = substr($i, 10)
+        else if ($i ~ /^Status: /) s = substr($i, 9)
+      }
+      if (n == want && s ~ /install ok installed/) found = 1 }
+    END { exit found ? 0 : 1 }' "$_st"
+}
+
 check_packages() {
   st=$(p /var/lib/dpkg/status)
   if [ ! -f "$st" ]; then
@@ -874,6 +888,7 @@ check_installer() {
   if is_image; then
     lacking=
     for tool in mkfs.ext4:e2fsprogs e2fsck:e2fsprogs mkfs.fat:dosfstools sfdisk:fdisk rsync:rsync \
+                wipefs:util-linux lsblk:util-linux blkid:util-linux udevadm:udev \
                 unsquashfs:squashfs-tools grub-install:grub2-common update-initramfs:initramfs-tools; do
       found=0
       for dir in /usr/sbin /usr/bin /sbin /bin; do
@@ -917,6 +932,31 @@ check_installer() {
     else
       pass INSTALLER "the installer's first page has no link buttons"
     fi
+    # The page about drives and the disk step of its own, when the settings name them. Without their files the
+    # installer stops at an empty page or with "Bad main script file"; the page keeps its choice in a file, with
+    # Qt's settings module.
+    if grep -Eq 'notesqml@drives|personal-os-disk' "$settings"; then
+      lacking=
+      for f in "/etc/calamares/branding/$brand/drives.qml" /etc/calamares/modules/drives.conf \
+               /usr/lib/calamares/modules/personal-os-disk/main.py /usr/lib/calamares/modules/personal-os-disk/module.desc; do
+        [ -s "$(p "$f")" ] || lacking="$lacking ${f##*/}"
+      done
+      grep -Eq '^[[:space:]]*-[[:space:]]*id:[[:space:]]*drives[[:space:]]*$' "$settings" ||
+        lacking="$lacking (the instance named drives in settings.conf)"
+      if [ -z "$lacking" ]; then
+        pass INSTALLER "the page about drives and the installer's disk step are complete"
+      else
+        fail INSTALLER "the installer cannot show the page about drives or run its disk step, these are missing:$lacking"
+      fi
+      if is_image; then
+        package_state qml6-module-qtcore
+        case $? in
+          0) pass INSTALLER "the page about drives can keep its choice (Qt's settings module is installed)" ;;
+          1) fail INSTALLER "the page about drives cannot keep its choice: qml6-module-qtcore is not installed" ;;
+          *) skip INSTALLER "Qt's settings module for the page about drives is not checked (no package database in this tree)" ;;
+        esac
+      fi
+    fi
   else
     skip INSTALLER "the installer's look and first page are not checked here (their settings come with a package)"
   fi
@@ -947,7 +987,7 @@ check_disk() {
       skip DISK "could not tell which disk the system is on"
       return 0 ;;
   esac
-  warn DISK "the system disk is not encrypted: whoever takes this computer or its disk can read everything on it (encryption is chosen in the installer)"
+  warn DISK "the system disk is not encrypted: whoever takes this computer or its disk can read everything on it (the installer's simple page about drives does not offer encryption)"
 }
 
 # ---- what the running system is really doing -----------------------------

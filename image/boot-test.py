@@ -21,17 +21,23 @@ text version of each is printed.
 If a start never reaches the desktop, the image is started once more with its
 messages sent to the serial port, and the last of them are printed.
 
-Then comes the install test (UEFI with Secure Boot, an empty 24 GB disk): the
-image's own installer is started from the live session and operated like a
-person would, by reading its window (with tesseract) and clicking and typing:
-default answers, "Erase disk", one account. The PC restarts from the disk,
-the test logs in at the text prompt, waits for the desktop and checks the
-installed system from inside: that the live session's user, automatic login,
-password-free sudo and the installer are gone, the first-start hardening ran,
-the audit, updates, browser and sandbox.
+Then come two install tests, each on an empty 24 GB disk: "install" on a UEFI
+PC with Secure Boot, and "install-bios" on an older PC. The image's own
+installer is started from the live session and operated like a person would,
+by reading its window (with tesseract) and clicking and typing: the default
+answers, the installer's page for drives (on the UEFI PC the switch for a
+separate drive D: is pressed, on the older PC the disk is left whole as drive
+C:), one account. The PC restarts from the disk, the test logs in at the text
+prompt, waits for the desktop and checks the installed system from inside: that
+the live session's user, automatic login, password-free sudo and the installer
+are gone, the first-start hardening ran, what the installation left on the
+disk (the table, the drives, their sizes, where /home is), the audit, updates,
+browser and sandbox. Only the UEFI installation goes on to the longer tests of
+the screen lock, the apps and the rest; the older PC's is read for the layout
+and the report.
 
 The environment variable BOOT_TESTS can name the parts to run, for example
-BOOT_TESTS="install" (default: "uefi bios install").
+BOOT_TESTS="install" (default: "uefi bios install install-bios").
 
 Exit status: 0 everything expected was seen, 1 something was not, 2 usage.
 
