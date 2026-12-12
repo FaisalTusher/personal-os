@@ -3417,6 +3417,49 @@ for name, options in (("plain", {}), ("button word not read", {"read_button": Fa
         "seen" if getattr(installer, "slide_seen", False) else "not seen",
         " ".join("%s x%d" % (c, installer.clicks.count(c)) for c in dict.fromkeys(installer.clicks))))
 
+# The Restart button of the login screen, tried against a made-up PC: it restarts at once and the PC is back at its login
+# screen after 3 seconds (less than two readings of the screen take), after 10, after 60; it never comes back; it does nothing;
+# it says that it did not work; the screen shows no login screen at the start.
+def words(*texts):
+    return [(text, 10 * i, 5, 8 * len(text), 12, (2, "1", "1", str(i // 2))) for i, text in enumerate(texts)]
+
+login = words("Personal", "OS", "tester", "Passfword", "00:34", "", "Restart", "", "Shut", "down")
+
+class Restarter:
+    def __init__(self, mode, dark=10):
+        self.mode, self.dark, self.out, self.clicks, self.resets, self.reset_at = mode, dark, "/tmp", 0, 0, None
+    def screen(self, label):
+        if self.mode == "says it failed" and self.clicks:
+            return (1, 1, b"failed")
+        if self.mode == "no login screen":
+            return (1, 1, b"black")
+        gone = self.reset_at is not None and clock[0] - self.reset_at < self.dark
+        return (1, 1, b"dark" if gone else b"login")
+    def click(self, x, y, width, height, twice=False):
+        self.clicks += 1
+        if self.mode == "restarts" and self.reset_at is None:
+            self.reset_at = clock[0] + 0.4
+    def guest_resets(self):
+        return 1 if self.reset_at is not None and clock[0] >= self.reset_at else 0
+
+def reading(width, height, pixels, folder=None):
+    if pixels == b"login":
+        return login
+    if pixels == b"failed":
+        return words("Personal", "OS", "tester", "Restart", "Shut", "down", "That", "did not work")
+    return words("BdsDxe:", "starting", "Boot0004") if pixels == b"dark" else words("nothing")
+
+bt.read_twice = reading
+bt.show = lambda *a, **k: None
+for name, mode, dark in (("restarts, back after 10 seconds", "restarts", 10), ("restarts, back after 3 seconds", "restarts", 3),
+                         ("restarts, back after 60 seconds", "restarts", 60), ("restarts, never comes back", "restarts", 10 ** 6),
+                         ("does nothing", "does nothing", 10), ("says that it did not work", "says it failed", 10),
+                         ("no login screen", "no login screen", 10)):
+    pc = Restarter(mode, dark)
+    clock[0] = 0.0
+    problems = bt.login_power_test(pc, 1, "t-")
+    print("restart button, %s: %s | clicks %d" % (name, "; ".join(problems) if problems else "ok", pc.clicks))
+
 good = """kernel: 6.12.63+deb13-amd64  firmware: uefi
 started from: /dev/vda2 ext4  live words on the command line: 0
 drive layout: table gpt; mounts / /dev/sda2 ext4;/boot/efi /dev/sda1 vfat;/home /dev/sda3 ext4;
@@ -3470,7 +3513,7 @@ update notice unit: enabled
 update settings of the image: MODE=auto SECURITY=yes 
 update timer times: { OnCalendar=*-*-* 03:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }
 polkit, for the person at the screen: Update now exit 0; changing the update settings exit 3; session: Active=yes Remote=no Type=wayland 
-polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting exit 3
+polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting with others logged in exit 3
 notices program running: 1
 update package: installed 0.2.0
 update client says: No check has been made yet.
@@ -3551,9 +3594,9 @@ for what, old, new in (
         ("login screen may not shut down", "shut down exit 0;", "shut down exit 3;"),
         ("login screen may not restart with others logged in", "others logged in exit 0;", "others logged in exit 3;"),
         ("login screen manages the services", "services exit 3;", "services exit 0;"),
-        ("another account restarts", "another account restarting exit 3", "another account restarting exit 0"),
-        ("login screen's polkit not tried", "polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting exit 3\n", "polkit, for the login screen's account: not tried (no pkcheck, setpriv or account)\n"),
-        ("login screen's polkit silent", "polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting exit 3\n", ""),
+        ("another account restarts", "another account restarting with others logged in exit 3", "another account restarting with others logged in exit 0"),
+        ("login screen's polkit not tried", "polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting with others logged in exit 3\n", "polkit, for the login screen's account: not tried (no pkcheck, setpriv or account)\n"),
+        ("login screen's polkit silent", "polkit, for the login screen's account: restart exit 0; shut down exit 0; restart with others logged in exit 0; managing the system's services exit 3; another account restarting with others logged in exit 3\n", ""),
         ("no notices program", "notices program running: 1", "notices program running: 0"),
         ("no version kept for going back", "personal-os_0.2.0_all.deb\n", "\n"),
         ("installer back after an update", "the installer after the install: files back: 0", "the installer after the install: files back: 3"),
@@ -3639,6 +3682,20 @@ clicks do nothing: ['the installer stayed on one page (its text is above)'] | co
 a drive D is wanted: ok | copying took 66 | typed True | drive D on | slide seen | next x7 switch x1
 a drive D is wanted, buttons want two clicks: ok | copying took 3 | typed True | drive D on | slide not seen | next x14 key x7 switch x1
 a drive D is wanted, the switch does not react: [\"the switch for a drive D on the installer's page about drives could not be pressed\"] | copying took None | typed False | drive D off | slide not seen | next x3 switch x5
+the PC restarted by itself within 3 seconds after the two presses of Restart
+the login screen was back 11 seconds after the PC restarted
+restart button, restarts, back after 10 seconds: ok | clicks 1
+the PC restarted by itself within 3 seconds after the two presses of Restart
+the login screen was back 7 seconds after the PC restarted
+restart button, restarts, back after 3 seconds: ok | clicks 1
+the PC restarted by itself within 3 seconds after the two presses of Restart
+the login screen was back 59 seconds after the PC restarted
+restart button, restarts, back after 60 seconds: ok | clicks 1
+the PC restarted by itself within 3 seconds after the two presses of Restart
+restart button, restarts, never comes back: the PC went down after the Restart button of the login screen, but did not come back to a login screen | clicks 1
+restart button, does nothing: two presses of the Restart button of the login screen did not restart the PC (150 seconds later the PC had not reset itself) | clicks 1
+restart button, says that it did not work: the Restart button of the login screen did not restart the PC: That did not work | clicks 1
+restart button, no login screen: the Restart button of the login screen was not found on the screen | clicks 0
 installed, good: []
 drives: no GPT table: the disk of a PC with UEFI does not have a GPT table: dos
 drives: D is not /home: the drives are not mounted as asked (boot partition, C, D as /home): / /dev/sda2 ext4;/boot/efi /dev/sda1 vfat;

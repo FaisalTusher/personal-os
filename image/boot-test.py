@@ -1824,7 +1824,9 @@ else
 fi
 # What polkit answers for the account of the login screen (a process of it, made here for the question): restarting
 # and shutting down need no password, whatever else it asks of the login service or the system does, and another
-# account gets no such leave.
+# account gets no such leave. (These test processes are started from the person's terminal, so they belong to the
+# person's active session, and for them plain restarting and shutting down need no password anyway. Restarting while
+# others are logged in does need one, for everybody, until the rule says otherwise, and that is what tells the two accounts apart.)
 if command -v pkcheck >/dev/null 2>&1 && command -v setpriv >/dev/null 2>&1 && id _greetd >/dev/null 2>&1; then
   setpriv --reuid="$(id -u _greetd)" --regid="$(id -g _greetd)" --clear-groups sleep 40 &
   _gp=$!
@@ -1835,9 +1837,9 @@ if command -v pkcheck >/dev/null 2>&1 && command -v setpriv >/dev/null 2>&1 && i
   pkcheck --action-id org.freedesktop.login1.power-off --process "$_gp" >/dev/null 2>&1; _g2=$?
   pkcheck --action-id org.freedesktop.login1.reboot-multiple-sessions --process "$_gp" >/dev/null 2>&1; _g3=$?
   pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$_gp" >/dev/null 2>&1; _g4=$?
-  pkcheck --action-id org.freedesktop.login1.reboot --process "$_np" >/dev/null 2>&1; _g5=$?
+  pkcheck --action-id org.freedesktop.login1.reboot-multiple-sessions --process "$_np" >/dev/null 2>&1; _g5=$?
   kill "$_gp" "$_np" 2>/dev/null
-  echo "polkit, for the login screen's account: restart exit $_g1; shut down exit $_g2; restart with others logged in exit $_g3; managing the system's services exit $_g4; another account restarting exit $_g5"
+  echo "polkit, for the login screen's account: restart exit $_g1; shut down exit $_g2; restart with others logged in exit $_g3; managing the system's services exit $_g4; another account restarting with others logged in exit $_g5"
 else
   echo "polkit, for the login screen's account: not tried (no pkcheck, setpriv or account)"
 fi
@@ -2093,6 +2095,7 @@ class Machine:
         self.mon_path = os.path.join(out, name + ".monitor")
         self.qmp_path = os.path.join(out, name + ".qmp.monitor")
         self.qmp_sock, self.qmp_buffer = None, b""
+        self.resets = 0                         # resets that the PC itself asked for (a restart), as QEMU tells of them
         self.serial = os.path.join(out, name + "-serial.txt")
         disk = os.path.join(out, name + "-checks.img")
         with open(disk, "wb") as fh:
@@ -2188,6 +2191,8 @@ class Machine:
                     self.qmp_buffer += chunk
                 line, self.qmp_buffer = self.qmp_buffer.split(b"\n", 1)
                 answer = json.loads(line)
+                if answer.get("event") == "RESET" and (answer.get("data") or {}).get("guest"):
+                    self.resets += 1
                 if "event" not in answer:
                     return answer
         except (socket.timeout, ValueError):
@@ -2205,6 +2210,12 @@ class Machine:
             message["arguments"] = arguments
         self.qmp_sock.sendall(json.dumps(message).encode() + b"\n")
         return self._qmp_read()
+
+    def guest_resets(self):
+        """-> how many times the PC has reset itself (a restart that it asked for) since it started. QEMU tells of each with
+        an event on the second control line; the events that wait there are read with the answer to any question."""
+        self.qmp("query-status")
+        return self.resets
 
     def click(self, x, y, width, height, twice=False):
         """Move the pointer to a spot of the screen (in its own pixels), click, and
@@ -2594,7 +2605,7 @@ def judge_updates(report, whole=False):
                                     % (wanted, power))
             if not re.search(r"managing the system's services exit [1-9]", power):
                 problems.append("polkit lets the account of the login screen manage the system's services without a password: " + power)
-            if not re.search(r"another account restarting exit [1-9]", power):
+            if not re.search(r"another account restarting with others logged in exit [1-9]", power):
                 problems.append("polkit lets an account that is not the login screen's restart the computer without a password: " + power)
     skipped = line_of("update test: not run")
     if skipped:
@@ -2915,6 +2926,7 @@ def login_power_test(machine, slow, tag):
         print_picture(tag + "login-power-before", *shot, colour=True)
         return ["the Restart button of the login screen was not found on the screen"]
     print_picture(tag + "login-power-before", *shot, colour=True)
+    resets_before = machine.guest_resets()
     machine.click(where[0][0], where[0][1], shot[0], shot[1], twice=True)
     time.sleep(2)
     pressed = machine.screen(tag + "login-power-pressed")
@@ -2924,32 +2936,33 @@ def login_power_test(machine, slow, tag):
     refusal = [line for line in as_lines(said) if "did not work" in line.lower()]
     if refusal:
         return ["the Restart button of the login screen did not restart the PC: " + refusal[0][:160]]
+    # The PC restarts itself: QEMU tells of that with an event (it is also in the picture 2 seconds after the presses, the
+    # firmware's first lines). A virtual PC without much to stop and start is back at its login screen after about ten
+    # seconds, less than two readings of the screen take, so "the login screen went away" cannot be seen by looking.
     start = time.time()
-    went = None                             # seconds after the presses when the login screen was gone
-    away = beat = 0
+    went = None                             # seconds after the presses when the PC reset itself
+    beat = 0
     while True:
         time.sleep(1)
         beat += 1
         waited = time.time() - start
-        if went is None and waited > 150 * slow:
-            show("the screen long after the presses", machine.screen(tag + "login-power-no-restart"))
-            return ["two presses of the Restart button of the login screen did not restart the PC (150 seconds later "
-                    "the login screen was still there)"]
-        if went is not None and waited - went > 420 * slow:
+        if went is None:
+            if machine.guest_resets() > resets_before:
+                went = waited
+                print("the PC restarted by itself within %d seconds after the two presses of Restart" % (waited + 2), flush=True)
+            elif waited > 150 * slow:
+                show("the screen long after the presses", machine.screen(tag + "login-power-no-restart"))
+                return ["two presses of the Restart button of the login screen did not restart the PC (150 seconds later "
+                        "the PC had not reset itself)"]
+            continue
+        if waited - went > 420 * slow:
             show("the screen long after the restart", machine.screen(tag + "login-power-no-return"))
             return ["the PC went down after the Restart button of the login screen, but did not come back to a login screen"]
-        if beat % 4:
+        if beat % 4 or waited - went < 4:       # the first look comes when the old screen cannot be on the screen any more
             continue
-        now = machine.screen("")
-        looked = read_twice(*now, folder=machine.out)
-        here = login_screen(looked)
-        if went is None:
-            away = 0 if here else away + 1
-            if away >= 2:                   # gone for two looks in a row: not a word the reader missed
-                went = waited
-                print("the login screen went away %d seconds after the two presses of Restart" % waited, flush=True)
-        elif here:
-            print("the login screen was back %d seconds after it went away (the PC restarted)" % (waited - went), flush=True)
+        looked = read_twice(*machine.screen(""), folder=machine.out)
+        if login_screen(looked):
+            print("the login screen was back %d seconds after the PC restarted" % (waited - went), flush=True)
             time.sleep(3 * slow)
             return []
 
