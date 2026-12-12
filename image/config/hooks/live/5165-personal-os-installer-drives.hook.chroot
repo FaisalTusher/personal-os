@@ -1,0 +1,106 @@
+#!/bin/sh
+# Personal OS: the installer asks about drives on a page of its own (drives.qml) and sets them up with a
+# step of its own (personal-os-disk), instead of using Debian's partition page.
+#
+# Debian's settings file is changed here in place, a few lines of it, instead of being replaced by a
+# copy: when Debian changes the installer's steps, the image then gets Debian's new steps. What is done:
+#   1. in the pages ("show"), the partition page is replaced by the page about drives,
+#   2. in the work ("exec"), the partition step is replaced by our step,
+#   3. the page about drives is declared (an "instance" of the generic Qt Quick page),
+#   4. the installer asks "Install now?" before it changes the disk (the page about drives and
+#      the summary are the last things the person sees),
+#   5. the first page no longer asks for "storage": that check belonged to the partition page.
+# The build stops if a change did not take, or if Debian's file is not in the form this knows.
+
+set -eu
+
+conf=/etc/calamares/settings.conf
+welcome=/etc/calamares/modules/welcome.conf
+for f in "$conf" "$welcome" /etc/calamares/modules/drives.conf /etc/calamares/branding/personal-os/drives.qml \
+         /usr/lib/calamares/modules/personal-os-disk/module.desc /usr/lib/calamares/modules/personal-os-disk/main.py; do
+  if [ ! -s "$f" ]; then
+    echo "personal-os: the installer's drives page needs $f, and it is not in the image." >&2
+    exit 1
+  fi
+done
+
+python3 - "$conf" "$welcome" <<'PY'
+import re, sys
+
+conf, welcome = sys.argv[1:3]
+
+
+def fail(text):
+    sys.stderr.write("personal-os: " + text + "\n")
+    sys.exit(1)
+
+
+lines = open(conf, encoding="utf-8").read().split("\n")
+block, replaced, out = None, {"show": 0, "exec": 0}, []
+for line in lines:
+    m = re.match(r"^-\s+(show|exec):\s*$", line)
+    if m:
+        block = m.group(1)
+    elif re.match(r"^\S", line):
+        block = None
+    if block and re.match(r"^\s+-\s+partition\s*$", line):
+        indent = line[: len(line) - len(line.lstrip())]
+        line = indent + "- " + ("notesqml@drives" if block == "show" else "personal-os-disk")
+        replaced[block] += 1
+    out.append(line)
+if replaced != {"show": 1, "exec": 1}:
+    fail("Debian's installer settings do not have the partition page and step once each (%s): update this hook." % replaced)
+text = "\n".join(out)
+if re.search(r"^instances:", text, re.M):
+    fail("Debian's installer settings now have an instances list: update this hook.")
+if not re.search(r"^prompt-install:\s*(true|false)\s*$", text, re.M):
+    fail("Debian's installer settings have no prompt-install line: update this hook.")
+text = re.sub(r"^prompt-install:.*$", "prompt-install: true", text, flags=re.M)
+text = text.rstrip("\n") + "\n\ninstances:\n- id:       drives\n  module:   notesqml\n  config:   drives.conf\n"
+open(conf, "w", encoding="utf-8").write(text)
+
+# 5. the first page: no "storage" among the things it checks
+lines = open(welcome, encoding="utf-8").read().split("\n")
+out, drop = [], 0
+for line in lines:
+    if re.match(r"^\s+-\s+storage\s*$", line):
+        drop += 1
+        continue
+    out.append(line)
+if drop not in (0, 2):
+    fail("the installer's first page lists storage %d times (it should be 0 or 2): update this hook." % drop)
+open(welcome, "w", encoding="utf-8").write("\n".join(out))
+PY
+
+# Check the result (with the YAML reader when the image has one; the text is checked either way).
+if grep -Eq '^[[:space:]]+-[[:space:]]+partition[[:space:]]*$' "$conf"; then
+  echo "personal-os: the partition page or step is still in $conf." >&2
+  exit 1
+fi
+for want in '^  - notesqml@drives$' '^  - personal-os-disk$' '^prompt-install: true$' '^- id:       drives$'; do
+  if ! grep -Eq -- "$want" "$conf"; then
+    echo "personal-os: $conf lacks a line that looks like: $want" >&2
+    exit 1
+  fi
+done
+if grep -Eq '^[[:space:]]+-[[:space:]]+storage[[:space:]]*$' "$welcome"; then
+  echo "personal-os: the installer's first page still checks storage ($welcome)." >&2
+  exit 1
+fi
+if python3 -c 'import yaml' 2>/dev/null; then
+  python3 - "$conf" "$welcome" <<'PY'
+import sys, yaml
+conf = yaml.safe_load(open(sys.argv[1]))
+welcome = yaml.safe_load(open(sys.argv[2]))
+shows = [item["show"] for item in conf["sequence"] if "show" in item][0]
+execs = [item["exec"] for item in conf["sequence"] if "exec" in item][0]
+assert "notesqml@drives" in shows and "partition" not in shows, shows
+assert "personal-os-disk" in execs and "partition" not in execs, execs
+assert shows.index("notesqml@drives") < shows.index("users") < shows.index("summary"), shows
+assert execs.index("personal-os-disk") < execs.index("mount"), execs
+assert conf["instances"] == [{"id": "drives", "module": "notesqml", "config": "drives.conf"}], conf["instances"]
+assert conf["prompt-install"] is True
+req = welcome.get("requirements", {})
+assert "storage" not in (req.get("check") or []) and "storage" not in (req.get("required") or []), req
+PY
+fi

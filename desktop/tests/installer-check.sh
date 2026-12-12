@@ -1,0 +1,147 @@
+#!/bin/sh
+# installer-check.sh - the installer's page about drives and its disk step, in Debian 13's real installer.
+#
+# Run inside Debian 13 (as root, in the cloud's throw-away container) with these installed: calamares,
+# calamares-settings-debian, python3, python3-yaml, fdisk, dosfstools, e2fsprogs, util-linux, xvfb, xdotool, imagemagick
+# and the libraries of Qt's X11 platform. It touches no disk: the installer sees an empty computer.
+#
+#   A. the disk step on plain files with the real partition and file system tools, and Debian's own "mount"
+#      and "fstab" steps fed with what it leaves (installer-step-check.py);
+#   B. the build's own hook that turns Debian's installer settings into ours, run on Debian's real files;
+#   C. the real installer, started on a virtual screen with only the page about drives and our step, shown
+#      the disks of a made-up computer: the page is looked at (pictures), its controls are clicked, and the
+#      installer's own log says what the page chose and what the step did with it.
+#
+# Output: lines that start with "PASS" or "FAIL", the pictures (PICTURE-BEGIN ... PICTURE-END, see
+# desktop/tests/layout-check.sh), and the installer's log lines. Exit status 1 when a check failed.
+set -u
+
+REPO=${REPO:-$(cd "$(dirname "$0")/../.." && pwd)}
+CHROOT=$REPO/image/config/includes.chroot
+STEP=$CHROOT/usr/lib/calamares/modules/personal-os-disk
+FAILS=0
+LOG=/tmp/calamares.out
+
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
+step() { echo; echo "=== $*"; }
+
+picture() { # NAME FILE
+  echo "PICTURE-BEGIN $1 $(identify -format '%wx%h' "$2")"
+  base64 -w 76 "$2"
+  echo "PICTURE-END"
+}
+
+shot() { # NAME
+  DISPLAY=:99 import -window root "/tmp/$1.png" 2>/dev/null && picture "$1" "/tmp/$1.png"
+}
+
+where() { # NAME -> "x y" of the middle of the control that the page named in its last "places" line
+  grep 'personal-os: places' "$LOG" | tail -n 1 | tr ' ' '\n' | grep "^$1=" | tail -n 1 | sed 's/^[a-z]*=//' |
+    awk -F, '{ printf "%d %d", $1 + $3 / 2, $2 + $4 / 2 }'
+}
+
+click() { # NAME
+  spot=$(where "$1")
+  if [ -z "$spot" ]; then fail "no place known for $1"; return 1; fi
+  # shellcheck disable=SC2086
+  set -- $spot
+  DISPLAY=:99 xdotool mousemove "$1" "$2" click 1
+  sleep 1
+}
+
+last_choice() { grep 'personal-os: drives chosen' "$LOG" | tail -n 1 | sed 's/.*personal-os: //'; }
+
+step "A. the disk step: real tools, Debian's own later steps"
+python3 "$REPO/desktop/tests/installer-step-check.py" "$STEP/main.py" || FAILS=$((FAILS + 1))
+
+step "B. the build's hooks on Debian's own installer files"
+cp -R "$CHROOT/etc/calamares/." /etc/calamares/
+mkdir -p /usr/lib/calamares/modules
+cp -R "$STEP" /usr/lib/calamares/modules/
+cp /etc/calamares/settings.conf /tmp/settings.debian
+cp /etc/calamares/modules/welcome.conf /tmp/welcome.debian
+for hook in 5150-personal-os-installer 5160-personal-os-installer-look 5165-personal-os-installer-drives; do
+  if sh "$REPO/image/config/hooks/live/$hook.hook.chroot"; then pass "hook $hook"; else fail "hook $hook"; fi
+done
+echo "--- Debian's pages and steps, and ours:"
+grep -v '^[[:space:]]*#' /etc/calamares/settings.conf | grep -v '^[[:space:]]*$' | tr '\n' ' ' | cut -c 1-900; echo
+echo "--- the first page's checks:"
+grep -v '^[[:space:]]*#' /etc/calamares/modules/welcome.conf | grep -v '^[[:space:]]*$' | tr '\n' ' ' | cut -c 1-400; echo
+# the hook must also stop when Debian's file is not in the form it knows
+cp /tmp/settings.debian /tmp/odd.conf
+sed -i '/^  - partition$/d' /tmp/odd.conf
+cp /etc/calamares/settings.conf /tmp/settings.ours
+cp /tmp/odd.conf /etc/calamares/settings.conf
+if sh "$REPO/image/config/hooks/live/5165-personal-os-installer-drives.hook.chroot" 2>/dev/null; then
+  fail "the hook goes on when Debian's file has no partition page"
+else
+  pass "the hook stops when Debian's file has no partition page"
+fi
+cp /tmp/settings.ours /etc/calamares/settings.conf
+
+step "C. the real installer, with the page about drives"
+python3 - <<'PY'
+import re
+text = open("/etc/calamares/settings.conf", encoding="utf-8").read()
+# only the page about drives and our step: the other pages need a network, time zones and a keyboard
+text = re.sub(r"(^- show:\n)(?:  - .*\n)+", r"\1  - notesqml@drives\n", text, flags=re.M)
+text = re.sub(r"(^- exec:\n)(?:  - .*\n)+", r"\1  - personal-os-disk\n", text, flags=re.M)
+text = text.replace("prompt-install: true", "prompt-install: false")
+open("/etc/calamares/settings.conf", "w", encoding="utf-8").write(text)
+PY
+mkdir -p /run/personal-os-install
+python3 "$STEP/main.py" --qml --sample > /run/personal-os-install/disks.qml
+if head -n 3 /run/personal-os-install/disks.qml | grep -q 'import QtQuick'; then pass "the disks' data file was written"; else fail "the disks' data file"; fi
+
+Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+XVFB=$!
+sleep 3
+export DISPLAY=:99 QT_QUICK_BACKEND=software QT_QPA_PLATFORM=xcb
+calamares -d >"$LOG" 2>&1 &
+CAL=$!
+i=0
+while [ "$i" -lt 90 ] && ! grep -q 'personal-os: places' "$LOG"; do sleep 1; i=$((i + 1)); done
+sleep 2
+if grep -q 'personal-os: places' "$LOG"; then pass "the page opened and reported its places (after $i s)"; else fail "the page did not open (after $i s)"; fi
+echo "--- the installer's words about the page, its files and its modules:"
+grep -i -E 'qml|drives|notes|personal-os|module|error|warn|fail' "$LOG" | grep -v -i 'translation\|locale' | head -n 60 | cut -c 1-260
+echo "--- the windows on the screen:"
+xwininfo -root -tree 2>/dev/null | grep -E '^ +0x' | head -n 12
+shot installer-1-first
+
+echo "--- what the page chose at first: $(last_choice)"
+case $(last_choice) in
+  *"/dev/nvme0n1"*"D 1"*) pass "the best disk is chosen at first, with a drive D" ;;
+  *) fail "the first choice is not the internal disk with a drive D: $(last_choice)" ;;
+esac
+click toggle; shot installer-2-without-d
+case $(last_choice) in *"D 0 GB"*) pass "the switch takes drive D away" ;; *) fail "the switch did not take drive D away: $(last_choice)" ;; esac
+click toggle; click minus; click minus; shot installer-3-smaller-c
+case $(last_choice) in *"D 1"*) pass "drive D is back after the switch is pressed again" ;; *) fail "drive D is not back: $(last_choice)" ;; esac
+click plus; click plus; click plus
+shot installer-4-bigger-c
+echo "--- what the page chose at last: $(last_choice)"
+
+step "the installer's own window and buttons"
+xdotool search --onlyvisible --name '.' 2>/dev/null | while read -r w; do echo "$w $(xdotool getwindowname "$w" 2>/dev/null) $(xdotool getwindowgeometry "$w" 2>/dev/null | tr '\n' ' ')"; done | head -n 12
+
+step "pressing Install (the step must say that the disk it was told about is not there)"
+WIN=$(xdotool search --onlyvisible --class calamares 2>/dev/null | head -n 1)
+echo "the installer's window: ${WIN:-none}"
+if [ -n "$WIN" ]; then xdotool windowfocus "$WIN" 2>/dev/null; fi
+xdotool key alt+i
+sleep 8
+shot installer-5-after-install
+grep -E 'disk step|Starting job|personal-os-disk|ERROR|Installation' "$LOG" | tail -n 20 | cut -c 1-300
+if grep -q 'disk step: The disk you chose' "$LOG" || grep -q 'disk step: The disk is not there' "$LOG" || grep -q 'is not in this computer' "$LOG"; then
+  pass "the step ran, read the page's choice and refused a disk that is not there"
+else
+  fail "the step did not run (or did not say what it should)"
+fi
+
+kill "$CAL" 2>/dev/null
+kill "$XVFB" 2>/dev/null
+echo
+echo "installer-check: $FAILS failed"
+[ "$FAILS" = 0 ]
