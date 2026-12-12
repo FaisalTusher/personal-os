@@ -219,16 +219,16 @@ add("wallpaper", "file", "", "Picture (JPEG or PNG)")
 colour("wallpaper.color", "=color.ink0", "Colour behind the picture", theme=True)
 choose("wallpaper.mode", "fill", MODES, "How the picture fills the screen")
 
-group("rail", "Rail", "The bar with the launcher, the open windows, the network, the sound and the clock.")
+group("rail", "Rail", "The taskbar: the launcher, the open windows, the network, the sound and the clock. At the bottom (the way it comes) or the top it is a bar across the screen, the launcher and the open windows at the left and the network, the sound and the clock at the right; at the left or the right edge it is a strip that floats.")
 add("rail.items", "list", ",".join(RAIL_ITEMS), "What is on the rail, in this order", choices=RAIL_CHOICES, theme=False)
-choose("rail.position", "left", SIDES, "Edge of the screen", theme=False)
-number("rail.gap", 6, 0, 300, "Distance from the edge (px)")
+choose("rail.position", "bottom", SIDES, "Edge of the screen (bottom or top: a bar; left or right: a strip)", theme=False)
+number("rail.gap", 6, 0, 300, "Distance from the edge (px; a bar at the bottom or top has none)")
 number("rail.button", 34, 24, 96, "Size of a button (px)")
 number("rail.icon", 20, 12, 64, "Size of an icon (px)")
 number("rail.taskbar.icon", 24, 16, 64, "Size of the icons of open windows (px)")
 number("rail.spacing", 4, 0, 24, "Space beside the buttons (px)")
 number("rail.padding", 6, 0, 40, "Space at the ends (px)")
-number("rail.radius", 22, 0, 60, "Corners of the rail (px)")
+number("rail.radius", 22, 0, 60, "Corners of the rail (px; a bar along the bottom or top has none)")
 yesno("rail.button.round", "yes", "Round buttons")
 number("rail.button.radius", 8, 0, 48, "Corners of a button when they are not round (px)")
 colour("rail.bg", "=color.ink1", "Background")
@@ -1087,6 +1087,23 @@ def derive(v, title, icons):
     line = "%dpx solid %s" % (bw, v["rail.border"]) if bw else "none"
     d["_capsule_border"] = line
     d["_rail_size"] = btn + 2 * sp + 2 * bw
+    # A rail along the bottom or the top is a bar across the whole screen (the launcher and the open windows at its start,
+    # the network, the sound and the clock at its end), as a taskbar is; at the left or the right it is a strip that floats
+    # beside the screen's edge. The bar's own background is the panel of the rail, with its line on the side of the desktop;
+    # the strip is a rounded capsule that the rail's windows hold.
+    if vertical:
+        d["_window_style"] = "background: transparent;"
+        d["_group_selector"] = ".modules-center"
+        d["_group_background"] = "rgba(%s, %s)" % (modify(v["rail.bg"], "rgb", "rail.bg"), v["rail.opacity"])
+        d["_group_border"] = line
+        d["_group_radius"] = "%spx" % v["rail.radius"]
+    else:
+        inner = {"top": "bottom", "bottom": "top"}[pos]
+        d["_window_style"] = "background: rgba(%s, %s); border-%s: %s;" % (modify(v["rail.bg"], "rgb", "rail.bg"), v["rail.opacity"], inner, line)
+        d["_group_selector"] = ".modules-left, .modules-right"
+        d["_group_background"] = "transparent"
+        d["_group_border"] = "none"
+        d["_group_radius"] = "0px"
     d["_capsule_padding"] = "%dpx 0" % pad if vertical else "0 %dpx" % pad
     d["_button_margin"] = "2px %dpx" % sp if vertical else "%dpx 2px" % sp
     d["_button_radius"] = btn // 2 if yes("rail.button.round") else min(n("rail.button.radius"), btn // 2)
@@ -1210,12 +1227,17 @@ def rail_json(v, d, hook):
         return "personal-os-run " + command
 
     modules, configs = [], {}
+    # for a bar along the bottom or the top: the things it starts with (the launcher, the programs on the rail and the open
+    # windows) stand at its start, whatever comes after them (the network, the sound, the clock) at its end
+    start_with, split = ("orb", "files", "web", "terminal", "taskbar"), None
 
     def module(name, config):
         modules.append(name)
         configs[name] = config
 
     for item in [i for i in v["rail.items"].split(",") if i]:
+        if split is None and item not in start_with:
+            split = len(modules)
         if item == "orb":
             module("custom/orb", dict({"format": " "}, **tip("text.orb")))
             configs["custom/orb"]["on-click"] = v["app.launcher"]
@@ -1303,8 +1325,14 @@ def rail_json(v, d, hook):
             module("custom/power", dict({"format": " ", "on-click": "personal-os-power"}, **tip("text.power")))
     config = {"layer": "top", "name": PROG, "position": pos}
     config["width" if vertical else "height"] = int(d["_rail_size"])
-    config["margin-" + pos] = int(v["rail.gap"])
-    config.update({"spacing": 0, "modules-left": [], "modules-center": modules, "modules-right": []})
+    if vertical:
+        config["margin-" + pos] = int(v["rail.gap"])
+        config.update({"spacing": 0, "modules-left": [], "modules-center": modules, "modules-right": []})
+    else:
+        # the bar touches the edge of the screen and goes all the way across (it has no width, so it takes the screen's)
+        split = len(modules) if split is None else split
+        config["margin-" + pos] = 0
+        config.update({"spacing": 0, "modules-left": modules[:split], "modules-center": [], "modules-right": modules[split:]})
     config.update(configs)
     if hook.strip():
         try:

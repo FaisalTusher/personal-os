@@ -1,17 +1,19 @@
 {
   "layer": "top",
   "name": "personal-os-look",
-  "position": "left",
-  "width": 44,
-  "margin-left": 6,
+  "position": "bottom",
+  "height": 44,
+  "margin-bottom": 0,
   "spacing": 0,
-  "modules-left": [],
-  "modules-center": [
+  "modules-left": [
     "custom/orb",
     "custom/files",
     "custom/web",
     "custom/terminal",
-    "wlr/taskbar",
+    "wlr/taskbar"
+  ],
+  "modules-center": [],
+  "modules-right": [
     "network",
     "pulseaudio",
     "battery",
@@ -21,7 +23,6 @@
     "clock#hour",
     "clock#minute"
   ],
-  "modules-right": [],
   "custom/orb": {
     "format": " ",
     "tooltip-format": "All programs",

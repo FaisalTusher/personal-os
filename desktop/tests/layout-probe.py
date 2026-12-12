@@ -5,7 +5,9 @@
       a plain window, all in one loud colour, so that a picture of the screen shows where it was put
   layout-probe.py measure PICTURE
       where the rail is and where the probe window is in a picture of the screen
-      (prints: rail=X0..X1 probe=X0..X1,Y0..Y1; "none" for what is not found)
+      (prints: rail=X0..X1 bar=SIDE:Y0..Y1 probe=X0..X1,Y0..Y1; "none" for what is not found; a rail that is a strip
+      beside the screen has rail=, one that is a bar along the bottom or the top of the screen (the way it comes) has
+      bar=, with the side it is on and its rows)
   layout-probe.py launcher BEFORE OLD NEW POWER
       the Start menu: four pictures of the same screen, the empty desktop, then with the launcher as it was before
       version 0.2.6 (a big one, in the middle), with the launcher as it is now, and with the short list of the power
@@ -91,7 +93,8 @@ def measure(path):
         if hits >= 60:
             columns.append(x)
     rail = "none" if not columns else "%d..%d" % (columns[0], columns[-1])
-    print("size=%dx%d rail=%s probe=%s" % (width, height, rail, probe))
+    bar = rail_bar(path)
+    print("size=%dx%d rail=%s bar=%s probe=%s" % (width, height, rail, "none" if bar is None else "%s:%d..%d" % bar, probe))
 
 
 def patch(variant, home):
@@ -178,6 +181,10 @@ def launcher(before, old, new, power):
     from PIL import Image
     width, height = Image.open(before).size
     rail = rail_edges(before)
+    bar = None if rail else rail_bar(before)
+    # what is left of the screen when the rail has its room (a bar takes rows at the bottom or the top, a strip columns)
+    top_room = bar[2] + 1 if bar and bar[0] == "top" else 0
+    bottom_room = bar[1] if bar and bar[0] == "bottom" else height
     boxes = {"old": where_it_differs(before, old), "new": where_it_differs(before, new), "power": where_it_differs(before, power)}
     wrong = []
 
@@ -186,15 +193,16 @@ def launcher(before, old, new, power):
         if not good:
             wrong.append(name)
 
-    print("launcher  the screen is %dx%d; the rail is at columns %s" % (width, height, "%d..%d" % rail if rail else "none"))
+    print("launcher  the screen is %dx%d; the rail is at %s" % (width, height, ("columns %d..%d" % rail) if rail else
+                                                                   (("the %s, rows %d..%d (a bar)" % bar) if bar else "none")))
     for name, box in boxes.items():
         if box is None:
             say("%s-list-is-seen" % name, False, "no window appeared")
         else:
             print("launcher  %-5s window: columns %d..%d, rows %d..%d, %dx%d" % (name, box[0], box[2] - 1, box[1], box[3] - 1,
                                                                                 box[2] - box[0], box[3] - box[1]))
-    say("a-rail-is-seen", rail is not None, "the rail's border is the colour of the look")
-    if None in boxes.values() or rail is None:
+    say("a-rail-is-seen", rail is not None or bar is not None, "the rail's border is the colour of the look")
+    if None in boxes.values() or (rail is None and bar is None):
         print("launcher  wrong: %d" % len(wrong))
         return len(wrong)
     old_w, old_h = boxes["old"][2] - boxes["old"][0], boxes["old"][3] - boxes["old"][1]
@@ -202,19 +210,30 @@ def launcher(before, old, new, power):
     # about half of what it was (not smaller than a third: it has to show a few programs)
     say("half-as-wide", 0.30 <= new_w / old_w <= 0.62, "%d of %d px: %d%%; wanted between 30%% and 62%%" % (new_w, old_w, 100 * new_w // old_w))
     say("half-as-high", 0.30 <= new_h / old_h <= 0.62, "%d of %d px: %d%%; wanted between 30%% and 62%%" % (new_h, old_h, 100 * new_h // old_h))
-    # at the bottom of the screen, beside the rail
     nb = boxes["new"]
-    below = height - nb[3]
-    say("at-the-bottom", 0 <= below <= 14, "%d px between the list and the bottom of the screen; wanted at most 14" % below)
-    beside = nb[0] - (rail[1] + 1)
-    say("clear-of-the-rail", beside >= 0, "%d px between the rail and the list; wanted 0 or more" % beside)
-    say("close-to-the-rail", beside <= 40, "%d px between the rail and the list; wanted at most 40" % beside)
+    if bar:
+        # at the bottom of the screen, at the left, and clear of the bar (above a bar at the bottom, under one at the top)
+        below = bottom_room - nb[3] if bar[0] == "bottom" else nb[1] - top_room
+        say("at-the-edge-of-the-room", 0 <= below <= 14, "%d px between the list and the bar (or the screen's edge); wanted at most 14" % below)
+        if bar[0] == "bottom":
+            say("clear-of-the-bar", nb[3] <= bar[1], "the list ends at row %d, the bar starts at row %d" % (nb[3] - 1, bar[1]))
+        else:
+            say("clear-of-the-bar", nb[1] >= bar[2] + 1, "the list starts at row %d, the bar ends at row %d" % (nb[1], bar[2]))
+        say("at-the-left", 0 <= nb[0] <= 14, "%d px between the left edge of the screen and the list; wanted at most 14" % nb[0])
+    else:
+        # at the bottom of the screen, beside the rail
+        below = height - nb[3]
+        say("at-the-bottom", 0 <= below <= 14, "%d px between the list and the bottom of the screen; wanted at most 14" % below)
+        beside = nb[0] - (rail[1] + 1)
+        say("clear-of-the-rail", beside >= 0, "%d px between the rail and the list; wanted 0 or more" % beside)
+        say("close-to-the-rail", beside <= 40, "%d px between the rail and the list; wanted at most 40" % beside)
     # the old one was in the middle of what was left of the screen
     ob = boxes["old"]
-    say("the-old-one-was-in-the-middle", abs((ob[1] + ob[3]) / 2 - height / 2) <= 14, "its middle is at row %d of %d" % ((ob[1] + ob[3]) // 2, height))
+    middle = (top_room + bottom_room) / 2
+    say("the-old-one-was-in-the-middle", abs((ob[1] + ob[3]) / 2 - middle) <= 14, "its middle is at row %d of %d (the middle of what is left: %d)" % ((ob[1] + ob[3]) // 2, height, middle))
     # the power button's list stays in the middle (it says so on its own line)
     pb = boxes["power"]
-    say("power-list-in-the-middle", abs((pb[1] + pb[3]) / 2 - height / 2) <= 14 and abs((pb[0] + pb[2]) / 2 - width / 2) <= 60,
+    say("power-list-in-the-middle", abs((pb[1] + pb[3]) / 2 - middle) <= 14 and abs((pb[0] + pb[2]) / 2 - width / 2) <= 60,
         "its middle is at column %d, row %d of %dx%d" % ((pb[0] + pb[2]) // 2, (pb[1] + pb[3]) // 2, width, height))
     print("launcher  wrong: %d" % len(wrong))
     return len(wrong)
@@ -255,6 +274,18 @@ def rail_rows(path):
     return (rows[0], rows[-1]) if rows else None
 
 
+def rail_bar(path):
+    """-> (side, first row, last row) of a rail that is a bar across the whole screen ("bottom" or "top"), or None. A bar
+    has one line of the look's border colour, on the side of the desktop, all the way across; a rail with a capsule
+    (a strip, or any rail with two such lines) is not a bar"""
+    rows = rail_rows(path)
+    if rows is None or rows[1] - rows[0] > 2:
+        return None
+    from PIL import Image
+    height = Image.open(path).size[1]
+    return ("bottom", rows[0], height - 1) if rows[0] > height // 2 else ("top", 0, rows[0])
+
+
 def clock(path, design, position):
     from PIL import Image
     img = Image.open(path).convert("RGB")
@@ -267,8 +298,11 @@ def clock(path, design, position):
             wrong.append(name)
 
     vertical = position in ("left", "right")
-    edges = rail_edges(path) if vertical else rail_rows(path)
+    bar = None if vertical else rail_bar(path)
+    edges = rail_edges(path) if vertical else ((bar[1], bar[2]) if bar else rail_rows(path))
     say("a-rail-is-seen", edges is not None, "the border of the rail is the colour of the look: %s" % (edges,))
+    if bar:
+        say("the-bar-is-on-its-side", bar[0] == position, "the bar is at the %s of the screen, rows %d..%d" % (bar[0], bar[1], bar[2]))
     parts = {name: loud_part(img, colour) for name, colour in LOUD.items()}
     print("clock     what is loud in the picture: " + "; ".join(
         "%s %d px%s" % (name, count, "" if box is None else " at %d..%d,%d..%d" % (box[0], box[2] - 1, box[1], box[3] - 1))
@@ -290,6 +324,10 @@ def clock(path, design, position):
     else:
         near = whole[1] >= height // 2
     say("on-the-side-of-the-rail", near, "all of it is at columns %d..%d, rows %d..%d of %dx%d" % (whole[0], whole[2] - 1, whole[1], whole[3] - 1, width, height))
+    if bar:
+        # the clock is the last of what stands at the end of a bar, so it is in the right half of the screen, and the
+        # rest of the end (the network, the sound) is to its left
+        say("at-the-end-of-the-bar", whole[0] >= width // 2, "all of it is at columns %d..%d of %d" % (whole[0], whole[2] - 1, width))
     if edges:
         inside = (edges[0] <= whole[0] and whole[2] - 1 <= edges[1]) if vertical else (edges[0] <= whole[1] and whole[3] - 1 <= edges[1])
         say("inside-the-rail", inside, "the rail is at %s %d..%d" % ("columns" if vertical else "rows", edges[0], edges[1]))

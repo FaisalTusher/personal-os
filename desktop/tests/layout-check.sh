@@ -17,7 +17,7 @@
 #               before version 0.2.6, at the bottom of the screen, beside the rail and not on it, and does the
 #               power button's short list stay in the middle? (also: does the launcher accept the file the look makes?)
 #   --clock     also: the clock of the rail in each of its four designs (the Clock page of Settings), with the rail at the
-#               left, the bottom and the right of the screen. The look tool itself makes each change, as Settings does it,
+#               left, the bottom (a bar: the way it comes), the top (a bar) and the right of the screen. The look tool itself makes each change, as Settings does it,
 #               in this desktop (with the real pkill and rail program: that is how the rail starts again), and each
 #               part of the clock gets a loud colour, so that a picture says what is drawn and where. Runs last.
 #
@@ -168,7 +168,16 @@ snap() {
   _line=$("$MEASURE_PYTHON" "$PROBE" measure "$OUT/$_v-$_label.png" 2>&1)
   _rail=$(printf '%s' "$_line" | sed -n 's/.*rail=[0-9]*\.\.\([0-9]*\).*/\1/p')
   _left=$(printf '%s' "$_line" | sed -n 's/.*probe=\([0-9]*\)\.\..*/\1/p')
+  # a rail that is a bar along the bottom or the top of the screen (the way it comes): its side and its rows
+  _bar=$(printf '%s' "$_line" | sed -n 's/.*bar=\([a-z]*\):\([0-9]*\)\.\.\([0-9]*\).*/\1 \2 \3/p')
+  _top=$(printf '%s' "$_line" | sed -n 's/.*probe=[0-9]*\.\.[0-9]*,\([0-9]*\)\.\..*/\1/p')
+  _bottom=$(printf '%s' "$_line" | sed -n 's/.*probe=[0-9]*\.\.[0-9]*,[0-9]*\.\.\([0-9]*\).*/\1/p')
   if [ -z "$_left" ]; then _verdict="NO WINDOW SEEN"
+  elif [ -n "$_bar" ]; then
+    set -- $_bar
+    if [ "$1" = bottom ] && [ "$_bottom" -ge "$2" ]; then _verdict="UNDER THE RAIL"
+    elif [ "$1" = top ] && [ "$_top" -le "$3" ]; then _verdict="UNDER THE RAIL"
+    else _verdict=ok; fi
   elif [ -z "$_rail" ]; then _verdict="NO RAIL SEEN"
   elif [ "$_left" -le "$_rail" ]; then _verdict="UNDER THE RAIL"
   else _verdict=ok; fi
@@ -538,7 +547,7 @@ clock_change() {
   grim "$OUT/$_v-clock-$_cname.png" 2>/dev/null
 }
 
-# clock_check NAME HOME: each design of the clock, with the rail at the left, at the bottom and at the right of the screen. Each
+# clock_check NAME HOME: each design of the clock, with the rail at the left, at the bottom, at the top and at the right of the screen. Each
 # part of the clock has a loud colour (the hour red, the minutes green, the cards and the face of the watch magenta, the
 # rim and marks of the watch yellow), layout-probe.py says what each picture shows, and the pictures are printed into the
 # log as text. The rail was started by the harness; from the first change on it is the one the look tool starts.
@@ -553,7 +562,7 @@ clock_check() {
   echo "clock     the rail program is: $(command -v waybar); the program that draws the watch: $(command -v personal-os-clockface || echo "$REPO/desktop/bin/personal-os-clockface")"
   clock_change loud-colours clock.hour.color '#ff0000' clock.minute.color '#00ff00' clock.second.color '#0000ff' \
     clock.card.color '#ff00ff' clock.face.color '#ffff00' clock.seconds no clock.date no clock.hours 24
-  for _pos in left bottom right; do
+  for _pos in left bottom top right; do
     clock_change "position-$_pos" rail.position "$_pos"
     _pics=
     for _design in stacked line card round; do

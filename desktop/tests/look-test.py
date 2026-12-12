@@ -44,7 +44,8 @@ TEMPLATES = os.path.join(REPO, "desktop", "data", "look")
 THEMES = os.path.join(REPO, "desktop", "data", "themes")
 ICONS = os.path.join(SHARE, "shell")
 SKEL = os.path.join(INC, "etc", "skel", ".config")
-SNAPSHOT = os.path.join(HERE, "data", "waybar-default.json")
+SNAPSHOT = os.path.join(HERE, "data", "waybar-default.json")      # the rail as it comes: a bar along the bottom
+STRIP = os.path.join(HERE, "data", "waybar-strip.json")           # a strip at the left, the way the rail was before the bar
 
 TMP = tempfile.mkdtemp(prefix="look-test-")
 os.chmod(TMP, 0o755)        # an account that is not the administrator must be able to read it (login tests)
@@ -113,6 +114,12 @@ def read(path):
             return handle.read()
     except OSError:
         return None
+
+
+def things(config):
+    """everything that is on the rail, in the order it stands there (a strip along the side has one list, a bar along the
+    bottom or the top has two: its start and its end)"""
+    return list(config.get("modules-left", [])) + list(config.get("modules-center", [])) + list(config.get("modules-right", []))
 
 
 def read_bytes(path):
@@ -419,7 +426,7 @@ def resolution_tests():
     look = M.Look()
     v = look.values()
     expected = {"color.ink0": "#0d1522", "color.ink1": "#131d2d", "color.text": "#eef3fa", "color.accent": "#6cc4ff",
-                "color.gold": "#f2d48a", "color.on_accent": "#0b1a2b", "rail.position": "left", "rail.button": "34", "rail.icon": "20",
+                "color.gold": "#f2d48a", "color.on_accent": "#0b1a2b", "rail.position": "bottom", "rail.button": "34", "rail.icon": "20",
                 "rail.gap": "6", "rail.spacing": "4", "ui.transition": "160",
                 "terminal.bg": "#0f1826", "terminal.fg": "#e8eef8", "launcher.opacity": "0.97", "window.shadow.opacity": "0.44",
                 "gtk.font.size": "10.5", "clock.hours": "24", "clock.seconds": "no", "clock.date": "no", "clock.layout": "stacked",
@@ -453,7 +460,7 @@ def resolution_tests():
     del look.over["color.gold"]
     look.over["color.accent"] = "#0000ff"
     # a choice that equals what the look gives anyway is not kept as a choice
-    look.over = {"color.accent": "#6cc4ff", "color.text": "#123456", "rail.position": "left"}
+    look.over = {"color.accent": "#6cc4ff", "color.text": "#123456", "rail.position": "bottom"}
     M.tidy(look)
     eq("tidy-drops-what-the-look-gives-anyway", {"color.text": "#123456"}, look.over)
     look = M.Look()
@@ -523,7 +530,7 @@ def shape_problems(name, text, base):
         except ValueError as why:
             return ["not JSON: %s" % why]
         known = {"layer", "name", "position", "width", "height", "margin-left", "margin-right", "margin-top", "margin-bottom",
-                 "spacing", "modules-left", "modules-center", "modules-right"} | set(config.get("modules-center", []))
+                 "spacing", "modules-left", "modules-center", "modules-right"} | set(things(config))
         extra = sorted(set(config) - known)
         if extra:
             bad.append("keys that nothing asked for: %s" % extra)
@@ -667,7 +674,7 @@ def show_tests():
     shows = dict(line.split("=", 1) for line in out.splitlines())
     eq("show-wallpaper", DEFAULT_PIC, shows["wallpaper"])
     eq("show-accent", "#6cc4ff", shows["accent"])
-    eq("show-rail", "left", shows["rail"])
+    eq("show-rail", "bottom", shows["rail"])
     eq("show-default-wallpaper", DEFAULT_PIC, shows["default_wallpaper"])
     eq("show-look", "dawn", shows["preset"])
     eq("show-changed", "0", shows["changed"])
@@ -800,15 +807,20 @@ def apply_tests():
     # the files are those of the original look, in the original look
     snapshot = json.load(open(SNAPSHOT))
     eq("original-rail-settings-are-the-snapshot", snapshot, json.load(open(cfg(home, "waybar", "config"))))
+    # a strip beside the screen is what it was before the bar came: the same file as the old snapshot, line for line
+    strip_home = fresh_home("strip")
+    setup(strip_home, "apply")
+    setup(strip_home, "set", "rail.position", "left")
+    eq("left-rail-settings-are-the-strip-snapshot", json.load(open(STRIP)), json.load(open(cfg(strip_home, "waybar", "config"))))
     # the power button is not on the rail from the start (Lock, log out, restart and shut down are in Settings, under Power),
     # and a person who wants it back adds "power" to the rail's list
-    ok("original-rail-has-no-power-button", "custom/power" not in snapshot["modules-center"] and "custom/power" not in snapshot)
+    ok("original-rail-has-no-power-button", "custom/power" not in things(snapshot) and "custom/power" not in snapshot)
     eq("original-rail-list-has-no-power", False, "power" in run(home, "get", "rail.items")[1].strip().split(","))
     with_power = fresh_home("with-power")
     setup(with_power, "set", "rail.items", run(with_power, "get", "rail.items")[1].strip() + ",power")
     setup(with_power, "apply")
     brought_back = json.load(open(cfg(with_power, "waybar", "config")))
-    eq("power-can-be-added-to-the-rail", "custom/power", brought_back["modules-center"][-1])
+    eq("power-can-be-added-to-the-rail", "custom/power", things(brought_back)[-1])
     eq("power-button-on-the-rail-opens-the-list", "personal-os-power", brought_back["custom/power"]["on-click"])
     # a file of the person's own in the place of a made one is kept next to it, once
     other = fresh_home("foreign")
@@ -908,7 +920,7 @@ def rail_tests():
         eq("rail-%s-exit" % pos, 0, run(home, "set", "rail.position", pos)[0])
         config = json.load(open(cfg(home, "waybar", "config")))
         eq("rail-%s-position" % pos, pos, config["position"])
-        eq("rail-%s-distance" % pos, 6, config[margin])
+        eq("rail-%s-distance" % pos, 6 if pos in ("left", "right") else 0, config[margin])
         eq("rail-%s-size" % pos, 44, config[size])
         ok("rail-%s-only-its-own-size-and-margin" % pos,
            other not in config and len([k for k in config if k.startswith("margin-")]) == 1, sorted(config))
@@ -924,11 +936,11 @@ def rail_tests():
     setup(home, "reset", "all")
     setup(home, "set", "rail.items", "clock,orb")
     config = json.load(open(cfg(home, "waybar", "config")))
-    eq("rail-items-order", ["clock#hour", "clock#minute", "custom/orb"], config["modules-center"])
-    ok("rail-items-only-what-is-on-it", set(config) == {"layer", "name", "position", "width", "margin-left", "spacing", "modules-left",
+    eq("rail-items-order", ["clock#hour", "clock#minute", "custom/orb"], things(config))
+    ok("rail-items-only-what-is-on-it", set(config) == {"layer", "name", "position", "height", "margin-bottom", "spacing", "modules-left",
                                                           "modules-center", "modules-right", "clock#hour", "clock#minute", "custom/orb"}, sorted(config))
     eq("rail-items-nothing-is-fine", 0, run(home, "set", "rail.items", "")[0])
-    eq("rail-items-nothing-is-an-empty-rail", [], json.load(open(cfg(home, "waybar", "config")))["modules-center"])
+    eq("rail-items-nothing-is-an-empty-rail", [], things(json.load(open(cfg(home, "waybar", "config")))))
     eq("rail-items-twice-is-refused", 2, run(home, "set", "rail.items", "orb,orb")[0])
     eq("rail-items-unknown-is-refused", 2, run(home, "set", "rail.items", "orb,evil")[0])
     setup(home, "reset", "rail.items")
@@ -960,11 +972,104 @@ def rail_tests():
     eq("dial-levels", {"tight": 70, "full": 85}, json.load(open(cfg(home, "waybar", "config")))["memory"]["states"])
 
 
+def bar_tests():
+    """The rail as a bar along the bottom or the top of the screen (the way it comes): the launcher, the programs on the rail
+    and the open windows at its start, the network, the sound and the clock at its end; the bar touches the edge and goes
+    all the way across. At the left or the right it is a strip that floats, and is what it was before the bar."""
+    home = fresh_home("bar")
+    setup(home, "apply")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    eq("bar-is-the-rail-as-it-comes", "bottom", config["position"])
+    eq("bar-height", 44, config["height"])
+    ok("bar-has-no-width-so-it-goes-across", "width" not in config, sorted(config))
+    eq("bar-touches-the-edge", 0, config["margin-bottom"])
+    ok("bar-has-one-margin-only", [k for k in config if k.startswith("margin-")] == ["margin-bottom"], sorted(config))
+    eq("bar-start", ["custom/orb", "custom/files", "custom/web", "custom/terminal", "wlr/taskbar"], config["modules-left"])
+    eq("bar-end", ["network", "pulseaudio", "battery", "custom/updates", "memory", "custom/settings", "clock#hour", "clock#minute"],
+       config["modules-right"])
+    eq("bar-has-nothing-in-the-middle", [], config["modules-center"])
+    css = read(cfg(home, "waybar", "style.css"))
+    has("bar-window-is-the-panel-with-its-line-on-the-desktop-side", css, r"^window#waybar \{ background: rgba\(19, 29, 45, 1\); border-top: 1px solid #2c3b55; \}$")
+    has("bar-groups-have-no-capsule", css, r"^\.modules-left, \.modules-right \{$")
+    has("bar-groups-are-clear", css, r"^  background: transparent;\n  border: none;\n  border-radius: 0px;\n  padding: 0 6px;\n\}$")
+    lacks("bar-has-no-capsule-of-its-own", css, r"^\.modules-center \{")
+    # the mark of the window in use stands at the foot of its button
+    has("bar-mark-at-the-foot", css, r"^#taskbar button\.active \{ background: #243249; box-shadow: inset 0 -3px 0 #6cc4ff; \}$")
+    # along the top: the same, the line under it
+    setup(home, "set", "rail.position", "top")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    css = read(cfg(home, "waybar", "style.css"))
+    eq("bar-top-edge", ("top", 0, 44), (config["position"], config["margin-top"], config["height"]))
+    eq("bar-top-start-and-end", (5, 8), (len(config["modules-left"]), len(config["modules-right"])))
+    has("bar-top-line-on-the-desktop-side", css, r"^window#waybar \{ background: rgba\(19, 29, 45, 1\); border-bottom: 1px solid #2c3b55; \}$")
+    has("bar-top-mark-at-the-top", css, r"box-shadow: inset 0 3px 0 #6cc4ff; \}$")
+    # the distance from the edge is for the strip: a bar touches the edge whatever it says
+    setup(home, "set", "rail.position", "bottom", "rail.gap", "30")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    eq("bar-ignores-the-distance", 0, config["margin-bottom"])
+    # the strength of the background, the line, the size of the buttons
+    setup(home, "set", "rail.opacity", "0.8", "rail.border.width", "0", "rail.button", "40", "rail.spacing", "6", "rail.gap", "6")
+    config = json.load(open(cfg(home, "waybar", "config")))
+    css = read(cfg(home, "waybar", "style.css"))
+    eq("bar-height-follows-the-buttons", 40 + 2 * 6, config["height"])
+    has("bar-opacity-and-no-line", css, r"^window#waybar \{ background: rgba\(19, 29, 45, 0\.8\); border-top: none; \}$")
+    setup(home, "reset", "all")
+    # what is at the start and what is at the end follows the order of the list: what leads it, the launcher and the
+    # programs and the open windows, stands at the start; from the first other thing on, everything is at the end
+    for items, start, end in (("orb,taskbar", ["custom/orb", "wlr/taskbar"], []),
+                              ("files,network,orb", ["custom/files"], ["network", "custom/orb"]),
+                              ("clock,orb,taskbar", [], ["clock#hour", "clock#minute", "custom/orb", "wlr/taskbar"]),
+                              ("network,sound", [], ["network", "pulseaudio"]),
+                              ("orb,web,taskbar,sound,clock", ["custom/orb", "custom/web", "wlr/taskbar"], ["pulseaudio", "clock#hour", "clock#minute"]),
+                              ("", [], [])):
+        setup(home, "set", "rail.items", items)
+        config = json.load(open(cfg(home, "waybar", "config")))
+        eq("bar-items-%s-start" % (items.replace(",", "-") or "none"), start, config["modules-left"])
+        eq("bar-items-%s-end" % (items.replace(",", "-") or "none"), end, config["modules-right"])
+        eq("bar-items-%s-middle" % (items.replace(",", "-") or "none"), [], config["modules-center"])
+    setup(home, "reset", "all")
+    # the clock, in every design, along the bottom: still in the bar, at its end
+    for design in ("stacked", "line", "card", "round"):
+        setup(home, "set", "clock.layout", design)
+        config = json.load(open(cfg(home, "waybar", "config")))
+        parts = [n for n in config["modules-right"] if n.startswith(("clock", "image"))]
+        ok("bar-clock-%s-is-at-the-end" % design, len(parts) >= 1 and config["modules-right"][-len(parts):] == parts, config["modules-right"])
+        ok("bar-clock-%s-is-not-at-the-start" % design, not any(n.startswith(("clock", "image")) for n in config["modules-left"]), config["modules-left"])
+    setup(home, "reset", "all")
+    # a strip beside the screen: one capsule in the middle, the distance kept, the window clear
+    for pos in ("left", "right"):
+        setup(home, "set", "rail.position", pos, "rail.gap", "10")
+        config = json.load(open(cfg(home, "waybar", "config")))
+        css = read(cfg(home, "waybar", "style.css"))
+        eq("strip-%s-edge" % pos, (pos, 10, 44), (config["position"], config["margin-" + pos], config["width"]))
+        eq("strip-%s-start-and-end-are-empty" % pos, ([], []), (config["modules-left"], config["modules-right"]))
+        eq("strip-%s-holds-everything-in-the-middle" % pos, 13, len(config["modules-center"]))
+        has("strip-%s-window-is-clear" % pos, css, r"^window#waybar \{ background: transparent; \}$")
+        has("strip-%s-capsule" % pos, css, r"^\.modules-center \{\n  background: rgba\(19, 29, 45, 1\);\n  border: 1px solid #2c3b55;\n  border-radius: 22px;\n  padding: 6px 0;\n\}$")
+        lacks("strip-%s-has-no-bar-groups" % pos, css, r"^\.modules-left, \.modules-right")
+    setup(home, "reset", "all")
+    # a position that was chosen stays chosen: look.conf says where it is, and the bar does not move it
+    home2 = fresh_home("bar-chosen")
+    write(os.path.join(home2, ".config", "personal-os", "look.conf"), "preset=dawn\nrail.position=left\n")
+    setup(home2, "apply")
+    config = json.load(open(cfg(home2, "waybar", "config")))
+    eq("chosen-left-stays-left", ("left", 6), (config["position"], config["margin-left"]))
+    ok("chosen-left-stays-a-strip", len(config["modules-center"]) == 13 and config["modules-left"] == [] and config["modules-right"] == [], config["modules-center"])
+    # your own additions to the rail's settings still reach a bar
+    home3 = fresh_home("bar-hook")
+    setup(home3, "apply")
+    write(os.path.join(home3, ".config", "personal-os", "custom", "rail.json"), '{"height": 52, "network": {"interval": 3}}\n')
+    setup(home3, "apply")
+    config = json.load(open(cfg(home3, "waybar", "config")))
+    eq("bar-own-additions-are-merged", (52, 3), (config["height"], config["network"]["interval"]))
+
+
 def clock_tests():
     home = fresh_home("clock")
     setup(home, "apply")
+    setup(home, "set", "rail.position", "left")     # these checks are about a strip beside the screen (a bar has its own: bar_tests)
     config = json.load(open(cfg(home, "waybar", "config")))
-    eq("clock-original", ["clock#hour", "clock#minute"], [m for m in config["modules-center"] if m.startswith("clock")])
+    eq("clock-original", ["clock#hour", "clock#minute"], [m for m in things(config) if m.startswith("clock")])
     eq("clock-original-hour-format", "{:%H}", config["clock#hour"]["format"])
     eq("clock-original-minute-format", "{:%M}", config["clock#minute"]["format"])
     # the colour of each part, the first thing asked for
@@ -983,7 +1088,7 @@ def clock_tests():
         "clock.ampm.color", "#ff00ff", "clock.date.color", "#00ffff")
     config = json.load(open(cfg(home, "waybar", "config")))
     eq("clock-all-parts", ["clock#hour", "clock#minute", "clock#ampm", "clock#second", "clock#date"],
-       [m for m in config["modules-center"] if m.startswith("clock")])
+       [m for m in things(config) if m.startswith("clock")])
     eq("clock-twelve-hours", "{:%I}", config["clock#hour"]["format"])
     eq("clock-am-pm", "{:%p}", config["clock#ampm"]["format"])
     eq("clock-seconds-every-second", (1, "{:%S}"), (config["clock#second"]["interval"], config["clock#second"]["format"]))
@@ -1006,7 +1111,7 @@ def clock_tests():
     config = json.load(open(cfg(home, "waybar", "config")))
     # at the side of the screen the rail is as thin as its buttons: the hour and the minutes share the line, the seconds
     # and AM or PM stay under it, as small as in the other designs
-    eq("clock-line-at-the-side", ["clock#hour", "clock#ampm", "clock#second"], [m for m in config["modules-center"] if m.startswith("clock")])
+    eq("clock-line-at-the-side", ["clock#hour", "clock#ampm", "clock#second"], [m for m in things(config) if m.startswith("clock")])
     eq("clock-line-text", "<span color='#ff0000'>{0:%I}</span><span color='#ff0000'>:</span><span color='#00ff00'>{0:%M}</span>",
        config["clock#hour"]["format"])
     eq("clock-line-the-small-ones-under-it", ("{:%p}", "{:%S}", 1), (config["clock#ampm"]["format"], config["clock#second"]["format"],
@@ -1014,7 +1119,7 @@ def clock_tests():
     # along the top or the bottom everything is in the one line, and the line ticks every second
     setup(home, "set", "rail.position", "bottom")
     config = json.load(open(cfg(home, "waybar", "config")))
-    eq("clock-line-one-module", ["clock#hour"], [m for m in config["modules-center"] if m.startswith("clock")])
+    eq("clock-line-one-module", ["clock#hour"], [m for m in things(config) if m.startswith("clock")])
     eq("clock-line-text-all-in-a-row", "<span color='#ff0000'>{0:%I}</span><span color='#ff0000'>:</span><span color='#00ff00'>{0:%M}</span>"
        "<span color='#0000ff'>:{0:%S}</span><span color='#ff00ff'> {0:%p}</span>", config["clock#hour"]["format"])
     eq("clock-line-ticks-every-second", 1, config["clock#hour"]["interval"])
@@ -1033,6 +1138,7 @@ def clock_tests():
     eq("clock-format-with-a-quote-is-refused", 2, run(home, "set", "clock.date.format", "%d'")[0])
     # the colour the clock has by following another setting
     setup(home, "reset", "all")
+    setup(home, "set", "rail.position", "left")
     setup(home, "set", "color.text", "#abcdef")
     has("clock-hour-follows-the-text-colour", read(cfg(home, "waybar", "style.css")), r"^#clock\.hour \{ color: #abcdef;")
     setup(home, "set", "color.gold", "#123456")
@@ -1043,6 +1149,7 @@ def clock_tests():
 def clock_design_tests():
     home = fresh_home("clock-designs")
     setup(home, "apply")
+    setup(home, "set", "rail.position", "left")        # these checks are about a strip beside the screen; the bar comes after them
     layout = lambda: json.load(open(cfg(home, "waybar", "config")))
     css_of = lambda: read(cfg(home, "waybar", "style.css"))
     run_settings = "personal-os-run personal-os-settings clock"
@@ -1057,12 +1164,12 @@ def clock_design_tests():
     eq("clock-face-colour-nonsense-is-refused", 2, run(home, "set", "clock.face.color", "#12345")[0])
     # the original design has no card and no picture of a watch
     lacks("clock-original-has-no-card", css_of(), r"^#clock\.(hour|minute) \{[^}]*background")
-    ok("clock-original-has-no-watch", "image#face" not in layout() and "image#face" not in layout()["modules-center"])
+    ok("clock-original-has-no-watch", "image#face" not in layout() and "image#face" not in things(layout()))
     # a click on any part of the clock opens its page of Settings (every design, every part)
     for design in ("stacked", "line", "card", "round"):
         setup(home, "set", "clock.layout", design, "clock.hours", "12", "clock.seconds", "yes", "clock.date", "yes")
         config = layout()
-        parts = [n for n in config["modules-center"] if n.startswith(("clock", "image"))]
+        parts = [n for n in things(config) if n.startswith(("clock", "image"))]
         ok("clock-%s-has-parts" % design, len(parts) >= 2, parts)
         ok("clock-%s-click-opens-the-page" % design, all(config[n].get("on-click") == run_settings for n in parts),
            [(n, config[n].get("on-click")) for n in parts])
@@ -1070,7 +1177,7 @@ def clock_design_tests():
     setup(home, "reset", "clock")
     setup(home, "set", "clock.layout", "card", "clock.card.color", "#102030")
     config, css = layout(), css_of()
-    eq("clock-card-parts", ["clock#hour", "clock#minute"], [m for m in config["modules-center"] if m.startswith(("clock", "image"))])
+    eq("clock-card-parts", ["clock#hour", "clock#minute"], [m for m in things(config) if m.startswith(("clock", "image"))])
     has("clock-card-hour", css, r"^#clock\.hour \{ color: #eef3fa; margin-top: \d+px;\s+background: #102030; border-radius: 10px 10px 0 0; min-width: \d+px;")
     has("clock-card-minute", css, r"^#clock\.minute \{ color: #f2d48a;[^}]*background: #102030; border-radius: 0 0 10px 10px;")
     lacks("clock-card-has-no-dividing-line", css, r"^#clock\.hour \{[^}]*border-top")
@@ -1091,7 +1198,7 @@ def clock_design_tests():
     setup(home, "reset", "clock")
     setup(home, "set", "clock.layout", "round", "clock.card.color", "#102030", "clock.face.color", "#405060", "clock.second.color", "#708090")
     config, css = layout(), css_of()
-    eq("clock-round-is-one-picture", ["image#face"], [m for m in config["modules-center"] if m.startswith(("clock", "image"))])
+    eq("clock-round-is-one-picture", ["image#face"], [m for m in things(config) if m.startswith(("clock", "image"))])
     face = config["image#face"]
     # the image test counts the watch in the rail's file the way a person with a shell would: the file names it in the list of
     # things and defines it once more, so "image#face" stands on two lines, and on one of them with a colon after it
@@ -1120,7 +1227,7 @@ def clock_design_tests():
     setup(home, "set", "rail.tooltips", "yes")
     # the date stays under the watch, in its own part
     setup(home, "set", "clock.date", "yes")
-    eq("clock-round-date-under-it", ["image#face", "clock#date"], [m for m in layout()["modules-center"] if m.startswith(("clock", "image"))])
+    eq("clock-round-date-under-it", ["image#face", "clock#date"], [m for m in things(layout()) if m.startswith(("clock", "image"))])
     # a tooltip is one word to the shell: nothing in it can leave it (the program is started by the rail through the shell)
     for hostile in ("$(touch /tmp/x)", "`id`", "a;b", "a b|c", "x\\y", "x'y", 'x"y', "x<y", "x>y", "x&y", "x{y}"):
         rc = run(home, "set", "clock.tooltip", hostile)[0]
@@ -1315,7 +1422,7 @@ def wallpaper_tests():
     eq("wallpaper-relative-name-is-kept-whole", MINE_JPG, shows()["wallpaper"])
     # the other choices are kept beside it
     setup(home, "set", "color.accent", "#5fd38d")
-    eq("wallpaper-and-accent-side-by-side", (MINE_JPG, "#5fd38d", "left"), (shows()["wallpaper"], shows()["accent"], shows()["rail"]))
+    eq("wallpaper-and-accent-side-by-side", (MINE_JPG, "#5fd38d", "bottom"), (shows()["wallpaper"], shows()["accent"], shows()["rail"]))
     eq("wallpaper-default-exit", 0, run(home, "wallpaper", "default")[0])
     eq("wallpaper-default-is-the-shipped-one", DEFAULT_PIC, shows()["wallpaper"])
     lacks("wallpaper-default-leaves-no-line", conf(home), r"^wallpaper=")
@@ -1431,7 +1538,7 @@ def share_tests():
     eq("import-accent", "#123456", values["color.accent"])
     eq("import-clock-colour", "#ff0000", values["clock.hour.color"])
     eq("import-typeface", "Noto Sans", values["font.ui"])
-    eq("import-leaves-the-places-alone", ("left", "All programs"), (values["rail.position"], values["text.orb"]))
+    eq("import-leaves-the-places-alone", ("bottom", "All programs"), (values["rail.position"], values["text.orb"]))
     ok("import-makes-the-files", "#ff0000" in read(cfg(other, "waybar", "style.css")))
     has("import-listed-as-ones-own", run(other, "preset")[1], r"^\* my-test  My Test  \(yours\)$")
     rc, out, err = run(other, "import", target)
@@ -2135,7 +2242,7 @@ def login_tests():
 def main():
     began = time.time()
     for part in (registry_tests, template_tests, preset_tests, value_tests, resolution_tests, injection_tests, usage_tests, show_tests,
-                 change_tests, apply_tests, look_tests, rail_tests, clock_tests, clock_design_tests, rail_restart_tests, program_tests, wallpaper_tests, undo_tests, share_tests,
+                 change_tests, apply_tests, look_tests, rail_tests, bar_tests, clock_tests, clock_design_tests, rail_restart_tests, program_tests, wallpaper_tests, undo_tests, share_tests,
                  custom_tests, start_tests, refresh_tests, check_tests, concurrency_tests, render_tests, root_tests, login_tests):
         try:
             part()

@@ -1,10 +1,12 @@
-- The screen of a virtual PC made by VirtualBox now follows the size of its
-  window by itself. The system tells VirtualBox that it can do that; before,
-  VirtualBox never sent the size of its window, so the picture kept one size
-  and looked flat or blurred. A size that you choose in Settings, under Sound
-  and screen, is left as it is.
-- A virtual PC with little video memory no longer gets a picture that is too
-  big for it (it showed nothing at all, a black window). The size is kept to
-  what the memory holds, in the shape of the window.
+- The taskbar is at the bottom of the screen now, as on most PCs: a bar
+  across the whole screen. At its left are the Start button, Files, Web and
+  Terminal, and then a button for each window that is open; at its right are
+  the network, the sound, the memory dial, Settings and the clock. Open
+  windows stay above it, never under it, and the Start menu opens above it,
+  at the left.
+- A choice of your own stays as it is. If you want the strip at the left or
+  the right edge again, or a bar at the top, choose it in Settings, under
+  Look, "Edge of the screen". The clock designs, the colours and the sizes
+  work on the bar too.
 
-Log out and in once, and the screen follows the window.
+Log out and in once, and the taskbar is at the bottom.

@@ -8,11 +8,11 @@
   min-height: 0;
   border: none;
 }
-window#waybar { background: transparent; }
-.modules-center {
-  background: rgba(@rail.bg:rgb@, @rail.opacity@);
-  border: @_capsule_border@;
-  border-radius: @rail.radius:px@;
+window#waybar { @_window_style@ }
+@_group_selector@ {
+  background: @_group_background@;
+  border: @_group_border@;
+  border-radius: @_group_radius@;
   padding: @_capsule_padding@;
 }
 #custom-orb, #custom-files, #custom-web, #custom-terminal, #custom-power, #custom-settings,
