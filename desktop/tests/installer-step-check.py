@@ -96,8 +96,9 @@ with tempfile.TemporaryDirectory() as folder:
             check("mkfs-%s-%s" % (part["role"], name), made.returncode == 0, (made.stdout + made.stderr)[-300:])
             probe = tool("blkid", "-p", "-O", str(offset), "-o", "export", image).stdout
             kind = dict(line.split("=", 1) for line in probe.split("\n") if "=" in line)
+            label = kind.get("LABEL", "").replace("\\ ", " ")       # blkid writes a space in a name as "\ "
             check("fs-%s-%s" % (part["role"], name), kind.get("TYPE") == ("vfat" if part["fs"] == "fat32" else "ext4")
-                  and kind.get("LABEL") == part["label"], str(kind))
+                  and label == part["label"], str(kind))
 
 # ---- B. Debian's own "mount" and "fstab" steps on what the step leaves ---------------------------------
 
@@ -186,8 +187,10 @@ for firmware, size, system, second in (("efi", 24 * GIB, 16, True), ("bios", 24 
                   str(lines))
         else:
             check("debian-fstab-no-boot-" + name, "/boot/efi" not in by_place, str(lines))
-        check("debian-fstab-no-swap-no-crypt-" + name, not any(l[2] in ("swap",) for l in lines) and not os.path.exists(os.path.join(root, "etc", "crypttab")),
-              str(lines))
+        crypttab = os.path.join(root, "etc", "crypttab")
+        crypt_lines = [l for l in open(crypttab).read().split("\n") if l.strip() and not l.lstrip().startswith("#")] if os.path.exists(crypttab) else []
+        check("debian-fstab-no-swap-no-crypt-" + name, not any(l[2] in ("swap",) for l in lines) and not crypt_lines,
+              str(lines) + " crypttab: " + str(crypt_lines))
         check("debian-fstab-root-pass-" + name, by_place["/"][5] == "1" and by_place["/"][3].startswith("defaults"), str(by_place["/"]))
         print("      the new /etc/fstab: " + " | ".join(" ".join(l) for l in lines))
     except Exception:                # a step that cannot even be read is a failure too
