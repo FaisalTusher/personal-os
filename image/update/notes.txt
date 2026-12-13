@@ -1,3 +1,10 @@
+- Changed: the battery picture in the taskbar now follows the charge in steps
+  of ten per cent. At 100% it is fully green; with every ten per cent less the
+  green part is a little shorter and a little less green; at 20% and below it
+  is red. The filled part starts at the left side of the battery and ends
+  sooner as the charge goes down. While the charger is connected the picture
+  has a small lightning bolt (charging) or a tick (the charger keeps it at the
+  limit you set), and a charger that is too weak has its own sign.
 - New: "Power off" is in the Start menu, the first entry of the list. It opens
   the short list of Lock, Log out, Restart and Shut down; nothing is switched
   off until you pick one of them. Typing "shut down", "restart", "log out" or

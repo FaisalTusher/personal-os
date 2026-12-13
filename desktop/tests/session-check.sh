@@ -350,7 +350,7 @@ fi
 # taskbar ended, and with the real battery program of version 0.3.3
 if [ -z "$ONLY" ] || [ "$ONLY" = break ]; then
   last=
-  for d in "$OLD"/[0-9]*; do last=$d; done
+  for d in "$OLD"/16-*; do last=$d; done           # the set of version 0.3.3: the start-up list that has no second look at the taskbar
   new_home "$SCRATCH/home-break" "$last"
   session break-signals-at-once "$SCRATCH/home-break" yes plain
   check "break-signals-to-a-new-taskbar-end-it-and-the-check-sees-it" "0 no" "${FACT_TASKBARS:-none} $DRAWN"

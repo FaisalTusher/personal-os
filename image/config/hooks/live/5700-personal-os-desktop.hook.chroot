@@ -61,8 +61,13 @@ case $_bluetooth in
   *'"reason": "not-installed"'*) stop "the Bluetooth service (package bluez) is not where the Bluetooth program looks for it." ;;
 esac
 # ... and the pictures it names: a state of the battery with no picture would leave the rail's button empty.
-for f in battery battery-25 battery-50 battery-75 battery-100 battery-warn battery-low battery-charging battery-full battery-hold battery-weak mouse bluetooth headphones keyboard phone; do
+for f in battery battery-full mouse bluetooth headphones keyboard phone; do
   [ -s "/usr/share/personal-os/shell/$f.png" ] || stop "the picture $f.png is not in the image."
+done
+for l in 0 10 20 30 40 50 60 70 80 90 100; do
+  for f in "battery-$l" "battery-chg-$l" "battery-hold-$l" "battery-weak-$l"; do
+    [ -s "/usr/share/personal-os/shell/$f.png" ] || stop "the picture $f.png is not in the image."
+  done
 done
 # What may write a stick is a polkit action that always asks for the password (see the audit's check of the actions).
 grep -q 'org.personal-os.usb-write' /usr/share/polkit-1/actions/org.personal-os.policy ||

@@ -426,6 +426,13 @@ launcher_check() {
     _n=$((_n + 1))
   done
   cp "$REPO/desktop/data/personal-os-power.desktop" "$_apps_first/applications/personal-os-power.desktop"
+  # its picture (the red one) is in the icon folders of the image; the container has no such folders, so they are put next to the list
+  for _icon in "$REPO"/image/config/includes.chroot/usr/share/icons/hicolor/*/apps/personal-os-power.png; do
+    [ -f "$_icon" ] || continue
+    _size=${_icon%/apps/*}; _size=${_size##*/}
+    mkdir -p "$_apps_first/icons/hicolor/$_size/apps"
+    cp "$_icon" "$_apps_first/icons/hicolor/$_size/apps/personal-os-power.png"
+  done
   # the launcher of before: in the middle, 40 letters wide, 8 entries, text of 13 points, an entry of 30 points
   # (that is how the launcher reads the number: 40 pixels)
   _old=$SCRATCH/launcher-before.ini

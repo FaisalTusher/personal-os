@@ -984,8 +984,17 @@ def rail_tests():
        "--tip" not in config["custom/battery"]["exec"], config["custom/battery"])
     setup(home, "reset", "all")
     css = read(cfg(home, "waybar", "style.css"))
-    for state in ("lvl-25", "lvl-50", "lvl-75", "lvl-100", "warning", "critical", "charging", "full", "hold", "weak", "none"):
-        ok("battery-style-for-%s" % state, "#custom-battery.%s" % state in css, state)
+    # a picture for every tenth of the charge, and one more kind of picture for each thing the charger does (charging, held at
+    # the top, not enough, plugged in), in the style sheet that the look makes; a state that has no picture of its own is drawn
+    # as the plain one for its level
+    steps = range(0, 101, 10)
+    for step in steps:
+        ok("battery-style-for-lvl-%d" % step, "#custom-battery.lvl-%d " % step in css, step)
+        for kind in ("charging", "hold", "plugged", "weak"):
+            ok("battery-style-for-%s-lvl-%d" % (kind, step), "#custom-battery.%s.lvl-%d" % (kind, step) in css, (kind, step))
+    for state in ("full", "none"):
+        ok("battery-style-for-%s" % state, "#custom-battery.%s " % state in css, state)
+    ok("battery-style-has-no-old-level-names", not re.search(r"#custom-battery\.(lvl-25|lvl-75|warning|critical)\b", css), "")
     # the button is drawn like the others: one picture, in the middle, at the size of a button. The rule of the other buttons
     # (no repeat, centred, the button's size) must name it: without it the picture was drawn again and again to fill the button
     shared = [block for block in re.findall(r"([^{}]+)\{([^{}]*)\}", css) if "#custom-battery" in [name.strip() for name in block[0].split(",")]]
@@ -993,10 +1002,15 @@ def rail_tests():
                                                                   and "min-width" in body for _sel, body in shared), len(shared))
     ok("battery-button-has-the-hover-the-other-buttons-have", any("#custom-battery:hover" in [name.strip() for name in sel.split(",")]
                                                                    for sel, _body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)), "")
-    for picture in ("battery-25", "battery-50", "battery-75", "battery-100", "battery-warn", "battery-low", "battery-charging", "battery-full",
-                    "battery-hold", "battery-weak", "battery"):
+    pictures = ["battery", "battery-full"]
+    for step in steps:
+        pictures += ["battery-%d" % step, "battery-chg-%d" % step, "battery-hold-%d" % step, "battery-weak-%d" % step]
+    for picture in pictures:
         ok("battery-picture-%s-is-there" % picture, os.path.isfile(os.path.join(ICONS, picture + ".png")), picture)
         ok("battery-style-uses-picture-%s" % picture, "/%s.png" % picture in css, picture)
+    for old_picture in ("battery-25", "battery-75", "battery-warn", "battery-low", "battery-charging"):
+        ok("battery-old-picture-%s-is-gone" % old_picture, not os.path.exists(os.path.join(ICONS, old_picture + ".png")) and
+           "/%s.png" % old_picture not in css, old_picture)
     # the memory dial's two levels
     setup(home, "reset", "all")
     setup(home, "set", "rail.dial.tight", "70", "rail.dial.full", "85")

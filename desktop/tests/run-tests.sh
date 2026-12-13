@@ -1851,6 +1851,13 @@ check menu-has-no-power-entries 0 "$(grep -c -E 'swaylock|systemctl|<action name
 check rail-has-no-power-button-from-the-start 0 "$(grep -c '"on-click": "personal-os-power"' "$T/made/.config/waybar/config")"
 check_has power-keys-ctrl-alt-delete "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="C-A-Delete"> *<action name="Execute"><command>personal-os-power</command>'
 check_has power-keys-win-l "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="W-l"> *<action name="Execute"><command>swaylock -f</command>'
+# Ctrl + W closes the active window (the Close action, which a program with unsaved work answers with its own question); one key
+# for it only, and the lines that say so are the only difference to the keys of the versions before (old-homes, folder 17)
+check_has close-key-ctrl-w "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="C-w"> *<action name="Close" */> *</keybind>'
+check close-key-ctrl-w-is-bound-once 1 "$(grep -c 'key="C-w"' "$INC/etc/skel/.config/labwc/rc.xml")"
+awk '/<!-- Ctrl \+ W closes the window/ { skip = 1 } skip { if ($0 ~ /<\/keybind>/) skip = 0; next } { print }' "$INC/etc/skel/.config/labwc/rc.xml" > "$T/rc-without-ctrl-w.xml"
+check close-key-is-the-only-change-to-the-keys-of-0.3.8 "" "$(diff "$T/rc-without-ctrl-w.xml" "$HERE/data/old-homes/17-3ff7938/rc.xml")"
+check close-key-the-comment-says-how-to-take-it-away 1 "$(grep -c 'delete the three lines below and choose "Reload settings"' "$INC/etc/skel/.config/labwc/rc.xml")"
 missing=
 for f in shell/dial.png shell/dial-tight.png shell/dial-full.png; do [ -s "$INC/usr/share/personal-os/$f" ] || missing="$missing $f"; done
 for f in menu-active.png menu-inactive.png menu_hover-active.png menu_hover-inactive.png; do [ -s "$INC/usr/share/themes/PersonalOS/labwc/$f" ] || missing="$missing $f"; done
@@ -2159,7 +2166,7 @@ if [ -n "$battery_bad" ]; then
 fi
 check battery-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$battery_out" | grep -c '^ok ')" -ge 120 ] && echo yes || echo no)"
 check battery-program-is-shipped yes "$([ -x "$BIN/personal-os-battery" ] && echo yes || echo no)"
-check battery-pictures-are-shipped "" "$(for f in battery battery-25 battery-50 battery-75 battery-100 battery-warn battery-low battery-charging battery-full battery-hold battery-weak; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done)"
+check battery-pictures-are-shipped "" "$(for l in 0 10 20 30 40 50 60 70 80 90 100; do for f in battery-$l battery-chg-$l battery-hold-$l battery-weak-$l; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done; done; for f in battery battery-full; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done)"
 check battery-rail-button-is-the-program yes "$(grep -q '"exec": "personal-os-battery rail"' "$REPO/desktop/tests/data/waybar-default.json" && echo yes || echo no)"
 
 # ---- 8f3b. telling the taskbar to look again: personal-os-rail-poke -------------------------------------------
@@ -2196,16 +2203,23 @@ OLDH=$HERE/data/old-homes
 OLDP=$HERE/data/old-programs
 check session-check-script-is-valid-shell ok "$(sh -n "$HERE/session-check.sh" 2>&1 && echo ok)"
 check session-check-is-run-by-the-cloud-recipe 1 "$(grep -c 'sh desktop/tests/session-check.sh --install-share --out /work/out/session' "$REPO/.github/workflows/desktop-check.yml")"
-check old-homes-one-folder-for-each-set-of-files-that-was-shipped 16 "$(find "$OLDH" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+check old-homes-one-folder-for-each-set-of-files-that-was-shipped 17 "$(find "$OLDH" -mindepth 1 -maxdepth 1 -type d | wc -l)"
 check old-homes-each-has-its-four-files "" "$(for d in "$OLDH"/[0-9]*; do for f in autostart rc.xml menu.xml environment; do [ -s "$d/$f" ] || echo "$d/$f"; done; done | tr '\n' ' ')"
 check old-homes-the-list-names-each-folder "" "$(for d in "$OLDH"/[0-9]*; do grep -q "^$(basename "$d")  " "$OLDH/LIST" || basename "$d"; done | tr '\n' ' ')"
-check old-homes-the-ones-that-can-take-an-update-are-tried 10 "$(grep -l 'personal-os-look' "$OLDH"/[0-9]*/autostart | wc -l)"
-# the newest old set is the one of version 0.3.3: the start-up list of this tree, without the second look for the taskbar
+check old-homes-the-ones-that-can-take-an-update-are-tried 11 "$(grep -l 'personal-os-look' "$OLDH"/[0-9]*/autostart | wc -l)"
+# the set of version 0.3.3 (folder 16) is the start-up list of this tree without the second look for the taskbar; the newest old
+# set (folder 17, the versions 0.3.4 to 0.3.8) has the start-up list, the menu and the environment of this tree, and the keys
+# without the one for closing a window
 grep -v -e '^# A few seconds later the taskbar is looked for once more' -e '^# while it starts (a signal that came too early' \
   -e '^( sleep 6; pgrep -u' "$INC/etc/skel/.config/labwc/autostart" > "$T/autostart-without-second-look"
+check old-homes-start-up-list-of-0.3.3-is-this-one-without-the-second-look "" "$(diff "$T/autostart-without-second-look" "$OLDH"/16-*/autostart)"
 newest_old_home=
 for d in "$OLDH"/[0-9]*; do newest_old_home=$d; done
-check old-homes-newest-start-up-list-is-this-one-without-the-second-look "" "$(diff "$T/autostart-without-second-look" "$newest_old_home/autostart")"
+check old-homes-newest-set-is-the-one-of-0.3.4-to-0.3.8 17-3ff7938 "$(basename "$newest_old_home")"
+check old-homes-newest-set-has-the-start-up-list-of-this-tree "" "$(diff "$INC/etc/skel/.config/labwc/autostart" "$newest_old_home/autostart")"
+check old-homes-newest-set-has-the-menu-of-this-tree "" "$(diff "$INC/etc/skel/.config/labwc/menu.xml" "$newest_old_home/menu.xml")"
+check old-homes-newest-set-has-the-environment-of-this-tree "" "$(diff "$INC/etc/skel/.config/labwc/environment" "$newest_old_home/environment")"
+check old-homes-newest-set-has-no-key-for-closing-a-window 0 "$(grep -c 'key="C-w"' "$newest_old_home/rc.xml")"
 check old-programs-the-battery-program-of-0.3.3-is-there yes "$([ -x "$OLDP/personal-os-battery-0.3.3" ] && grep -q 'pkill' "$OLDP/personal-os-battery-0.3.3" && echo yes || echo no)"
 check old-programs-the-battery-program-of-0.3.3-is-the-old-one-and-not-this-one differ "$(cmp -s "$OLDP/personal-os-battery-0.3.3" "$BIN/personal-os-battery" && echo same || echo differ)"
 

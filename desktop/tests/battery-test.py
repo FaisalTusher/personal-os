@@ -5,13 +5,16 @@ notify-send and personal-os-rail-poke. Run by run-tests.sh:  python3 battery-tes
 Every line it prints is "ok NAME" or a line that says what was wrong ("FAIL NAME: ...")."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True                       # (nothing of the tree this runs from is written to)
 PROGRAM = os.path.abspath(sys.argv[1])
+HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp(prefix="battery-test-")
 SUPPLY = os.path.join(TMP, "power_supply")
 BIN = os.path.join(TMP, "bin")
@@ -20,7 +23,11 @@ ICONS = os.path.join(TMP, "icons")
 os.makedirs(SUPPLY)
 os.makedirs(BIN)
 os.makedirs(ICONS)
-for name in ("battery-charging", "battery-full", "battery-hold", "battery-weak", "battery-warn", "battery-low", "battery-50", "battery-25"):
+# the pictures the program may name: for every tenth of the charge the plain one, the charging one, the one of a charger that
+# gives nothing and the one of a charger that is too weak; and the one that is full, and the one for "not known yet"
+STEPS = range(0, 101, 10)
+PICTURES = ["battery", "battery-full"] + ["battery-%s%d" % (kind, step) for kind in ("", "chg-", "hold-", "weak-") for step in STEPS]
+for name in PICTURES:
     open(os.path.join(ICONS, name + ".png"), "w").close()
 
 
@@ -236,29 +243,85 @@ check("no-charger-at-all-when-all-say-0", False, facts()["charger"])
 
 # ---- the rail's button --------------------------------------------------------------------------------------------------------
 power(status="Charging", percent=57, online=True, extra={"time_to_full_now": 4800})
-check("rail-charging", {"text": "B", "class": ["charging", "lvl-50"], "percentage": 57, "tooltip": "Charging: 57%. About 1 h 20 min until full."}, rail())
-for percent, level in ((0, 25), (37, 25), (38, 50), (62, 50), (63, 75), (87, 75), (88, 100), (100, 100)):
+check("rail-charging", {"text": "B", "class": ["charging", "lvl-60"], "percentage": 57, "tooltip": "Charging: 57%. About 1 h 20 min until full."}, rail())
+# the step of the picture is the charge to the nearest tenth, red (20 or less) only for a charge of 20 or less (see the
+# whole table below, for every percentage)
+for percent, level in ((0, 0), (4, 0), (5, 10), (14, 10), (15, 20), (20, 20), (21, 30), (24, 30), (25, 30), (34, 30), (35, 40), (44, 40),
+                       (45, 50), (54, 50), (55, 60), (64, 60), (65, 70), (74, 70), (75, 80), (84, 80), (85, 90), (94, 90), (95, 100), (100, 100)):
     power(status="Discharging", percent=percent, online=False)
     got = rail()["class"]
     check("rail-level-%d" % percent, "lvl-%d" % level, got[1])
 power(status="Discharging", percent=20, online=False)
-check("rail-low-is-a-warning", ["discharging", "lvl-25", "warning"], rail()["class"])
+check("rail-low-is-a-warning", ["discharging", "lvl-20", "warning"], rail()["class"])
 power(status="Discharging", percent=21, online=False)
-check("rail-just-above-low-is-not", ["discharging", "lvl-25"], rail()["class"])
+check("rail-just-above-low-is-not", ["discharging", "lvl-30"], rail()["class"])
 power(status="Discharging", percent=10, online=False)
-check("rail-very-low-is-critical", ["discharging", "lvl-25", "critical"], rail()["class"])
+check("rail-very-low-is-critical", ["discharging", "lvl-10", "critical"], rail()["class"])
 power(status="Charging", percent=5, online=True)
-check("rail-charging-at-5-is-not-critical", ["charging", "lvl-25"], rail()["class"])
+check("rail-charging-at-5-is-not-critical", ["charging", "lvl-10"], rail()["class"])
 power(status="Full", percent=100, online=True)
 check("rail-full", ["full", "lvl-100"], rail()["class"])
 power(status="Not charging", percent=80, online=True)
-check("rail-plugged-not-charging", ["hold", "lvl-75"], rail()["class"])
+check("rail-plugged-not-charging", ["hold", "lvl-80"], rail()["class"])
 power(status="Discharging", percent=57, online=True)
-check("rail-connected-and-going-down", ["weak", "lvl-50"], rail()["class"])
+check("rail-connected-and-going-down", ["weak", "lvl-60"], rail()["class"])
 power(status="Unknown", percent=57, online=True)
-check("rail-plugged-unknown", ["plugged", "lvl-50"], rail()["class"])
+check("rail-plugged-unknown", ["plugged", "lvl-60"], rail()["class"])
 power(status="Unknown", percent=57, online=False)
-check("rail-unknown", ["unknown", "lvl-50"], rail()["class"])
+check("rail-unknown", ["unknown", "lvl-60"], rail()["class"])
+
+# ---- the style sheet picks the picture that the program names ---------------------------------------------------------------------
+# The program says a state and a step for the rail's button (its classes) and, apart from that, the name of the picture that this
+# is (its "icon"); the style sheet of the look (desktop/data/look/rail.css.in) turns the classes into a picture by the usual rules:
+# the more specific selector wins and, of two that are equally specific, the later one. The two were written by hand, one in the
+# program and one in the style sheet, so this works the style sheet's rules out for every state and many charges and the picture
+# must be the one that the program names: a state that one of them forgot would show a wrong picture on the button.
+CSS_FILE = os.path.join(HERE, "..", "data", "look", "rail.css.in")
+
+
+def battery_rules(path):
+    """-> [(specificity, order, {classes}, picture name or "none")] for the rules of the battery's button that set a picture"""
+    with open(path, encoding="utf-8") as handle:
+        text = re.sub(r"/\*.*?\*/", "", handle.read(), flags=re.S)
+    found = []
+    for order, (selectors, body) in enumerate(re.findall(r"([^{}]+)\{([^{}]*)\}", text)):
+        image = re.search(r"background-image:\s*([^;]+);", body + ";")
+        if not image:
+            continue
+        value = image.group(1).strip()
+        picture = re.search(r"/([A-Za-z0-9-]+)\.png", value).group(1) if "url(" in value else value
+        for selector in selectors.split(","):
+            match = re.fullmatch(r"\s*#custom-battery((?:\.[A-Za-z0-9_-]+)*)\s*", selector)
+            if match:
+                classes = set(filter(None, match.group(1).split(".")))
+                found.append(((1, len(classes)), order, classes, picture))
+    return found
+
+
+def picture_of_classes(rules, classes):
+    """the picture that the style sheet shows for a button with CLASSES: the winner of the rules whose classes are all there"""
+    winners = [rule for rule in rules if rule[2] <= set(classes)]
+    return max(winners, key=lambda rule: (rule[0], rule[1]))[3] if winners else None
+
+
+RULES = battery_rules(CSS_FILE)
+check("style-sheet-has-rules-for-the-battery-button", True, len(RULES) >= 4 * 11 + 3)
+check("style-sheet-names-no-picture-that-the-program-cannot-name", [], sorted({rule[3] for rule in RULES} - set(PICTURES) - {"none"}))
+check("style-sheet-has-a-picture-for-every-one-the-program-can-name", [], sorted(set(PICTURES) - {rule[3] for rule in RULES}))
+SPREAD = (0, 1, 4, 5, 9, 10, 14, 15, 19, 20, 21, 24, 25, 29, 30, 34, 35, 45, 55, 65, 75, 85, 95, 97, 98, 99, 100)
+wrong = []
+for label, state_facts in (("discharging", dict(status="Discharging", online=False)), ("charging", dict(status="Charging", online=True)),
+                           ("full", dict(status="Full", online=True)), ("hold", dict(status="Not charging", online=True)),
+                           ("weak", dict(status="Discharging", online=True)), ("plugged", dict(status="Unknown", online=True)),
+                           ("unknown", dict(status="Unknown", online=False))):
+    for percent in (range(0, 101) if label in ("discharging", "charging") else SPREAD):
+        power(percent=percent, **state_facts)
+        classes = rail()["class"]
+        named = facts()["icon"]
+        shown = picture_of_classes(RULES, classes)
+        if shown != named:
+            wrong.append((label, percent, classes, named, shown))
+check("style-sheet-shows-the-picture-that-the-program-names-for-every-state-and-charge", [], wrong[:5])
 
 power(status="Charging", percent=57, online=True, extra={"time_to_full_now": 4800})
 check("rail-words-of-your-own", "57% (Charging) 1 h 20 min - Charging: 57%. About 1 h 20 min until full.",
@@ -371,7 +434,7 @@ write("BAT0", "status", "Discharging")
 write("AC", "online", 0)
 write("BAT0", "time_to_empty_now", 7500)
 check("taken-out-is-told", True, until(lambda: len(notices()) == 1))
-check("taken-out-says-what-it-is-now", ("normal", "Charger taken out", "On battery: 57%. About 2 h 5 min left.", "battery-50.png"), notices()[0])
+check("taken-out-says-what-it-is-now", ("normal", "Charger taken out", "On battery: 57%. About 2 h 5 min left.", "battery-60.png"), notices()[0])
 check("taken-out-is-not-told-twice", True, quiet_for(1.0))
 
 # the charger is put in and the battery takes it
@@ -379,7 +442,7 @@ write("AC", "online", 1)
 write("BAT0", "status", "Charging")
 write("BAT0", "time_to_full_now", 3600)
 check("put-in-is-told", True, until(lambda: len(notices()) == 2))
-check("put-in-says-it-charges", ("normal", "Charging", "57%. About 1 h until full.", "battery-charging.png"), notices()[1])
+check("put-in-says-it-charges", ("normal", "Charging", "57%. About 1 h until full.", "battery-chg-60.png"), notices()[1])
 
 # full
 write("BAT0", "status", "Full")
@@ -396,7 +459,7 @@ write("BAT0", "charge_control_end_threshold", 80)
 write("AC", "online", 1)
 write("BAT0", "status", "Not charging")
 check("put-in-at-the-limit-is-told", True, until(lambda: len(notices()) == 5))
-check("put-in-at-the-limit-says-why-it-does-not-charge", ("normal", "Plugged in, but not charging", "80%. The battery stops at 80% to last longer.", "battery-hold.png"),
+check("put-in-at-the-limit-says-why-it-does-not-charge", ("normal", "Plugged in, but not charging", "80%. The battery stops at 80% to last longer.", "battery-hold-80.png"),
       notices()[4])
 os.unlink(os.path.join(SUPPLY, "BAT0", "charge_control_end_threshold"))
 
@@ -408,7 +471,7 @@ check("taken-out-a-third-time-is-told", True, until(lambda: len(notices()) == 6)
 write("AC", "online", 1)
 check("put-in-and-going-down-is-told", True, until(lambda: len(notices()) == 7))
 check("put-in-and-going-down-says-the-charger-is-the-trouble", ("critical", "The charger is connected, but the battery is not charging",
-                                                                "57% and still going down. The charger may be too weak for this computer, or its cable loose.", "battery-weak.png"),
+                                                                "57% and still going down. The charger may be too weak for this computer, or its cable loose.", "battery-weak-60.png"),
       notices()[6])
 check("going-down-is-not-told-again-and-again", True, quiet_for(1.5))
 # ... and when the trouble is over, that is told too
@@ -433,15 +496,15 @@ check("taken-out-at-25-says-on-battery", "Charger taken out", notices()[10][1])
 check("25-percent-is-not-low", True, quiet_for(0.6))
 write("BAT0", "capacity", 19)
 check("20-is-told", True, until(lambda: len(notices()) == 12))
-check("20-says-low", ("normal", "Battery low", "19% left. Plug in the charger soon.", "battery-warn.png"), notices()[11])
+check("20-says-low", ("normal", "Battery low", "19% left. Plug in the charger soon.", "battery-20.png"), notices()[11])
 write("BAT0", "capacity", 18)
 check("18-is-not-told-again", True, quiet_for(0.6))
 write("BAT0", "capacity", 9)
 check("10-is-told", True, until(lambda: len(notices()) == 13))
-check("10-says-very-low-and-urgently", ("critical", "Battery very low", "9% left. Plug in the charger now, or save your work.", "battery-low.png"), notices()[12])
+check("10-says-very-low-and-urgently", ("critical", "Battery very low", "9% left. Plug in the charger now, or save your work.", "battery-10.png"), notices()[12])
 write("BAT0", "capacity", 4)
 check("5-is-told", True, until(lambda: len(notices()) == 14))
-check("5-says-save-your-work", ("critical", "Battery almost empty", "4% left. Save your work: the computer will switch off soon.", "battery-low.png"), notices()[13])
+check("5-says-save-your-work", ("critical", "Battery almost empty", "4% left. Save your work: the computer will switch off soon.", "battery-0.png"), notices()[13])
 write("BAT0", "capacity", 3)
 check("3-is-not-told-again", True, quiet_for(0.6))
 write("AC", "online", 1)
