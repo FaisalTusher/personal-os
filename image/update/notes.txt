@@ -1,20 +1,9 @@
-- Settings has a new Screen setting for the size of text and buttons. It
-  suggests a size for your screen, and the size you choose is kept. Choosing a
-  size by hand no longer turns the screen off.
-- Screen brightness now really changes the light of the screen on a laptop.
-- Settings has a new page, Mouse and touchpad, to make the pointer slower or
-  faster. A mouse and a touchpad each have their own slider.
-- The battery now says plainly what the charger is doing: charging, full,
-  plugged in but not charging, held at a limit, or a charger too weak. You see
-  it on the rail, in notices and on the Power page of Settings.
-- Settings has a new page, Bluetooth, to switch Bluetooth on and to find, pair,
-  connect and forget devices. It is off until you switch it on. This update
-  installs the Bluetooth parts (about 6 MB) and switches it off.
-- Apps and memory now shows all of the memory in parts that add up to 100 %:
-  your apps, the desktop, the system's own programs, shared memory and
-  temporary files, copies of files, the compressed store, the system core,
-  what is free, and what is set aside at start-up. Each part says what it is
-  for and can be opened to see what it is made of.
-- The About page says who developed Personal OS.
+- PC programs that you install (.exe installers) now appear in the Start
+  menu, with their own name and a picture. Click one to open it. It runs in
+  the same sandbox as other PC programs. A notice tells you when a new one
+  has been added. Uninstall, help and read-me shortcuts are left out.
+- A PC shortcut (.lnk) can be opened like a program.
+- PC programs no longer try to make menu entries of their own inside the
+  sandbox (they could not stay, and each one took seconds).
 
 Nothing to do after this update.

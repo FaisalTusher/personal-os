@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True     # the program is read from the tree that is made into the image: no cache folder next to it
 PROGRAM = os.path.abspath(sys.argv[1])
 TMP = tempfile.mkdtemp(prefix="pc-menu-test-")
 os.chmod(TMP, 0o755)

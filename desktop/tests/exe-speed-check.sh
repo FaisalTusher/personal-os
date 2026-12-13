@@ -110,10 +110,17 @@ make_drive() {
 # with -x; the first version of this check never waited for the service to end, and the next start of a program met a
 # service that was still shutting down)
 stop_server() { # HOME PREFIX: ends Wine's background service of that drive and waits until it is gone
-  tw "$1" "$2" "wineserver -k" >/dev/null 2>&1
-  tw "$1" "$2" "wineserver -w" >/dev/null 2>&1
+  _s0=$(now)
+  TW_LIMIT=30 tw "$1" "$2" "wineserver -k" >/dev/null 2>&1; _krc=$?
+  TW_LIMIT=30 tw "$1" "$2" "wineserver -w" >/dev/null 2>&1; _wrc=$?
   _i=0
   while [ "$_i" -lt 40 ] && pgrep -u tester wineserver >/dev/null 2>&1; do sleep 0.25; _i=$((_i + 1)); done
+  _s1=$(now)
+  # said only when something was odd (a call that did not end by itself, or a service that would not go)
+  if [ "$_krc" = 124 ] || [ "$_wrc" = 124 ] || [ "$_i" -ge 40 ]; then
+    say "  (ending the service: kill said $_krc, wait said $_wrc, $(span "$_s0" "$_s1") s, still there: $(pgrep -u tester -c wineserver 2>/dev/null))"
+    wine_state
+  fi
 }
 # what is running of Wine, for the moment a call was stopped by its time limit
 wine_state() {
@@ -189,10 +196,10 @@ repeat_run() {
   while [ "$_i" -lt "$_n" ]; do
     if [ "$_before" = stop ]; then stop_server "$H" "$D"; sleep 1; fi
     _t0=$(now)
-    tw "$H" "$D" "wine $_prog" >/dev/null 2>&1; _rc=$?
+    TW_LIMIT=45 tw "$H" "$D" "wine $_prog" >/dev/null 2>&1; _rc=$?
     _t1=$(now)
-    _list="$_list$(span "$_t0" "$_t1")$([ "$_rc" = 124 ] && echo '(stuck: stopped by the time limit)') "
-    if [ "$_rc" = 124 ]; then wine_state; fi
+    _list="$_list$(span "$_t0" "$_t1")$([ "$_rc" = 124 ] && echo '(stuck: stopped by the time limit)')$([ "$_rc" != 0 ] && [ "$_rc" != 124 ] && echo "(exit $_rc)") "
+    if [ "$_rc" != 0 ]; then wine_state; fi
     _i=$((_i + 1))
   done
   say "$_label: $_list s"

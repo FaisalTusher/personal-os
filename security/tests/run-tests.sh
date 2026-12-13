@@ -3935,6 +3935,12 @@ a program with the execute mark, started directly: running: 1
 7-Zip installed without questions: exit status 0
 7-Zip says: 7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29
 7-Zip window program running: 1
+7-Zip shortcuts that the installer made: users/user/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/7-Zip/7-Zip File Manager.lnk|users/user/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/7-Zip/7-Zip Help.lnk|
+the Start menu program says: 1 PC program(s) in the Start menu, 1 entry made or changed
+Start menu list: 4f2a9c01b7de|7-Zip File Manager|users/user/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/7-Zip/7-Zip File Manager.lnk|C:\\Program Files\\7-Zip\\7zFM.exe
+Start menu entries: 1; names: 7-Zip File Manager|
+Start menu entry of 7-Zip: Exec=personal-os-pc-menu run 4f2a9c01b7de; Icon=personal-os-pc-program; rights 644
+7-Zip started from its Start menu entry: running: 1
 extras on the disk: wine-mono-9.4.0-x86.msi 
 the layer said: 
 the .exe drive before the first .NET program: 1386 MB; the runtime in it: 
@@ -3988,6 +3994,15 @@ for what, old, new in (
         ("installer does not open", "installer window running: 1", "installer window running: 0"),
         ("7-Zip does not run", "7-Zip says: 7-Zip 24.09", "7-Zip says: "),
         ("7-Zip window missing", "window program running: 1", "window program running: 0"),
+        ("no Start menu entry", "Start menu entries: 1; names: 7-Zip File Manager|", "Start menu entries: 0; names: "),
+        ("no Start menu line", "Start menu entries: 1; names: 7-Zip File Manager|", "Start menu: nothing"),
+        ("the wrong program in the Start menu", "names: 7-Zip File Manager|", "names: Notepad|"),
+        ("uninstall in the Start menu", "Start menu entries: 1; names: 7-Zip File Manager|",
+         "Start menu entries: 2; names: 7-Zip File Manager|Uninstall 7-Zip|"),
+        ("help in the Start menu", "Start menu entries: 1; names: 7-Zip File Manager|",
+         "Start menu entries: 2; names: 7-Zip File Manager|7-Zip Help|"),
+        ("entry does not start 7-Zip", "from its Start menu entry: running: 1", "from its Start menu entry: running: 0"),
+        ("no entry to start", "from its Start menu entry: running: 1", "from its Start menu entry: no entry"),
         ("off does not stop", "the .exe layer is switched off", "Notepad started"),
         ("off fails", "switched off: exit status 0; exe|off|", "switched off: exit status 5; exe|on|"),
         ("on again fails", "switched on again: exit status 0; exe|on|", "switched on again: exit status 0; exe|off|"),
@@ -4058,7 +4073,7 @@ print("login screen:", bt.login_screen(login), bt.login_screen(words("Personal",
 print("start-up picture:", bt.is_startup_picture("Personal OS / a)"), bt.is_startup_picture("Personal OS / Personal OS (safe graphics) / Enter: start"),
       bt.is_startup_picture("Personal OS / tester / Password / Restart / Shut down"), bt.is_startup_picture("Debian GNU/Linux"), bt.is_startup_picture(""))
 # no way to the 7-Zip site: that part is skipped, the rest still counts
-offline = "\n".join(line for line in good.splitlines() if not line.startswith("7-Zip")) + "\n7-Zip installer: could not be downloaded, so this part was not tried"
+offline = "\n".join(line for line in good.splitlines() if not line.startswith(("7-Zip", "Start menu", "the Start menu"))) + "\n7-Zip installer: could not be downloaded, so this part was not tried"
 print("offline:", bt.judge_apps(offline, True))
 print("unfinished:", bt.judge_apps(good, False))
 print("nothing:", len(bt.judge_apps("", False)))
@@ -4081,6 +4096,13 @@ direct start does not run: a Windows program with its execute mark set did not s
 installer does not open: the 7-Zip installer (a program from outside) did not open
 7-Zip does not run: 7-Zip, installed by its own installer, did not run
 7-Zip window missing: 7-Zip's window program did not start
+no Start menu entry: the Start menu has no entry for 7-Zip, a program that was installed by its own installer (Start menu entr
+no Start menu line: the Start menu has no entry for 7-Zip, a program that was installed by its own installer (no line)
+the wrong program in the Start menu: the Start menu has no entry for 7-Zip, a program that was installed by its own installer (Start menu entr
+uninstall in the Start menu: the Start menu holds entries that are no programs (uninstall, help, notes): Start menu entries: 2; names:
+help in the Start menu: the Start menu holds entries that are no programs (uninstall, help, notes): Start menu entries: 2; names:
+entry does not start 7-Zip: 7-Zip did not start from its entry in the Start menu (7-Zip started from its Start menu entry: running: 0
+no entry to start: 7-Zip did not start from its entry in the Start menu (7-Zip started from its Start menu entry: no entry)
 off does not stop: switching PC programs off did not stop them from being used
 off fails: switching PC programs off did not stop them from being used
 on again fails: PC programs could not be switched on again
@@ -4124,7 +4146,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 45" "$got"
+nothing: 47" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 
