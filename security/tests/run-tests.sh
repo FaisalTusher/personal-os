@@ -3980,6 +3980,11 @@ the hook for programs started directly: enabled interpreter /usr/local/bin/open-
 a program with the execute mark, started directly: running: 1
 a program left something running in the background: notepad.exe running: 1
 the drive says: busy|program notepad.exe|
+the next program, started next to the one that stays: exit status 0 after 3 seconds; says: 
+a batch file of the drive, next to it: exit status 4 after 4 seconds; the mark it left: joined; says: 
+a program from outside the drive and one of the drive, started together next to it: exit status 0 and 0 after 5 seconds; says: 
+the copy of the outside program in the drive: 1 folder(s); 1 file(s) with its name; the original is still there: yes
+still running after that: notepad.exe running: 1; the drive: busy|program notepad.exe|
 the next program while the drive is taken: exit status 5 after 0 seconds; says: open-app: Another PC program is still running in your .exe drive, and only one can run there at a time. Running now: notepad.exe. Run this again with --replace to stop it first, or close it (Settings, Apps and memory).
 the same with --replace: exit status 0 after 2 seconds; says: VM
 after that: notepad.exe running: 0; the drive: free|
@@ -4048,6 +4053,28 @@ for what, old, new in (
          "left something running in the background: notepad.exe running: 0"),
         ("the program that stays is not named", "the drive says: busy|program notepad.exe|", "the drive says: busy|"),
         ("the drive is not taken", "the drive says: busy|program notepad.exe|", "the drive says: free|"),
+        ("the next program is started next to it, not refused", "next to the one that stays: exit status 0 after 3 seconds",
+         "next to the one that stays: exit status 5 after 3 seconds"),
+        ("the next program is slow to join", "next to the one that stays: exit status 0 after 3 seconds",
+         "next to the one that stays: exit status 0 after 400 seconds"),
+        ("the next program is asked about", "next to the one that stays: exit status 0 after 3 seconds; says: ",
+         "next to the one that stays: exit status 0 after 3 seconds; says: A PC program is still running (notepad.exe). Running now: notepad.exe."),
+        ("the next program blames the program", "next to the one that stays: exit status 0 after 3 seconds; says: ",
+         "next to the one that stays: exit status 0 after 3 seconds; says: ended after 0 second(s), with the code 5"),
+        ("no line about the next program", "the next program, started next to the one that stays:", "the next program, going on:"),
+        ("the batch file's number is lost", "exit status 4 after 4 seconds", "exit status 0 after 4 seconds"),
+        ("the batch file left no mark", "the mark it left: joined", "the mark it left: cat: joined.txt: No such file"),
+        ("no line about the batch file", "a batch file of the drive, next to it:", "a batch file, there:"),
+        ("one of the two together fails", "exit status 0 and 0 after 5 seconds", "exit status 0 and 5 after 5 seconds"),
+        ("the one from outside fails", "exit status 0 and 0 after 5 seconds", "exit status 1 and 0 after 5 seconds"),
+        ("the two together refused in words", "exit status 0 and 0 after 5 seconds; says: ",
+         "exit status 0 and 0 after 5 seconds; says: open-app: Another PC program is still running. Running now: notepad.exe."),
+        ("no copy of the outside program", "in the drive: 1 folder(s); 1 file(s)", "in the drive: 0 folder(s); 0 file(s)"),
+        ("the copy has another name", "1 folder(s); 1 file(s) with its name", "1 folder(s); 0 file(s) with its name"),
+        ("the original is gone", "the original is still there: yes", "the original is still there: no"),
+        ("joining stopped the one that stays", "still running after that: notepad.exe running: 1;", "still running after that: notepad.exe running: 0;"),
+        ("the one that stays is no longer named", "still running after that: notepad.exe running: 1; the drive: busy|program notepad.exe|",
+         "still running after that: notepad.exe running: 1; the drive: free|"),
         ("the next program is not refused", "drive is taken: exit status 5 after 0 seconds", "drive is taken: exit status 0 after 0 seconds"),
         ("the refusal does not name the program", "Running now: notepad.exe.", "Running now: nothing."),
         ("the refusal blames the program", "only one can run there at a time.", "ended after 0 second(s), with the code 5."),
@@ -4160,6 +4187,22 @@ direct start does not run: a Windows program with its execute mark set did not s
 nothing stays in the background: the test could not leave a program running in the background of the .exe drive (a program left something 
 the program that stays is not named: the program that looks into the .exe drive did not name the program that stays (the drive says: busy|)
 the drive is not taken: the program that looks into the .exe drive did not name the program that stays (the drive says: free|)
+the next program is started next to it, not refused: a program opened while another one stays in the drive was not started next to it (the next program, start
+the next program is slow to join: a program opened while another one stays in the drive was not started next to it (the next program, start
+the next program is asked about: a program opened while another one stays in the drive was not started next to it (the next program, start
+the next program blames the program: a program opened while another one stays in the drive was not started next to it (the next program, start
+no line about the next program: a program opened while another one stays in the drive was not started next to it (no line)
+the batch file's number is lost: a batch file started next to the program that stays did not run in the same sandbox, or its number was lo
+the batch file left no mark: a batch file started next to the program that stays did not run in the same sandbox, or its number was lo
+no line about the batch file: a batch file started next to the program that stays did not run in the same sandbox, or its number was lo
+one of the two together fails: a program from outside the drive and one of the drive, started together next to the one that stays, were 
+the one from outside fails: a program from outside the drive and one of the drive, started together next to the one that stays, were 
+the two together refused in words: a program from outside the drive and one of the drive, started together next to the one that stays, were 
+no copy of the outside program: the program from outside was not copied into the drive under its own name, or the original was touched (t
+the copy has another name: the program from outside was not copied into the drive under its own name, or the original was touched (t
+the original is gone: the program from outside was not copied into the drive under its own name, or the original was touched (t
+joining stopped the one that stays: the program that stays was stopped, or no longer named, by the programs started next to it (still running
+the one that stays is no longer named: the program that stays was stopped, or no longer named, by the programs started next to it (still running
 the next program is not refused: a program opened while another one stays in the drive was not refused in words that name it (the next pro
 the refusal does not name the program: a program opened while another one stays in the drive was not refused in words that name it (the next pro
 the refusal blames the program: a program opened while another one stays in the drive was not refused in words that name it (the next pro

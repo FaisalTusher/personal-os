@@ -53,6 +53,8 @@ NOSANDBOX=0
 REPLACE=0
 STOPEXE=0
 RUNLOG=
+JOINING=0
+SERVEARG=
 SHAREARGS=
 SBX=personal-os-sandbox
 
@@ -386,6 +388,55 @@ stop_drive() {
   personal-os-pc-drive stop >/dev/null 2>&1
   drive_busy && return 1
   return 0
+}
+
+# join_ok -> true when this program can be started next to the PC programs that run in the drive instead of waiting for them
+# (personal-os-pc-drive join): one of the kinds that the sandbox's helper knows, without extra words, and not a .NET program
+# that needs Wine Mono put into the drive first (that needs a sandbox of its own, which a running drive does not allow).
+# PERSONAL_OS_JOIN=0 switches it off.
+join_ok() {
+  [ "${PERSONAL_OS_JOIN:-1}" = 1 ] || return 1
+  [ "$REPLACE" -eq 0 ] || return 1
+  [ "$LAYER" = wine ] && [ "$NOSANDBOX" -eq 0 ] || return 1
+  [ -z "$EXTRA" ] || return 1
+  case $KIND in exe|msi|lnk|bat) ;; *) return 1 ;; esac
+  command -v personal-os-pc-drive >/dev/null 2>&1 || return 1
+  if [ -n "$NETFILE" ] && needs_dotnet "$NETFILE" && ! mono_in_drive; then return 1; fi
+  return 0
+}
+
+# serve_arg -> sets SERVEARG: the words that make the sandbox of this program take the next PC program from outside
+# (personal-os-sandbox --pc-serve). Nothing when it cannot be done; the program is then started as it always was.
+serve_arg() {
+  SERVEARG=
+  [ "${PERSONAL_OS_JOIN:-1}" = 1 ] || return 0
+  command -v personal-os-pc-serve >/dev/null 2>&1 || return 0
+  command -v personal-os-pc-drive >/dev/null 2>&1 || return 0
+  _sa_name=$(personal-os-pc-drive rundir "$WINEDRIVE" 2>/dev/null) || _sa_name=
+  [ -z "$_sa_name" ] || SERVEARG=" --pc-serve $(quote "$_sa_name")"
+}
+
+# tidy_inbox -> the copies that an earlier "join" made in the drive are taken away when they are old and nothing runs
+tidy_inbox() {
+  command -v personal-os-pc-drive >/dev/null 2>&1 || return 0
+  [ -d "$(wine_drive)/drive_c/pc-inbox" ] || return 0
+  personal-os-pc-drive tidy "$(wine_drive)" >/dev/null 2>&1 || true
+}
+
+# run_join -> starts this program inside the sandbox that runs already, and waits for it; sets _joined (1 when the program was
+# started there) and _code (its number)
+run_join() {
+  _joined=0
+  _code=7
+  _rj_file=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/open-app-join.XXXXXX" 2>/dev/null) || return 0
+  if [ -n "$RUNLOG" ]; then
+    personal-os-pc-drive join --status "$_rj_file" --drive "$(wine_drive)" "$KIND" "$ABS" 2>&7 7>&-
+  else
+    personal-os-pc-drive join --status "$_rj_file" --drive "$(wine_drive)" "$KIND" "$ABS"
+  fi
+  _code=$?
+  if [ -s "$_rj_file" ]; then _joined=1; fi
+  rm -f "$_rj_file"
 }
 
 # busy_choice -> the drive is taken. With --replace the programs in it are stopped and this goes on (true). With a window and
@@ -1002,7 +1053,8 @@ if [ "$SANDBOX" -eq 1 ]; then
       "$WINEDRIVE"/*) ROARG= ;;
       *)              ROARG=" --ro $(quote "$ABS")" ;;
     esac
-    CMDSTR="$SBX --wineprefix $(quote "$WINEDRIVE")$SHAREARGS$ROARG -- $CMDSTR"
+    serve_arg
+    CMDSTR="$SBX --wineprefix $(quote "$WINEDRIVE")$SERVEARG$SHAREARGS$ROARG -- $CMDSTR"
   fi
 fi
 
@@ -1044,8 +1096,13 @@ if [ "$LAYER" = wine ]; then
   export WINEDLLOVERRIDES
   if [ "$NOSANDBOX" -eq 0 ]; then
     prepare_exe || stop 5
-    # the drive is taken by a program that is still running: say so, and do not start a second one next to it
-    if drive_busy; then busy_choice || exit 5; fi
+    # The drive is taken by a program that is still running. This one is started next to it, in the same sandbox, when the
+    # sandbox can take it (personal-os-pc-drive join); when it cannot, say what runs and ask (busy_choice).
+    if drive_busy; then
+      if join_ok; then JOINING=1; else busy_choice || exit 5; fi
+    else
+      tidy_inbox
+    fi
     if [ -n "$NETFILE" ] && needs_dotnet "$NETFILE"; then ensure_mono; fi
   fi
 fi
@@ -1078,14 +1135,25 @@ if [ "$LAYER" = wine ]; then
   export WINEDEBUG
   _started=$(up_seconds)
   pc_menu_watch_start
-  if [ -n "$RUNLOG" ]; then
-    # shellcheck disable=SC2086
-    eval "$RUNNER$CMDSTR" 2>&7 7>&-
-  else
-    # shellcheck disable=SC2086
-    eval "$RUNNER$CMDSTR"
+  _joined=0
+  if [ "$JOINING" -eq 1 ]; then
+    run_join
+    if [ "$_joined" -eq 0 ]; then
+      # the sandbox that runs did not take it (it was started without the helper, or it ended just now): as before, say
+      # what runs and ask
+      if ! busy_choice; then pc_menu_watch_stop; stop_runlog; exit 5; fi
+    fi
   fi
-  _code=$?
+  if [ "$_joined" -eq 0 ]; then
+    if [ -n "$RUNLOG" ]; then
+      # shellcheck disable=SC2086
+      eval "$RUNNER$CMDSTR" 2>&7 7>&-
+    else
+      # shellcheck disable=SC2086
+      eval "$RUNNER$CMDSTR"
+    fi
+    _code=$?
+  fi
   pc_menu_watch_stop
   pc_menu_update
   stop_runlog

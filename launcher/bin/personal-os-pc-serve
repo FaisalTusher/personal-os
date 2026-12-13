@@ -1,0 +1,272 @@
+#!/usr/bin/python3
+"""personal-os-pc-serve - inside the sandbox of a PC program: starts the next PC program next to it.
+
+Usage: personal-os-pc-serve --sock FILE --drive DIR
+
+Only one sandbox can use the .exe drive at a time (see personal-os-sandbox), and a sandbox stays until every PC program in
+it has ended. A second PC program therefore could not be started while the first was still open, and the person had to
+close one to open the other. This small program runs in the background inside the sandbox of the first one, for as long as
+the sandbox lasts, and starts further PC programs there, next to it, in the same drive and the same copy of Wine's
+background service. Whoever asks (personal-os-pc-drive join, on the outside) reaches it through the socket FILE, which
+lies in a folder that only the person's own programs can enter (personal-os-sandbox --pc-serve).
+
+What it takes, one line per request (the file name is written in hexadecimal, so that no character in it can end the line
+or mean anything else):
+    PCJOIN1 KIND HEXPATH        KIND is exe, msi, lnk (a shortcut of the Start menu) or bat
+What it says:
+    ok                          the program was started (then, when it has ended, perhaps: detail HEX)
+    done N                      the program ended with the number N (0 to 255)
+    no WORD                     it was not started: kind, path, drive, busy, start or request
+
+What it never does: take a command from the request. It takes a kind from a fixed list and a file, and makes the command
+itself ("wine FILE", "wine msiexec /i FILE", and so on), and only for a plain file that lies inside the .exe drive. It does
+not run a shell, and a program started here has no more than any other program in this sandbox: it is inside it.
+
+PERSONAL_OS_PC_SERVE_WINE names the program that stands for "wine", and PERSONAL_OS_PC_SERVE_WAIT is the time in seconds
+that a request has to arrive in (3), both for the tests."""
+import os
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import threading
+
+PROG = "personal-os-pc-serve"
+USAGE = "Usage: personal-os-pc-serve --sock FILE --drive DIR"
+MAX_REQUEST = 4096          # bytes of a request line
+MAX_RUNNING = 8             # programs started here that run at the same time
+DETAIL = 3000               # bytes of what a program wrote on its error output, the last ones, that are handed back
+try:
+    LISTEN_SECONDS = min(30.0, max(0.1, float(os.environ.get("PERSONAL_OS_PC_SERVE_WAIT", "3"))))
+except ValueError:
+    LISTEN_SECONDS = 3.0    # time a request has to arrive in
+
+# kind -> the command for a file; a program never gets anything else than one of these
+COMMANDS = {
+    "exe": lambda wine, path: [wine, path],
+    "msi": lambda wine, path: [wine, "msiexec", "/i", path],
+    "lnk": lambda wine, path: [wine, "start", "/wait", "/unix", path],
+    "bat": lambda wine, path: [wine, "cmd", "/c", path],
+}
+# kind -> the endings that the file must have (None: any)
+ENDINGS = {"exe": None, "msi": (".msi",), "lnk": (".lnk",), "bat": (".bat", ".cmd")}
+
+
+class Gone(Exception):
+    """the one who asked has gone away"""
+
+
+class Tail:
+    """Keeps the last bytes that a program writes on a pipe, and goes on reading (and forgetting) for as long as anybody
+    writes there, so that no program is ever held up by a full pipe, also one that a program left running started."""
+
+    def __init__(self, stream, size):
+        self.size = size
+        self.data = bytearray()
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self.run, args=(stream,), daemon=True)
+        self.thread.start()
+
+    def run(self, stream):
+        try:
+            while True:
+                chunk = os.read(stream.fileno(), 4096)
+                if not chunk:
+                    return
+                with self.lock:
+                    self.data += chunk
+                    del self.data[:-self.size]
+        except (OSError, ValueError):
+            return
+
+    def last(self):
+        with self.lock:
+            return bytes(self.data)
+
+
+class Server:
+    def __init__(self, drive, wine):
+        self.drive = drive
+        self.wine = wine
+        self.running = 0
+        self.lock = threading.Lock()
+
+    def room(self):
+        with self.lock:
+            if self.running >= MAX_RUNNING:
+                return False
+            self.running += 1
+            return True
+
+    def left(self):
+        with self.lock:
+            self.running -= 1
+
+    def check(self, line):
+        """-> (kind, path) for a good request, else the word to say why not"""
+        parts = line.split(b" ")
+        if len(parts) != 3 or parts[0] != b"PCJOIN1":
+            return "request"
+        try:
+            kind = parts[1].decode("ascii")
+        except UnicodeDecodeError:
+            return "request"
+        if kind not in COMMANDS:
+            return "kind"
+        if not re.fullmatch(rb"(?:[0-9a-f]{2}){1,1500}", parts[2]):
+            return "request"
+        raw = bytes.fromhex(parts[2].decode("ascii"))
+        if b"\0" in raw or b"\n" in raw or not raw.startswith(b"/"):
+            return "path"
+        real = os.path.realpath(os.fsdecode(raw))
+        if not real.startswith(self.drive + "/"):
+            return "drive"
+        endings = ENDINGS[kind]
+        if endings and not real.lower().endswith(endings):
+            return "kind"
+        if not os.path.isfile(real):
+            return "path"
+        return kind, real
+
+    def environment(self):
+        env = dict(os.environ)
+        # Wine's notes about what it has not done fill a screen for every program; its errors are what says why a program
+        # that stops at once could not go on, and are kept
+        if env.get("WINEDEBUG", "-all") in ("", "-all", "fixme-all"):
+            env["WINEDEBUG"] = "fixme-all"
+        return env
+
+    def handle(self, conn):
+        try:
+            conn.settimeout(LISTEN_SECONDS)
+            line = self.read_line(conn)
+            if line is None:
+                self.say(conn, "no request")
+                return
+            found = self.check(line)
+            if isinstance(found, str):
+                self.say(conn, "no " + found)
+                return
+            kind, path = found
+            if not self.room():
+                self.say(conn, "no busy")
+                return
+            try:
+                self.run(conn, kind, path)
+            finally:
+                self.left()
+        except (Gone, OSError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def read_line(conn):
+        data = b""
+        try:
+            while b"\n" not in data:
+                if len(data) > MAX_REQUEST:
+                    return None
+                chunk = conn.recv(512)
+                if not chunk:
+                    return None
+                data += chunk
+        except (socket.timeout, OSError):
+            return None
+        return data.split(b"\n", 1)[0]
+
+    @staticmethod
+    def say(conn, text):
+        try:
+            conn.sendall((text + "\n").encode("ascii"))
+        except OSError as problem:
+            raise Gone() from problem
+
+    def run(self, conn, kind, path):
+        wine = self.wine or shutil.which("wine")
+        if not wine:
+            self.say(conn, "no start")
+            return
+        try:
+            child = subprocess.Popen(
+                COMMANDS[kind](wine, path), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, cwd=os.path.dirname(path), env=self.environment(), close_fds=True)
+        except OSError:
+            self.say(conn, "no start")
+            return
+        tail = Tail(child.stderr, DETAIL * 2)
+        try:
+            self.say(conn, "ok")
+        except Gone:
+            pass            # the one who asked has gone; the program goes on, as a program started by hand would
+        code = child.wait()
+        number = 128 - code if code < 0 else code
+        number = max(0, min(255, number))
+        tail.thread.join(0.3)
+        text = tail.last()[-DETAIL:]
+        try:
+            if text:
+                self.say(conn, "detail " + text.hex())
+            self.say(conn, "done %d" % number)
+        except Gone:
+            pass
+
+
+def listen(path):
+    """-> a socket that listens at path, which only the person who runs this can use"""
+    try:
+        seen = os.lstat(path)
+    except FileNotFoundError:
+        seen = None
+    if seen is not None:
+        if stat.S_ISDIR(seen.st_mode):
+            raise OSError("there is a folder where the socket should be")
+        os.unlink(path)     # the socket of an earlier sandbox, or a leftover
+    wanted = os.umask(0o077)
+    try:
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(path)
+    finally:
+        os.umask(wanted)
+    os.chmod(path, 0o600)
+    listener.listen(8)
+    return listener
+
+
+def main(arguments):
+    if arguments and arguments[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0
+    if len(arguments) != 4 or arguments[0] != "--sock" or arguments[2] != "--drive":
+        print(USAGE, file=sys.stderr)
+        return 2
+    path, drive = arguments[1], os.path.realpath(arguments[3])
+    if not os.path.isabs(path) or not os.path.isdir(drive):
+        print(USAGE, file=sys.stderr)
+        return 2
+    # the program is for the drive the sandbox was made for, and for no other
+    prefix = os.environ.get("WINEPREFIX")
+    if prefix and os.path.realpath(prefix) != drive:
+        return 1
+    try:
+        listener = listen(path)
+    except OSError:
+        return 1
+    server = Server(drive, os.environ.get("PERSONAL_OS_PC_SERVE_WINE") or None)
+    while True:
+        try:
+            conn, _ = listener.accept()
+        except InterruptedError:
+            continue
+        except OSError:
+            return 1
+        threading.Thread(target=server.handle, args=(conn,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

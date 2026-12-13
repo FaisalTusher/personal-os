@@ -18,6 +18,10 @@ export PERSONAL_OS_TEST_UID
 # what a run says is kept in a file only where a test asks for it (the default would depend on how this suite is started)
 PERSONAL_OS_RUNLOG=0
 export PERSONAL_OS_RUNLOG
+# starting a program next to one that runs depends on helpers that may or may not be installed where this is run: it is off
+# here, and the tests of it switch it on for themselves
+PERSONAL_OS_JOIN=0
+export PERSONAL_OS_JOIN
 
 PASS=0
 FAIL=0
@@ -434,6 +438,21 @@ case \$1 in
       n=0; while kill -0 "\$(cat "$T/holder.pid")" 2>/dev/null && [ \$n -lt 30 ]; do sleep 0.1; n=\$((n + 1)); done
     fi
     exit 0 ;;
+  rundir)
+    [ -e "$T/no-rundir" ] && exit 1
+    echo personal-os-pc/0123456789abcdef
+    exit 0 ;;
+  join)
+    shift
+    echo "join \$*" >> "$T/join.log"
+    st=; while [ \$# -gt 0 ]; do case \$1 in --status) st=\$2; shift ;; esac; shift; done
+    [ -e "$T/join-ok" ] || exit 7
+    [ -z "\$st" ] || echo joined > "\$st"
+    [ ! -e "$T/join-detail" ] || cat "$T/join-detail" >&2
+    exit "\$(cat "$T/join-code" 2>/dev/null || echo 0)" ;;
+  tidy)
+    echo tidy >> "$T/tidy.log"
+    exit 0 ;;
 esac
 EOT
   chmod +x "$PD/personal-os-pc-drive"
@@ -542,6 +561,127 @@ EOT
   rm -f "$T/wine.log"
   PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
   check drive-free-again-starts-the-program yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+
+  # ---- a program is started next to the one that runs --------------------------------------------------------------------
+  # The sandbox of a PC program has a small helper inside (personal-os-pc-serve) that takes the next program from outside, and
+  # "personal-os-pc-drive join" hands it over. Where that works nothing is asked and nothing is stopped; where it does not (the
+  # sandbox has no helper, the program has more words, it needs .NET put into the drive first) it is as it was.
+  PS=$T/fake-pcserve
+  mkdir -p "$PS"
+  printf '#!/bin/sh\nexit 0\n' > "$PS/personal-os-pc-serve"
+  chmod +x "$PS/personal-os-pc-serve"
+  JB="personal-os-sandbox --wineprefix '$DRIVE'"
+  check join-first-program-gets-the-serve-option "$JB --pc-serve 'personal-os-pc/0123456789abcdef' --ro '$T/app.exe' -- wine '$T/app.exe'" \
+    "$(PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH "$OA" --dry-run "$T/app.exe" 2>&1)"
+  check join-switched-off-no-serve-option "$JB --ro '$T/app.exe' -- wine '$T/app.exe'" \
+    "$(PERSONAL_OS_JOIN=0 PATH=$PD:$PS:$WITH "$OA" --dry-run "$T/app.exe" 2>&1)"
+  check join-no-helper-no-serve-option "$JB --ro '$T/app.exe' -- wine '$T/app.exe'" \
+    "$(PERSONAL_OS_JOIN=1 PATH=$PD:$WITH "$OA" --dry-run "$T/app.exe" 2>&1)"
+  check join-no-tool-no-serve-option "$JB --ro '$T/app.exe' -- wine '$T/app.exe'" \
+    "$(PERSONAL_OS_JOIN=1 PATH=$PS:$WITH "$OA" --dry-run "$T/app.exe" 2>&1)"
+  : > "$T/no-rundir"
+  check join-no-folder-no-serve-option "$JB --ro '$T/app.exe' -- wine '$T/app.exe'" \
+    "$(PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH "$OA" --dry-run "$T/app.exe" 2>&1)"
+  rm -f "$T/no-rundir"
+  check join-a-program-of-the-drive-keeps-the-option "$JB --pc-serve 'personal-os-pc/0123456789abcdef' -- wine '$DRIVE/drive_c/x.exe'" \
+    "$(mkdir -p "$DRIVE/drive_c"; cp "$T/app.exe" "$DRIVE/drive_c/x.exe"; PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH "$OA" --dry-run "$DRIVE/drive_c/x.exe" 2>&1)"
+  rm -f "$T/sandbox.log"
+  PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+  case $(cat "$T/sandbox.log" 2>/dev/null) in
+    "--wineprefix $DRIVE --pc-serve personal-os-pc/0123456789abcdef --ro $T/app.exe -- wine $T/app.exe") check join-first-program-starts-with-the-option ok ok ;;
+    *) check join-first-program-starts-with-the-option "the sandbox with --pc-serve" "$(cat "$T/sandbox.log" 2>/dev/null)" ;;
+  esac
+  rm -f "$T/join.log" "$T/tidy.log"
+  check join-free-drive-asks-nobody-to-join "" "$(cat "$T/join.log" 2>/dev/null)"
+  # the copies that an earlier join made are cleared away when nothing runs, and only if there are any
+  check join-no-inbox-no-tidy "" "$(cat "$T/tidy.log" 2>/dev/null)"
+  mkdir -p "$DRIVE/drive_c/pc-inbox"
+  PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+  check join-an-inbox-is-tidied tidy "$(cat "$T/tidy.log" 2>/dev/null)"
+  rmdir "$DRIVE/drive_c/pc-inbox"
+
+  # a program is running; the sandbox takes the next one
+  start_holder tray.exe
+  : > "$T/join-ok"
+  rm -f "$T/join.log" "$T/wine.log" "$T/pcdrive.log" "$T/window.log" "$T/tidy.log"
+  mkdir -p "$DRIVE/drive_c/pc-inbox"
+  out=$(PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check join-busy-exit 0 "$rc"
+  check join-busy-says-nothing "" "$out"
+  check join-busy-hands-the-program-over "join --status F --drive $DRIVE exe $T/app.exe" "$(sed 's/ --status [^ ]* / --status F /' "$T/join.log" 2>/dev/null)"
+  check join-busy-starts-no-second-sandbox no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  check join-busy-stops-nothing "" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check join-busy-leaves-the-running-program yes "$(kill -0 "$HOLDER" 2>/dev/null && echo yes || echo no)"
+  check join-busy-does-not-tidy-what-may-be-in-use "" "$(cat "$T/tidy.log" 2>/dev/null)"
+  check join-busy-leaves-no-file-for-the-answer 0 "$(ls "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}" 2>/dev/null | grep -c '^open-app-join\.')"
+  rmdir "$DRIVE/drive_c/pc-inbox"
+  # with a window and no terminal nothing is asked either
+  rm -f "$T/join.log"
+  FAKE_ASK_ANSWER=1 WAYLAND_DISPLAY=wayland-test PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check join-busy-window-exit 0 "$rc"
+  check join-busy-window-asks-nothing no "$([ -e "$T/window.log" ] && echo yes || echo no)"
+  check join-busy-window-hands-the-program-over 1 "$(grep -c '^join ' "$T/join.log")"
+  # each kind
+  for pair in "setup.msi:msi" "run.BAT:bat" "prog.lnk:lnk" "app.exe:exe"; do
+    rm -f "$T/join.log"
+    PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/${pair%%:*}" >/dev/null 2>&1
+    check "join-kind-${pair##*:}-${pair%%:*}" "join --status F --drive $DRIVE ${pair##*:} $T/${pair%%:*}" "$(sed 's/ --status [^ ]* / --status F /' "$T/join.log" 2>/dev/null)"
+  done
+  # the program's own number is the number of this one, and a program that stops at once says why (what the join said on its
+  # error channel is what the run log keeps)
+  echo 3 > "$T/join-code"
+  printf 'err:module:it did not work\n' > "$T/join-detail"
+  out=$(PERSONAL_OS_RUNLOG=1 PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check join-busy-passes-the-number-on 3 "$rc"
+  case $out in *"app.exe ended after"*"with the code 3"*"What the system said: err:module:it did not work"*) check join-busy-says-why-it-stopped ok ok ;; *) check join-busy-says-why-it-stopped "the words with the reason" "$out" ;; esac
+  rm -f "$T/join-code" "$T/join-detail"
+
+  # it is as it was where the sandbox cannot take the program: the helper is not there (the number 7), more words, --replace
+  rm -f "$T/join-ok" "$T/join.log" "$T/wine.log" "$T/window.log" "$T/pcdrive.log"
+  out=$(PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check join-refused-exit 5 "$rc"
+  case $out in *"Another PC program is still running in your .exe drive"*"Running now: tray.exe."*"--replace"*) check join-refused-says-what-it-did ok ok ;; *) check join-refused-says-what-it-did "the busy words" "$out" ;; esac
+  check join-refused-asked-once 1 "$(grep -c '^join ' "$T/join.log")"
+  check join-refused-starts-nothing no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  check join-refused-leaves-the-running-program yes "$(kill -0 "$HOLDER" 2>/dev/null && echo yes || echo no)"
+  check join-refused-leaves-no-file-for-the-answer 0 "$(ls "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}" 2>/dev/null | grep -c '^open-app-join\.')"
+  # ... and with a window, the question as before; yes stops it and opens this one
+  rm -f "$T/join.log" "$T/window.log" "$T/pcdrive.log" "$T/wine.log"
+  FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check join-refused-window-yes-exit 0 "$rc"
+  case $(cat "$T/window.log" 2>/dev/null) in
+    "ask|--warning|--title|A PC program is still running|--text|Another PC program is still running"*) check join-refused-window-asks ok ok ;;
+    *) check join-refused-window-asks "the question" "$(cat "$T/window.log" 2>/dev/null)" ;;
+  esac
+  check join-refused-window-stops-the-program stop "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check join-refused-window-starts-this-one yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  # more words, --replace and "off": no attempt at all
+  end_holder
+  start_holder tray.exe
+  : > "$T/join-ok"
+  rm -f "$T/join.log" "$T/pcdrive.log" "$T/wine.log"
+  out=$(PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" /silent 2>&1); rc=$?
+  check join-more-words-no-attempt "5:" "$rc:$(cat "$T/join.log" 2>/dev/null)"
+  PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --replace "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check join-replace-no-attempt "0:" "$rc:$(cat "$T/join.log" 2>/dev/null)"
+  check join-replace-stops-the-program stop "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  end_holder
+  start_holder tray.exe
+  rm -f "$T/join.log" "$T/pcdrive.log"
+  out=$(PERSONAL_OS_JOIN=0 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check join-off-no-attempt "5:" "$rc:$(cat "$T/join.log" 2>/dev/null)"
+  # a program that runs without the sandbox does not use the drive: nothing to join
+  rm -f "$T/join.log"
+  PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --no-sandbox "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check join-no-sandbox-no-attempt "0:" "$rc:$(cat "$T/join.log" 2>/dev/null)"
+  # no tool to hand it over with: as before
+  out=$(PERSONAL_OS_JOIN=1 PATH=$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check join-no-tool-as-before 5 "$rc"
+  : > "$T/join-ok"
+  # a root user gets no program started at all (the refusal comes before the drive is looked at)
+  check join-for-root-is-refused 6 "$(code env PERSONAL_OS_TEST_UID=0 PERSONAL_OS_JOIN=1 PATH="$PD:$PS:$WITH" "$OA" "$T/app.exe")"
+  end_holder
+  rm -f "$T/join-ok" "$T/join.log" "$T/wine.log"
   # a program that is refused at the very moment (another one took the drive after the look): it is not the program's fault
   cat > "$FAKE/wine" <<EOT
 #!/bin/sh
@@ -1410,6 +1550,30 @@ if command -v python3 >/dev/null 2>&1; then
   check pc-drive-ran-all-its-checks yes "$([ "$(printf '%s\n' "$drive_out" | grep -c '^ok ')" -ge 75 ] && echo yes || echo no)"
 else
   echo "the .exe drive program was not tried: python3 is not installed"
+fi
+
+# ---- a PC program started next to the one that runs (personal-os-pc-serve, and "join" of personal-os-pc-drive) ----
+# The helper inside the sandbox with a stand-in for Wine, and the part on the outside against a made-up sandbox that says
+# all kinds of things, then the two together.
+if command -v python3 >/dev/null 2>&1; then
+  serve_out=$(timeout 300 python3 "$HERE/pc-serve-test.py" "$HERE/../bin/personal-os-pc-serve" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$serve_out" | grep -c '^ok ')))
+  serve_bad=$(printf '%s\n' "$serve_out" | grep -v '^ok ' | head -n 40)
+  if [ -n "$serve_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL pc-serve\n%s\n' "$serve_bad"
+  fi
+  check pc-serve-ran-all-its-checks yes "$([ "$(printf '%s\n' "$serve_out" | grep -c '^ok ')" -ge 85 ] && echo yes || echo no)"
+  join_out=$(timeout 300 python3 "$HERE/pc-join-test.py" "$HERE/../bin/personal-os-pc-drive" "$HERE/../bin/personal-os-pc-serve" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$join_out" | grep -c '^ok ')))
+  join_bad=$(printf '%s\n' "$join_out" | grep -v '^ok ' | head -n 40)
+  if [ -n "$join_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL pc-join\n%s\n' "$join_bad"
+  fi
+  check pc-join-ran-all-its-checks yes "$([ "$(printf '%s\n' "$join_out" | grep -c '^ok ')" -ge 100 ] && echo yes || echo no)"
+else
+  echo "the programs that start a PC program next to a running one were not tried: python3 is not installed"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

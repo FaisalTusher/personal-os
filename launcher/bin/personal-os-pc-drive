@@ -1,14 +1,29 @@
 #!/usr/bin/python3
-"""personal-os-pc-drive - what keeps the .exe drive busy, and stopping it.
+"""personal-os-pc-drive - what keeps the .exe drive busy, stopping it, and starting a PC program next to the one that is running.
 
 Usage: personal-os-pc-drive status [DRIVE]   say "free", or "busy" and the PC programs that are running in the drive
        personal-os-pc-drive stop [DRIVE]     stop the sandbox that keeps the .exe drive, and every PC program in it
+       personal-os-pc-drive rundir [DRIVE]   say the name of the folder (in the session folder) for the drive's sandbox
+       personal-os-pc-drive join [--status FILE] [--drive DRIVE] KIND FILE
+                                             start a PC program inside the sandbox that already runs, and wait for it
+       personal-os-pc-drive tidy [DRIVE]     take away the copies that "join" made, when nothing runs in the drive
 
 Only one sandbox can use the .exe drive at a time: personal-os-sandbox takes a lock on the file DRIVE.lock and refuses a
 second sandbox (two copies of Wine's background service would overwrite each other's settings). A sandbox stays until
 every program in it has ended, the ones that a program left running in the background too (a tray icon, an updater, a
 service of its own). So one program that stays on in the background kept every other PC program from starting, and the
-person saw only "ended after 0 second(s), with the code 5". This program says what is running and ends it.
+person saw only "ended after 0 second(s), with the code 5". "status" says what is running and "stop" ends it.
+
+"join" is the other way out: not to end the running PC programs but to start the next one next to them. The sandbox of a
+program that was started with personal-os-sandbox --pc-serve has a small program inside it (personal-os-pc-serve) that
+takes a request on a socket in the folder "rundir" names, and starts the program in the same sandbox, in the same drive and
+next to the same copy of Wine's background service, which is how a real PC runs its programs. A file that lies in the drive is started
+where it is. Any other file is copied into the drive first (DRIVE/drive_c/pc-inbox/NAME/, up to 300 MB), because the sandbox
+shows a program no more than the files it was given when it started; that is the same one file as before, now in the drive.
+The copies are taken away by "tidy", a day later, when nothing runs. "join" says nothing on its own: when the program was
+started it writes the word "joined" into the file that --status names, then waits, and ends with the program's own number;
+when it could not start it (nothing runs there, it is full, the file is too big, the program is not in the drive and cannot
+be copied) the file stays empty and the number is 7, and the caller can do what it did before.
 
 How the sandbox is found: the lock is held by a small program inside the sandbox, whose parent is the sandbox's first
 process (called bwrap) and whose parent in turn is the process that started the sandbox (also bwrap). A program that has
@@ -17,24 +32,39 @@ one (it takes the whole sandbox with it, which is how the sandbox is made: it di
 to be free, and only when it is not, ends everything below it by force. Only programs of the person who runs this are
 looked at or ended, never the administrator's, never this program's own parents.
 
+What is trusted: what comes back over the socket is only text from inside the sandbox, where a PC program can write what it
+likes. It is read as lines of a fixed form (a number, or hexadecimal text), cut to a size, and shown only as plain letters,
+digits and signs. Nothing from it is run, opened or used as a name. A file is copied into the drive only through folder
+descriptors, never through a link, so that a program in the drive cannot make the copy land anywhere else.
+
 DRIVE is the folder of the .exe drive (default: the person's own, under ~/.local/share/personal-os/wine/default).
-PERSONAL_OS_PROC is the place of the process list (/proc), and PERSONAL_OS_PC_DRIVE_WAIT the seconds that "stop" waits for
-a polite ending before it ends by force (4), both for the tests.
+PERSONAL_OS_PROC is the place of the process list (/proc), PERSONAL_OS_PC_DRIVE_WAIT the seconds that "stop" waits for
+a polite ending before it ends by force (4), PERSONAL_OS_PC_INBOX_MAX the biggest file that "join" copies, in bytes
+(300 million), and PERSONAL_OS_PC_JOIN_WAIT the seconds that the sandbox has to say it took the program (5), all for the
+tests.
 
 Exit codes: 0 done ("status" always), 1 the drive is still busy after "stop", 2 bad usage, 6 refused to work for the
-administrator."""
+administrator, 7 ("join") the program could not be started next to the running one; otherwise ("join") the program's own."""
 import errno
 import fcntl
+import hashlib
 import os
 import re
+import secrets
 import signal
+import socket
+import stat
 import sys
 import time
 import unicodedata
 
 PROG = "personal-os-pc-drive"
 USAGE = """Usage: personal-os-pc-drive status [DRIVE]   say "free", or "busy" and the PC programs that are running in the drive
-       personal-os-pc-drive stop [DRIVE]     stop the sandbox that keeps the .exe drive, and every PC program in it"""
+       personal-os-pc-drive stop [DRIVE]     stop the sandbox that keeps the .exe drive, and every PC program in it
+       personal-os-pc-drive rundir [DRIVE]   say the name of the folder for the drive's sandbox (see personal-os-sandbox --pc-serve)
+       personal-os-pc-drive join [--status FILE] [--drive DRIVE] KIND FILE
+                                             start a PC program next to the ones that run (KIND: exe, msi, lnk, bat)
+       personal-os-pc-drive tidy [DRIVE]     take away the copies that join made, when nothing runs in the drive"""
 PROC = os.environ.get("PERSONAL_OS_PROC") or "/proc"
 MAX_NAMES = 8
 try:
@@ -283,6 +313,305 @@ def stop(drive):
     return 1
 
 
+# ---- starting a PC program next to the one that runs ------------------------------------------------------------------
+
+INBOX = ("drive_c", "pc-inbox")          # inside the drive: where "join" puts the files that come from outside
+KEEP_SECONDS = 24 * 3600                 # a copy is taken away by "tidy" after this
+NOT_JOINED = 7
+KINDS = ("exe", "msi", "lnk", "bat")
+SAYS_AT_MOST = 20                        # lines of a program's error output that are passed on
+try:
+    INBOX_MAX = int(os.environ.get("PERSONAL_OS_PC_INBOX_MAX", "300000000"))
+except ValueError:
+    INBOX_MAX = 300000000
+try:
+    ASK_SECONDS = min(30.0, max(0.1, float(os.environ.get("PERSONAL_OS_PC_JOIN_WAIT", "5"))))
+except ValueError:
+    ASK_SECONDS = 5.0                    # time the sandbox has to say that it took the program
+
+
+def runtime_folder():
+    """-> the person's session folder (/run/user/NUMBER), or None when there is none that is theirs"""
+    base = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not base or not os.path.isabs(base):
+        return None
+    try:
+        seen = os.stat(base)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(seen.st_mode) or seen.st_uid != os.getuid():
+        return None
+    return base
+
+
+def rundir_name(drive):
+    """-> personal-os-pc/NAME, a name for the drive that nobody else's drive has: the sandbox of a drive and the ones that
+    ask it for something find each other by it"""
+    text = os.path.realpath(drive).encode("utf-8", "surrogateescape")
+    return "personal-os-pc/" + hashlib.sha256(text).hexdigest()[:16]
+
+
+def own_folder(path):
+    """Makes the folder when it is not there; True when it is a folder of the person's own (not a link) that nobody else can
+    enter."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        return False
+    try:
+        seen = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(seen.st_mode) and seen.st_uid == os.getuid() and not seen.st_mode & 0o077
+
+
+def rundir(drive):
+    base = runtime_folder()
+    if base is None:
+        return None
+    name = rundir_name(drive)
+    if not own_folder(os.path.join(base, "personal-os-pc")) or not own_folder(os.path.join(base, name)):
+        return None
+    return name
+
+
+def folder_in(parent, name, create):
+    """-> a descriptor of the folder NAME inside the folder that the descriptor PARENT stands for, which has to be a real
+    folder of the person's own: a link, or somebody else's, is refused, so that a program in the drive cannot lead the
+    copy somewhere else"""
+    if create:
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
+    descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    if os.fstat(descriptor).st_uid != os.getuid():
+        os.close(descriptor)
+        raise OSError(errno.EACCES, "not the person's own folder")
+    return descriptor
+
+
+def inbox_name(path):
+    """-> a name for a copy of the file PATH: its own name, in plain letters, with its ending kept"""
+    base = os.path.basename(path)
+    stem, ending = os.path.splitext(base)
+    if not ending and base.startswith(".") and base.count(".") == 1:
+        stem, ending = "", base             # a name that is only an ending
+    ending = "".join(plain(letter) for letter in ending.lower() if letter != " ")[:8]
+    stem = "".join(plain(letter) for letter in stem).strip(" .")[:60] or "program"
+    return stem + ending
+
+
+def stage(drive, path):
+    """Copies the file PATH into the drive and -> the path of the copy there, or None when that cannot be done (too big,
+    no room, a link where a folder should be, not a file)."""
+    # O_NONBLOCK: opening a pipe (or a device) for reading would wait for ever for somebody to write to it; the check below
+    # says "not a file" for those, and a plain file is read the same with or without it
+    try:
+        source = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        # a link (the person's own, to a file somewhere else): its target is what they opened
+        try:
+            source = os.open(os.path.realpath(path), os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        except OSError:
+            return None
+    made = []
+    try:
+        seen = os.fstat(source)
+        if not stat.S_ISREG(seen.st_mode) or seen.st_size > INBOX_MAX:
+            return None
+        try:
+            room = os.statvfs(drive)
+            if room.f_bavail * room.f_frsize < seen.st_size + 100000000:
+                return None
+        except OSError:
+            return None
+        top = os.open(drive, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        made.append(top)
+        for name in INBOX:
+            made.append(folder_in(made[-1], name, True))
+        unique = secrets.token_hex(8)
+        os.mkdir(unique, 0o700, dir_fd=made[-1])
+        made.append(folder_in(made[-1], unique, False))
+        name = inbox_name(path)
+        target = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o700,
+                         dir_fd=made[-1])
+        copied = 0
+        with os.fdopen(target, "wb") as out, os.fdopen(source, "rb", closefd=False) as origin:
+            while True:
+                block = origin.read(1 << 20)
+                if not block:
+                    break
+                copied += len(block)
+                if copied > INBOX_MAX:
+                    return None
+                out.write(block)
+        return os.path.join(os.path.realpath(drive), *INBOX, unique, name)
+    except OSError:
+        return None
+    finally:
+        os.close(source)
+        for descriptor in made:
+            os.close(descriptor)
+
+
+def remove_tree(parent, name, depth=0):
+    """Takes away the folder NAME inside the folder PARENT (a descriptor) and all that is in it, never going through a link."""
+    if depth > 20:
+        raise OSError(errno.ELOOP, "too deep")
+    descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    try:
+        for entry in os.listdir(descriptor):
+            seen = os.stat(entry, dir_fd=descriptor, follow_symlinks=False)
+            if stat.S_ISDIR(seen.st_mode):
+                remove_tree(descriptor, entry, depth + 1)
+            else:
+                os.unlink(entry, dir_fd=descriptor)
+    finally:
+        os.close(descriptor)
+    os.rmdir(name, dir_fd=parent)
+
+
+def tidy(drive):
+    """Takes away the copies that join made more than a day ago, when nothing runs in the drive (a program that runs may
+    still be using its copy)."""
+    if held(drive + ".lock"):
+        return 0
+    made = []
+    try:
+        top = os.open(drive, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        made.append(top)
+        for name in INBOX:
+            made.append(folder_in(made[-1], name, False))
+        now = time.time()
+        for entry in os.listdir(made[-1]):
+            try:
+                seen = os.stat(entry, dir_fd=made[-1], follow_symlinks=False)
+                if stat.S_ISDIR(seen.st_mode) and now - seen.st_mtime > KEEP_SECONDS:
+                    remove_tree(made[-1], entry)
+            except OSError:
+                continue
+    except OSError:
+        return 0
+    finally:
+        for descriptor in made:
+            os.close(descriptor)
+    return 0
+
+
+def printable(raw):
+    """-> the last lines of what a program wrote, as plain text: only printable ASCII, cut to length"""
+    lines = raw.decode("utf-8", "replace").splitlines()[-SAYS_AT_MOST:]
+    out = []
+    for line in lines:
+        clean = "".join(letter if " " <= letter <= "~" else "?" for letter in line)[:300].strip()
+        if clean:
+            out.append(clean)
+    return out
+
+
+class Lines:
+    """Reads the lines that the sandbox's side sends, strictly: not longer than they can be, not more than a few."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.pending = b""
+        self.total = 0
+
+    def line(self):
+        """-> the next line (without its end), or None when the other side has gone or sends too much"""
+        while b"\n" not in self.pending:
+            if len(self.pending) > 20000 or self.total > 100000:
+                return None
+            try:
+                chunk = self.connection.recv(4096)
+            except OSError:
+                return None
+            if not chunk:
+                return None
+            self.total += len(chunk)
+            self.pending += chunk
+        text, _, self.pending = self.pending.partition(b"\n")
+        return text.decode("ascii", "replace")
+
+
+def ask_the_sandbox(sock, kind, path, status):
+    """Hands the request to the sandbox and waits for the program. -> its number, or NOT_JOINED when it was not started."""
+    try:
+        seen = os.lstat(sock)
+    except OSError:
+        return NOT_JOINED
+    if not stat.S_ISSOCK(seen.st_mode) or seen.st_uid != os.getuid():
+        return NOT_JOINED
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        connection.settimeout(ASK_SECONDS)
+        connection.connect(sock)
+        connection.sendall(("PCJOIN1 %s %s\n" % (kind, os.fsencode(path).hex())).encode("ascii"))
+        lines = Lines(connection)
+        if lines.line() != "ok":
+            return NOT_JOINED
+        if status:
+            try:
+                with open(status, "w", encoding="ascii") as handle:
+                    handle.write("joined\n")
+            except OSError:
+                pass
+        connection.settimeout(None)
+        while True:
+            line = lines.line()
+            if line is None:
+                say("the PC program was closed before it ended")
+                return 1
+            found = re.fullmatch(r"detail ([0-9a-f]{2,12000})", line)
+            if found:
+                try:
+                    shown = printable(bytes.fromhex(found.group(1)))
+                except ValueError:
+                    shown = []
+                for text in shown:
+                    print(text, file=sys.stderr)
+                continue
+            found = re.fullmatch(r"done ([0-9]{1,3})", line)
+            if found:
+                return min(int(found.group(1)), 255)
+            say("an answer that was not understood")
+            return 1
+    except OSError:
+        return NOT_JOINED
+    finally:
+        connection.close()
+
+
+def join(drive, kind, path, status):
+    if kind not in KINDS or not os.path.isabs(path) or not os.path.isfile(path):
+        return NOT_JOINED
+    name = rundir_name(drive)
+    base = runtime_folder()
+    if base is None:
+        return NOT_JOINED
+    sock = os.path.join(base, name, "sock")
+    try:
+        # nothing is copied for a sandbox that is not there to take the program
+        seen = os.lstat(sock)
+        if not stat.S_ISSOCK(seen.st_mode) or seen.st_uid != os.getuid():
+            return NOT_JOINED
+    except OSError:
+        return NOT_JOINED
+    here = os.path.realpath(drive)
+    where = os.path.realpath(path)
+    if not where.startswith(here + os.sep):
+        # the file is not in the drive, and the sandbox that runs cannot see it: a copy of it is
+        if not held(drive + ".lock"):
+            return NOT_JOINED
+        where = stage(drive, path)
+        if where is None:
+            return NOT_JOINED
+    return ask_the_sandbox(sock, kind, where, status)
+
+
 def main(arguments):
     if arguments and arguments[0] in ("-h", "--help"):
         print(USAGE)
@@ -290,10 +619,34 @@ def main(arguments):
     if os.getuid() == 0 and not os.environ.get("PERSONAL_OS_TEST_UID"):
         say("refusing to work for the administrator: PC programs belong to a person")
         return 6
-    if not arguments or len(arguments) > 2 or arguments[0] not in ("status", "stop"):
+    if arguments and arguments[0] == "join":
+        where, folder, rest, number = "", "", [], 1
+        while number < len(arguments):
+            if arguments[number] in ("--status", "--drive") and number + 1 < len(arguments):
+                if arguments[number] == "--status":
+                    where = arguments[number + 1]
+                else:
+                    folder = arguments[number + 1]
+                number += 2
+            else:
+                rest.append(arguments[number])
+                number += 1
+        if len(rest) != 2 or rest[0] not in KINDS:
+            print(USAGE, file=sys.stderr)
+            return 2
+        return join(drive_folder(folder), rest[0], rest[1], where)
+    if not arguments or len(arguments) > 2 or arguments[0] not in ("status", "stop", "rundir", "tidy"):
         print(USAGE, file=sys.stderr)
         return 2
     drive = drive_folder(arguments[1] if len(arguments) == 2 else "")
+    if arguments[0] == "rundir":
+        name = rundir(drive)
+        if name is None:
+            return 1
+        print(name)
+        return 0
+    if arguments[0] == "tidy":
+        return tidy(drive)
     return status(drive) if arguments[0] == "status" else stop(drive)
 
 

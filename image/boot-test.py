@@ -498,20 +498,67 @@ calm
 # Now the next one says what is running, and --replace stops it and goes on. (Notepad stands for the program that stays.)
 echo "--- a program that stays on in the background"
 SYS="$D/drive_c/windows/system32"
-asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/cmd.exe" /c start /b notepad.exe >/tmp/busy-1.log 2>&1 &
-i=0
-while [ "$i" -lt 60 ] && ! pgrep -x notepad.exe >/dev/null; do sleep 1; i=$((i + 1)); done
-sleep 3
-echo "a program left something running in the background: notepad.exe running: $(pgrep -c -x notepad.exe)"
+# Ways to make a program stay on after the one that started it has ended, one after the other until one of them works (the first
+# try, in the cloud, with "start /b", left nothing running in this Wine: its console went with the program that started it).
+# Last: Notepad as the program itself, which stays on as long as it is open.
+leave_running() {
+  case $1 in
+    1) asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/cmd.exe" /c start "" notepad.exe >/tmp/busy-1.log 2>&1 & ;;
+    2) asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/cmd.exe" /c start /b notepad.exe >/tmp/busy-1.log 2>&1 & ;;
+    *) asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" >/tmp/busy-1.log 2>&1 & ;;
+  esac
+  FIRST=$!
+  i=0
+  while [ "$i" -lt 40 ] && ! pgrep -x notepad.exe >/dev/null; do sleep 1; i=$((i + 1)); done
+  sleep 4
+}
+way=1
+while [ "$way" -le 3 ]; do
+  leave_running "$way"
+  [ "$(asuser personal-os-pc-drive status 2>&1 | head -n 1)" = busy ] && pgrep -x notepad.exe >/dev/null && break
+  echo "way $way left nothing running; the program said: $(tr '\n' ' ' < /tmp/busy-1.log | cut -c 1-200); the drive: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
+  asuser open-app --stop-exe >/dev/null 2>&1
+  wait "$FIRST" 2>/dev/null
+  pkill -x notepad.exe
+  calm
+  way=$((way + 1))
+done
+echo "a program left something running in the background: notepad.exe running: $(pgrep -c -x notepad.exe) (way $way: 1 starts it with start, 2 with start /b, 3 is Notepad itself)"
 echo "the drive says: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
+# The next programs are started NEXT to it, inside the same sandbox (the first one's sandbox listens for them): a program of the
+# drive, a batch file of the drive that leaves a mark and ends with a number, and a program from outside the drive (it is
+# copied into the drive first), all at once. None of them is refused and no question is asked.
 t0=$(date +%s)
-asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/hostname.exe" >/tmp/busy-2.log 2>&1
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/hostname.exe" >/tmp/join-1.log 2>&1
+echo "the next program, started next to the one that stays: exit status $? after $(($(date +%s) - t0)) seconds; says: $(tr '\n' ' ' < /tmp/join-1.log | cut -c 1-200)"
+printf '@echo off\r\necho joined>C:\\joined.txt\r\nexit /b 4\r\n' > /tmp/join-test.bat
+asuser cp /tmp/join-test.bat "$D/drive_c/join-test.bat"
+rm -f "$D/drive_c/joined.txt"
+t0=$(date +%s)
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/join-test.bat" >/tmp/join-2.log 2>&1
+echo "a batch file of the drive, next to it: exit status $? after $(($(date +%s) - t0)) seconds; the mark it left: $(tr -d '\r' < "$D/drive_c/joined.txt" 2>&1 | head -n 1 | cut -c 1-40); says: $(tr '\n' ' ' < /tmp/join-2.log | cut -c 1-200)"
+OUT="/home/$U/Downloads/Outside Setup.exe"
+asuser mkdir -p "/home/$U/Downloads"
+asuser cp "$SYS/hostname.exe" "$OUT"
+t0=$(date +%s)
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$OUT" >/tmp/join-3.log 2>&1 &
+jp=$!
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/hostname.exe" >/tmp/join-4.log 2>&1
+j4=$?
+wait "$jp"
+j3=$?
+echo "a program from outside the drive and one of the drive, started together next to it: exit status $j3 and $j4 after $(($(date +%s) - t0)) seconds; says: $(cat /tmp/join-3.log /tmp/join-4.log | tr '\n' ' ' | cut -c 1-200)"
+echo "the copy of the outside program in the drive: $(find "$D/drive_c/pc-inbox" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l) folder(s); $(find "$D/drive_c/pc-inbox" -mindepth 2 -maxdepth 2 -name 'Outside Setup.exe' 2>/dev/null | wc -l) file(s) with its name; the original is still there: $([ -s "$OUT" ] && echo yes || echo no)"
+echo "still running after that: notepad.exe running: $(pgrep -c -x notepad.exe); the drive: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
+# and the old way, with joining switched off: the next program says what runs (as before 0.3.6)
+t0=$(date +%s)
+asuser env PERSONAL_OS_JOIN=0 PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/hostname.exe" >/tmp/busy-2.log 2>&1
 echo "the next program while the drive is taken: exit status $? after $(($(date +%s) - t0)) seconds; says: $(tr '\n' ' ' < /tmp/busy-2.log | cut -c 1-330)"
 t0=$(date +%s)
 asuser env PERSONAL_OS_NO_WINDOW=1 open-app --replace "$SYS/hostname.exe" >/tmp/busy-3.log 2>&1
 echo "the same with --replace: exit status $? after $(($(date +%s) - t0)) seconds; says: $(tr '\n' ' ' < /tmp/busy-3.log | cut -c 1-200)"
 echo "after that: notepad.exe running: $(pgrep -c -x notepad.exe); the drive: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
-wait
+wait "$FIRST" 2>/dev/null
 calm
 echo "--- a program from outside: 7-Zip, from its makers' site"
 apt-get install -y --no-install-recommends wget >/dev/null 2>&1
@@ -2026,7 +2073,7 @@ else
 fi
 """
 
-SCRIPT_DISK = 131072
+SCRIPT_DISK = 196608
 
 KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "tab"}
 
@@ -3394,6 +3441,34 @@ def judge_apps(report, finished):
         if line_of("the drive says:") != "the drive says: busy|program notepad.exe|":
             problems.append("the program that looks into the .exe drive did not name the program that stays (%s)"
                             % (line_of("the drive says:") or "no line"))
+        # 0.3.6: the next programs are started next to it, not refused: a program of the drive, a batch file with its number
+        # and its mark, a program from outside (copied into the drive) started together with one of the drive
+        joined = line_of("the next program, started next to the one that stays:")
+        m = re.match(r"the next program, started next to the one that stays: exit status (\d+) after (\d+) seconds; says: (.*)$", joined)
+        if not m or m.group(1) != "0" or int(m.group(2)) > 90 or "Running now" in m.group(3) or "ended after" in m.group(3) \
+                or "still running" in m.group(3):
+            problems.append("a program opened while another one stays in the drive was not started next to it (%s)"
+                            % (joined or "no line"))
+        batch = line_of("a batch file of the drive, next to it:")
+        m = re.match(r"a batch file of the drive, next to it: exit status (\d+) after (\d+) seconds; the mark it left: (.*?); says: (.*)$", batch)
+        if not m or m.group(1) != "4" or m.group(3) != "joined" or int(m.group(2)) > 90 or "Running now" in m.group(4):
+            problems.append("a batch file started next to the program that stays did not run in the same sandbox, or its number was lost (%s)"
+                            % (batch or "no line"))
+        both = line_of("a program from outside the drive and one of the drive, started together next to it:")
+        m = re.match(r"a program from outside the drive and one of the drive, started together next to it: exit status (\d+) and (\d+) "
+                     r"after (\d+) seconds; says: (.*)$", both)
+        if not m or m.group(1) != "0" or m.group(2) != "0" or int(m.group(3)) > 120 or "Running now" in m.group(4):
+            problems.append("a program from outside the drive and one of the drive, started together next to the one that stays, "
+                            "were not both run (%s)" % (both or "no line"))
+        copy = line_of("the copy of the outside program in the drive:")
+        if not re.match(r"the copy of the outside program in the drive: [1-9]\d* folder\(s\); [1-9]\d* file\(s\) with its name; "
+                        r"the original is still there: yes$", copy):
+            problems.append("the program from outside was not copied into the drive under its own name, or the original was touched (%s)"
+                            % (copy or "no line"))
+        again = line_of("still running after that:")
+        if not re.match(r"still running after that: notepad\.exe running: [1-9]\d*; the drive: busy\|program notepad\.exe\|", again):
+            problems.append("the program that stays was stopped, or no longer named, by the programs started next to it (%s)"
+                            % (again or "no line"))
         refused = line_of("the next program while the drive is taken:")
         if not refused.startswith("the next program while the drive is taken: exit status 5") or "Running now: notepad.exe." not in refused \
                 or "--replace" not in refused or "ended after" in refused:
