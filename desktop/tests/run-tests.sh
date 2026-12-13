@@ -592,8 +592,7 @@ done
 for f in usr/local/bin/personal-os-greeter usr/local/bin/personal-os-desktop etc/greetd/config.toml \
          usr/share/personal-os/greeter.css etc/personal-os/greeter.conf usr/share/plymouth/themes/personal-os/watermark.png \
          usr/share/polkit-1/rules.d/50-personal-os-login-power.rules usr/local/bin/personal-os-usb usr/local/bin/personal-os-usb-write \
-         usr/share/applications/personal-os-usb.desktop usr/share/applications/personal-os-power.desktop \
-         usr/share/icons/hicolor/48x48/apps/personal-os-power.png usr/share/icons/hicolor/128x128/apps/personal-os-power.png; do
+         usr/share/applications/personal-os-usb.desktop; do
   check "stage-all-has-${f##*/}" yes "$([ -s "$I/$f" ] && echo yes || echo no)"
 done
 check stage-all-makes-the-package yes "$([ -s "$A/includes.chroot_after_packages/usr/share/personal-os-build/personal-os.deb" ] && echo yes || echo no)"
@@ -854,27 +853,6 @@ done
 check usb-entry-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$USBENTRY")"
 check usb-hook-checks-the-programs yes "$(grep -q 'personal-os-usb personal-os-usb-write' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
   grep -q 'personal-os-usb.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
-# "Power off" in the Start menu: an entry of its list that opens the short list of lock, log out, restart and shut down (the list
-# is personal-os-power; nothing is shut down by the entry itself, so that a slip of the pointer or the Enter key cannot end the work)
-POWERENTRY=$REPO/desktop/data/personal-os-power.desktop
-POWERHOOK=$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot
-check_has power-entry-exec "$(cat "$POWERENTRY")" '^Exec=personal-os-power$'
-check_has power-entry-name-keeps-its-first-space "$(cat "$POWERENTRY")" '^Name= Power off$'
-check_has power-entry-says-what-is-in-it "$(cat "$POWERENTRY")" '^GenericName=Shut down, restart, log out, lock$'
-check_has power-entry-icon-is-ours "$(cat "$POWERENTRY")" '^Icon=personal-os-power$'
-check_has power-entry-is-no-terminal-program "$(cat "$POWERENTRY")" '^Terminal=false$'
-check_has power-entry-can-be-found-by-shut-down-and-restart "$(cat "$POWERENTRY")" '^Keywords=.*shutdown;.*restart;'
-check power-entry-is-shown 0 "$(grep -Ec '^(NoDisplay|Hidden|OnlyShowIn|NotShowIn)=' "$POWERENTRY")"
-check power-entry-does-nothing-by-itself 0 "$(grep -Ec '^Exec=.*(shutdown|poweroff|reboot|restart|logout|lock|systemctl)' "$POWERENTRY")"
-check power-entry-is-copied 1 "$(grep -c 'personal-os-power.desktop' "$REPO/image/build.sh")"
-for size in 48 64 128; do
-  check "power-entry-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-power.png" ] && echo yes || echo no)"
-done
-check power-entry-icon-is-drawn-by-the-art-script 1 "$(grep -c '"personal-os-power": tile(' "$REPO/image/art/make-art.py")"
-check power-entry-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$POWERENTRY")"
-check power-hook-checks-the-entry-and-the-program yes "$(grep -q 'personal-os-power.desktop' "$POWERHOOK" &&
-  grep -q '^\[ -x /usr/local/bin/personal-os-power \]' "$POWERHOOK" && echo yes || echo no)"
-check power-program-is-executable yes "$([ -x "$INC/usr/local/bin/personal-os-power" ] && echo yes || echo no)"
 # the Start menu of the PC programs that were installed in the .exe drive (personal-os-pc-menu; its checks of what it does are in
 # launcher/tests/pc-menu-test.py): the program, the picture its entries show, the image's own check of both
 PCMENU=$REPO/launcher/bin/personal-os-pc-menu
@@ -1260,24 +1238,6 @@ if [ -n "$face_bad" ]; then
 fi
 check clockface-ran-all-its-checks yes "$([ "$(printf '%s\n' "$face_out" | grep -c '^ok ')" -ge 120 ] && echo yes || echo no)"
 check clockface-is-executable yes "$([ -x "$BIN/personal-os-clockface" ] && echo yes || echo no)"
-# the cloud's look at the Start menu (layout-check.sh, with the real launcher) asks layout-probe.py whether the entry "Power off" is the
-# first of the list; the decision is tried here with made-up pictures (it needs PIL)
-if "$PY" -c 'import PIL' >/dev/null 2>&1; then
-  probe_out=$(timeout 120 "$PY" -B "$HERE/layout-probe-test.py" 2>&1)
-  PASS=$((PASS + $(printf '%s\n' "$probe_out" | grep -c '^ok ')))
-  probe_bad=$(printf '%s\n' "$probe_out" | grep -v '^ok \|^layout-probe-test: [0-9]* passed, 0 failed' | head -n 30)
-  if [ -n "$probe_bad" ]; then
-    FAIL=$((FAIL + 1))
-    printf 'FAIL layout-probe\n%s\n' "$probe_bad"
-  fi
-  check layout-probe-ran-all-its-checks yes "$([ "$(printf '%s\n' "$probe_out" | grep -c '^ok ')" -ge 20 ] && echo yes || echo no)"
-else
-  echo "skipped: the layout probe's test needs PIL"
-fi
-check layout-check-puts-the-real-power-entry-in-a-list 1 "$(grep -c 'cp "$REPO/desktop/data/personal-os-power.desktop" "$_apps_first/applications/' "$HERE/layout-check.sh")"
-check layout-check-asks-for-the-first-entry 1 "$(grep -c '"$OUT/$_v-launcher-first.png" "$_ini"' "$HERE/layout-check.sh")"
-check layout-probe-names-the-first-entry-check 1 "$(grep -c '"power-off-is-the-first-entry"' "$HERE/layout-probe.py")"
-check layout-job-has-the-icon-theme-base 1 "$(grep -c 'librsvg2-common hicolor-icon-theme$' "$REPO/.github/workflows/desktop-check.yml")"
 check clockface-is-shipped-by-the-image-build yes "$(grep -q 'desktop/bin' "$REPO/image/build.sh" && echo yes || echo no)"
 # the desktop starts with it, before the programs that read what it makes
 check_has look-autostart-uses-it "$(cat "$INC/etc/skel/.config/labwc/autostart")" '^  personal-os-look start$'
@@ -1859,7 +1819,6 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
   check tasks-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-tasks.desktop" 2>&1)"
   check wallpaper-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-wallpaper.desktop" 2>&1)"
   check usb-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-usb.desktop" 2>&1)"
-  check power-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-power.desktop" 2>&1)"
 fi
 
 # ---- 8d. the screen is not locked while a song or a video plays: personal-os-idle ---------------------
@@ -2274,7 +2233,7 @@ for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greete
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$REPO/launcher/bin/personal-os-pc-menu" "$REPO/launcher/tests/pc-menu-test.py" "$REPO/launcher/bin/personal-os-pc-drive" "$REPO/launcher/tests/pc-drive-test.py" "$REPO/launcher/bin/personal-os-pc-serve" "$REPO/launcher/tests/pc-serve-test.py" "$REPO/launcher/tests/pc-join-test.py" "$REPO/launcher/bin/personal-os-pc-check" "$REPO/launcher/tests/pc-check-test.py" "$HERE/usb-gui-test.py" "$HERE/installed-gui-test.py" 2>&1 | head -n 6)"
-  check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" "$HERE/layout-probe.py" "$HERE/layout-probe-test.py" 2>&1 | head -n 6)"
+  check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
   check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"

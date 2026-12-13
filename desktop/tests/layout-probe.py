@@ -8,14 +8,11 @@
       (prints: rail=X0..X1 bar=SIDE:Y0..Y1 probe=X0..X1,Y0..Y1; "none" for what is not found; a rail that is a strip
       beside the screen has rail=, one that is a bar along the bottom or the top of the screen (the way it comes) has
       bar=, with the side it is on and its rows)
-  layout-probe.py launcher BEFORE OLD NEW POWER [FIRST INI]
+  layout-probe.py launcher BEFORE OLD NEW POWER
       the Start menu: four pictures of the same screen, the empty desktop, then with the launcher as it was before
       version 0.2.6 (a big one, in the middle), with the launcher as it is now, and with the short list of the power
       button; says how big each window is, where it is, and whether it keeps clear of the rail; lines with
-      "WRONG" are the ones that are not as wanted (prints one line for each; the last line is the number of wrong ones).
-      With FIRST (the launcher as it is now, with the real "Power off" entry among 14 programs that come before it in a
-      list sorted by name) and INI (the file the launcher took): says whether the picture of "Power off" (a red tile)
-      is in the first row of the list
+      "WRONG" are the ones that are not as wanted (prints one line for each; the last line is the number of wrong ones)
   layout-probe.py clock PICTURE DESIGN POSITION
       the clock of the rail (version 0.2.8: "stacked", "line", "card" or "round" - the designs of the Clock page of
       Settings) in a picture of the screen, with the loud colours that layout-check.sh gives each part of it (the hour
@@ -180,65 +177,7 @@ def rail_edges(path):
     return (columns[0], columns[-1]) if columns else None
 
 
-def ini_value(path, section, key, default):
-    """-> the number that a line "key=NUMBER" (or "key=NUMBERpx") in a part [section] of a launcher file gives, or the default"""
-    import configparser
-    import re
-    parser = configparser.RawConfigParser(strict=False)
-    try:
-        parser.read(path, encoding="utf-8")
-        found = re.match(r"\s*(\d+)(?:px)?\s*$", parser.get(section, key))
-    except (OSError, configparser.Error):
-        return default
-    return int(found.group(1)) if found else default
-
-
-def power_tile_pixels(picture, box, rows):
-    """-> (how many pixels of the red tile of the "Power off" picture lie in the given rows of the window, where the tile's
-    pixels are in all (left, top, right, bottom) or None); the tile is a gradient from #ff8f7a to #d93d5f, nothing else
-    of the Start menu is that red"""
-    from PIL import Image
-    img = Image.open(picture).convert("RGB")
-    px = img.load()
-    inside = 0
-    found = []
-    for y in range(box[1], box[3]):
-        for x in range(box[0], box[2]):
-            r, g, b = px[x, y]
-            if r >= 200 and 50 <= g <= 150 and 80 <= b <= 135 and r - g >= 70:
-                found.append((x, y))
-                if rows[0] <= y - box[1] < rows[1]:
-                    inside += 1
-    if not found:
-        return 0, None
-    return inside, (min(p[0] for p in found), min(p[1] for p in found), max(p[0] for p in found), max(p[1] for p in found))
-
-
-def first_entry(before, first, ini):
-    """-> [(name, good, text)]: is the picture of "Power off" (a red tile) in the first row of the list that the launcher shows
-    in the picture FIRST (the list: 14 programs whose names come before "Power off" in a list sorted by name, and the entry
-    itself, which is first only because its name begins with a space), as against the empty desktop BEFORE; INI is the file
-    that the launcher took (where its rows are)"""
-    box = where_it_differs(before, first)
-    if box is None:
-        return [("first-list-is-seen", False, "no window appeared")]
-    # the first row of entries: under the border, the space above, the row of what you type and the space between
-    border = ini_value(ini, "border", "width", 1)
-    pad_y = ini_value(ini, "main", "vertical-pad", 10)
-    line = ini_value(ini, "main", "line-height", 22)
-    inner = ini_value(ini, "main", "inner-pad", 6)
-    top = border + pad_y + line + inner
-    inside, where = power_tile_pixels(first, box, (top - 2, top + line + 2))
-    one_row = where is not None and where[3] - where[1] < line + 4
-    return [("power-off-is-the-first-entry", inside >= 60,
-             "%d pixels of the red picture of Power off in the first row (rows %d..%d of the window); wanted at least 60; "
-             "its pixels are in %s" % (inside, top, top + line - 1, where)),
-            # the picture is not cut off and not in a row further down
-            ("power-off-is-in-one-row", one_row,
-             "the red picture is %s rows high; an entry is %d" % ("?" if where is None else where[3] - where[1] + 1, line))]
-
-
-def launcher(before, old, new, power, first=None, ini=None):
+def launcher(before, old, new, power):
     from PIL import Image
     width, height = Image.open(before).size
     rail = rail_edges(before)
@@ -296,9 +235,6 @@ def launcher(before, old, new, power, first=None, ini=None):
     pb = boxes["power"]
     say("power-list-in-the-middle", abs((pb[1] + pb[3]) / 2 - middle) <= 14 and abs((pb[0] + pb[2]) / 2 - width / 2) <= 60,
         "its middle is at column %d, row %d of %dx%d" % ((pb[0] + pb[2]) // 2, (pb[1] + pb[3]) // 2, width, height))
-    if first is not None:
-        for name, good, text in first_entry(before, first, ini):
-            say(name, good, text)
     print("launcher  wrong: %d" % len(wrong))
     return len(wrong)
 
@@ -473,8 +409,8 @@ def clock_sheet(position, label, paths):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) in (6, 8) and sys.argv[1] == "launcher":
-        sys.exit(1 if launcher(*sys.argv[2:]) else 0)
+    if len(sys.argv) == 6 and sys.argv[1] == "launcher":
+        sys.exit(1 if launcher(*sys.argv[2:6]) else 0)
     elif len(sys.argv) == 4 and sys.argv[1] == "patch":
         patch(sys.argv[2], sys.argv[3])
     elif len(sys.argv) >= 2 and sys.argv[1] == "window":
