@@ -317,6 +317,30 @@ if command -v flock >/dev/null 2>&1; then
   check drive-lock-file-outside yes "$([ -f "$D1.lock" ] && echo yes || echo no)"
   check drive-lock-file-hidden hidden "$("$SB" --wineprefix "$D1" -- sh -c '[ -e "$WINEPREFIX.lock" ] && echo visible || echo hidden')"
   check drive-lock-not-handed-on closed "$("$SB" --wineprefix "$D1" -- sh -c '[ -e /proc/self/fd/9 ] && echo open || echo closed')"
+  # A look at the drive (open-app, personal-os-pc-drive status and Settings take the lock for a moment, to see whether it is taken)
+  # must not turn a sandbox away that starts in that moment: it waits a little for the lock. A drive that is really taken still
+  # turns it away, after about a second.
+  D3=$T/drive-look
+  sh -c 'exec 9>>"$1.lock"; flock 9; : > "$1.ready"; exec sleep 0.6' sh "$D3" &
+  look=$!
+  i=0
+  while [ ! -e "$D3.ready" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  t0=$(date +%s.%N)
+  check drive-a-look-does-not-turn-it-away 0 "$(code "$SB" --wineprefix "$D3" -- true)"
+  t1=$(date +%s.%N)
+  wait "$look"
+  check drive-a-look-is-waited-for yes "$(awk -v a="$t0" -v b="$t1" 'BEGIN { print ((b - a) >= 0.2) ? "yes" : "no" }')"
+  rm -f "$D3.ready"
+  sh -c 'exec 9>>"$1.lock"; flock 9; : > "$1.ready"; exec sleep 6' sh "$D3" &
+  taken=$!
+  i=0
+  while [ ! -e "$D3.ready" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  t0=$(date +%s.%N)
+  check drive-really-taken-still-turns-it-away 5 "$(code "$SB" --wineprefix "$D3" -- true)"
+  t1=$(date +%s.%N)
+  kill "$taken" 2>/dev/null
+  wait "$taken" 2>/dev/null
+  check drive-really-taken-answers-in-a-second-or-two yes "$(awk -v a="$t0" -v b="$t1" 'BEGIN { print ((b - a) >= 0.8 && (b - a) <= 3.5) ? "yes" : "no" }')"
 else
   echo "SKIP drive lock tests: flock is not installed"
 fi
@@ -422,6 +446,28 @@ if command -v pgrep >/dev/null 2>&1; then
 fi
 if command -v flock >/dev/null 2>&1; then
   check pcserve-the-drive-is-free-afterwards 0 "$(code env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" -- true)"
+fi
+# A socket that an earlier sandbox left behind (it was ended by force) is taken away once the drive is ours: it would make open-app
+# believe that the helper of the new sandbox listens already. When the drive is taken by another sandbox, the socket is theirs and
+# stays.
+if command -v flock >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  mksock() { python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$1"; }
+  rm -f "$SD/sock"
+  mksock "$SD/sock"
+  check pcserve-test-has-an-old-socket yes "$([ -S "$SD/sock" ] && echo yes || echo no)"
+  env XDG_RUNTIME_DIR="$RT3" PERSONAL_OS_PC_SERVE="$HELPER" "$SB" --wineprefix "$T/drive-serve" --ro "$HELPER" --pc-serve personal-os-pc/abc -- sh -c 'exit 0'
+  check pcserve-an-old-socket-is-taken-away no "$([ -e "$SD/sock" ] && echo yes || echo no)"
+  rm -f "$T/drive-serve.ready"
+  sh -c 'exec 9>>"$1.lock"; flock 9; : > "$1.ready"; exec sleep 6' sh "$T/drive-serve" &
+  taken=$!
+  i=0
+  while [ ! -e "$T/drive-serve.ready" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  mksock "$SD/sock"
+  check pcserve-taken-drive-turns-the-sandbox-away 5 "$(code env XDG_RUNTIME_DIR="$RT3" PERSONAL_OS_PC_SERVE="$HELPER" "$SB" --wineprefix "$T/drive-serve" --ro "$HELPER" --pc-serve personal-os-pc/abc -- sh -c 'exit 0')"
+  check pcserve-the-socket-of-the-sandbox-that-runs-stays yes "$([ -S "$SD/sock" ] && echo yes || echo no)"
+  kill "$taken" 2>/dev/null
+  wait "$taken" 2>/dev/null
+  rm -f "$SD/sock" "$T/drive-serve.ready"
 fi
 # the helper lives while the .exe side does: it is there for the whole of the program, and also after it ended, as long as
 # something of the .exe side is left

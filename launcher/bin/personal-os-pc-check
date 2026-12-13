@@ -1,0 +1,777 @@
+#!/usr/bin/python3
+"""personal-os-pc-check - finds out why a PC program (.exe) does not start here, and says it in plain words.
+
+Usage: personal-os-pc-check [--quick] [--machine]
+       personal-os-pc-check --help
+
+It looks, one after the other, at what a PC program needs, and says for each: "ok", "note" (it works, but look), "problem"
+(this is why programs do not start) or "skip" (not tried, and why):
+
+  version   which version of Personal OS this is
+  layer     PC programs are switched on (Settings, Apps)
+  engine    the engine that runs them is installed
+  memory    how much memory is free (a PC program asks before it starts when less than 300 MB is)
+  drive     the .exe drive: made, finished, the person's own, can be written
+  disk      how much room is left in the person's folder
+  sandbox   the safe space that every PC program runs in starts
+  screen    there is a screen for the programs to open windows on
+  helper    a program can be started next to the ones that run (personal-os-pc-serve, personal-os-pc-drive)
+  busy      what runs in the drive now, and whether another program can be started next to it
+  lastrun   what the last program that was opened said (open-app keeps it), when it said something
+  one       one small test program is run, for real
+  several   four test programs are run at the same moment, for real, and all four have to run at once
+
+The test programs are batch files (.bat) that this program writes into the .exe drive (DRIVE/drive_c/personal-os-check/) and
+starts with open-app, as a double-click would. Each one writes a note that it has started, waits until this program writes
+"go" (so that all of them are running at the same moment, which is the thing that is tried), and writes a note that it is
+done. They show no window (PERSONAL_OS_NO_WINDOW), and open-app writes its run log to a folder of its own, so that what the
+last real program said is not overwritten. A program that is refused or ends early is shown with what it said.
+
+The drive is written only through folder descriptors and never through a link: a program that ran in the drive could have
+put a link where the folder should be. What comes out of the drive or from a program is shown only as plain letters, digits
+and signs, in one line, cut to a size; the names of other systems are not shown (words that the engine prints are put in
+this system's own words).
+
+Output: for a person, one block per step; with --machine, one line per step, "LEVEL|KEY|TITLE|DETAIL", and at the end
+"result|good|TEXT" or "result|problems|TEXT". --quick leaves out the two steps that run programs (a few seconds instead of a
+minute). Programs that were started by this program are the only ones that it ends. The programs that already run in the
+drive are never stopped: a test program is started next to them when that can be done, and is skipped when it cannot.
+
+PERSONAL_OS_PC_CHECK_WAIT is how many seconds a step that runs programs waits for them (60), PERSONAL_OS_PC_CHECK_COUNT how
+many run at the same moment in the last step (4); the places of the programs it asks are PERSONAL_OS_OPEN_APP,
+PERSONAL_OS_SANDBOX_PROGRAM, PERSONAL_OS_PC_DRIVE_PROGRAM, PERSONAL_OS_MODULE, PERSONAL_OS_ENGINE_PROGRAM,
+PERSONAL_OS_DPKG_QUERY and PERSONAL_OS_PC_SERVE, the place of the memory list PERSONAL_OS_MEMINFO, all for the tests.
+
+Exit codes: 0 it ran (the answer is in the output), 2 bad usage, 6 refused to work for the administrator."""
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+
+PROG = "personal-os-pc-check"
+USAGE = """Usage: personal-os-pc-check [--quick] [--machine]
+       --quick     do not run test programs (a few seconds)
+       --machine   one line for each step: LEVEL|KEY|TITLE|DETAIL, then result|good|TEXT or result|problems|TEXT"""
+
+
+def setting(name, default):
+    return os.environ.get(name) or default
+
+
+OPEN_APP = setting("PERSONAL_OS_OPEN_APP", "open-app")
+SANDBOX = setting("PERSONAL_OS_SANDBOX_PROGRAM", "personal-os-sandbox")
+PC_DRIVE = setting("PERSONAL_OS_PC_DRIVE_PROGRAM", "personal-os-pc-drive")
+MODULE = setting("PERSONAL_OS_MODULE", "personal-os-module")
+ENGINE = setting("PERSONAL_OS_ENGINE_PROGRAM", "wine")
+DPKG_QUERY = setting("PERSONAL_OS_DPKG_QUERY", "dpkg-query")
+HELPER = setting("PERSONAL_OS_PC_SERVE", "personal-os-pc-serve")
+MEMINFO = setting("PERSONAL_OS_MEMINFO", "/proc/meminfo")
+CHECK_FOLDER = "personal-os-check"
+
+
+def number(name, default, low, high):
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        value = float(default)
+    return min(float(high), max(float(low), value))
+
+
+PATIENCE = number("PERSONAL_OS_PC_CHECK_WAIT", 60, 2, 600)
+COUNT = int(number("PERSONAL_OS_PC_CHECK_COUNT", 4, 2, 8))
+
+# Words of other systems are never shown: the engine prints its own name and the name of the system it copies; they are put
+# in this system's words. The names are made of pieces, so that this file does not carry them as words.
+CASELESS = [("Win" + "dows", "PC"), ("Wi" + "ne", "engine")]
+WHOLE = [
+    ("Debi" + "an", "the system"), ("Ubun" + "tu", "the system"), ("Lin" + "ux", "the system"), ("GN" + "U", "the system"),
+    ("Andro" + "id", "the phone system"), ("mac" + "OS", "the system"), ("Mac" + "OS", "the system"), ("i" + "OS", "the system"),
+    ("iPad" + "OS", "the system"), ("iPh" + "one", "the phone"), ("Fedo" + "ra", "the system"), ("open" + "SUSE", "the system"),
+    ("Free" + "BSD", "the system"), ("Open" + "BSD", "the system"), ("Net" + "BSD", "the system"), ("Cent" + "OS", "the system"),
+    ("Chrome" + "OS", "the system"), ("Chrome " + "OS", "the system"), ("Red " + "Hat", "the system"), ("OS " + "X", "the system"),
+]
+PATTERNS = [(re.compile(re.escape(word), re.I), new) for word, new in CASELESS]
+PATTERNS += [(re.compile(r"\b%s\b" % re.escape(word)), new) for word, new in WHOLE]
+
+
+def clean(text, limit=240):
+    """-> text as one line of plain letters, digits and signs, without the names of other systems, cut to LIMIT"""
+    made = []
+    for sign in str(text):
+        if sign in "\t\r\n":
+            made.append(" ")
+        elif sign == "|":
+            made.append("/")
+        elif sign.isprintable() and (ord(sign) < 128 or unicodedata.category(sign)[0] in "LNM"):
+            made.append(sign)
+        else:
+            made.append("?")
+    line = " ".join("".join(made).split())
+    for pattern, new in PATTERNS:
+        line = pattern.sub(new, line)
+    return line[:limit]
+
+
+class Step:
+    def __init__(self, level, key, title, detail=""):
+        self.level = level
+        self.key = key
+        self.title = clean(title, 160)
+        self.detail = clean(detail, 600)
+
+
+STARTED = []          # the programs that this program started and that are still going: the only ones it ends
+FOLDERS = []          # the temporary folders that it made
+
+
+def end_group(process):
+    """ends a program that this program started (and what it started), politely and then by force"""
+    if process.poll() is not None:
+        return
+    for sign in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sign)
+        except (ProcessLookupError, PermissionError):
+            break
+        try:
+            process.wait(timeout=3)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def tidy_up():
+    for process in STARTED:
+        end_group(process)
+    del STARTED[:]
+    for folder in FOLDERS:
+        shutil.rmtree(folder, ignore_errors=True)
+    del FOLDERS[:]
+
+
+def on_signal(_number, _frame):
+    raise SystemExit(130)
+
+
+def run(arguments, timeout, env=None):
+    """-> (exit code, what it said on its output and error channel as text); the code is None when it could not be started,
+    and 124 when it was ended because it did not finish in TIMEOUT seconds"""
+    try:
+        with tempfile.TemporaryFile() as sink:
+            process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT, env=env,
+                                       start_new_session=True)
+            STARTED.append(process)
+            try:
+                code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                end_group(process)
+                code = 124
+            if process in STARTED:
+                STARTED.remove(process)
+            sink.seek(0)
+            return code, sink.read(30000).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return None, ""
+
+
+def first_lines(text, count=2, limit=200):
+    lines = [clean(line, limit) for line in str(text).splitlines()]
+    return " / ".join([line for line in lines if line][:count])
+
+
+def drive_folder():
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "personal-os", "wine", "default")
+
+
+def state_file():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "personal-os", "open-app.log")
+
+
+def megabytes(kilobytes):
+    return int(kilobytes // 1024)
+
+
+def size_words(megabyte):
+    return "%d MB" % megabyte if megabyte < 1000 else "%.1f GB" % (megabyte / 1024.0)
+
+
+class Context:
+    def __init__(self, quick):
+        self.quick = quick
+        self.drive = drive_folder()
+        self.layer_on = None        # True, False, or None when it could not be read
+        self.engine_ok = None
+        self.sandbox_ok = None
+        self.drive_ready = False
+        self.busy = None            # True, False, or None when it could not be read
+        self.joinable = False       # the helper of the running sandbox listens
+        self.rundir = ""
+        self.names = []
+        self.one_ok = None
+        self.notes = []             # what the last program said, for the end
+
+
+# ---- the steps that only look ---------------------------------------------------------------------------------------------
+
+def step_version(_ctx):
+    code, text = run([DPKG_QUERY, "-W", "-f", "${Version}\n", "personal-os"], 8)
+    version = text.strip().splitlines()[0].strip() if text.strip() else ""
+    if code == 0 and re.fullmatch(r"[0-9][0-9A-Za-z.+~:-]{0,30}", version):
+        return Step("ok", "version", "Personal OS version %s" % version)
+    return Step("note", "version", "The version of Personal OS could not be read")
+
+
+def step_layer(ctx):
+    if not shutil.which(MODULE):
+        return Step("note", "layer", "Could not find out whether PC programs are switched on",
+                    "The program that knows (%s) is not there." % MODULE)
+    code, text = run([MODULE, "list"], 15)
+    state = None
+    for line in text.splitlines():
+        part = line.split("|", 3)
+        if len(part) == 4 and part[0] == "exe":
+            state = part[1]
+    if state == "on":
+        ctx.layer_on = True
+        return Step("ok", "layer", "PC programs are switched on")
+    if state is None:
+        return Step("note", "layer", "Could not find out whether PC programs are switched on",
+                    "%s list said: %s" % (MODULE, first_lines(text) or "nothing"))
+    ctx.layer_on = False
+    if state == "off":
+        return Step("problem", "layer", "PC programs are switched off",
+                    "Open Settings, Apps, and switch on PC programs (.exe). No PC program can start before that.")
+    return Step("problem", "layer", "PC programs are not available on this computer", "Their state is: %s." % state)
+
+
+def skipped(key, why):
+    return Step("skip", key, "Not tried", why)
+
+
+def step_engine(ctx):
+    if ctx.layer_on is False:
+        return skipped("engine", "PC programs are switched off.")
+    if not shutil.which(ENGINE):
+        ctx.engine_ok = False
+        return Step("problem", "engine", "The engine that runs PC programs is not installed",
+                    "Switch PC programs off and on again in Settings, Apps: that installs it (it needs the internet).")
+    code, text = run([ENGINE, "--version"], 20)
+    line = text.strip().splitlines()[0] if text.strip() else ""
+    found = re.search(r"([0-9]+(?:\.[0-9]+){1,3})", line)
+    if code == 0 and found:
+        ctx.engine_ok = True
+        return Step("ok", "engine", "The engine that runs PC programs is installed", "Engine version %s." % found.group(1))
+    ctx.engine_ok = False
+    return Step("problem", "engine", "The engine that runs PC programs does not start", first_lines(text) or "It said nothing.")
+
+
+def read_meminfo():
+    facts = {}
+    try:
+        with open(MEMINFO, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                part = line.split()
+                if len(part) >= 2 and part[0] in ("MemTotal:", "MemAvailable:") and part[1].isdigit():
+                    facts[part[0]] = int(part[1])
+    except OSError:
+        pass
+    return facts
+
+
+def step_memory(_ctx):
+    facts = read_meminfo()
+    if "MemAvailable:" not in facts or "MemTotal:" not in facts:
+        return Step("note", "memory", "Could not read how much memory is free")
+    free, total = megabytes(facts["MemAvailable:"]), megabytes(facts["MemTotal:"])
+    title = "Memory: %s free of %s" % (size_words(free), size_words(total))
+    if free < 300:
+        return Step("problem", "memory", title, "A PC program asks before it starts when less than 300 MB is free, and runs very "
+                                              "slowly. Close other programs, or restart the computer.")
+    if free < 700:
+        return Step("note", "memory", title, "A PC program takes 100 to 300 MB. Closing other programs first helps.")
+    return Step("ok", "memory", title)
+
+
+def step_disk(ctx):
+    folder = os.path.expanduser("~")
+    try:
+        info = os.statvfs(folder)
+    except OSError:
+        return Step("note", "disk", "Could not read how much room is left")
+    free = megabytes(info.f_bavail * info.f_frsize // 1024)
+    title = "Room on the disk: %s free" % size_words(free)
+    need = 400 if ctx.drive_ready else 1200
+    if free < need:
+        return Step("problem", "disk", title, "PC programs and their installers need room, and the .exe drive is made once with "
+                                              "about a gigabyte. Free some room (Files, then the bin).")
+    if free < 2000:
+        return Step("note", "disk", title, "That is not much for a PC program and its installer. Free some room if one fails.")
+    return Step("ok", "disk", title)
+
+
+def step_drive(ctx):
+    drive = ctx.drive
+    try:
+        info = os.lstat(drive)
+    except FileNotFoundError:
+        return Step("note", "drive", "The .exe drive is not made yet",
+                    "It is made when the first PC program is opened (about a minute, only once). Open one, then check again.")
+    except OSError as problem:
+        return Step("problem", "drive", "The .exe drive cannot be looked at", problem.strerror or "unknown error")
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return Step("problem", "drive", "The .exe drive is not a folder of its own",
+                    "It is a link or a file, which is not used. Take it away (Files) and open a PC program: a new one is made.")
+    if info.st_uid != os.getuid() and os.environ.get("PERSONAL_OS_TEST_UID") is None:
+        return Step("problem", "drive", "The .exe drive belongs to somebody else", "Only your own drive is used.")
+    if not os.access(drive, os.W_OK | os.X_OK):
+        return Step("problem", "drive", "The .exe drive cannot be written to", "Its folder is closed for you.")
+    try:
+        os.lstat(os.path.join(drive, "system.reg"))
+    except OSError:
+        return Step("note", "drive", "The .exe drive is not finished",
+                    "Its first set-up was interrupted. Opening a PC program finishes it (about a minute).")
+    ctx.drive_ready = True
+    return Step("ok", "drive", "Your .exe drive is ready")
+
+
+def step_sandbox(ctx):
+    if ctx.layer_on is False:
+        return skipped("sandbox", "PC programs are switched off.")
+    if not shutil.which(SANDBOX):
+        ctx.sandbox_ok = False
+        return Step("problem", "sandbox", "The safe space for PC programs is not installed",
+                    "The program that makes it (%s) is missing." % SANDBOX)
+    code, text = run([SANDBOX, "--", "true"], 30)
+    if code == 0:
+        ctx.sandbox_ok = True
+        return Step("ok", "sandbox", "The safe space for PC programs starts")
+    ctx.sandbox_ok = False
+    return Step("problem", "sandbox", "The safe space for PC programs does not start",
+                first_lines(text) or "It ended with the code %s and said nothing." % code)
+
+
+def step_screen(_ctx):
+    display = os.environ.get("DISPLAY", "")
+    if display:
+        found = re.fullmatch(r":([0-9]+)(?:\.[0-9]+)?", display)
+        if found:
+            try:
+                mode = os.stat("/tmp/.X11-unix/X%s" % found.group(1)).st_mode
+            except OSError:
+                mode = 0
+            if not stat.S_ISSOCK(mode):
+                return Step("problem", "screen", "There is no screen to open windows on",
+                            "The screen %s is not there. Start this from the desktop." % clean(display, 40))
+        return Step("ok", "screen", "There is a screen for the programs")
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return Step("ok", "screen", "There is a screen for the programs")
+    return Step("problem", "screen", "There is no screen to open windows on",
+                "This was started without one (from a plain terminal?). Start it from the desktop, in Settings.")
+
+
+def step_helper(ctx):
+    names = []
+    if not shutil.which(PC_DRIVE):
+        names.append(PC_DRIVE)
+    if not shutil.which(HELPER):
+        names.append(HELPER)
+    if names:
+        return Step("note", "helper", "A program cannot be started next to the ones that run",
+                    "This is missing: %s. A new program has to wait until the ones that run have ended." % ", ".join(names))
+    code, text = run([PC_DRIVE, "rundir", ctx.drive], 10)
+    name = text.strip().splitlines()[0].strip() if text.strip() else ""
+    if code == 0 and re.fullmatch(r"personal-os-pc/[A-Za-z0-9]{1,64}", name):
+        ctx.rundir = name
+        return Step("ok", "helper", "PC programs can be started next to each other")
+    return Step("note", "helper", "A program cannot be started next to the ones that run",
+                "There is no place for the helper in this session (%s)." % (first_lines(text) or "no answer"))
+
+
+def socket_there(name):
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if not base or not name:
+        return False
+    try:
+        return stat.S_ISSOCK(os.stat(os.path.join(base, name, "sock")).st_mode)
+    except OSError:
+        return False
+
+
+def step_busy(ctx):
+    if not shutil.which(PC_DRIVE):
+        return skipped("busy", "The program that says it (%s) is missing." % PC_DRIVE)
+    code, text = run([PC_DRIVE, "status", ctx.drive], 20)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if code != 0 or not lines or lines[0] not in ("free", "busy"):
+        return Step("note", "busy", "Could not find out what runs in the .exe drive", first_lines(text) or "No answer.")
+    ctx.busy = lines[0] == "busy"
+    if not ctx.busy:
+        return Step("ok", "busy", "Nothing runs in the .exe drive now")
+    ctx.names = [clean(line[8:], 60) for line in lines[1:] if line.startswith("program ")]
+    shown = ", ".join(ctx.names[:6]) if ctx.names else "(no names known)"
+    ctx.joinable = socket_there(ctx.rundir)
+    if ctx.joinable:
+        return Step("ok", "busy", "%d PC program(s) run now" % max(1, len(ctx.names)),
+                    "%s. A new program starts next to them." % shown)
+    return Step("problem", "busy", "Something keeps the .exe drive busy, and takes no other program",
+                "Running now: %s. It was started in a way that cannot take another program (before an update, or a program "
+                "that stays on in the background). A new program would have to ask to stop it. Press Stop all PC programs "
+                "(Settings, Installed apps), then try again." % shown)
+
+
+def age_words(seconds):
+    if seconds < 90:
+        return "just now"
+    if seconds < 5400:
+        return "%d minutes ago" % round(seconds / 60.0)
+    if seconds < 172800:
+        return "%d hours ago" % round(seconds / 3600.0)
+    return "%d days ago" % round(seconds / 86400.0)
+
+
+def meaningful(text, width):
+    """-> the lines of what a run said that mean something: not the engine's notes about what it does not do, cleaned"""
+    lines = []
+    for line in str(text).splitlines():
+        if re.match(r"(fixme|warn|trace)(:|$)", line):
+            continue
+        line = clean(re.sub(r"^[?\s]+", "", clean(line, 400)), width)
+        if line.strip("? "):
+            lines.append(line)
+    return lines
+
+
+def step_lastrun(ctx):
+    path = state_file()
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return skipped("lastrun", "No earlier PC program is on record.")
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            return skipped("lastrun", "No earlier PC program is on record.")
+        data = os.read(descriptor, 30000).decode("utf-8", "replace")
+    finally:
+        os.close(descriptor)
+    lines = meaningful(data, 140)
+    if not lines:
+        return skipped("lastrun", "The last PC program that was opened said nothing, which is fine.")
+    ctx.notes = lines[-3:]
+    return Step("note", "lastrun", "What the last PC program said (%s)" % age_words(time.time() - info.st_mtime),
+                " / ".join(ctx.notes))
+
+
+# ---- the steps that run programs ------------------------------------------------------------------------------------------
+
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def open_check_folder(drive):
+    """-> a descriptor of DRIVE/drive_c/personal-os-check, made when it is not there; no link is followed on the way"""
+    top = os.open(drive, DIRECTORY)
+    try:
+        inside = os.open("drive_c", DIRECTORY, dir_fd=top)
+    finally:
+        os.close(top)
+    try:
+        try:
+            os.mkdir(CHECK_FOLDER, 0o700, dir_fd=inside)
+        except FileExistsError:
+            pass
+        return os.open(CHECK_FOLDER, DIRECTORY, dir_fd=inside)
+    finally:
+        os.close(inside)
+
+
+def remove_check_folder(drive):
+    """takes the folder away again when it is empty (nothing else is touched)"""
+    try:
+        top = os.open(drive, DIRECTORY)
+    except OSError:
+        return
+    try:
+        inside = os.open("drive_c", DIRECTORY, dir_fd=top)
+    except OSError:
+        os.close(top)
+        return
+    try:
+        os.rmdir(CHECK_FOLDER, dir_fd=inside)
+    except OSError:
+        pass
+    finally:
+        os.close(inside)
+        os.close(top)
+
+
+def put(folder, name, text):
+    try:
+        os.unlink(name, dir_fd=folder)
+    except FileNotFoundError:
+        pass
+    descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(text.replace("\n", "\r\n").encode("ascii"))
+
+
+def there(folder, name):
+    try:
+        return stat.S_ISREG(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def take_away(folder, names):
+    for name in names:
+        try:
+            os.unlink(name, dir_fd=folder)
+        except OSError:
+            pass
+
+
+def batch(number):
+    # The program writes that it has started, waits until "go" is there, and writes that it is done. Each wait is a few
+    # thousand steps of the batch language's own counting loop, which does not need a program of the engine's.
+    return ("@echo off\n"
+            "echo started> C:\\%(f)s\\started-%(n)d.txt\n"
+            ":wait\n"
+            "if exist C:\\%(f)s\\go.txt goto done\n"
+            "for /l %%%%i in (1,1,3000) do @rem\n"
+            "goto wait\n"
+            ":done\n"
+            "echo done> C:\\%(f)s\\done-%(n)d.txt\n") % {"f": CHECK_FOLDER, "n": number}
+
+
+def what_it_said(path):
+    try:
+        with open(path, "rb") as handle:
+            text = handle.read(20000).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return " | ".join(meaningful(text, 200)[-2:])
+
+
+def run_programs(ctx, count):
+    """starts COUNT test programs at the same moment and waits until they have all started (or cannot) and ended.
+    -> (how many started, how many ended well, seconds from the start until the last one had started, what went wrong)"""
+    problems = []
+    try:
+        folder = open_check_folder(ctx.drive)
+    except OSError as problem:
+        return 0, 0, 0.0, ["the folder for the test programs could not be made in the drive (%s)" % (problem.strerror or "no reason")]
+    work = tempfile.mkdtemp(prefix="personal-os-pc-check-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+    FOLDERS.append(work)
+    names = ["started-%d.txt" % n for n in range(1, count + 1)] + ["done-%d.txt" % n for n in range(1, count + 1)]
+    names += ["go.txt"] + ["check-%d.bat" % n for n in range(1, count + 1)]
+    programs = []
+    try:
+        take_away(folder, names)
+        for n in range(1, count + 1):
+            put(folder, "check-%d.bat" % n, batch(n))
+        env = dict(os.environ)
+        env["PERSONAL_OS_NO_WINDOW"] = "1"
+        env["XDG_STATE_HOME"] = os.path.join(work, "state")
+        began = time.monotonic()
+        for n in range(1, count + 1):
+            log = os.path.join(work, "program-%d.txt" % n)
+            sink = open(log, "wb")
+            path = os.path.join(ctx.drive, "drive_c", CHECK_FOLDER, "check-%d.bat" % n)
+            try:
+                process = subprocess.Popen([OPEN_APP, path], stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
+                                           env=env, start_new_session=True)
+            except OSError as problem:
+                sink.close()
+                problems.append("program %d could not be started (%s)" % (n, problem.strerror or "no reason"))
+                continue
+            sink.close()
+            STARTED.append(process)
+            programs.append((n, process, log))
+            time.sleep(0.05)
+        # until every one has started, or the ones that have not cannot any more (they have ended), or the time is up
+        deadline = began + PATIENCE
+        started_at = None
+        while True:
+            started = [n for n, _p, _log in programs if there(folder, "started-%d.txt" % n)]
+            if len(started) == len(programs):
+                started_at = time.monotonic() - began
+                break
+            if not any(p.poll() is None for n, p, _log in programs if n not in started):
+                break
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.1)
+        if started_at is None:
+            started_at = time.monotonic() - began
+        started = [n for n, _p, _log in programs if there(folder, "started-%d.txt" % n)]
+        put(folder, "go.txt", "go\n")
+        # until they have ended
+        deadline = time.monotonic() + PATIENCE
+        while any(p.poll() is None for _n, p, _log in programs) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        hung = [n for n, p, _log in programs if p.poll() is None]
+        for n, p, _log in programs:
+            end_group(p)
+            if p in STARTED:
+                STARTED.remove(p)
+        done = [n for n, _p, _log in programs if there(folder, "done-%d.txt" % n)]
+        for n, p, log in programs:
+            if n in done and n in started and p.returncode == 0:
+                continue
+            said = what_it_said(log)
+            if n not in started and n in hung:
+                problems.append("program %d did not start within %d seconds, and was ended" % (n, round(PATIENCE)))
+            elif n not in started:
+                problems.append("program %d did not start (it ended with the code %s: %s)" % (
+                    n, p.returncode, said or "it said nothing"))
+            elif n in hung:
+                problems.append("program %d did not end (%s)" % (n, said or "it said nothing"))
+            else:
+                problems.append("program %d did not finish (code %s%s)" % (n, p.returncode, ": " + said if said else ""))
+        return len(started), len([n for n in done if n in started]), started_at, problems
+    finally:
+        take_away(folder, names)
+        os.close(folder)
+        remove_check_folder(ctx.drive)
+        shutil.rmtree(work, ignore_errors=True)
+        if work in FOLDERS:
+            FOLDERS.remove(work)
+
+
+def can_run(ctx, key):
+    """-> None when test programs can be run, otherwise the step that says why not"""
+    if ctx.quick:
+        return skipped(key, "Left out (--quick).")
+    if ctx.layer_on is False or ctx.engine_ok is False or ctx.sandbox_ok is False:
+        return skipped(key, "Something before it is not in order (see above).")
+    if not ctx.drive_ready:
+        return skipped(key, "The .exe drive has to be made first: open any PC program once (about a minute), then check again.")
+    if ctx.busy and not ctx.joinable:
+        return skipped(key, "A PC program that runs keeps the drive and takes no other; a test program would only ask to stop it.")
+    if not shutil.which(OPEN_APP):
+        return skipped(key, "The program that opens PC programs (%s) is missing." % OPEN_APP)
+    return None
+
+
+def step_one(ctx):
+    why = can_run(ctx, "one")
+    if why:
+        return why
+    started, done, seconds, problems = run_programs(ctx, 1)
+    if started == 1 and done == 1 and not problems:
+        ctx.one_ok = True
+        return Step("ok", "one", "A test program ran", "It started within %.0f seconds and ended well." % max(1.0, seconds))
+    ctx.one_ok = False
+    return Step("problem", "one", "A test program did not run", "; ".join(problems) or "Nothing happened.")
+
+
+def wait_until_free(ctx, seconds):
+    """the sandbox of a program that has ended stays a few seconds more; the next test starts when it is gone (only when the
+    drive was free before the first test: otherwise somebody else's programs keep it)"""
+    if ctx.busy is not False or not shutil.which(PC_DRIVE):
+        return
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        code, text = run([PC_DRIVE, "status", ctx.drive], 20)
+        if code == 0 and text.strip().startswith("free"):
+            return
+        time.sleep(0.5)
+
+
+def step_several(ctx):
+    why = can_run(ctx, "several")
+    if why:
+        return why
+    if ctx.one_ok is False:
+        return skipped("several", "Even one test program did not run (see above).")
+    wait_until_free(ctx, 20)
+    started, done, seconds, problems = run_programs(ctx, COUNT)
+    if started == COUNT and done == COUNT and not problems:
+        return Step("ok", "several", "%d test programs ran at the same moment" % COUNT,
+                    "All %d were running together; the last one had started after %.0f seconds." % (COUNT, max(1.0, seconds)))
+    return Step("problem", "several", "Only %d of %d test programs ran at the same moment" % (min(started, done), COUNT),
+                "; ".join(problems) or "Not all of them ended well.")
+
+
+STEPS = [step_version, step_layer, step_engine, step_memory, step_drive, step_disk, step_sandbox, step_screen, step_helper,
+         step_busy, step_lastrun, step_one, step_several]
+LABEL = {"ok": "OK", "note": "NOTE", "problem": "PROBLEM", "skip": "NOT TRIED"}
+
+
+def show(step, machine):
+    if machine:
+        print("%s|%s|%s|%s" % (step.level, step.key, step.title, step.detail), flush=True)
+        return
+    print("  %-9s %s" % (LABEL[step.level], step.title), flush=True)
+    if step.detail:
+        print("            %s" % step.detail, flush=True)
+
+
+def result(steps):
+    problems = [step for step in steps if step.level == "problem"]
+    if not problems:
+        text = "Everything that was tried works."
+        if any(step.key == "lastrun" and step.level == "note" for step in steps):
+            text += " If one program still does not open, what it said is shown above: it is that program, not this computer."
+        return "good", text
+    first = problems[0]
+    if len(problems) == 1:
+        return "problems", "One thing needs a look: %s." % first.title
+    return "problems", "%d things need a look. The first one: %s." % (len(problems), first.title)
+
+
+def main(argv):
+    quick = machine = False
+    for argument in argv:
+        if argument in ("-h", "--help"):
+            print(__doc__.split("\n\n")[0])
+            print(USAGE)
+            return 0
+        if argument == "--quick":
+            quick = True
+        elif argument == "--machine":
+            machine = True
+        else:
+            print("%s: unknown option %s\n%s" % (PROG, clean(argument, 40), USAGE), file=sys.stderr)
+            return 2
+    try:
+        who = int(os.environ.get("PERSONAL_OS_TEST_UID", os.getuid()))
+    except ValueError:
+        who = os.getuid()
+    if who == 0:
+        print("%s: refusing to look at a .exe drive for root. Log in as a normal user and try again." % PROG, file=sys.stderr)
+        return 6
+    for number_ in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number_, on_signal)
+    ctx = Context(quick)
+    steps = []
+    began = time.monotonic()
+    if not machine:
+        print("Looking at what PC programs need%s...\n" % ("" if quick else " (about a minute)"), flush=True)
+    try:
+        for function in STEPS:
+            try:
+                step = function(ctx)
+            except Exception as problem:     # a step that fails must not take the rest of the answer with it
+                step = Step("note", function.__name__[5:], "This could not be looked at", "%s: %s" % (type(problem).__name__, problem))
+            steps.append(step)
+            show(step, machine)
+    finally:
+        tidy_up()
+    kind, text = result(steps)
+    if machine:
+        print("result|%s|%s" % (kind, clean(text, 400)), flush=True)
+    else:
+        print("\n%s\n(took %d seconds)" % (text, round(time.monotonic() - began)), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

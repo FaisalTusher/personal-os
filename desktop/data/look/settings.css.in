@@ -22,6 +22,8 @@ scrolledwindow, viewport { background-color: @color.ink2@; border: none; }
 .chip { background-color: @color.ink3@; color: @color.soft@; border-radius: 10px; padding: 4px 10px; font-size: 12px; }
 .chip-off { color: @color.dim@; border: 1px solid @color.line@; border-radius: 10px; padding: 4px 10px; font-size: 12px; }
 .chip-ready { background-color: @color.accent@; color: @color.on_accent@; border-radius: 10px; padding: 4px 10px; font-size: 12px; font-weight: 700; }
+.chip-note { color: @color.accent@; border: 1px solid @color.accent@; border-radius: 10px; padding: 4px 10px; font-size: 12px; font-weight: 700; }
+.chip-bad { background-color: @color.danger@; color: @color.on_accent@; border-radius: 10px; padding: 4px 10px; font-size: 12px; font-weight: 700; }
 .heavy { color: @color.accent@; font-size: 12px; }
 .progress { color: @color.accent@; font-size: 12px; }
 .notice { color: @color.danger.soft@; background-color: rgba(@color.danger:rgb@, 0.10); border: 1px solid rgba(@color.danger:rgb@, 0.35);
@@ -53,4 +55,4 @@ scale highlight { background-color: @color.accent@; border: none; border-radius:
 scale slider { background-image: none; background-color: @color.text@; border: none; border-radius: 9px; min-width: 18px; min-height: 18px; box-shadow: none; }
 messagedialog .titlebar, dialog .titlebar { background-color: @color.ink1@; }
 /* gentle changes: the list at the left, the switches, the chips and the colour buttons fade between their states */
-#menu row, switch, scale slider, scale highlight, .chip, .chip-off, .chip-ready, button.colour, button.picture { transition: @_transition@; }
+#menu row, switch, scale slider, scale highlight, .chip, .chip-off, .chip-ready, .chip-note, .chip-bad, button.colour, button.picture { transition: @_transition@; }

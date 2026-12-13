@@ -107,7 +107,7 @@ exit 0
 os.chmod(WINE, 0o755)
 
 BASE_ENV = dict(os.environ)
-BASE_ENV.update({"LOGS": LOGS, "PERSONAL_OS_PC_SERVE_WINE": WINE, "PERSONAL_OS_PC_SERVE_WAIT": "0.6"})
+BASE_ENV.update({"LOGS": LOGS, "PERSONAL_OS_PC_SERVE_WINE": WINE, "PERSONAL_OS_PC_SERVE_WAIT": "0.6", "PERSONAL_OS_PC_SERVE_MAX": "8"})
 BASE_ENV.pop("WINEDEBUG", None)
 BASE_ENV.pop("WINEPREFIX", None)
 
@@ -342,7 +342,8 @@ taken = time.monotonic() - started
 check("two-programs-run-at-the-same-time", (2, True), (len([r for r in results if r[1] == ["ok", "done 0"]]), taken < 1.9))
 
 results.clear()
-threads = [threading.Thread(target=one, args=(index,)) for index in range(pcserve.MAX_RUNNING + 1)]
+LIMIT = 8            # what the servers of this test were told (PERSONAL_OS_PC_SERVE_MAX); the program's own is much higher
+threads = [threading.Thread(target=one, args=(index,)) for index in range(LIMIT + 1)]
 for thread in threads:
     thread.start()
     time.sleep(0.05)
@@ -350,7 +351,15 @@ for thread in threads:
     thread.join(30)
 refused = [r for r in results if r[1] == ["no busy"]]
 done = [r for r in results if r[1] == ["ok", "done 0"]]
-check("the-ninth-at-the-same-time-is-turned-away", (1, pcserve.MAX_RUNNING), (len(refused), len(done)))
+check("the-ninth-at-the-same-time-is-turned-away", (1, LIMIT), (len(refused), len(done)))
+# a person who opens one program after the other wants none of them refused: the limit of the real program is high, and it can be set
+check("the-limit-of-the-program-is-high", True, pcserve.MAX_RUNNING >= 32)
+for text, expected in (("3", 3), ("0", 1), ("5000", 1000), ("many", 64), ("", 64)):
+    looked = subprocess.run([sys.executable, "-I", "-B", "-c", "import importlib.machinery as m, importlib.util as u, sys;"
+                             "l = m.SourceFileLoader('s', sys.argv[1]); s = u.spec_from_loader('s', l); x = u.module_from_spec(s);"
+                             "l.exec_module(x); print(x.MAX_RUNNING)", PROGRAM],
+                            env=dict(BASE_ENV, PERSONAL_OS_PC_SERVE_MAX=text), capture_output=True, text=True, timeout=30)
+    check("the-limit-from-%s" % (text or "nothing"), str(expected), looked.stdout.strip())
 check("and-the-next-one-after-that-is-taken", ["ok", "done 0"], request("exe", slow))
 
 # someone who goes away: the program goes on

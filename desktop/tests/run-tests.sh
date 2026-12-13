@@ -879,10 +879,17 @@ check pc-drive-open-app-asks-it-to-stop 1 "$(grep -c 'personal-os-pc-drive stop'
 PCSERVE=$REPO/launcher/bin/personal-os-pc-serve
 check pc-serve-program-is-executable yes "$([ -x "$PCSERVE" ] && echo yes || echo no)"
 check pc-serve-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$PCSERVE")"
-check pc-serve-hook-checks-the-program yes "$(grep -q 'personal-os-pc-drive personal-os-pc-serve; do' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+check pc-serve-hook-checks-the-program yes "$(grep -q 'personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
   grep -q 'personal-os-pc-serve --help' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check pc-serve-open-app-joins 2 "$(grep -c '^    personal-os-pc-drive join --status' "$REPO/launcher/bin/open-app")"
 check pc-serve-sandbox-starts-it 1 "$(grep -c 'personal-os-pc-serve}' "$REPO/launcher/bin/personal-os-sandbox")"
+# the check that says why a PC program does not start (personal-os-pc-check; its checks of what it does are in launcher/tests/pc-check-test.py)
+PCCHECK=$REPO/launcher/bin/personal-os-pc-check
+check pc-check-program-is-executable yes "$([ -x "$PCCHECK" ] && echo yes || echo no)"
+check pc-check-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$PCCHECK")"
+check pc-check-hook-checks-the-program yes "$(grep -q 'personal-os-pc-serve personal-os-pc-check; do' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+  grep -q 'personal-os-pc-check --help' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check pc-check-settings-asks-it 1 "$(grep -c '^PC_CHECK = os.environ.get("PERSONAL_OS_PC_CHECK", "personal-os-pc-check")' "$BIN/personal-os-settings")"
 check wallpapers-are-copied 1 "$(grep -c 'desktop/data/wallpapers/\*.jpg' "$REPO/image/build.sh")"
 check_has wallpapers-are-checked-by-the-image-hook "$(cat "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot")" '^done < /usr/share/personal-os/wallpapers/index\.txt$'
 # the ready-made wallpapers: every picture the list names is there and is a picture, and no picture is left out of the list
@@ -953,6 +960,59 @@ MADEUP
     printf 'FAIL settings-gui-virtual-pcs\n%s\n' "$gui_bad"
   fi
   check settings-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
+
+  # ---- 7b. Settings: the Installed apps page; a made-up list of PC programs, a made-up uninstaller and a made-up .exe drive ----
+  mkdir -p "$G/inst/bin"
+  cat > "$G/inst/bin/personal-os-pc-menu" <<'MADEUP'
+#!/bin/sh
+if [ "$1" = installed ]; then
+  if [ -e "$INSTALLED_GUI_LIST.fail" ]; then echo "personal-os-pc-menu: made-up failure: no list" >&2; exit 4; fi
+  cat "$INSTALLED_GUI_LIST"
+  exit 0
+fi
+exit 2
+MADEUP
+  cat > "$G/inst/bin/open-app" <<'MADEUP'
+#!/bin/sh
+echo "$*" >> "$INSTALLED_GUI_LOG"
+if [ -e "$INSTALLED_GUI_LOG.fail" ]; then echo "open-app: made-up failure: the uninstaller did not work" >&2; exit 5; fi
+if [ ! -e "$INSTALLED_GUI_LOG.keep" ]; then
+  for last; do :; done
+  grep -v "^$last|" "$INSTALLED_GUI_LIST" > "$INSTALLED_GUI_LIST.new"
+  mv "$INSTALLED_GUI_LIST.new" "$INSTALLED_GUI_LIST"
+fi
+exit 0
+MADEUP
+  cat > "$G/inst/bin/personal-os-pc-drive" <<'MADEUP'
+#!/bin/sh
+if [ "$1" = status ]; then
+  if [ -e "$INSTALLED_GUI_LOG.drive" ]; then cat "$INSTALLED_GUI_LOG.drive"; else echo free; fi
+fi
+exit 0
+MADEUP
+  # the check of PC programs: it says what is in the file calls.log.check (the test writes it), after a moment when asked to
+  cat > "$G/inst/bin/personal-os-pc-check" <<'MADEUP'
+#!/bin/sh
+echo "check $*" >> "$INSTALLED_GUI_LOG"
+if [ -e "$INSTALLED_GUI_LOG.checkfail" ]; then echo "personal-os-pc-check: made-up failure" >&2; exit 4; fi
+if [ -e "$INSTALLED_GUI_LOG.checkslow" ]; then sleep 2; fi
+cat "$INSTALLED_GUI_LOG.check"
+exit 0
+MADEUP
+  chmod +x "$G/inst/bin/personal-os-pc-menu" "$G/inst/bin/open-app" "$G/inst/bin/personal-os-pc-drive" "$G/inst/bin/personal-os-pc-check"
+  gui=$(PERSONAL_OS_MODULE="$G/bin/the-module" PERSONAL_OS_LOOK="$G/bin/the-look" \
+    PERSONAL_OS_PC_MENU="$G/inst/bin/personal-os-pc-menu" PERSONAL_OS_OPEN_APP="$G/inst/bin/open-app" \
+    PERSONAL_OS_PC_DRIVE_PROGRAM="$G/inst/bin/personal-os-pc-drive" PERSONAL_OS_PC_CHECK="$G/inst/bin/personal-os-pc-check" \
+    INSTALLED_GUI_LOG="$G/inst/calls.log" INSTALLED_GUI_LIST="$G/inst/list.txt" \
+    PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/installed-gui-test.py" "$BIN/personal-os-settings" "$G/inst" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-installed-apps\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-installed-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 50 ] && echo yes || echo no)"
 
   # ---- 7c. Settings: the Updates page; a made-up personal-os-update and a made-up password window ----
   mkdir -p "$G/upd"
@@ -2172,7 +2232,7 @@ check python-compiles "" "$(python3 -c 'import ast, sys
 for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
-  check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$REPO/launcher/bin/personal-os-pc-menu" "$REPO/launcher/tests/pc-menu-test.py" "$REPO/launcher/bin/personal-os-pc-drive" "$REPO/launcher/tests/pc-drive-test.py" "$REPO/launcher/bin/personal-os-pc-serve" "$REPO/launcher/tests/pc-serve-test.py" "$REPO/launcher/tests/pc-join-test.py" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$REPO/launcher/bin/personal-os-pc-menu" "$REPO/launcher/tests/pc-menu-test.py" "$REPO/launcher/bin/personal-os-pc-drive" "$REPO/launcher/tests/pc-drive-test.py" "$REPO/launcher/bin/personal-os-pc-serve" "$REPO/launcher/tests/pc-serve-test.py" "$REPO/launcher/tests/pc-join-test.py" "$REPO/launcher/bin/personal-os-pc-check" "$REPO/launcher/tests/pc-check-test.py" "$HERE/usb-gui-test.py" "$HERE/installed-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"

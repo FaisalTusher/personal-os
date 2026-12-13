@@ -22,6 +22,10 @@ export PERSONAL_OS_RUNLOG
 # here, and the tests of it switch it on for themselves
 PERSONAL_OS_JOIN=0
 export PERSONAL_OS_JOIN
+# the tests read the programs of this tree: no compiled copy may be made next to them (a folder of such copies in launcher/bin would
+# stop the image build, which copies everything in that folder)
+PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE
 
 PASS=0
 FAIL=0
@@ -682,6 +686,294 @@ EOT
   check join-for-root-is-refused 6 "$(code env PERSONAL_OS_TEST_UID=0 PERSONAL_OS_JOIN=1 PATH="$PD:$PS:$WITH" "$OA" "$T/app.exe")"
   end_holder
   rm -f "$T/join-ok" "$T/join.log" "$T/wine.log"
+  # ---- programs that are started at the same moment line up (the gate) ------------------------------------------------------
+  # Programs started at the same moment (several files opened at once, one more while the first is still coming up, the very
+  # first start that sets the drive up) each looked at the drive and decided alone: the sandbox of the first takes the drive a
+  # moment before its helper listens for the next program, so the next one found the drive taken and nobody to hand itself to and
+  # was refused ("ended after 0 second(s), with the code 5"); two that both saw a free drive each started a sandbox, and the second
+  # was refused. Here a made-up sandbox takes the drive, makes the socket of its helper one second later and stays a while, and
+  # made-up personal-os-pc-drive answers "join" only when that socket is there (as the real one does).
+  GD=$T/fake-gate
+  GRUN=$T/gate-run
+  GSOCK=$GRUN/personal-os-pc/0123456789abcdef/sock
+  GATEFILE=$DRIVE.start
+  mkdir -p "$GD" "$GRUN/personal-os-pc/0123456789abcdef" "$DRIVE"
+  chmod 700 "$GRUN" "$GRUN/personal-os-pc" "$GRUN/personal-os-pc/0123456789abcdef"
+  cat > "$GD/personal-os-sandbox" <<EOT
+#!/bin/sh
+case \$* in
+  *wineboot*)
+    # the set-up of the drive: the sandbox only runs it
+    while [ "\$#" -gt 0 ] && [ "\$1" != -- ]; do shift; done
+    shift
+    mkdir -p "$DRIVE"; WINEPREFIX=$DRIVE; export WINEPREFIX
+    exec "\$@" ;;
+esac
+echo "start \$(date +%s.%N)" >> "$T/gate-sandbox.log"
+[ ! -S "$GSOCK" ] || echo "stale-socket-there" >> "$T/gate-sandbox.log"
+exec 9>>"$LOCK"
+if ! flock -w 1 9; then
+  echo "refused" >> "$T/gate-sandbox.log"
+  echo "personal-os-sandbox: another program is already running in this .exe drive ($DRIVE). Wait until it has closed" >&2
+  exit 5
+fi
+sleep "\${GATE_READY:-1}"
+python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+time.sleep(float(sys.argv[2]))' "$GSOCK" "\${GATE_STAY:-3}" &
+sleep "\${GATE_STAY:-3}"
+rm -f "$GSOCK"
+exit 0
+EOT
+  cat > "$GD/wineboot" <<EOT
+#!/bin/sh
+echo "wineboot \$(date +%s.%N)" >> "$T/gate-wineboot.log"
+sleep 1
+: > "\$WINEPREFIX/system.reg"
+EOT
+  cat > "$GD/personal-os-pc-drive" <<EOT
+#!/bin/sh
+case \$1 in
+  rundir) echo personal-os-pc/0123456789abcdef ;;
+  status) if ( exec 8>>"$LOCK"; ! flock -n 8 ); then echo busy; else echo free; fi ;;
+  stop|tidy) : ;;
+  join)
+    shift
+    st=; while [ \$# -gt 0 ]; do case \$1 in --status) st=\$2; shift ;; esac; shift; done
+    if [ -S "$GSOCK" ]; then
+      echo "join \$(date +%s.%N) socket-there" >> "$T/gate-join.log"
+      [ -z "\$st" ] || echo joined > "\$st"
+      sleep "\${GATE_JOIN_STAY:-0}"
+      exit 0
+    fi
+    echo "join \$(date +%s.%N) no-socket" >> "$T/gate-join.log"
+    exit 7 ;;
+esac
+EOT
+  chmod +x "$GD/personal-os-sandbox" "$GD/wineboot" "$GD/personal-os-pc-drive"
+  # a window program that keeps a record: a question is answered with "no" after two seconds, a waiting window stays until it is closed
+  GW=$T/fake-gate-window
+  mkdir -p "$GW"
+  cat > "$GW/personal-os-settings" <<EOT
+#!/bin/sh
+case \$1 in
+  ask) echo "ask \$(date +%s.%N)" >> "$T/gate-ask.log"; sleep 2; exit 1 ;;
+  busy) echo "busy \$*" >> "$T/gate-busy.log"; exec sleep 31 ;;
+esac
+exit 0
+EOT
+  chmod +x "$GW/personal-os-settings"
+  gate_clear() {
+    rm -f "$T"/gate-*.log "$T"/gate-*.out "$T"/gate-*.say "$GSOCK" "$GATEFILE" "$DRIVE/system.reg"
+    : > "$DRIVE/system.reg"
+  }
+  # gate_start NAME [VAR=value ...]: open-app on app.exe in the background; "exit-status end start" go to gate-NAME.out
+  gate_start() {
+    _gs_name=$1; shift
+    ( _gs_s=$(date +%s.%N)
+      env XDG_RUNTIME_DIR="$GRUN" PERSONAL_OS_JOIN=1 PATH="${GATE_PATH:-$GD:$PS:$WITH}" PERSONAL_OS_MEMINFO=$T/ok-meminfo "$@" "$OA" "$T/app.exe" > "$T/gate-$_gs_name.say" 2>&1
+      echo "$? $(date +%s.%N) $_gs_s" > "$T/gate-$_gs_name.out" ) &
+  }
+  gate_wait() { # NAME...: until each has ended (at most 40 seconds)
+    for _gw_name in "$@"; do
+      _gw_n=0; while [ ! -s "$T/gate-$_gw_name.out" ] && [ "$_gw_n" -lt 400 ]; do sleep 0.1; _gw_n=$((_gw_n + 1)); done
+    done
+    wait
+  }
+  gate_took() { awk '{printf "%.1f", $2 - $3}' "$T/gate-$1.out"; }
+  gate_code() { awk '{print $1}' "$T/gate-$1.out"; }
+
+  # one program starts, the next comes 0.3 seconds later, while the sandbox is there and its helper is not yet
+  gate_clear
+  gate_start A; sleep 0.3; gate_start B
+  gate_wait A B
+  check gate-one-sandbox-for-two-programs 1 "$(grep -c '^start' "$T/gate-sandbox.log")"
+  check gate-the-second-found-the-socket "socket-there" "$(awk '{print $3}' "$T/gate-join.log")"
+  check gate-the-second-was-asked-once 1 "$(grep -c '^join' "$T/gate-join.log")"
+  check gate-both-ended-well "0 0" "$(gate_code A) $(gate_code B)"
+  check gate-the-second-says-nothing "" "$(cat "$T/gate-B.say")"
+  check gate-the-second-waited-for-the-socket yes "$(awk '{print (($2 - $3) >= 0.6) ? "yes" : "no"}' "$T/gate-B.out")"
+  check gate-the-second-did-not-wait-for-the-first-to-end yes "$(awk '{print (($2 - $3) < 2.6) ? "yes" : "no"}' "$T/gate-B.out")"
+  check gate-the-first-lasts-as-long-as-its-sandbox yes "$(awk '{print (($2 - $3) >= 3.5) ? "yes" : "no"}' "$T/gate-A.out")"
+  check gate-file-is-next-to-the-drive yes "$([ -f "$GATEFILE" ] && echo yes || echo no)"
+  check gate-file-is-the-persons-own 600 "$(stat -c %a "$GATEFILE" 2>/dev/null)"
+  # the same, with the gate switched off: the second finds the drive taken and nobody to hand itself to, as it was before
+  gate_clear
+  gate_start A PERSONAL_OS_GATE=0; sleep 0.3; gate_start B PERSONAL_OS_GATE=0
+  gate_wait A B
+  check gate-off-the-second-is-refused-as-before 5 "$(gate_code B)"
+  case $(cat "$T/gate-B.say") in *"Another PC program is still running in your .exe drive"*) check gate-off-the-second-says-so ok ok ;; *) check gate-off-the-second-says-so "the busy words" "$(cat "$T/gate-B.say")" ;; esac
+  check gate-off-makes-no-gate-file no "$([ -e "$GATEFILE" ] && echo yes || echo no)"
+
+  # a socket that an earlier sandbox left (it was ended by force) is taken away before the next sandbox starts: it would say that
+  # the helper listens when it does not
+  gate_clear
+  python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$GSOCK"
+  check gate-test-left-a-socket yes "$([ -S "$GSOCK" ] && echo yes || echo no)"
+  gate_start A; sleep 0.3; gate_start B
+  gate_wait A B
+  check gate-an-old-socket-is-gone-when-the-sandbox-starts 0 "$(grep -c 'stale' "$T/gate-sandbox.log")"
+  check gate-with-an-old-socket-the-second-still-waited yes "$(awk '{print (($2 - $3) >= 0.6) ? "yes" : "no"}' "$T/gate-B.out")"
+  check gate-with-an-old-socket-both-ended-well "0 0" "$(gate_code A) $(gate_code B)"
+
+  # the gate is let go as soon as the sandbox is ready, not when the program has ended: a program that comes later does not wait
+  gate_clear
+  gate_start A GATE_STAY=7
+  sleep 2.5
+  check gate-not-held-while-the-program-runs yes "$( ( exec 8>>"$GATEFILE"; flock -n 8 ) && echo yes || echo no)"
+  gate_start C
+  gate_wait C
+  check gate-a-later-program-does-not-wait yes "$(awk '{print (($2 - $3) < 1.5) ? "yes" : "no"}' "$T/gate-C.out")"
+  check gate-a-later-program-is-handed-over "socket-there" "$(awk '{print $3}' "$T/gate-join.log" | tail -n 1)"
+  gate_wait A
+
+  # six at the same moment: one sandbox, five hand themselves over, nobody is refused
+  gate_clear
+  for n in 1 2 3 4 5 6; do gate_start "M$n"; done
+  gate_wait M1 M2 M3 M4 M5 M6
+  check gate-six-at-once-one-sandbox 1 "$(grep -c '^start' "$T/gate-sandbox.log")"
+  check gate-six-at-once-five-hand-themselves-over "5 5" "$(grep -c 'socket-there' "$T/gate-join.log") $(grep -c '^join' "$T/gate-join.log")"
+  check gate-six-at-once-all-ended-well "0 0 0 0 0 0" "$(for n in 1 2 3 4 5 6; do printf '%s ' "$(gate_code "M$n")"; done | sed 's/ $//')"
+  check gate-six-at-once-nobody-says-anything "" "$(cat "$T"/gate-M*.say)"
+  # ... and the ones that hand themselves over do not keep the next one waiting while their program runs: the programs stay for
+  # three seconds, and the hand-overs still follow each other at once
+  gate_clear
+  for n in 1 2 3 4 5 6; do gate_start "M$n" GATE_JOIN_STAY=3; done
+  gate_wait M1 M2 M3 M4 M5 M6
+  check gate-six-at-once-with-long-programs-five-hand-themselves-over 5 "$(grep -c '^join' "$T/gate-join.log")"
+  check gate-the-ones-handed-over-do-not-keep-the-next-waiting yes "$(awk 'NR == 1 {first = $2} {last = $2} END {print ((last - first) < 2.5) ? "yes" : "no"}' "$T/gate-join.log")"
+  # ... and with the gate off, some of them are refused (what the person saw)
+  gate_clear
+  for n in 1 2 3 4 5 6; do gate_start "M$n" PERSONAL_OS_GATE=0; done
+  gate_wait M1 M2 M3 M4 M5 M6
+  check gate-off-six-at-once-some-are-refused yes "$([ "$(for n in 1 2 3 4 5 6; do gate_code "M$n"; done | grep -c '^5$')" -ge 1 ] && echo yes || echo no)"
+
+  # a question (the drive is taken and cannot be shared) does not keep the others from looking: the gate is let go first
+  gate_clear
+  start_holder tray.exe
+  GATE_PATH=$GD:$PS:$GW:$WITH
+  gate_start A WAYLAND_DISPLAY=wayland-test; sleep 0.4; gate_start B WAYLAND_DISPLAY=wayland-test
+  gate_wait A B
+  GATE_PATH=
+  check gate-both-asked 2 "$(grep -c '^ask' "$T/gate-ask.log")"
+  check gate-the-second-question-did-not-wait-for-the-first yes "$(awk 'NR == 1 {a = $2} NR == 2 {print (($2 - a) < 1.5) ? "yes" : "no"}' "$T/gate-ask.log")"
+  check gate-both-said-no-with-5 "5 5" "$(gate_code A) $(gate_code B)"
+  end_holder
+
+  # a program that has to wait long for its turn says so, in a window that goes away when the turn comes
+  gate_clear
+  GATE_PATH=$GD:$PS:$GW:$WITH
+  gate_start A GATE_READY=3.5 GATE_STAY=4; sleep 0.3; gate_start B WAYLAND_DISPLAY=wayland-test
+  gate_wait A B
+  GATE_PATH=
+  case $(cat "$T/gate-busy.log" 2>/dev/null) in
+    "busy busy --title Starting PC programs --text Another PC program is starting right now. This one follows it in a moment. --seconds 300") check gate-a-long-wait-is-said-in-a-window ok ok ;;
+    *) check gate-a-long-wait-is-said-in-a-window "the waiting window" "$(cat "$T/gate-busy.log" 2>/dev/null)" ;;
+  esac
+  check gate-the-waiting-window-is-closed 0 "$(ps -eo args= | grep -c '^sleep 31$')"
+  check gate-after-a-long-wait-the-second-was-handed-over "0 0" "$(gate_code A) $(gate_code B)"
+
+  # the first start of all sets the drive up once, also when another program is started meanwhile
+  gate_clear
+  rm -f "$DRIVE/system.reg"
+  gate_start A; sleep 0.3; gate_start B
+  gate_wait A B
+  check gate-the-drive-is-set-up-once 1 "$(grep -c '^wineboot' "$T/gate-wineboot.log")"
+  check gate-after-the-set-up-both-ended-well "0 0" "$(gate_code A) $(gate_code B)"
+  gate_clear
+  rm -f "$T/gate-sandbox.log"
+
+  # ---- taking a PC program away again: --uninstall NAME ------------------------------------------------------------------------
+  # NAME is the key of a program in the list that personal-os-pc-menu installed prints (the list of the drive's programs that a
+  # real PC shows for "uninstall"). Wine's uninstaller runs the program's own uninstaller, in the same sandbox as the programs are.
+  # A name that is not in that list is never handed on, and nothing else is started next to an uninstaller.
+  UI=$T/fake-uninstall
+  mkdir -p "$UI"
+  cat > "$UI/personal-os-pc-menu" <<EOT
+#!/bin/sh
+case \$1 in
+  installed) [ ! -e "$T/menu-list-fails" ] || exit 1; cat "$T/installed.list" ;;
+  *) echo "\$*" >> "$T/menu.log" ;;
+esac
+exit 0
+EOT
+  chmod +x "$UI/personal-os-pc-menu"
+  printf '%s\n' '7-Zip|7-Zip 23.01 (x64)|23.01|Igor Pavlov|5800' '{3B0E-AA}|A program with braces|1.0||0' \
+    'Some Program 2|Some Program|2.0|A Maker|120' > "$T/installed.list"
+  UW=$T/fake-uninstall-wine
+  mkdir -p "$UW"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/uninstall-wine.log"\nexit "$(cat "%s/uninstall-code" 2>/dev/null || echo 0)"\n' "$T" "$T" > "$UW/wine"
+  chmod +x "$UW/wine"
+  UPATH=$UI:$UW:$WITH
+  JU="personal-os-sandbox --wineprefix '$DRIVE'"
+  check uninstall-dry-run-is-the-uninstaller-of-the-engine "$JU -- wine uninstaller --remove '7-Zip'" \
+    "$(PATH=$UPATH "$OA" --dry-run --uninstall 7-Zip 2>&1)"
+  check uninstall-dry-run-braces-and-spaces "$JU -- wine uninstaller --remove '{3B0E-AA}'" "$(PATH=$UPATH "$OA" --dry-run --uninstall '{3B0E-AA}' 2>&1)"
+  check uninstall-dry-run-a-name-with-a-space "$JU -- wine uninstaller --remove 'Some Program 2'" "$(PATH=$UPATH "$OA" --dry-run --uninstall 'Some Program 2' 2>&1)"
+  check uninstall-dry-run-nothing-is-read-only-and-nothing-is-served "no" \
+    "$(case $(PATH=$UPATH "$OA" --dry-run --uninstall 7-Zip 2>&1) in *--ro*|*--pc-serve*) echo yes ;; *) echo no ;; esac)"
+  # the same where a first program WOULD be given the helper option: joining is on, and the helper, the tool and its folder are there
+  check uninstall-dry-run-no-helper-option-where-a-program-gets-one "$JU -- wine uninstaller --remove '7-Zip'" \
+    "$(PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$UPATH "$OA" --dry-run --uninstall 7-Zip 2>&1)"
+  check uninstall-a-name-that-is-not-listed 2 "$(code env PATH="$UPATH" "$OA" --uninstall "not-installed")"
+  case $(PATH=$UPATH "$OA" --uninstall "not-installed" 2>&1) in
+    *"no PC program with the name 'not-installed' is installed in your .exe drive"*) check uninstall-unknown-says-so ok ok ;;
+    *) check uninstall-unknown-says-so "the words" "$(PATH=$UPATH "$OA" --uninstall "not-installed" 2>&1)" ;;
+  esac
+  check uninstall-a-part-of-a-name-is-not-a-name 2 "$(code env PATH="$UPATH" "$OA" --uninstall "7-Z")"
+  check uninstall-a-name-with-a-pattern-is-not-a-name 2 "$(code env PATH="$UPATH" "$OA" --uninstall '.*')"
+  check uninstall-a-name-with-a-bar-is-not-a-name 2 "$(code env PATH="$UPATH" "$OA" --uninstall '7-Zip|x')"
+  check uninstall-a-name-of-another-case-is-not-a-name 2 "$(code env PATH="$UPATH" "$OA" --uninstall '7-ZIP')"
+  check uninstall-no-name 2 "$(code env PATH="$UPATH" "$OA" --uninstall)"
+  check uninstall-a-file-too 2 "$(code env PATH="$UPATH" "$OA" --uninstall 7-Zip "$T/app.exe")"
+  check uninstall-extra-words-too 2 "$(code env PATH="$UPATH" "$OA" --uninstall 7-Zip /S)"
+  check uninstall-without-the-list-program 2 "$(code env PATH="$UW:$WITH" "$OA" --uninstall 7-Zip)"
+  : > "$T/menu-list-fails"
+  check uninstall-with-a-list-that-fails 2 "$(code env PATH="$UPATH" "$OA" --uninstall 7-Zip)"
+  rm -f "$T/menu-list-fails"
+  check uninstall-as-root 6 "$(code env PATH="$UPATH" PERSONAL_OS_TEST_UID=0 "$OA" --uninstall 7-Zip)"
+  # for real, with the made-up engine and sandbox: the command that the sandbox is given, and the number that comes back
+  rm -f "$T/sandbox.log" "$T/uninstall-wine.log" "$T/menu.log"
+  PATH=$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip >/dev/null 2>&1
+  check uninstall-ends-well 0 "$?"
+  check uninstall-the-sandbox-gets-the-drive-and-the-command "--wineprefix $DRIVE -- wine uninstaller --remove 7-Zip" "$(cat "$T/sandbox.log" 2>/dev/null)"
+  check uninstall-the-engine-gets-the-key "uninstaller --remove 7-Zip" "$(cat "$T/uninstall-wine.log" 2>/dev/null)"
+  check uninstall-the-menu-is-made-again "update --notify" "$(sed -n 1p "$T/menu.log" 2>/dev/null)"
+  # and for real, where a program would be given the helper option: the sandbox of the uninstaller is not asked to serve others
+  rm -f "$T/sandbox.log"
+  PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip >/dev/null 2>&1
+  check uninstall-the-sandbox-is-not-asked-to-serve-others "--wineprefix $DRIVE -- wine uninstaller --remove 7-Zip" "$(cat "$T/sandbox.log" 2>/dev/null)"
+  echo 3 > "$T/uninstall-code"
+  out=$(PATH=$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip 2>&1); rc=$?
+  check uninstall-the-number-of-the-uninstaller-comes-back 3 "$rc"
+  case $out in
+    *"the uninstaller of 7-Zip ended with the code 3."*) check uninstall-a-failure-is-said ok ok ;;
+    *) check uninstall-a-failure-is-said "the words" "$out" ;;
+  esac
+  check uninstall-a-failure-is-not-a-quick-stop "no" "$(case $out in *"could not work here"*) echo yes ;; *) echo no ;; esac)"
+  echo 137 > "$T/uninstall-code"
+  out=$(PATH=$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip 2>&1); rc=$?
+  check uninstall-closed-by-a-signal-says-nothing "137 " "$rc $out"
+  rm -f "$T/uninstall-code"
+  # the drive is taken by a program that runs: without --replace the words and no uninstall; with it the program is stopped first
+  start_holder tray.exe
+  rm -f "$T/sandbox.log" "$T/pcdrive.log"
+  out=$(PATH=$PD:$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip 2>&1); rc=$?
+  check uninstall-with-a-running-program-is-turned-away 5 "$rc"
+  case $out in
+    *"Another PC program is still running in your .exe drive"*"tray.exe"*) check uninstall-says-what-runs ok ok ;;
+    *) check uninstall-says-what-runs "the busy words" "$out" ;;
+  esac
+  check uninstall-with-a-running-program-nothing-was-started "" "$(cat "$T/sandbox.log" 2>/dev/null)"
+  check uninstall-with-a-running-program-nothing-was-stopped "" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  PATH=$PD:$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --replace --uninstall 7-Zip >/dev/null 2>&1
+  check uninstall-replace-ends-well 0 "$?"
+  check uninstall-replace-stops-the-running-program "stop" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check uninstall-replace-then-uninstalls "--wineprefix $DRIVE -- wine uninstaller --remove 7-Zip" "$(cat "$T/sandbox.log" 2>/dev/null)"
+  end_holder
+  rm -f "$T/sandbox.log" "$T/pcdrive.log" "$T/menu.log" "$T/uninstall-wine.log"
+
   # a program that is refused at the very moment (another one took the drive after the look): it is not the program's fault
   cat > "$FAKE/wine" <<EOT
 #!/bin/sh
@@ -1569,7 +1861,7 @@ if command -v python3 >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
     printf 'FAIL pc-menu\n%s\n' "$menu_bad"
   fi
-  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 190 ] && echo yes || echo no)"
+  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 245 ] && echo yes || echo no)"
 else
   echo "the Start menu program was not tried: python3 is not installed"
 fi
@@ -1600,7 +1892,7 @@ if command -v python3 >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
     printf 'FAIL pc-serve\n%s\n' "$serve_bad"
   fi
-  check pc-serve-ran-all-its-checks yes "$([ "$(printf '%s\n' "$serve_out" | grep -c '^ok ')" -ge 85 ] && echo yes || echo no)"
+  check pc-serve-ran-all-its-checks yes "$([ "$(printf '%s\n' "$serve_out" | grep -c '^ok ')" -ge 90 ] && echo yes || echo no)"
   join_out=$(timeout 300 python3 "$HERE/pc-join-test.py" "$HERE/../bin/personal-os-pc-drive" "$HERE/../bin/personal-os-pc-serve" 2>&1)
   PASS=$((PASS + $(printf '%s\n' "$join_out" | grep -c '^ok ')))
   join_bad=$(printf '%s\n' "$join_out" | grep -v '^ok ' | head -n 40)
@@ -1609,6 +1901,15 @@ if command -v python3 >/dev/null 2>&1; then
     printf 'FAIL pc-join\n%s\n' "$join_bad"
   fi
   check pc-join-ran-all-its-checks yes "$([ "$(printf '%s\n' "$join_out" | grep -c '^ok ')" -ge 100 ] && echo yes || echo no)"
+  # the check that says why a PC program does not start (made-up programs stand in for everything that it asks)
+  pccheck_out=$(timeout 500 python3 "$HERE/pc-check-test.py" "$HERE/../bin/personal-os-pc-check" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$pccheck_out" | grep -c '^ok ')))
+  pccheck_bad=$(printf '%s\n' "$pccheck_out" | grep -v '^ok ' | head -n 40)
+  if [ -n "$pccheck_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL pc-check\n%s\n' "$pccheck_bad"
+  fi
+  check pc-check-ran-all-its-checks yes "$([ "$(printf '%s\n' "$pccheck_out" | grep -c '^ok ')" -ge 145 ] && echo yes || echo no)"
 else
   echo "the programs that start a PC program next to a running one were not tried: python3 is not installed"
 fi

@@ -560,6 +560,36 @@ echo "the same with --replace: exit status $? after $(($(date +%s) - t0)) second
 echo "after that: notepad.exe running: $(pgrep -c -x notepad.exe); the drive: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
 wait "$FIRST" 2>/dev/null
 calm
+echo "--- many PC programs at the same moment, and the check of PC programs"
+# Programs that are opened in the same moment wait for their turn: the first one starts the sandbox and the others start next to it.
+# Before 0.3.8 one of them ran and the others were refused at once, with "ended after 0 second(s), with the code 5". (Notepad stands for a
+# program that stays open; the drive is free when this starts.)
+asuser open-app --stop-exe >/dev/null 2>&1
+calm
+t0=$(date +%s)
+MANY=""
+for n in 1 2 3 4 5 6; do
+  asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" >"/tmp/many-$n.log" 2>&1 &
+  MANY="$MANY $!"
+done
+i=0
+while [ "$i" -lt 150 ] && [ "$(pgrep -c -x notepad.exe)" -lt 6 ]; do sleep 1; i=$((i + 1)); done
+sleep 3
+echo "six programs opened in the same moment: running: $(pgrep -c -x notepad.exe) after $(($(date +%s) - t0)) seconds; the drive: $(asuser personal-os-pc-drive status 2>&1 | head -n 1); says: $(cat /tmp/many-1.log /tmp/many-2.log /tmp/many-3.log /tmp/many-4.log /tmp/many-5.log /tmp/many-6.log | tr '\n' ' ' | cut -c 1-200)"
+shot apps-2b-many
+pkill -x notepad.exe
+for p in $MANY; do wait "$p" 2>/dev/null; done
+calm
+# the check that says why a PC program does not start: it tries what a PC program needs, one step at a time, then one small test
+# program and four at the same moment, in the same sandbox as the person's programs
+t0=$(date +%s)
+asuser env PERSONAL_OS_PC_CHECK_WAIT=150 timeout 900 personal-os-pc-check --machine >/tmp/pc-check.txt 2>/tmp/pc-check.err
+echo "the check of PC programs: exit status $? after $(($(date +%s) - t0)) seconds; $(grep -c '^ok|' /tmp/pc-check.txt) good, $(grep -c '^note|' /tmp/pc-check.txt) to look at, $(grep -c '^problem|' /tmp/pc-check.txt) problems, $(grep -c '^skip|' /tmp/pc-check.txt) not tried; $(grep '^result|' /tmp/pc-check.txt | head -n 1 | cut -c 1-120)"
+grep -E '^(problem|note|skip)\|' /tmp/pc-check.txt | cut -c 1-300 | head -n 10 | sed 's/^/the check says: /'
+head -n 3 /tmp/pc-check.err | cut -c 1-200 | sed 's/^/the check says, on its error line: /'
+echo "the check, one program: $(grep '^[a-z]*|one|' /tmp/pc-check.txt | cut -d'|' -f1,3 | tr '|' ' ' | cut -c 1-100); several: $(grep '^[a-z]*|several|' /tmp/pc-check.txt | cut -d'|' -f1,3 | tr '|' ' ' | cut -c 1-100)"
+calm
+echo "the check left in the drive: $(find "$D/drive_c/personal-os-check" -mindepth 1 2>/dev/null | wc -l) file(s); the drive: $(asuser personal-os-pc-drive status 2>&1 | head -n 1)"
 echo "--- a program from outside: 7-Zip, from its makers' site"
 apt-get install -y --no-install-recommends wget >/dev/null 2>&1
 asuser mkdir -p "/home/$U/Downloads"
@@ -659,6 +689,27 @@ print(p.target_of(d), p.strings_of(d))' "$PCM" "$F" 2>&1 | head -n 3 | tr '\n' '
 else
   echo "7-Zip installer: could not be downloaded, so this part was not tried"
 fi
+# Taking a PC program away again. The test registers a program the way an installer does (a name, a version, a maker, a size and a
+# command that takes it away; here a batch file that deletes a mark and the program's own entry). The list of what can be uninstalled
+# is read from the drive's own list, and open-app --uninstall runs the command through the layer's own uninstaller, in the sandbox.
+echo "--- uninstalling a PC program"
+UK='HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\PersonalOSBootTest'
+printf '@echo off\r\nreg add "%s" /v DisplayName /t REG_SZ /d "Boot Test Program" /f\r\nreg add "%s" /v DisplayVersion /t REG_SZ /d "1.2.3" /f\r\nreg add "%s" /v Publisher /t REG_SZ /d "Test Maker" /f\r\nreg add "%s" /v EstimatedSize /t REG_DWORD /d 5120 /f\r\nreg add "%s" /v UninstallString /t REG_SZ /d "cmd /c C:\\boot-test-uninstall.bat" /f\r\n' "$UK" "$UK" "$UK" "$UK" "$UK" >/tmp/boot-test-register.bat
+printf '@echo off\r\ndel C:\\boot-test-mark.txt\r\nreg delete "%s" /f\r\nexit /b 0\r\n' "$UK" >/tmp/boot-test-uninstall.bat
+asuser cp /tmp/boot-test-register.bat "$D/drive_c/boot-test-register.bat"
+asuser cp /tmp/boot-test-uninstall.bat "$D/drive_c/boot-test-uninstall.bat"
+echo "made by the test" | asuser tee "$D/drive_c/boot-test-mark.txt" >/dev/null
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/boot-test-register.bat" >/tmp/uninstall-0.log 2>&1
+calm
+echo "the programs that can be uninstalled: $(asuser personal-os-pc-menu installed 2>&1 | cut -c 1-110 | head -n 8 | tr '\n' ';')"
+t0=$(date +%s)
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app --uninstall PersonalOSBootTest >/tmp/uninstall-1.log 2>&1
+echo "uninstalling it: exit status $? after $(($(date +%s) - t0)) seconds; its mark: $([ -e "$D/drive_c/boot-test-mark.txt" ] && echo still there || echo gone); says: $(tr '\n' ' ' < /tmp/uninstall-1.log | cut -c 1-200)"
+calm
+echo "the programs that can be uninstalled afterwards: $(asuser personal-os-pc-menu installed 2>&1 | cut -c 1-110 | head -n 8 | tr '\n' ';')"
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app --uninstall PersonalOSBootTest >/tmp/uninstall-2.log 2>&1
+echo "uninstalling it a second time: exit status $?; says: $(tr '\n' ' ' < /tmp/uninstall-2.log | cut -c 1-200)"
+rm -f "$D/drive_c/boot-test-register.bat" "$D/drive_c/boot-test-uninstall.bat" "$D/drive_c/boot-test-mark.txt"
 # The extra of the .exe layer (the .NET runtime, which the layer fetches from
 # Wine's makers) and what .exe programs need it and the sound system for. The
 # test program (built by the test from image/windows-probe.cs) is opened with
@@ -3518,6 +3569,46 @@ def judge_apps(report, finished):
         if line_of("after that:") != "after that: notepad.exe running: 0; the drive: free|":
             problems.append("after --replace the program that stays was still running, or the drive still taken (%s)"
                             % (line_of("after that:") or "no line"))
+    # 0.3.8: programs that are opened in the same moment are all started (the drive is free: the first one starts the sandbox and the
+    # others start next to it); before, one ran and the others were refused at once
+    many = line_of("six programs opened in the same moment:")
+    m = re.match(r"six programs opened in the same moment: running: (\d+) after (\d+) seconds; the drive: (\w*); says: (.*)$", many)
+    if not m or m.group(1) != "6" or int(m.group(2)) > 160 or m.group(3) != "busy" or "ended after" in m.group(4) \
+            or "Running now" in m.group(4) or "still running" in m.group(4):
+        problems.append("six PC programs that were opened in the same moment were not all started, or one was refused (%s)"
+                        % (many or "no line"))
+    # the check of PC programs: on a system where they work it finds nothing wrong, tries one program and then four together
+    checked = line_of("the check of PC programs:")
+    m = re.match(r"the check of PC programs: exit status (\d+) after (\d+) seconds; (\d+) good, (\d+) to look at, (\d+) problems, "
+                 r"(\d+) not tried; (.*)$", checked)
+    if not m or m.group(1) != "0" or int(m.group(3)) < 8 or m.group(5) != "0" or int(m.group(2)) > 600 \
+            or not m.group(7).startswith("result|good|"):
+        problems.append("the check of PC programs did not finish, or found something wrong on a system where PC programs work (%s; %s)"
+                        % (checked or "no line", line_of("the check says:") or line_of("the check says, on its error line:") or "nothing said"))
+    if not re.match(r"the check, one program: ok A test program ran; several: ok 4 test programs ran at the same moment$",
+                    line_of("the check, one program:")):
+        problems.append("the check of PC programs did not run one test program and then four together (%s)"
+                        % (line_of("the check, one program:") or "no line"))
+    if line_of("the check left in the drive:") != "the check left in the drive: 0 file(s); the drive: free":
+        problems.append("the check of PC programs left files in the .exe drive, or left a program running (%s)"
+                        % (line_of("the check left in the drive:") or "no line"))
+    # taking a program away again: a program that was registered the way an installer does it is listed, its own command runs
+    # in the sandbox, and it is gone from the list afterwards
+    listed = line_of("the programs that can be uninstalled:")
+    if "PersonalOSBootTest|Boot Test Program|1.2.3|Test Maker|5120;" not in listed:
+        problems.append("a program that was registered the way an installer does it is not in the list of programs that can be "
+                        "uninstalled (%s)" % (listed or "no line"))
+    taken = line_of("uninstalling it:")
+    m = re.match(r"uninstalling it: exit status (\d+) after (\d+) seconds; its mark: (.*?); says: (.*)$", taken)
+    if not m or m.group(1) != "0" or m.group(3) != "gone" or int(m.group(2)) > 180 or "ended" in m.group(4):
+        problems.append("a PC program was not taken away with its own uninstall command (%s)" % (taken or "no line"))
+    afterwards = line_of("the programs that can be uninstalled afterwards:")
+    if not afterwards or "PersonalOSBootTest" in afterwards:
+        problems.append("the program that was taken away is still in the list of programs that can be uninstalled (%s)"
+                        % (afterwards or "no line"))
+    again = line_of("uninstalling it a second time:")
+    if not again.startswith("uninstalling it a second time: exit status 2;") or "no PC program with the name" not in again:
+        problems.append("a program that is not in the list was not turned away in words (%s)" % (again or "no line"))
     if "could not be downloaded" not in line_of("7-Zip installer:"):
         # it was there, so it has to work: installer window, quiet install, the program itself
         if not re.match(r"7-Zip installer window running: [1-9]", line_of("7-Zip installer window running:")):
