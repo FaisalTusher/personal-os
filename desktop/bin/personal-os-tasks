@@ -15,9 +15,9 @@ Usage: personal-os-tasks                 the window "Apps and memory"
        personal-os-tasks --windows       the windows on the screen and whose they are
        personal-os-tasks --watch         wake a sleeping app when its window is called back
 
-The window opens from the dial on the rail and from the small dial at the
+The window opens from the memory dial on the taskbar and from the small dial at the
 left of every window's title. It lists every app that was started from the
-launcher, the rail, the desktop's menu or by opening a file (each is a
+Start menu, the taskbar, the desktop's menu or by opening a file (each is a
 compartment of its own, see personal-os-run), with the memory and the share
 of the processor it takes. APP is the compartment's name as --list prints
 it first on each line. While the phone system runs it has a line of its
@@ -32,7 +32,7 @@ KEY|NAME|MB|PERCENT, and under it (two spaces in front) what it is made of: NAME
 
 Sleep: the app's windows are put away, the app stops where it is, and its
 memory is squeezed into the compressed store, which gives most of it back
-to the apps you are using. Calling its window back (from the rail, or with
+to the apps you are using. Calling its window back (from the taskbar, or with
 Wake here) lets it go on as it was. A sleeping app is still in the
 computer's memory: it is gone if the computer is switched off or restarted.
 
@@ -861,9 +861,9 @@ MB = 1048576
 
 # The parts, in the order they are shown, with what each is (what the memory in it is for).
 MEMORY_PARTS = (
-    ("apps", "Apps", "Programs you opened from the menu, the rail or by opening a file, and the phone system. Each is "
+    ("apps", "Apps", "Programs you opened from the menu, the taskbar or by opening a file, and the phone system. Each is "
                      "listed here."),
-    ("desktop", "Desktop and helpers", "What keeps your screen going: windows, the rail, notices, sound and the small "
+    ("desktop", "Desktop and helpers", "What keeps your screen going: windows, the taskbar, notices, sound and the small "
                                        "helpers of your session."),
     ("services", "System background programs", "Programs that run for the whole computer: network, devices, logins, "
                                                "logs and power."),
@@ -887,7 +887,7 @@ BIG_PART = 20
 # (A program's own name is shown where it is not here. The names are the ones the system keeps for programs: 15 letters at most.)
 PROGRAM_NAMES = {
     "labwc": ("Screen and windows", "draws every window and takes the mouse and the keys"),
-    "waybar": ("The rail", "the bar with the start button, the clock and the open apps"),
+    "waybar": ("The taskbar", "the bar with the Start button, the clock and the open apps"),
     "mako": ("Notices", "shows the small messages that pop up"),
     "swaybg": ("Wallpaper", "paints the picture behind the windows"),
     "swayidle": ("Screen lock timer", "waits, and locks the screen when you are away"),
@@ -929,7 +929,7 @@ PROGRAM_NAMES = {
     "python3": ("Python programs", "small helper programs written in Python"),
     "personal-os-set": ("Settings", "the Settings window"),
     "personal-os-tas": ("Apps and memory", "this window"),
-    "personal-os-loo": ("Look helper", "keeps the colours, the rail and the style in place"),
+    "personal-os-loo": ("Look helper", "keeps the colours, the taskbar and the style in place"),
     "personal-os-bat": ("Battery watch", "tells you about the battery and the charger"),
     "personal-os-gre": ("Login screen", "the sign-in screen"),
     "personal-os-scr": ("Screen size follower", "keeps the screen the size of this window when the computer is a virtual PC"),

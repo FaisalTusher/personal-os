@@ -265,7 +265,7 @@ check("the-page-is-in-the-list-at-the-left", True, any(getattr(entry, "page", ""
 check("the-page-has-an-icon-in-the-list", True, any(name == "clock.png" and image.get_pixbuf() is not None for image, name in app.side_icons))
 shown = words(page)
 check("the-page-has-its-title", "Clock", shown[0])
-check("the-page-says-how-it-is-opened-from-the-rail", True, any("press the clock on the rail" in w for w in shown))
+check("the-page-says-how-it-is-opened-from-the-taskbar", True, any("press the clock on the taskbar" in w for w in shown))
 check("no-other-systems-name-on-the-page", [], [w for w in shown if not w.startswith("[") and OTHER_SYSTEMS.search(w)])
 check("a-tile-for-each-design", ["Digits", "One line", "Cards", "Watch"], [tile_words(tile)[0] for tile, _d, _i in tiles()])
 check("four-designs-to-press", 4, len(tiles()))

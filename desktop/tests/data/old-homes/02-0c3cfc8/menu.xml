@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Personal OS: the menu that opens when you right-click the desktop. -->
+<openbox_menu>
+  <menu id="root-menu">
+    <item label="Terminal">
+      <action name="Execute"><command>foot</command></action>
+    </item>
+    <item label="Files">
+      <action name="Execute"><command>pcmanfm</command></action>
+    </item>
+    <item label="Network">
+      <action name="Execute"><command>foot -e nmtui</command></action>
+    </item>
+    <item label="Install Personal OS">
+      <action name="Execute"><command>personal-os-install</command></action>
+    </item>
+    <item label="Reload settings">
+      <action name="Reconfigure" />
+    </item>
+    <separator />
+    <item label="Lock screen">
+      <action name="Execute"><command>swaylock -f -c 1e2430</command></action>
+    </item>
+    <item label="Log out">
+      <action name="Exit" />
+    </item>
+    <item label="Restart">
+      <action name="Execute"><command>systemctl reboot</command></action>
+    </item>
+    <item label="Shut down">
+      <action name="Execute"><command>systemctl poweroff</command></action>
+    </item>
+  </menu>
+</openbox_menu>

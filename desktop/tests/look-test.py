@@ -986,6 +986,13 @@ def rail_tests():
     css = read(cfg(home, "waybar", "style.css"))
     for state in ("lvl-25", "lvl-50", "lvl-75", "lvl-100", "warning", "critical", "charging", "full", "hold", "weak", "none"):
         ok("battery-style-for-%s" % state, "#custom-battery.%s" % state in css, state)
+    # the button is drawn like the others: one picture, in the middle, at the size of a button. The rule of the other buttons
+    # (no repeat, centred, the button's size) must name it: without it the picture was drawn again and again to fill the button
+    shared = [block for block in re.findall(r"([^{}]+)\{([^{}]*)\}", css) if "#custom-battery" in [name.strip() for name in block[0].split(",")]]
+    ok("battery-button-has-the-rule-the-other-buttons-have", any("background-repeat: no-repeat" in body and "background-position: center" in body
+                                                                  and "min-width" in body for _sel, body in shared), len(shared))
+    ok("battery-button-has-the-hover-the-other-buttons-have", any("#custom-battery:hover" in [name.strip() for name in sel.split(",")]
+                                                                   for sel, _body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)), "")
     for picture in ("battery-25", "battery-50", "battery-75", "battery-100", "battery-warn", "battery-low", "battery-charging", "battery-full",
                     "battery-hold", "battery-weak", "battery"):
         ok("battery-picture-%s-is-there" % picture, os.path.isfile(os.path.join(ICONS, picture + ".png")), picture)
@@ -1700,7 +1707,7 @@ def custom_tests():
     rc, out, err = run(home, "custom", "rail.css")
     path = cfg(home, "personal-os", "custom", "rail.css")
     eq("custom-makes-the-file", path + "\n", out)
-    has("custom-file-has-a-header", read(path), r"^/\* Personal OS: your own additions to the rail's style")
+    has("custom-file-has-a-header", read(path), r"^/\* Personal OS: your own additions to the taskbar's style")
     has("custom-header-only-is-still-empty", run(home, "custom")[1], r"^  rail\.css +empty ")
     setup(home, "apply")
     eq("custom-header-only-changes-nothing", base, read(cfg(home, "waybar", "style.css")))

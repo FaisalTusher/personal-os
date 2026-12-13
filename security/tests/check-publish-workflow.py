@@ -11,7 +11,9 @@ release), so it is kept small: only a person with write access can start it, by
 the button and by nothing else; it needs no secret but the token every run gets;
 it uses no actions of other people; what a person types in reaches the script
 only through environment variables; and it publishes the image of a build of
-the build recipe that went green, never anything else.
+the build recipe that went green, never anything else. It makes a pre-release
+unless the person who starts it unticks the box that comes ticked, and the
+release has the number of the system inside the image.
 """
 
 import sys
@@ -55,7 +57,10 @@ need(
 need(str(job.get("runs-on", "")).startswith("ubuntu-"), "runs-on must be a GitHub ubuntu runner")
 
 inputs = ((triggers or {}).get("workflow_dispatch") or {}).get("inputs") or {}
-need(set(inputs) == {"run_id", "tag"}, "the button must ask for exactly run_id and tag")
+need(set(inputs) == {"run_id", "tag", "prerelease"}, "the button must ask for exactly run_id, tag and prerelease")
+box = inputs.get("prerelease") or {}
+need(box.get("type") == "boolean" and box.get("default") is True,
+     "the pre-release box must be a yes-no box that comes ticked (a pre-release unless a person unticks it)")
 
 steps = job.get("steps", [])
 need(len(steps) == 1, "expected exactly one step")
@@ -74,8 +79,15 @@ for step in steps:
          "GH_REPO must be the repository of the run: gh cannot tell which repository is meant, because the step holds no copy of the files")
     need("inputs.run_id" in str(env.get("RUN_ID", "")), "RUN_ID must come from the run_id input through env:")
     need("inputs.tag" in str(env.get("TAG", "")), "TAG must come from the tag input through env:")
+    need("inputs.prerelease" in str(env.get("PRERELEASE", "")), "PRERELEASE must come from the prerelease input through env:")
     script = script or ""
-    need("--prerelease" in script, "the release must be marked as a pre-release")
+    need("case $PRERELEASE in true|false) ;;" in script, "the box for the pre-release must be checked (true or false) before anything is done")
+    need('if [ "$PRERELEASE" = true ]; then flags=--prerelease; fi' in script,
+         "the release must be marked as a pre-release unless the box was unticked")
+    need('--target "$sha" $flags ' in script, "the flags of the release must reach gh create")
+    need("contents/image/settings.sh?ref=$sha" in script and "OS_VERSION" in script,
+         "the version of the system must be read from image/settings.sh of the commit of the build")
+    need('[ "$TAG" = "v$osv" ]' in script, "the release must be called v and the version of the system inside the image")
     # (a line of its own: the words also stand in the notes that tell the readers how to check their download)
     need("sha256sum -c SHA256SUMS" in [line.strip() for line in script.splitlines()],
          "the image must be checked against its SHA256SUMS before it is published")

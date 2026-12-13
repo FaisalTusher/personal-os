@@ -339,9 +339,13 @@ def send(title, text, icon="battery", urgent=False):
 
 
 def refresh_rail():
-    """the rail's battery button looks again now (it listens for this signal, and looks by itself every few seconds)"""
+    """the taskbar's battery button looks again now (it listens for this signal, and looks by itself every few seconds).
+    The signal goes through personal-os-rail-poke, which tells only a taskbar that has taken it over. A signal sent to a
+    taskbar that is still starting ends it: in versions 0.3.2 and 0.3.3 this program sent it with pkill while the desktop
+    started, and a laptop's desktop came up without its taskbar."""
     try:
-        subprocess.run(["pkill", "-RTMIN+%s" % os.environ.get("PERSONAL_OS_BATTERY_SIGNAL", "9"), "-x", "waybar"],
+        subprocess.run([os.environ.get("PERSONAL_OS_RAIL_POKE", "personal-os-rail-poke"),
+                        os.environ.get("PERSONAL_OS_BATTERY_SIGNAL", "9")],
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -450,7 +454,9 @@ class Watcher:
                 self.told_low = None
         for title, text, icon, urgent in news:
             send(title, text, icon, urgent)
-        changed = not before or not before["present"] or any(before.get(k) != now.get(k) for k in ("state", "percent", "charger"))
+        # the first look is not told to the taskbar: its button looks by itself when it starts, and a taskbar that is starting
+        # has nothing to be told
+        changed = before is not None and (not before["present"] or any(before.get(k) != now.get(k) for k in ("state", "percent", "charger")))
         self.last = now
         if changed or news:
             refresh_rail()
@@ -519,7 +525,6 @@ def cmd_watch(args):
     watcher = Watcher()
     try:
         watcher.step(snapshot())
-        refresh_rail()
         while True:
             if events is not None:
                 if select.select([events.stdout], [], [], poll)[0]:

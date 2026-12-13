@@ -7,10 +7,17 @@
 # part of that build's address), byte for byte, after checking it against its
 # SHA256SUMS. It builds nothing and uses no secrets: only the token that every
 # run gets, which here may make releases and read the builds of this repository.
-# The release is marked as a pre-release, because the image is tested in a
-# virtual PC, not yet on real computers.
+# The release is marked as a pre-release unless the person who starts the recipe
+# unticks the box "Pre-release" (it comes ticked): the image is tested in a
+# virtual PC, not yet on every kind of real computer, and a normal release is a
+# decision that a person makes each time.
 #
-# Only someone who may change the repository can run it. The two boxes reach the
+# The name of the release is "v" and the version of the system inside the image
+# (OS_VERSION in image/settings.sh, as it was in the commit of the build), so that
+# the release and the system have one number and nobody has to guess which is
+# which. The image file is named with that version too.
+#
+# Only someone who may change the repository can run it. The three boxes reach the
 # script through environment variables, never through its text, and are checked
 # before anything is done.
 
@@ -24,9 +31,14 @@ on:
         required: true
         type: string
       tag:
-        description: "Name of the release, for example v0.1.0 (letters, digits, dots, dashes, underscores)"
+        description: "Name of the release: v and the version of the system inside the image, for example v0.3.4"
         required: true
         type: string
+      prerelease:
+        description: "Pre-release (leave it ticked unless you mean a normal release that everybody sees as the latest)"
+        required: true
+        type: boolean
+        default: true
 
 permissions:
   contents: write   # to make the release and its tag
@@ -45,8 +57,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ inputs.run_id }}
           TAG: ${{ inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -eu
+          case $PRERELEASE in true|false) ;; *) echo "The box for the pre-release must be true or false."; exit 1 ;; esac
           case $RUN_ID in ''|*[!0-9]*) echo "The number of the build must be digits only."; exit 1 ;; esac
           case $TAG in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) echo "The name of the release may use letters, digits, dots, dashes and underscores, and must start with a letter or a digit."; exit 1 ;; esac
           [ "${#TAG}" -le 40 ] || { echo "The name of the release is too long (40 at most)."; exit 1; }
@@ -61,6 +75,11 @@ jobs:
           echo "build $RUN_ID: $status, $conclusion, $path, commit $sha"
           [ "$path" = ".github/workflows/build-iso.yml" ] || { echo "That is not a build of the image."; exit 1; }
           [ "$status" = completed ] && [ "$conclusion" = success ] || { echo "That build did not go green. Only the image of a build that passed all its checks is published."; exit 1; }
+          # The version of the system inside the image, as image/settings.sh had it in the commit of the build.
+          # The release must carry that number, so that the release and the system never seem to disagree.
+          osv=$(gh api "repos/$GITHUB_REPOSITORY/contents/image/settings.sh?ref=$sha" --header "Accept: application/vnd.github.raw+json" | sed -n 's/^OS_VERSION="\([0-9][0-9.]*\)"$/\1/p' | head -n 1)
+          [ -n "$osv" ] || { echo "Could not read OS_VERSION from image/settings.sh of commit $sha."; exit 1; }
+          [ "$TAG" = "v$osv" ] || { echo "The release must be called v$osv: the version of the system inside this image is $osv, and the release has the same number."; exit 1; }
           if gh release view "$TAG" >/dev/null 2>&1; then echo "A release called $TAG exists already."; exit 1; fi
 
           mkdir image
@@ -71,12 +90,18 @@ jobs:
           { [ "$#" -eq 1 ] && [ -f "$1" ]; } || { echo "Expected exactly one image file."; exit 1; }
           iso=${1#./}
           sha256sum -c SHA256SUMS
-          sum=$(sha256sum -- "$iso" | cut -d' ' -f1)
+          # The same bytes under a name that carries the version; the list of sums is made again for the new name.
+          newname="personal-os-$osv-amd64.iso"
+          if [ "$iso" != "$newname" ]; then mv -- "$iso" "$newname"; iso=$newname; fi
+          sha256sum -- "$iso" > SHA256SUMS
+          sum=$(cut -d' ' -f1 SHA256SUMS)
 
           # The paragraph about the update key tells the truth while the key is the one that was shown in the chat
           # in which the project was set up (SECURITY.md, item 19). When the key is replaced, change that paragraph too.
           {
-            echo "Personal OS, image of build number $RUN_ID (commit $sha)."
+            echo "Personal OS $osv, image of build number $RUN_ID (commit $sha)."
+            echo
+            echo "**Version inside this image: $osv** (the same number as this release). After the installation, Settings, Updates shows newer versions when there are any."
             echo
             echo "SHA-256 of the image file: \`$sum\`"
             echo "Check your download: \`sha256sum -c SHA256SUMS\` (Windows PowerShell: \`Get-FileHash $iso\`)."
@@ -91,8 +116,16 @@ jobs:
               echo "**Updates:** this image has no update source. It was built before the project had its update key, and its Updates page says that updates are not set up in this build."
             fi
             echo
-            echo "This is a pre-release. Write it to a USB stick only if you can try it on a computer that holds nothing you cannot lose."
+            if [ "$PRERELEASE" = true ]; then
+              echo "This is a pre-release. Write it to a USB stick only if you can try it on a computer that holds nothing you cannot lose."
+            else
+              echo "This is a normal release, but it was tested in a virtual PC and not on every kind of computer. The installer erases the disk that you choose: copy what you want to keep first, and try the image on a computer that holds nothing you cannot lose before you rely on it."
+            fi
           } > notes.md
 
-          gh release create "$TAG" "$iso" SHA256SUMS --target "$sha" --prerelease --title "Personal OS $TAG" --notes-file notes.md
+          flags=
+          if [ "$PRERELEASE" = true ]; then flags=--prerelease; fi
+          # (flags is empty or one word)
+          # shellcheck disable=SC2086
+          gh release create "$TAG" "$iso" SHA256SUMS --target "$sha" $flags --title "Personal OS $TAG" --notes-file notes.md
           echo "Published: $TAG"

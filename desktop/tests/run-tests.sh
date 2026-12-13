@@ -2044,6 +2044,53 @@ check battery-program-is-shipped yes "$([ -x "$BIN/personal-os-battery" ] && ech
 check battery-pictures-are-shipped "" "$(for f in battery battery-25 battery-50 battery-75 battery-100 battery-warn battery-low battery-charging battery-full battery-hold battery-weak; do [ -s "$INC/usr/share/personal-os/shell/$f.png" ] || printf '%s ' "$f"; done)"
 check battery-rail-button-is-the-program yes "$(grep -q '"exec": "personal-os-battery rail"' "$REPO/desktop/tests/data/waybar-default.json" && echo yes || echo no)"
 
+# ---- 8f3b. telling the taskbar to look again: personal-os-rail-poke -------------------------------------------
+# (stand-ins for the taskbar that are real processes called waybar, and start without listening for any signal; the checks
+# are in rail-poke-test.py). A real-time signal ends a program that does not listen for it, and a taskbar that is starting does
+# not listen yet: in versions 0.3.2 and 0.3.3 the battery program signalled it with pkill while the desktop started, and the
+# desktop of a laptop (the only kind of computer that has a battery) came up without a taskbar. A virtual PC has no battery, so
+# the tests of the image never saw it.
+poke_out=$(timeout 300 "$PY" "$HERE/rail-poke-test.py" "$BIN/personal-os-rail-poke" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$poke_out" | grep -c '^ok ')))
+poke_bad=$(printf '%s\n' "$poke_out" | grep -v '^ok ' | head -n 40)
+if [ -n "$poke_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL rail-poke-program\n%s\n' "$poke_bad"
+fi
+check rail-poke-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$poke_out" | grep -c '^ok ')" -ge 45 ] && echo yes || echo no)"
+check rail-poke-program-is-shipped yes "$([ -x "$BIN/personal-os-rail-poke" ] && echo yes || echo no)"
+check rail-poke-program-is-made-executable-and-tried-by-the-hook 2 "$(grep -c 'personal-os-rail-poke' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot")"
+check battery-program-tells-the-taskbar-through-the-poke-program yes "$(grep -q '"personal-os-rail-poke"' "$BIN/personal-os-battery" && echo yes || echo no)"
+check battery-program-does-not-run-pkill 0 "$(grep -cE "[\"']pkill[\"']" "$BIN/personal-os-battery")"
+check update-program-tells-the-taskbar-through-the-poke-program 1 "$(grep -c 'personal-os-rail-poke "\$SIGNAL"' "$REPO/launcher/bin/personal-os-update")"
+check update-program-sends-no-real-time-signal-itself 0 "$(grep -v '^ *#' "$REPO/launcher/bin/personal-os-update" | grep -c 'RTMIN')"
+check no-program-sends-a-real-time-signal-with-pkill "" "$(grep -lE 'pkill[^#]*RTMIN|kill[^#]*-RTMIN' "$BIN"/* "$REPO"/launcher/bin/* 2>/dev/null | tr '\n' ' ')"
+check autostart-looks-for-the-taskbar-once-more 1 "$(grep -c '^( sleep 6; pgrep -u "$(id -u)" -x waybar >/dev/null 2>&1 || waybar >/dev/null 2>&1 ) >/dev/null 2>&1 &$' "$INC/etc/skel/.config/labwc/autostart")"
+check autostart-second-look-comes-after-the-first-start 1 "$(awk '/^waybar >\/dev\/null 2>&1 &$/ {a = NR} /^\( sleep 6; pgrep/ {b = NR} END {print (a && b && b > a) ? 1 : 0}' "$INC/etc/skel/.config/labwc/autostart")"
+check rail-style-gives-the-battery-button-the-rules-of-the-other-buttons 2 "$(grep -c '#custom-battery, #memory\|#custom-battery:hover' "$REPO/desktop/data/look/rail.css.in")"
+
+# ---- 8f3c. the whole desktop on a laptop that was updated: session-check.sh ------------------------------------
+# The check itself starts labwc and the taskbar for each home folder that an older version made, on a computer with a battery
+# and a screen that says how big it is, with the programs of this tree over it (it runs in the cloud recipe "Desktop check" and
+# can be run here: sh desktop/tests/session-check.sh). Here: that it is there, that the folders it uses are what they claim
+# to be, and that the recipe runs it.
+OLDH=$HERE/data/old-homes
+OLDP=$HERE/data/old-programs
+check session-check-script-is-valid-shell ok "$(sh -n "$HERE/session-check.sh" 2>&1 && echo ok)"
+check session-check-is-run-by-the-cloud-recipe 1 "$(grep -c 'sh desktop/tests/session-check.sh --install-share --out /work/out/session' "$REPO/.github/workflows/desktop-check.yml")"
+check old-homes-one-folder-for-each-set-of-files-that-was-shipped 16 "$(find "$OLDH" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+check old-homes-each-has-its-four-files "" "$(for d in "$OLDH"/[0-9]*; do for f in autostart rc.xml menu.xml environment; do [ -s "$d/$f" ] || echo "$d/$f"; done; done | tr '\n' ' ')"
+check old-homes-the-list-names-each-folder "" "$(for d in "$OLDH"/[0-9]*; do grep -q "^$(basename "$d")  " "$OLDH/LIST" || basename "$d"; done | tr '\n' ' ')"
+check old-homes-the-ones-that-can-take-an-update-are-tried 10 "$(grep -l 'personal-os-look' "$OLDH"/[0-9]*/autostart | wc -l)"
+# the newest old set is the one of version 0.3.3: the start-up list of this tree, without the second look for the taskbar
+grep -v -e '^# A few seconds later the taskbar is looked for once more' -e '^# while it starts (a signal that came too early' \
+  -e '^( sleep 6; pgrep -u' "$INC/etc/skel/.config/labwc/autostart" > "$T/autostart-without-second-look"
+newest_old_home=
+for d in "$OLDH"/[0-9]*; do newest_old_home=$d; done
+check old-homes-newest-start-up-list-is-this-one-without-the-second-look "" "$(diff "$T/autostart-without-second-look" "$newest_old_home/autostart")"
+check old-programs-the-battery-program-of-0.3.3-is-there yes "$([ -x "$OLDP/personal-os-battery-0.3.3" ] && grep -q 'pkill' "$OLDP/personal-os-battery-0.3.3" && echo yes || echo no)"
+check old-programs-the-battery-program-of-0.3.3-is-the-old-one-and-not-this-one differ "$(cmp -s "$OLDP/personal-os-battery-0.3.3" "$BIN/personal-os-battery" && echo same || echo differ)"
+
 # ---- 8f4. Bluetooth: personal-os-bluetooth ---------------------------------------------------------------------
 # (a made-up Bluetooth service on a private bus of its own, a made-up switch for radios and made-up folders of the kernel's;
 # the checks are in bluetooth-test.py, and it needs Python with GLib's bus (GIO) and dbus-daemon)
@@ -2105,12 +2152,12 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$REPO/launcher/bin/personal-os-pc-menu" "$REPO/launcher/tests/pc-menu-test.py" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
-  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
+  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
   check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi

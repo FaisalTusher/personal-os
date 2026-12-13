@@ -1,9 +1,17 @@
-- PC programs that you install (.exe installers) now appear in the Start
-  menu, with their own name and a picture. Click one to open it. It runs in
-  the same sandbox as other PC programs. A notice tells you when a new one
-  has been added. Uninstall, help and read-me shortcuts are left out.
-- A PC shortcut (.lnk) can be opened like a program.
-- PC programs no longer try to make menu entries of their own inside the
-  sandbox (they could not stay, and each one took seconds).
+- Fixed: on some laptops the desktop came up with only the wallpaper and the
+  pointer and no taskbar (after the updates to 0.3.2 and 0.3.3). The program
+  that watches the battery told the taskbar to look again while the taskbar
+  was still starting, and that ended it. Now it only tells a taskbar that is
+  ready for it, and the desktop looks for the taskbar once more a few seconds
+  after it starts and starts it again if it is not there. A test now starts
+  the whole desktop the way a laptop does, with a battery, a larger scale and
+  the files of every older version, and fails when the taskbar is missing.
+- The battery button in the taskbar is drawn once, at the right size (it was
+  drawn twice, one under the other).
+- The login screen shows the version of Personal OS next to its name.
+- The bar along the bottom of the screen is now called the taskbar
+  everywhere you read about it: in Settings (Look, Clock) and in Apps and
+  memory.
 
-Nothing to do after this update.
+If your taskbar was missing after the last update, sign out and sign in again
+(or restart) once after this update. Nothing else to do.

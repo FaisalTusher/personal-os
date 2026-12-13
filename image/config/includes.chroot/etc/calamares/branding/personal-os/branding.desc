@@ -14,6 +14,8 @@ windowPlacement: center
 strings:
     productName:         Personal OS
     shortProductName:    Personal OS
+    # The next four lines are given the version of the system by image/build.sh when it makes the image (the first
+    # page then reads "Welcome to the Personal OS 0.3.4 installer"); they are valid as they are here.
     version:             1
     shortVersion:        1
     versionedName:       Personal OS

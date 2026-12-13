@@ -2414,7 +2414,7 @@ class Settings:
         self.row(card, "Wallpaper", "The picture behind the windows has a page of its own, with pictures to choose from.", change)
         change = Gtk.Button(label="Change the clock")
         change.connect("clicked", lambda *_: self.go_to("clock"))
-        self.row(card, "Clock", "The clock on the rail has a page of its own, with designs to choose from.", change)
+        self.row(card, "Clock", "The clock on the taskbar has a page of its own, with designs to choose from.", change)
 
         # one fold-out for each part of the look
         for group, keys in look_groups(state, leave_out=("desktop", "clock", "pointer")):
@@ -2444,7 +2444,7 @@ class Settings:
         inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         inside.set_margin_top(8)
         inside.pack_start(self.label("Anything this page has no control for can still be changed: a file for each "
-                                     "program (a style file for the rail, the windows, programs, this window; settings "
+                                     "program (a style file for the taskbar, the windows, programs, this window; settings "
                                      "for the launcher, the notifications, the terminal and the lock screen) is added "
                                      "at the end of what is made from the settings above. Nothing here is lost when "
                                      "the look changes.", "muted"), False, False, 0)
@@ -2891,8 +2891,8 @@ class Settings:
         Gtk = self.Gtk
         self.look_widgets = {n: w for n, w in self.look_widgets.items() if not n.startswith(CLOCK_PREFIX)}
         self.clock_parts = None
-        self.heading(box, "Clock", "The clock on the rail. Press a design to use it: it changes at once. "
-                                   "This page opens as well when you press the clock on the rail.")
+        self.heading(box, "Clock", "The clock on the taskbar. Press a design to use it: it changes at once. "
+                                   "This page opens as well when you press the clock on the taskbar.")
         state = self.look_load()
         if state is None:
             box.pack_start(self.label("The look could not be read (%s list --json)." % LOOK, "notice"), False, False, 0)

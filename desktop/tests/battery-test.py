@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Tests of personal-os-battery with a made-up folder of power sources (what /sys/class/power_supply holds) and made-up
-notify-send and pkill. Run by run-tests.sh:  python3 battery-test.py PERSONAL-OS-BATTERY
+notify-send and personal-os-rail-poke. Run by run-tests.sh:  python3 battery-test.py PERSONAL-OS-BATTERY
 
 Every line it prints is "ok NAME" or a line that says what was wrong ("FAIL NAME: ...")."""
 import json
@@ -33,6 +33,8 @@ def script(name, text):
 
 # every call is one line: the program's name and its words, each ended by a bar (a word that holds spaces stays one word)
 script("notify-send", '{ printf "notify|"; for a in "$@"; do printf "%%s|" "$a"; done; echo; } >> "%s"\n' % LOG)
+# the program that tells the taskbar (the program under test must call this one, by its name, and never pkill)
+script("personal-os-rail-poke", '{ printf "poke|"; for a in "$@"; do printf "%%s|" "$a"; done; echo; } >> "%s"\n' % LOG)
 script("pkill", '{ printf "pkill|"; for a in "$@"; do printf "%%s|" "$a"; done; echo; } >> "%s"\n' % LOG)
 
 
@@ -299,6 +301,12 @@ def notices():
 
 
 def refreshes():
+    """the calls that tell the taskbar to look again (through the program that tells only a taskbar that listens)"""
+    return [line for line in calls() if line.startswith("poke|")]
+
+
+def plain_signals():
+    """the calls of pkill: the program must not signal the taskbar by itself, a taskbar that starts is ended by a signal"""
     return [line for line in calls() if line.startswith("pkill|")]
 
 
@@ -339,11 +347,19 @@ begin = time.time()
 check("watch-without-a-battery-ends-at-once", (0, True), (battery("watch")[0], time.time() - begin < 5))
 check("watch-without-a-battery-says-nothing", ([], []), (notices(), refreshes()))
 
-# a charger that is connected and charging, when it starts: nothing to tell, and the button looks again
+# a charger that is connected and charging, when it starts: nothing to tell, and nobody is told to look again: the taskbar
+# looks by itself when it starts, and one that is just starting must not be signalled at all (the desktop of a laptop once
+# came up without its taskbar because the watch signalled it with pkill at that moment)
 power(status="Charging", percent=57, online=True, extra={"time_to_full_now": 4800})
 proc = watching()
-check("watch-starts-by-making-the-button-look-again", True, until(lambda: any("-RTMIN+9|-x|waybar|" in line for line in refreshes())))
 check("watch-says-nothing-about-what-is-there-when-it-starts", True, quiet_for(1.0))
+check("watch-does-not-signal-the-taskbar-when-it-starts", ([], []), (refreshes(), plain_signals()))
+write("BAT0", "capacity", 58)
+check("a-change-makes-the-button-look-again-through-the-poke-program", True,
+      until(lambda: any(line == "poke|9|" for line in refreshes())))
+check("a-change-never-uses-pkill", [], plain_signals())
+write("BAT0", "capacity", 57)                       # (as it was, for the checks that follow)
+until(lambda: len(refreshes()) >= 2)
 
 # a second one, at the same time: it ends at once and tells nothing
 begin = time.time()
@@ -457,7 +473,7 @@ check("watch-ends-when-asked", True, proc.poll() is not None)
 # the battery's own pictures are named only when they are there
 power(status="Charging", percent=57, online=False)
 proc = watching(PERSONAL_OS_SHELL_ICONS=os.path.join(TMP, "no-icons"))
-until(lambda: refreshes())
+time.sleep(0.8)
 write("AC", "online", 1)
 write("BAT0", "status", "Discharging")
 write("BAT0", "capacity", 57)
@@ -465,7 +481,7 @@ until(lambda: notices() and True)
 stop(proc)
 power(status="Discharging", percent=57, online=False)
 proc = watching(PERSONAL_OS_SHELL_ICONS=os.path.join(TMP, "no-icons"))
-until(lambda: refreshes())
+time.sleep(0.8)
 write("AC", "online", 1)
 write("BAT0", "status", "Charging")
 check("a-notice-without-the-pictures-is-still-sent", True, until(lambda: len(notices()) >= 1))

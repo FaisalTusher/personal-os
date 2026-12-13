@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!--
+  Personal OS desktop settings (labwc). This is your own copy: edit it freely.
+  After editing, choose "Reload settings" in the menu you get by right-clicking
+  the desktop.
+-->
+<labwc_config>
+  <core>
+    <!-- Keep the X11 helper running. The installer and other programs that run
+         as administrator rely on a permission that is lost when it restarts. -->
+    <xwaylandPersistence>yes</xwaylandPersistence>
+  </core>
+  <keyboard>
+    <default />
+    <keybind key="W-Return">
+      <action name="Execute"><command>foot</command></action>
+    </keybind>
+    <keybind key="W-d">
+      <action name="Execute"><command>fuzzel</command></action>
+    </keybind>
+    <keybind key="W-e">
+      <action name="Execute"><command>pcmanfm</command></action>
+    </keybind>
+    <keybind key="W-l">
+      <action name="Execute"><command>swaylock -f -c 1e2430</command></action>
+    </keybind>
+  </keyboard>
+</labwc_config>
