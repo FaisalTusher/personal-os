@@ -232,6 +232,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  uninstall:
+    name: Taking a PC program away
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Register a program the way an installer does, take it away with the launcher, and read the list of programs
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update >/dev/null
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
+              sh desktop/tests/uninstall-check.sh --out /tmp/uninstall-check
+            ' 2>&1 | tee out/uninstall.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: uninstall
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
   mime:
     name: File type names
     runs-on: ubuntu-24.04

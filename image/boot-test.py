@@ -695,7 +695,11 @@ fi
 echo "--- uninstalling a PC program"
 UK='HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\PersonalOSBootTest'
 printf '@echo off\r\nreg add "%s" /v DisplayName /t REG_SZ /d "Boot Test Program" /f\r\nreg add "%s" /v DisplayVersion /t REG_SZ /d "1.2.3" /f\r\nreg add "%s" /v Publisher /t REG_SZ /d "Test Maker" /f\r\nreg add "%s" /v EstimatedSize /t REG_DWORD /d 5120 /f\r\nreg add "%s" /v UninstallString /t REG_SZ /d "cmd /c C:\\boot-test-uninstall.bat" /f\r\n' "$UK" "$UK" "$UK" "$UK" "$UK" >/tmp/boot-test-register.bat
-printf '@echo off\r\ndel C:\\boot-test-mark.txt\r\nreg delete "%s" /f\r\nexit /b 0\r\n' "$UK" >/tmp/boot-test-uninstall.bat
+# The entry is taken out in both views of the registry (/reg:64 and /reg:32): the test registers it with the 32-bit "cmd" that
+# "wine cmd" starts, which writes into the 32-bit view (Wow6432Node), while Wine's uninstaller starts the uninstall command with its
+# own, 64-bit, "cmd", whose plain "reg delete" looks in the 64-bit view and finds nothing (found in the cloud, with the real Wine
+# of the layer: desktop/tests/uninstall-check.sh). A real uninstaller takes its entry out of the view that it wrote it into.
+printf '@echo off\r\ndel C:\\boot-test-mark.txt\r\nreg delete "%s" /f /reg:64 >> C:\\boot-test-un.log 2>&1\r\nreg delete "%s" /f /reg:32 >> C:\\boot-test-un.log 2>&1\r\nexit /b 0\r\n' "$UK" "$UK" >/tmp/boot-test-uninstall.bat
 asuser cp /tmp/boot-test-register.bat "$D/drive_c/boot-test-register.bat"
 asuser cp /tmp/boot-test-uninstall.bat "$D/drive_c/boot-test-uninstall.bat"
 echo "made by the test" | asuser tee "$D/drive_c/boot-test-mark.txt" >/dev/null
@@ -706,10 +710,11 @@ t0=$(date +%s)
 asuser env PERSONAL_OS_NO_WINDOW=1 open-app --uninstall PersonalOSBootTest >/tmp/uninstall-1.log 2>&1
 echo "uninstalling it: exit status $? after $(($(date +%s) - t0)) seconds; its mark: $([ -e "$D/drive_c/boot-test-mark.txt" ] && echo still there || echo gone); says: $(tr '\n' ' ' < /tmp/uninstall-1.log | cut -c 1-200)"
 calm
+echo "what its batch file said: $(tr '\r\n' '  ' < "$D/drive_c/boot-test-un.log" 2>/dev/null | cut -c 1-300); the registry file names the program on $(grep -c PersonalOSBootTest "$D/system.reg" 2>/dev/null) line(s)"
 echo "the programs that can be uninstalled afterwards: $(asuser personal-os-pc-menu installed 2>&1 | cut -c 1-110 | head -n 8 | tr '\n' ';')"
 asuser env PERSONAL_OS_NO_WINDOW=1 open-app --uninstall PersonalOSBootTest >/tmp/uninstall-2.log 2>&1
 echo "uninstalling it a second time: exit status $?; says: $(tr '\n' ' ' < /tmp/uninstall-2.log | cut -c 1-200)"
-rm -f "$D/drive_c/boot-test-register.bat" "$D/drive_c/boot-test-uninstall.bat" "$D/drive_c/boot-test-mark.txt"
+rm -f "$D/drive_c/boot-test-register.bat" "$D/drive_c/boot-test-uninstall.bat" "$D/drive_c/boot-test-mark.txt" "$D/drive_c/boot-test-un.log"
 # The extra of the .exe layer (the .NET runtime, which the layer fetches from
 # Wine's makers) and what .exe programs need it and the sound system for. The
 # test program (built by the test from image/windows-probe.cs) is opened with

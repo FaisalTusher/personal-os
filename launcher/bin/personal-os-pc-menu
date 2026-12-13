@@ -73,6 +73,7 @@ MAX_REGISTRY_LINES = 3000000       # lines of it that are looked at
 MAX_REGISTRY_LINE = 8192           # a longer line is not read (a text that long is no name of a program)
 MAX_PROGRAM_KEYS = 3000            # program keys looked at in one registry file
 MAX_PROGRAMS = 300                 # programs that "installed" lists
+MAX_CANDIDATES = 8                 # places in an uninstall command that may end the name of its program (".exe" and a space)
 HEADER = bytes([0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46])
 SKIP_FOLDERS = {"accessories", "system tools", "wine", "startup", "administrative tools"}
 SKIP_NAMES = re.compile(r"\b(uninstall\w*|uninst|remove|read ?me|release notes|licen[sc]e\w*|manual|help|web ?site|"
@@ -80,6 +81,8 @@ SKIP_NAMES = re.compile(r"\b(uninstall\w*|uninst|remove|read ?me|release notes|l
 SKIP_REMOVERS = re.compile(r"\b(uninstall\w*|uninst)\b", re.IGNORECASE)
 SKIP_PROGRAMS = re.compile(r"(^|[\\/])(unins\w*|uninst\w*|uninstall\w*)\.exe$", re.IGNORECASE)
 UNINSTALL_PARTS = ("software", "microsoft", "windows", "currentversion", "uninstall")
+PROGRAM_END = re.compile(r"\.exe(?=$|[\s\"])", re.IGNORECASE)
+SYSTEM_FOLDERS = {"system32", "syswow64"}
 KEY_NAME = re.compile(r"[A-Za-z0-9{][A-Za-z0-9 ._(){}+,=@#~&-]{0,119}")     # what open-app --uninstall is given
 REG_SECTION = re.compile(r"\[(.*)\](?: [0-9]+)?")
 REG_VALUE = re.compile(r'"((?:[^"\\]|\\.)*)"=(.*)')
@@ -530,9 +533,44 @@ def read_registry(dir_fd, name):
         os.close(fd)
 
 
+def program_paths(command):
+    """-> the paths that the program of the uninstall command COMMAND can have, as far as the text tells: one when the
+    command starts with a quote (everything up to the next one), else every start of the text that ends in ".exe" before
+    a space or the end (a path with spaces is not quoted by every program, and a PC finds the program by trying them
+    in turn, the shortest first). [] when the text says nothing of the kind."""
+    command = (command or "").strip()
+    if command.startswith('"'):
+        end = command.find('"', 1)
+        return [command[1:end]] if end > 1 else []
+    return [command[:found.end()] for found in list(PROGRAM_END.finditer(command))[:MAX_CANDIDATES]]
+
+
+def uninstaller_is_gone(c_fd, command):
+    """-> True when the uninstall command COMMAND starts a program on the C drive of the .exe drive (C_FD is the folder of that
+    drive) and no such program is there any more: a program that was taken away can leave its entry in the registry, and an
+    entry whose uninstaller is not there cannot be taken away. Only a sure answer is True: a path of another drive or with
+    a variable (%...%) or a short name (~1) in it, a command that names no path, the system folders (the installer service
+    and the like live there), a folder that cannot be read, and a drive without a C drive all say False."""
+    if c_fd is None:
+        return False
+    candidates = program_paths(command)
+    if not candidates:
+        return False
+    for path in candidates:
+        parts = windows_parts(path)
+        if not parts or any("~" in part or "%" in part for part in parts):
+            return False
+        if len(parts) > 1 and parts[0].lower() == "windows" and parts[1].lower() in SYSTEM_FOLDERS:
+            return False
+        if find_file(c_fd, parts) is not None:
+            return False
+    return True
+
+
 def installed_programs(drive):
     """-> ([(key, name, version, publisher, size in KB), ...] sorted by name, [what could not be read]) for the .exe drive in the
-    folder DRIVE: the programs of both registry files (the computer's own list, then this person's), a key once"""
+    folder DRIVE: the programs of both registry files (the computer's own list, then this person's), a key once, and not the
+    programs whose uninstaller is not there any more (see uninstaller_is_gone)"""
     rows = []
     problems = []
     seen = set()
@@ -540,6 +578,7 @@ def installed_programs(drive):
         drive_fd = os.open(drive, DIR_FLAGS)
     except OSError:
         return rows, problems
+    c_fd = open_path(drive_fd, ["drive_c"])
     try:
         for name in ("system.reg", "user.reg"):
             data, why = read_registry(drive_fd, name)
@@ -550,9 +589,12 @@ def installed_programs(drive):
             for key, values in program_keys(data).items():
                 row = installed_row(key, values)
                 if row is not None and key not in seen and len(rows) < MAX_PROGRAMS:
-                    seen.add(key)
-                    rows.append(row)
+                    seen.add(key)                       # the first file says it, also when the program is not there any more
+                    if not uninstaller_is_gone(c_fd, values.get("uninstallstring")):
+                        rows.append(row)
     finally:
+        if c_fd is not None:
+            os.close(c_fd)
         os.close(drive_fd)
     rows.sort(key=lambda row: (row[1].casefold(), row[0]))
     return rows, problems

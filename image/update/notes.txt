@@ -4,6 +4,10 @@
   programs would be lost, and runs the program's own uninstaller. Parts of
   the layer itself and updates of other programs are not listed. From a
   terminal: open-app --uninstall NAME.
+- Fixed: a PC program that was taken away could still be listed under
+  Installed apps. Some programs remove their folder and leave a note behind
+  in the drive's list of programs. A program whose uninstaller is not there
+  any more is not listed now.
 - Fixed: you could not open many PC programs at the same time. A program that
   you opened while another one was still starting was turned away at once
   ("ended after 0 second(s), with the code 5"), and so were most of the rest
