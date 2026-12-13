@@ -11,7 +11,7 @@ stop() {
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
          personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface \
          personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery personal-os-bluetooth \
-         personal-os-pc-menu personal-os-rail-poke; do
+         personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
@@ -44,6 +44,7 @@ python3 /usr/local/bin/personal-os-battery --help >/dev/null || stop "the progra
 python3 /usr/local/bin/personal-os-bluetooth --help >/dev/null || stop "the program that runs Bluetooth does not run."
 python3 /usr/local/bin/personal-os-pc-menu --help >/dev/null || stop "the program that puts the PC programs in the Start menu does not run."
 python3 /usr/local/bin/personal-os-rail-poke --help >/dev/null || stop "the program that tells the taskbar to look again does not run."
+python3 /usr/local/bin/personal-os-pc-drive --help >/dev/null || stop "the program that stops the PC programs in the .exe drive does not run."
 # ... and the picture that its entries show.
 for size in 48x48 64x64 128x128; do
   [ -s "/usr/share/icons/hicolor/$size/apps/personal-os-pc-program.png" ] || stop "the picture personal-os-pc-program.png ($size) is not in the image."

@@ -1,17 +1,28 @@
-- Fixed: on some laptops the desktop came up with only the wallpaper and the
-  pointer and no taskbar (after the updates to 0.3.2 and 0.3.3). The program
-  that watches the battery told the taskbar to look again while the taskbar
-  was still starting, and that ended it. Now it only tells a taskbar that is
-  ready for it, and the desktop looks for the taskbar once more a few seconds
-  after it starts and starts it again if it is not there. A test now starts
-  the whole desktop the way a laptop does, with a battery, a larger scale and
-  the files of every older version, and fails when the taskbar is missing.
-- The battery button in the taskbar is drawn once, at the right size (it was
-  drawn twice, one under the other).
+- Fixed: PC programs (.exe files) that stopped at once with "ended after 0
+  second(s), with the code 5". Only one PC program can run in your .exe drive
+  at a time, and the drive stays taken until every part of the program that
+  started in it has ended, also the parts that run on in the background (a
+  tray icon, an updater, a helper that an installer left). One such program
+  kept every other one from starting, and nothing said so. Now the next
+  program says that the drive is taken and which PC programs are running, and
+  a window asks whether to stop them and open this one (nothing is stopped
+  unless you say yes). From a terminal: open-app --replace FILE stops them
+  first and opens FILE, and open-app --stop-exe only stops them.
+- When a PC program stops at once, the window now adds the last lines of what
+  the system said about it (errors only), so the reason does not have to be
+  guessed. What the last run said is kept in
+  ~/.local/state/personal-os/open-app.log, readable by you alone.
+- From 0.3.4, in case you did not get that update: on some laptops the desktop
+  came up with only the wallpaper and the pointer and no taskbar (after the
+  updates to 0.3.2 and 0.3.3). Now the desktop looks for the taskbar again a
+  few seconds after it starts and starts it if it is missing, and the battery
+  program no longer ends a taskbar that is still starting. A test now starts
+  the whole desktop the way a laptop does and fails when the taskbar is
+  missing.
+- The battery button in the taskbar is drawn once, at the right size.
 - The login screen shows the version of Personal OS next to its name.
-- The bar along the bottom of the screen is now called the taskbar
-  everywhere you read about it: in Settings (Look, Clock) and in Apps and
-  memory.
+- The bar along the bottom of the screen is called the taskbar everywhere you
+  read about it: in Settings (Look, Clock) and in Apps and memory.
 
-If your taskbar was missing after the last update, sign out and sign in again
-(or restart) once after this update. Nothing else to do.
+If your taskbar was missing after an earlier update, sign out and sign in
+again (or restart) once after this update. Nothing else to do.

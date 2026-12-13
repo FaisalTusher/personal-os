@@ -3978,6 +3978,11 @@ a .exe program and a private file: could not read it
 Notepad running: 1
 the hook for programs started directly: enabled interpreter /usr/local/bin/open-app 
 a program with the execute mark, started directly: running: 1
+a program left something running in the background: notepad.exe running: 1
+the drive says: busy|program notepad.exe|
+the next program while the drive is taken: exit status 5 after 0 seconds; says: open-app: Another PC program is still running in your .exe drive, and only one can run there at a time. Running now: notepad.exe. Run this again with --replace to stop it first, or close it (Settings, Apps and memory).
+the same with --replace: exit status 0 after 2 seconds; says: VM
+after that: notepad.exe running: 0; the drive: free|
 7-Zip installer: 1589510 bytes, sha256 abc, seen as exe
 7-Zip installer window running: 1
 7-Zip installed without questions: exit status 0
@@ -4039,6 +4044,17 @@ for what, old, new in (
         ("no window", "Notepad running: 1", "Notepad running: 0"),
         ("no hook", "enabled interpreter /usr/local/bin/open-app", "disabled"),
         ("direct start does not run", "started directly: running: 1", "started directly: running: 0"),
+        ("nothing stays in the background", "left something running in the background: notepad.exe running: 1",
+         "left something running in the background: notepad.exe running: 0"),
+        ("the program that stays is not named", "the drive says: busy|program notepad.exe|", "the drive says: busy|"),
+        ("the drive is not taken", "the drive says: busy|program notepad.exe|", "the drive says: free|"),
+        ("the next program is not refused", "drive is taken: exit status 5 after 0 seconds", "drive is taken: exit status 0 after 0 seconds"),
+        ("the refusal does not name the program", "Running now: notepad.exe.", "Running now: nothing."),
+        ("the refusal blames the program", "only one can run there at a time.", "ended after 0 second(s), with the code 5."),
+        ("the refusal does not say how to go on", "Run this again with --replace to stop it first", "Try again later"),
+        ("--replace fails", "the same with --replace: exit status 0", "the same with --replace: exit status 5"),
+        ("the program stays after --replace", "after that: notepad.exe running: 0;", "after that: notepad.exe running: 1;"),
+        ("the drive is still taken after --replace", "the drive: free|", "the drive: busy|"),
         ("installer does not open", "installer window running: 1", "installer window running: 0"),
         ("7-Zip does not run", "7-Zip says: 7-Zip 24.09", "7-Zip says: "),
         ("7-Zip window missing", "window program running: 1", "window program running: 0"),
@@ -4141,6 +4157,16 @@ sandbox leaks: not seen: a .exe program and a private file: could not read it
 no window: a .exe program with a window (Notepad) did not start
 no hook: the system does not hand a started-directly Windows program to open-app (the hook for programs started di
 direct start does not run: a Windows program with its execute mark set did not start when it was started directly (no word from open
+nothing stays in the background: the test could not leave a program running in the background of the .exe drive (a program left something 
+the program that stays is not named: the program that looks into the .exe drive did not name the program that stays (the drive says: busy|)
+the drive is not taken: the program that looks into the .exe drive did not name the program that stays (the drive says: free|)
+the next program is not refused: a program opened while another one stays in the drive was not refused in words that name it (the next pro
+the refusal does not name the program: a program opened while another one stays in the drive was not refused in words that name it (the next pro
+the refusal blames the program: a program opened while another one stays in the drive was not refused in words that name it (the next pro
+the refusal does not say how to go on: a program opened while another one stays in the drive was not refused in words that name it (the next pro
+--replace fails: --replace did not stop the program that stays and open the next one (the same with --replace: exit status
+the program stays after --replace: after --replace the program that stays was still running, or the drive still taken (after that: notepad.e
+the drive is still taken after --replace: after --replace the program that stays was still running, or the drive still taken (after that: notepad.e
 installer does not open: the 7-Zip installer (a program from outside) did not open
 7-Zip does not run: 7-Zip, installed by its own installer, did not run
 7-Zip window missing: 7-Zip's window program did not start
@@ -4194,7 +4220,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 47" "$got"
+nothing: 48" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 
