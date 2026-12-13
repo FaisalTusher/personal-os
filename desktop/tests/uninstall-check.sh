@@ -8,13 +8,18 @@
 # does the same on a throw-away Debian 13 with the real Wine of the layer, in a few minutes, and says what it finds at each
 # step, so that a failure can be looked into at once.
 #
-# Three ways are tried, each on the same drive:
-#   plain         the uninstaller of the test takes its entry out of the registry with "reg delete", as it stands
-#   both-views    the same for both views of the registry (/reg:64 and /reg:32), as an uninstaller made for a 32-bit or a
-#                 64-bit Windows does for the entry of its own program
-#   persistent    as "plain", while Wine's background service is kept running on purpose (wineserver -p), as it is when a
+# Four things are tried, each on the same drive:
+#   plain         the uninstaller of the test takes its entry out of the registry with "reg delete", as it stands. Said, not
+#                 judged: the test registers its entry with the 32-bit "cmd" that "wine cmd" starts (the 32-bit view of the
+#                 registry, Wow6432Node), while Wine's uninstaller starts the uninstall command with its own 64-bit "cmd", so a
+#                 plain "reg delete" looks in the 64-bit view and finds nothing. That is what the boot test of the image met
+#                 first. A real uninstaller takes its entry out of the view that it wrote it into.
+#   both-views    the same for both views of the registry (/reg:64 and /reg:32). Judged: the program has to be gone from the list.
+#   persistent    as "both-views", while Wine's background service is kept running on purpose (wineserver -p), as it is when a
 #                 program that was started before is still running in the drive: the service writes its registry files only
-#                 now and then (every 30 seconds) and when it ends, so the list shows the program for a while
+#                 now and then (every 30 seconds) and when it ends, so the list shows the program for a while. Said, not judged.
+#   7-Zip         a real program: its installer is run quietly, its uninstall command is made quiet too (nobody is here to press
+#                 the button), and "open-app --uninstall 7-Zip" has to take it away. Judged (when the installer can be fetched).
 #
 # The container has no user namespaces, so the sandbox cannot be made here: the uninstaller is run without it
 # (--no-sandbox), and the script waits for Wine's service the way the sandbox does (wineserver -w) before it reads the
@@ -23,7 +28,8 @@
 # It changes nothing in the project. It is meant for a container that is thrown away, as administrator, with a network.
 #
 # Usage (inside the container):  sh desktop/tests/uninstall-check.sh [--out DIR]
-# Prints "RESULT NAME: ..." for each way and exits 1 when the program was still in the list after "plain" or "both-views".
+# Prints "RESULT NAME: ..." for each way and exits 1 when the program was still in the list after "both-views" or after 7-Zip's own
+# uninstaller.
 set -u
 
 OUT=/tmp/uninstall-check
@@ -47,7 +53,7 @@ echo "--- the packages of the .exe layer: $PACKAGES"
 # shellcheck disable=SC2086  # the list is words on purpose
 apt-get -o Acquire::Retries=5 install -y --no-install-recommends $PACKAGES >/tmp/layer.log 2>&1 \
   || { echo "install of the layer FAILED"; tail -n 10 /tmp/layer.log | cut -c 1-200; exit 1; }
-apt-get -o Acquire::Retries=5 install -y --no-install-recommends xvfb xauth procps python3 util-linux coreutils >/tmp/tools.log 2>&1 \
+apt-get -o Acquire::Retries=5 install -y --no-install-recommends xvfb xauth procps python3 util-linux coreutils curl ca-certificates >/tmp/tools.log 2>&1 \
   || { echo "install of the tools FAILED"; tail -n 10 /tmp/tools.log | cut -c 1-200; exit 1; }
 SERVICES=
 for f in /usr/lib/wine/wineserver*; do [ -e "$f" ] && SERVICES="$SERVICES ${f##*/}"; done
@@ -124,7 +130,6 @@ reg query "@KEY@" >> C:\boot-test-un.log 2>&1
 echo reg query ended with %errorlevel% >> C:\boot-test-un.log
 exit /b 0
 EOF
-cp "$OUT/plain.bat" "$OUT/persistent.bat"
 sed -e "s|@KEY@|$KEY_SED|g" -e 's/$/\r/' > "$OUT/both-views.bat" <<'EOF'
 @echo off
 echo start >> C:\boot-test-un.log
@@ -144,7 +149,7 @@ ALL_OK=yes
 for variant in plain both-views persistent; do
   echo "--- the way: $variant"
   cp "$OUT/register.bat" "$D/drive_c/boot-test-register.bat"
-  cp "$OUT/$variant.bat" "$D/drive_c/boot-test-uninstall.bat"
+  if [ "$variant" = plain ]; then cp "$OUT/plain.bat" "$D/drive_c/boot-test-uninstall.bat"; else cp "$OUT/both-views.bat" "$D/drive_c/boot-test-uninstall.bat"; fi
   echo "made by the test" > "$D/drive_c/boot-test-mark.txt"
   rm -f "$D/drive_c/boot-test-un.log"
   chown tester "$D/drive_c"/boot-test-*
@@ -172,8 +177,38 @@ for variant in plain both-views persistent; do
   echo "after Wine's service ended: the registry file names the program on $(count "$D/system.reg") line(s) $(in_file)"
   after=$(listed)
   echo "RESULT $variant: the list holds the program afterwards $after time(s) (none is right)"
-  [ "$variant" = persistent ] || [ "$after" = 0 ] || ALL_OK=no
+  [ "$variant" != both-views ] || [ "$after" = 0 ] || ALL_OK=no
 done
 rm -f "$D/drive_c/boot-test-register.bat" "$D/drive_c/boot-test-uninstall.bat" "$D/drive_c/boot-test-mark.txt" "$D/drive_c/boot-test-un.log"
+
+echo "--- a real program: 7-Zip, taken away with its own uninstaller"
+Z=/tmp/7z-setup.exe
+if curl -fsSL --retry 3 --max-time 120 -o "$Z" https://www.7-zip.org/a/7z2409-x64.exe && [ -s "$Z" ]; then
+  chmod 644 "$Z"
+  tw 300 "wine $Z /S" >"$OUT/7zip-install.txt" 2>&1
+  wait_server
+  echo "installed: $(find "$D/drive_c/Program Files/7-Zip" -maxdepth 1 -printf '%f ' 2>/dev/null | cut -c 1-120)"
+  echo "the list: $(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep '^7-Zip|' | cut -c 1-100)"
+  # its uninstall command, made quiet (the unquoted path is found the way Windows finds a program: word by word)
+  sed 's/$/\r/' > "$D/drive_c/quiet-7zip.bat" <<'EOT'
+@echo off
+reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\7-Zip" /v UninstallString /t REG_SZ /d "C:\Program Files\7-Zip\Uninstall.exe /S" /f /reg:64
+EOT
+  chown tester "$D/drive_c/quiet-7zip.bat"
+  tw 120 "wine cmd /c 'C:\\quiet-7zip.bat'" >"$OUT/7zip-quiet.txt" 2>&1
+  wait_server
+  rm -f "$D/drive_c/quiet-7zip.bat"
+  t0=$(date +%s)
+  tw 200 "open-app --no-sandbox --force --uninstall 7-Zip" >"$OUT/7zip-uninstall.txt" 2>&1
+  rc=$?
+  echo "open-app --uninstall 7-Zip: exit status $rc after $(($(date +%s) - t0)) s; says: $(tr '\n' ' ' < "$OUT/7zip-uninstall.txt" | cut -c 1-300)"
+  wait_server
+  echo "its folder afterwards: $([ -d "$D/drive_c/Program Files/7-Zip" ] && echo "still there: $(find "$D/drive_c/Program Files/7-Zip" -maxdepth 1 -printf '%f ' | cut -c 1-120)" || echo gone)"
+  after=$(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep -c '^7-Zip|')
+  echo "RESULT 7-Zip: the list holds the program afterwards $after time(s) (none is right)"
+  [ "$after" = 0 ] || ALL_OK=no
+else
+  echo "RESULT 7-Zip: the installer could not be fetched, so this was not tried"
+fi
 pkill -u tester >/dev/null 2>&1
 [ "$ALL_OK" = yes ]
