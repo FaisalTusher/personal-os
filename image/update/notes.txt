@@ -1,9 +1,31 @@
+- Changed: the battery picture in the taskbar now follows the charge in steps
+  of ten per cent. At 100% it is fully green; with every ten per cent less the
+  green part is a little shorter and a little less green; at 20% and below it
+  is red. The filled part starts at the left side of the battery and ends
+  sooner as the charge goes down. While the charger is connected the picture
+  has a small lightning bolt (charging) or a tick (the charger keeps it at the
+  limit you set), and a charger that is too weak has its own sign.
+- New: "Power off" is in the Start menu, the first entry of the list. It opens
+  the short list of Lock, Log out, Restart and Shut down; nothing is switched
+  off until you pick one of them. Typing "shut down", "restart", "log out" or
+  "lock" in the Start menu finds it too. (The same list is on Ctrl+Alt+Delete
+  and in Settings -> Power.)
+- Changed: the text of the Start menu is smaller (10 points, entries 22 px
+  high) and as big as the text of the taskbar and the windows on every
+  screen. Before, the Start menu measured its text by the dots per inch of
+  the screen, so on a laptop with a sharp screen it came out nearly twice as
+  big as the rest. If you set the sizes yourself in Settings (Look,
+  Launcher), your numbers are kept.
 - New: you can uninstall a PC program. Settings -> Installed apps lists the
   programs that were installed in your .exe drive (name, version, maker,
   size); "Uninstall" asks once, closes nothing without telling you which
   programs would be lost, and runs the program's own uninstaller. Parts of
   the layer itself and updates of other programs are not listed. From a
   terminal: open-app --uninstall NAME.
+- Fixed: a PC program that was taken away could still be listed under
+  Installed apps. Some programs remove their folder and leave a note behind
+  in the drive's list of programs. A program whose uninstaller is not there
+  any more is not listed now.
 - Fixed: you could not open many PC programs at the same time. A program that
   you opened while another one was still starting was turned away at once
   ("ended after 0 second(s), with the code 5"), and so were most of the rest

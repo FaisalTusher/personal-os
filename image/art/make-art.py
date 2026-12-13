@@ -56,18 +56,30 @@ def tile(a, b, glyph, gradient=None):
             '<defs>%s</defs><rect x="8" y="8" width="112" height="112" rx="30" fill="url(#g)"/>%s</svg>' % (gradient, glyph))
 
 
+# The battery: the outline (light), and in it the charge, a bar from the left that is as long as the charge. See SHELL_BATTERY below.
 BATTERY = '<rect x="3" y="8" width="16" height="8" rx="2.2"/><path d="M21 10.8v2.4"/>'
+BAR_LEFT, BAR_LONG, BAR_TOP, BAR_HIGH = 4.4, 13.2, 9.4, 5.2
+BOLT = "M12.5 9.6 9.1 12.8h2l-1 1.6 3.4-3.2h-2z"
+TICK = '<path d="M8.9 12.1l1.9 1.9 3.9-4" stroke-width="1.5" stroke="%s"/>' % INK
 
 
-def bar(width, colour):
-    """what is in the battery: a bar inside the outline, 11.6 wide when it is full"""
-    return '<rect x="5.2" y="10.2" width="%s" height="3.6" rx="0.8" fill="%s" stroke="none"/>' % (width, colour)
+def charge(level):
+    """what is in the battery: a bar from the left, as long as the level (0 to 100) says, green while there is more than a
+    fifth and red from a fifth down; a thin sliver at 0, so that an empty battery is still seen to be a battery that says so"""
+    width = BAR_LONG * level / 100.0 if level else 0.9
+    return ('<rect x="%s" y="%s" width="%.2f" height="%s" rx="%.2f" fill="%s" stroke="none"/>'
+            % (BAR_LEFT, BAR_TOP, width, BAR_HIGH, min(0.9, width / 2), GOOD if level > 20 else BAD))
 
 
-# a battery that is all one colour (it is being charged, or it is full), and the mark that is cut out of it in the dark of the rail
-BATTERY_SOLID = ('<rect x="3" y="8" width="16" height="8" rx="2.2" fill="%s" stroke="%s"/><path d="M21 10.8v2.4" stroke="%s"/>'
-                 % (GOOD, GOOD, GOOD))
-BOLT = '<path d="M12.4 9.2l-2.8 3.2h3.6l-2.8 3.2" stroke-width="1.5" stroke="%s"/>'
+def mark(level, colour):
+    """the bolt of the charger over the bar: in the colour of the state where it lies over the dark of the battery, and dark
+    where it lies over the bar (the green or the red), so that it is seen on both, even when the picture is as small as a button"""
+    width = BAR_LONG * level / 100.0 if level else 0.9
+    return ('<defs><clipPath id="bar"><rect x="%s" y="%s" width="%.2f" height="%s"/></clipPath></defs>'
+            '<path d="%s" fill="%s" stroke="none"/><path d="%s" fill="%s" stroke="none" clip-path="url(#bar)"/>'
+            % (BAR_LEFT, BAR_TOP, width, BAR_HIGH, BOLT, colour, BOLT, INK))
+
+
 # A dial: what is using the computer (the rail's button and the one at the left of every window's title)
 DIAL = '<path d="M4.6 16.4a8.4 8.4 0 1 1 14.8 0"/><path d="M12 14.2l3.6-4.4"/><circle cx="12" cy="14.6" r="1.1" fill="%s"/>'
 WAVES = '<path d="M3.5 9.5a12.5 12.5 0 0 1 17 0M6.6 12.9a8 8 0 0 1 10.8 0M9.6 16.2a3.6 3.6 0 0 1 4.8 0'
@@ -88,20 +100,7 @@ SHELL = {
     "net-off": line(WAVES + 'M4.5 4.5l15 15"/>', MUTED),
     "vol": line(SPEAKER + 'M15 9.2a4 4 0 0 1 0 5.6M17.6 6.6a7.6 7.6 0 0 1 0 10.8"/>'),
     "vol-muted": line(SPEAKER + 'M15.5 9.5l5 5M20.5 9.5l-5 5"/>', MUTED),
-    "battery": line(BATTERY + bar(8, TEXT)),
-    # on battery: a quarter, a half, three quarters, full; running low (amber) and nearly gone (red)
-    "battery-25": line(BATTERY + bar(2.9, TEXT)),
-    "battery-50": line(BATTERY + bar(5.8, TEXT)),
-    "battery-75": line(BATTERY + bar(8.7, TEXT)),
-    "battery-100": line(BATTERY + bar(11.6, TEXT)),
-    "battery-warn": line(BATTERY + bar(2.9, WARN)),
-    "battery-low": line(BATTERY + bar(2.6, BAD)),
-    # with the charger: charging (green, a bolt), full (green, a tick), connected but nothing goes in (amber outline and bolt),
-    # connected and still going down (red outline and bolt)
-    "battery-charging": line(BATTERY_SOLID + BOLT % INK),
-    "battery-full": line(BATTERY_SOLID + '<path d="M8.6 12.2l2.3 2.3 4.5-4.7" stroke-width="1.6" stroke="%s"/>' % INK),
-    "battery-hold": line(BATTERY + BOLT % WARN, WARN),
-    "battery-weak": line(BATTERY + BOLT % BAD, BAD),
+    # the battery: see below, after this list (a picture for every tenth of the charge, in four kinds)
     "power": line('<path d="M12 3.5v8M7 6.2a8 8 0 1 0 10 0"/>'),
     "settings": line('<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/>'
                      '<circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>'),
@@ -138,6 +137,21 @@ SHELL = {
                      '<path d="M8 14h8"/>'),
     "phone": line('<rect x="7" y="3" width="10" height="18" rx="2.600"/><path d="M10.500 17.800h3"/>'),
 }
+
+# The battery. The outline is light; in it lies the charge, a bar from the left that is as long as the charge, in steps of a
+# tenth: green while there is more than a fifth and red from a fifth down (personal-os-battery gives the same steps, level_of).
+# With the charger a mark lies over the bar: a bolt (charging), a tick (full), or, in an amber outline (connected, and nothing
+# goes in) or a red one (connected, and still going down), a bolt. The names say what is in the picture:
+#   battery-60       on battery, a charge of about 60 percent      battery-chg-60   charging
+#   battery-hold-60  connected, and nothing goes in                battery-weak-60  connected, and still going down
+#   battery-full     connected, and full (a tick on a full bar)    battery          the picture for "no word yet"
+for _level in range(0, 101, 10):
+    SHELL["battery-%d" % _level] = line(BATTERY + charge(_level))
+    SHELL["battery-chg-%d" % _level] = line(BATTERY + charge(_level) + mark(_level, TEXT))
+    SHELL["battery-hold-%d" % _level] = line(BATTERY + charge(_level) + mark(_level, WARN), WARN)
+    SHELL["battery-weak-%d" % _level] = line(BATTERY + charge(_level) + mark(_level, BAD), BAD)
+SHELL["battery-full"] = line(BATTERY + charge(100) + TICK)
+SHELL["battery"] = SHELL["battery-50"]
 
 # The three window buttons: a bar (put away), a ring (full size), a dot (close).
 BUTTONS = {
@@ -179,6 +193,10 @@ APPS = {
                             '<rect x="52" y="22" width="24" height="28" rx="5" fill="none" stroke="#fff" stroke-width="6"/>'
                             '<rect x="58" y="30" width="5" height="9" rx="1.5" fill="#fff"/><rect x="66" y="30" width="5" height="9" rx="1.5" fill="#fff"/>'
                             '<rect x="42" y="50" width="44" height="58" rx="12" fill="#fff"/><circle cx="64" cy="88" r="6" fill="#5b4fd6"/>'),
+    # the power button (Power off in the Start menu): a ring that is open at the top, and a bar standing in the opening
+    "personal-os-power": tile("#ff8f7a", "#d93d5f",
+                              '<path d="M44.700 47a30 30 0 1 0 38.600 0" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
+                              '<path d="M64 30v36" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'),
     # a PC program (what the Start menu shows for a program that was installed in the .exe drive): a window with its three
     # dots, a picture and two lines of words
     "personal-os-pc-program": tile("#ff918c", "#d3427c",

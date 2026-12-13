@@ -127,5 +127,13 @@
     <keybind key="A-F3">
       <action name="Execute"><command>fuzzel</command></action>
     </keybind>
+    <!-- Ctrl + W closes the window that you are working in, whatever program it is. A program that has
+         unsaved work asks first, as it does for the close button. The key does not reach the program, so a
+         terminal no longer deletes a word with it (Alt + Backspace does that), and a web browser closes its
+         whole window and not only the tab (Ctrl + F4 closes a tab). To have the key back for the programs,
+         delete the three lines below and choose "Reload settings". -->
+    <keybind key="C-w">
+      <action name="Close" />
+    </keybind>
   </keyboard>
 </labwc_config>

@@ -2655,7 +2655,7 @@ while read -r c; do
 done < "$T/desktop-programs"
 check desktop-shortcut-programs-exist "" "$missing"
 check desktop-sound-keys-are-ours 0 "$(grep -c '<command>.*\(amixer\|bemenu\)' "$OV/etc/skel/.config/labwc/rc.xml" | tr -d ' ')"
-for key in XF86_AudioRaiseVolume XF86_AudioLowerVolume XF86_AudioMute XF86_MonBrightnessUp XF86_MonBrightnessDown C-A-Delete; do
+for key in XF86_AudioRaiseVolume XF86_AudioLowerVolume XF86_AudioMute XF86_MonBrightnessUp XF86_MonBrightnessDown C-A-Delete C-w; do
   check "desktop-key-$key" 1 "$(grep -c "<keybind key=\"$key\">" "$OV/etc/skel/.config/labwc/rc.xml")"
 done
 # The rail the way it comes is a bar along the bottom of the screen, as a taskbar is: no width of its own (it takes the screen's),

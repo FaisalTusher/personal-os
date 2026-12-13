@@ -393,9 +393,10 @@ launcher_say() {
   else printf 'launcher  %-34s WRONG: wanted %s, got %s\n' "$1" "$2" "$3"; BAD=$((BAD + 1)); fi
 }
 
-# launcher_check NAME HOME: the Start menu, with the real launcher. Four pictures of the same screen: nothing open; the
+# launcher_check NAME HOME: the Start menu, with the real launcher. Pictures of the same screen: nothing open; the
 # launcher as it was before version 0.2.6 (written out here: a big window in the middle); the launcher as the look
-# makes it now (the file in HOME); the short list of the power button. layout-probe.py says what the pictures show.
+# makes it now (the file in HOME); the same with the real "Power off" entry among 14 other programs (it has to be the
+# first of the list); the short list of the power button. layout-probe.py says what the pictures show.
 launcher_check() {
   _v=$1; _home=$2
   if ! command -v fuzzel >/dev/null 2>&1; then echo "launcher  fuzzel is not installed here"; BAD=$((BAD + 1)); return; fi
@@ -413,6 +414,24 @@ launcher_check() {
   while [ "$_n" -le 14 ]; do
     printf '[Desktop Entry]\nType=Application\nName=Test program %02d\nExec=true\n' "$_n" > "$_apps/applications/test-$_n.desktop"
     _n=$((_n + 1))
+  done
+  # a list in which the entry "Power off" (the real file of the project, as it is) has to be the first: it is put among 14 programs
+  # whose names begin with "Aaa", which come before it when the list is sorted by name; if the launcher did not keep the space
+  # that its name begins with, "Power off" would be the last of the 15, out of sight, and the first row would be a program
+  _apps_first=$SCRATCH/launcher-apps-first
+  rm -rf "$_apps_first"; mkdir -p "$_apps_first/applications"
+  _n=1
+  while [ "$_n" -le 14 ]; do
+    printf '[Desktop Entry]\nType=Application\nName=Aaa test program %02d\nExec=true\n' "$_n" > "$_apps_first/applications/aaa-$_n.desktop"
+    _n=$((_n + 1))
+  done
+  cp "$REPO/desktop/data/personal-os-power.desktop" "$_apps_first/applications/personal-os-power.desktop"
+  # its picture (the red one) is in the icon folders of the image; the container has no such folders, so they are put next to the list
+  for _icon in "$REPO"/image/config/includes.chroot/usr/share/icons/hicolor/*/apps/personal-os-power.png; do
+    [ -f "$_icon" ] || continue
+    _size=${_icon%/apps/*}; _size=${_size##*/}
+    mkdir -p "$_apps_first/icons/hicolor/$_size/apps"
+    cp "$_icon" "$_apps_first/icons/hicolor/$_size/apps/personal-os-power.png"
   done
   # the launcher of before: in the middle, 40 letters wide, 8 entries, text of 13 points, an entry of 30 points
   # (that is how the launcher reads the number: 40 pixels)
@@ -442,10 +461,11 @@ width=2
 radius=18
 EOT
   grim "$OUT/$_v-launcher-before.png" 2>/dev/null
-  for _case in old new power; do
+  for _case in old new first power; do
     case $_case in
       old)   XDG_DATA_DIRS="$_apps:/usr/share" fuzzel --config="$_old" >"$OUT/launcher-$_case.log" 2>&1 & ;;
       new)   XDG_DATA_DIRS="$_apps:/usr/share" fuzzel --config="$_ini" >"$OUT/launcher-$_case.log" 2>&1 & ;;
+      first) XDG_DATA_DIRS="$_apps_first:/usr/share" fuzzel --config="$_ini" >"$OUT/launcher-$_case.log" 2>&1 & ;;
       power) printf 'Lock\nLog out\nRestart\nShut down\n' | XDG_DATA_DIRS="$_apps:/usr/share" fuzzel --config="$_ini" --dmenu --lines 4 --width 18 --prompt '' --anchor center >"$OUT/launcher-$_case.log" 2>&1 & ;;
     esac
     _fz=$!
@@ -455,11 +475,11 @@ EOT
     sleep 2
   done
   "$MEASURE_PYTHON" "$PROBE" launcher "$OUT/$_v-launcher-before.png" "$OUT/$_v-launcher-old.png" "$OUT/$_v-launcher-new.png" \
-    "$OUT/$_v-launcher-power.png" > "$OUT/launcher-measure.txt" 2>&1
+    "$OUT/$_v-launcher-power.png" "$OUT/$_v-launcher-first.png" "$_ini" > "$OUT/launcher-measure.txt" 2>&1
   _rc=$?
   cat "$OUT/launcher-measure.txt"
   if [ "$_rc" -ne 0 ]; then BAD=$((BAD + 1)); fi
-  for _case in old new power; do
+  for _case in old new first power; do
     echo "launcher  what the launcher said ($_case): $(head -n 3 "$OUT/launcher-$_case.log" | tr '\n' '|' | cut -c 1-300)"
   done
 }

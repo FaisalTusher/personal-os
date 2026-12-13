@@ -174,8 +174,28 @@ def minutes_of(battery, state):
 
 
 def level_of(percent):
-    """the picture of the battery that comes closest: a quarter, a half, three quarters, full"""
-    return 25 if percent < 38 else 50 if percent < 63 else 75 if percent < 88 else 100
+    """the step of the battery's picture that comes closest: 0, 10, 20 ... 100, a tenth of the charge from one to the next.
+    The picture is red up to a fifth (LOW, the first warning) and green above it, so a step of 20 or less is a charge of 20
+    or less, and a charge above 20 is never drawn as red: 21 to 24 percent are the step of 30."""
+    if percent <= LOW:
+        return 10 * ((percent + 5) // 10)
+    return max(30, 10 * ((percent + 5) // 10))
+
+
+def picture_of(state, percent):
+    """the name of the picture (in the rail's folder of pictures) for a state and a charge: how much is in the battery is
+    the step (level_of), and what the charger does is the kind: charging (a bolt), connected and nothing goes in (amber,
+    a bolt), connected and still going down (red, a bolt), full (a tick); on battery, and when it is not known, the bar only"""
+    level = level_of(percent)
+    if state == "full":
+        return "battery-full"
+    if state == "charging":
+        return "battery-chg-%d" % level
+    if state in ("hold", "plugged"):
+        return "battery-hold-%d" % level
+    if state == "weak":
+        return "battery-weak-%d" % level
+    return "battery-%d" % level
 
 
 def low_level(facts):
@@ -352,13 +372,8 @@ def refresh_rail():
 
 
 def icon_of(facts):
-    """the name of the picture (in the rail's folder of pictures) that goes with the state"""
-    state = facts["state"]
-    if state == "discharging":
-        level = low_level(facts)
-        return "battery-low" if level in (VERY_LOW, EMPTY_SOON) else "battery-warn" if level == LOW else "battery-%d" % level_of(facts["percent"])
-    return {"charging": "battery-charging", "full": "battery-full", "hold": "battery-hold", "weak": "battery-weak",
-            "plugged": "battery-hold"}.get(state, "battery")
+    """the name of the picture (in the rail's folder of pictures) that goes with the state and the charge"""
+    return picture_of(facts["state"], facts["percent"])
 
 
 def plug_notice(facts):
@@ -366,25 +381,26 @@ def plug_notice(facts):
     had its moment to say what it does with it"""
     state, percent, detail = facts["state"], facts["percent"], facts["detail"]
     if state == "charging":
-        return "Charging", ("%d%%. %s" % (percent, detail)).strip(), "battery-charging", False
+        return "Charging", ("%d%%. %s" % (percent, detail)).strip(), icon_of(facts), False
     if state == "full":
-        return "Fully charged", "%d%%. You can take the charger out." % percent, "battery-full", False
+        return "Fully charged", "%d%%. You can take the charger out." % percent, icon_of(facts), False
     if state == "hold":
-        return "Plugged in, but not charging", "%d%%. %s" % (percent, detail), "battery-hold", False
+        return "Plugged in, but not charging", "%d%%. %s" % (percent, detail), icon_of(facts), False
     if state == "weak":
         return ("The charger is connected, but the battery is not charging",
-                "%d%% and still going down. %s" % (percent, detail), "battery-weak", True)
+                "%d%% and still going down. %s" % (percent, detail), icon_of(facts), True)
     if state == "plugged":
-        return "Plugged in", "%d%%. %s" % (percent, detail), "battery-hold", False
+        return "Plugged in", "%d%%. %s" % (percent, detail), icon_of(facts), False
     return "Charger taken out", ("On battery: %d%%. %s" % (percent, detail)).strip(), icon_of(facts), False
 
 
 def low_notice(level, percent):
+    picture = picture_of("discharging", percent)
     if level == LOW:
-        return "Battery low", "%d%% left. Plug in the charger soon." % percent, "battery-warn", False
+        return "Battery low", "%d%% left. Plug in the charger soon." % percent, picture, False
     if level == VERY_LOW:
-        return "Battery very low", "%d%% left. Plug in the charger now, or save your work." % percent, "battery-low", True
-    return "Battery almost empty", "%d%% left. Save your work: the computer will switch off soon." % percent, "battery-low", True
+        return "Battery very low", "%d%% left. Plug in the charger now, or save your work." % percent, picture, True
+    return "Battery almost empty", "%d%% left. Save your work: the computer will switch off soon." % percent, picture, True
 
 
 def settled(facts):

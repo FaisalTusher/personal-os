@@ -92,7 +92,7 @@ def rows(widget):
 
 def say(**facts):
     base = {"present": True, "percent": 57, "words": "Charging", "detail": "About 1 h 20 min until full.", "summary": "Charging: 57%.",
-            "time": "1 h 20 min", "icon": "battery-charging", "health": None, "limit": None, "state": "charging"}
+            "time": "1 h 20 min", "icon": "battery-chg-50", "health": None, "limit": None, "state": "charging"}
     base.update(facts)
     tmp = answer + ".new"
     with open(tmp, "w") as handle:
@@ -156,7 +156,7 @@ check("no-other-systems-name-on-the-page", [], [w for w in shown if OTHER_SYSTEM
 check("the-card-has-a-picture", True, any(isinstance(part, Gtk.Image) and part.get_pixbuf() is not None for part in walk(rows(page)[0])))
 check("there-is-one-timer", True, app.power_timer is not None)
 parts = app.power_parts
-check("the-picture-shown-is-the-charging-one", "battery-charging", parts["icon"])
+check("the-picture-shown-is-the-charging-one", "battery-chg-50", parts["icon"])
 
 # it follows the battery while the page is open
 say(percent=100, words="Fully charged", detail="The charger is connected.", icon="battery-full", health=91, limit=80)
@@ -185,7 +185,7 @@ check("nonsense-leaves-the-card-as-it-was", True, "On battery" in shown and "Abo
 # leaving the page ends the timer, coming back makes one
 select("about")
 check("leaving-ends-the-timer", None, app.power_timer)
-say(percent=12, words="On battery", detail="About 25 min left. Plug in the charger soon.", icon="battery-warn")
+say(percent=12, words="On battery", detail="About 25 min left. Plug in the charger soon.", icon="battery-20")
 select("power")
 check("coming-back-shows-what-it-is-now", True, "12%" in words(app.page_boxes["power"]))
 check("coming-back-has-one-timer", True, app.power_timer is not None)

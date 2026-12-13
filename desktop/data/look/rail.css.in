@@ -16,7 +16,7 @@ window#waybar { @_window_style@ }
   padding: @_capsule_padding@;
 }
 #custom-orb, #custom-files, #custom-web, #custom-terminal, #custom-power, #custom-settings,
-#network, #pulseaudio, #battery, #custom-battery, #memory, #custom-updates {
+#network, #pulseaudio, #custom-battery, #memory, #custom-updates {
   min-width: @rail.button:px@;
   min-height: @rail.button:px@;
   margin: @_button_margin@;
@@ -35,7 +35,7 @@ window#waybar { @_window_style@ }
 #custom-power { background-image: url("@_icons@/power.png"); }
 #custom-settings { background-image: url("@_icons@/settings.png"); background-size: @_icon_small@px; @_small_dims@ }
 #custom-files:hover, #custom-web:hover, #custom-terminal:hover, #custom-power:hover, #custom-settings:hover,
-#network:hover, #pulseaudio:hover, #battery:hover, #custom-battery:hover, #memory:hover, #custom-updates:hover { background-color: @rail.hover@; }
+#network:hover, #pulseaudio:hover, #custom-battery:hover, #memory:hover, #custom-updates:hover { background-color: @rail.hover@; }
 #taskbar { @_taskbar_edge@ }
 #taskbar button { min-width: @rail.button:px@; min-height: @rail.button:px@; margin: @_button_margin@; padding: 0; border-radius: @_button_radius@px; background: transparent; box-shadow: none; transition: @_transition@; }
 #taskbar button:hover { background: @rail.hover@; }
@@ -49,24 +49,58 @@ window#waybar { @_window_style@ }
 #memory { background-size: @_icon_small@px; @_small_dims@ background-image: url("@_icons@/dial.png"); }
 #memory.tight { background-image: url("@_icons@/dial-tight.png"); }
 #memory.full { background-image: url("@_icons@/dial-full.png"); }
-#battery { background-size: @rail.icon:px@; @_small_dims@ background-image: url("@_icons@/battery.png"); }
-#battery.charging, #battery.plugged { background-image: url("@_icons@/battery-charging.png"); }
-#battery.warning:not(.charging), #battery.critical:not(.charging) { background-image: url("@_icons@/battery-low.png"); }
-/* The battery: personal-os-battery gives the button its classes. On battery it is a quarter, a half, three quarters or full,
-   amber when it is getting low and red when it is nearly gone; with the charger it is green with a bolt (charging) or a tick
-   (full), amber with a bolt (connected, and nothing goes in) or red with a bolt (connected, and still going down). On a
-   computer without a battery the program says nothing and the button is not there. */
+/* The battery: personal-os-battery gives the button its classes, the state (discharging, charging, full, hold, weak, plugged,
+   unknown) and the step of the charge (lvl-0, lvl-10 ... lvl-100). The picture shows how much is in the battery, in steps of a
+   tenth: a bar from the left that is green and shorter and shorter, and red from a fifth down. With the charger a bolt lies
+   over it (charging) or a tick (full); the outline is amber with a bolt when it is connected and nothing goes in, and red with
+   a bolt when it is connected and the battery is still going down. On a computer without a battery the program says nothing
+   and the button is not there. */
 #custom-battery { background-size: @rail.icon:px@; @_small_dims@ background-image: url("@_icons@/battery.png"); }
-#custom-battery.lvl-25 { background-image: url("@_icons@/battery-25.png"); }
+#custom-battery.lvl-0 { background-image: url("@_icons@/battery-0.png"); }
+#custom-battery.lvl-10 { background-image: url("@_icons@/battery-10.png"); }
+#custom-battery.lvl-20 { background-image: url("@_icons@/battery-20.png"); }
+#custom-battery.lvl-30 { background-image: url("@_icons@/battery-30.png"); }
+#custom-battery.lvl-40 { background-image: url("@_icons@/battery-40.png"); }
 #custom-battery.lvl-50 { background-image: url("@_icons@/battery-50.png"); }
-#custom-battery.lvl-75 { background-image: url("@_icons@/battery-75.png"); }
+#custom-battery.lvl-60 { background-image: url("@_icons@/battery-60.png"); }
+#custom-battery.lvl-70 { background-image: url("@_icons@/battery-70.png"); }
+#custom-battery.lvl-80 { background-image: url("@_icons@/battery-80.png"); }
+#custom-battery.lvl-90 { background-image: url("@_icons@/battery-90.png"); }
 #custom-battery.lvl-100 { background-image: url("@_icons@/battery-100.png"); }
-#custom-battery.warning { background-image: url("@_icons@/battery-warn.png"); }
-#custom-battery.critical { background-image: url("@_icons@/battery-low.png"); }
-#custom-battery.charging { background-image: url("@_icons@/battery-charging.png"); }
+#custom-battery.charging.lvl-0 { background-image: url("@_icons@/battery-chg-0.png"); }
+#custom-battery.charging.lvl-10 { background-image: url("@_icons@/battery-chg-10.png"); }
+#custom-battery.charging.lvl-20 { background-image: url("@_icons@/battery-chg-20.png"); }
+#custom-battery.charging.lvl-30 { background-image: url("@_icons@/battery-chg-30.png"); }
+#custom-battery.charging.lvl-40 { background-image: url("@_icons@/battery-chg-40.png"); }
+#custom-battery.charging.lvl-50 { background-image: url("@_icons@/battery-chg-50.png"); }
+#custom-battery.charging.lvl-60 { background-image: url("@_icons@/battery-chg-60.png"); }
+#custom-battery.charging.lvl-70 { background-image: url("@_icons@/battery-chg-70.png"); }
+#custom-battery.charging.lvl-80 { background-image: url("@_icons@/battery-chg-80.png"); }
+#custom-battery.charging.lvl-90 { background-image: url("@_icons@/battery-chg-90.png"); }
+#custom-battery.charging.lvl-100 { background-image: url("@_icons@/battery-chg-100.png"); }
+#custom-battery.hold.lvl-0, #custom-battery.plugged.lvl-0 { background-image: url("@_icons@/battery-hold-0.png"); }
+#custom-battery.hold.lvl-10, #custom-battery.plugged.lvl-10 { background-image: url("@_icons@/battery-hold-10.png"); }
+#custom-battery.hold.lvl-20, #custom-battery.plugged.lvl-20 { background-image: url("@_icons@/battery-hold-20.png"); }
+#custom-battery.hold.lvl-30, #custom-battery.plugged.lvl-30 { background-image: url("@_icons@/battery-hold-30.png"); }
+#custom-battery.hold.lvl-40, #custom-battery.plugged.lvl-40 { background-image: url("@_icons@/battery-hold-40.png"); }
+#custom-battery.hold.lvl-50, #custom-battery.plugged.lvl-50 { background-image: url("@_icons@/battery-hold-50.png"); }
+#custom-battery.hold.lvl-60, #custom-battery.plugged.lvl-60 { background-image: url("@_icons@/battery-hold-60.png"); }
+#custom-battery.hold.lvl-70, #custom-battery.plugged.lvl-70 { background-image: url("@_icons@/battery-hold-70.png"); }
+#custom-battery.hold.lvl-80, #custom-battery.plugged.lvl-80 { background-image: url("@_icons@/battery-hold-80.png"); }
+#custom-battery.hold.lvl-90, #custom-battery.plugged.lvl-90 { background-image: url("@_icons@/battery-hold-90.png"); }
+#custom-battery.hold.lvl-100, #custom-battery.plugged.lvl-100 { background-image: url("@_icons@/battery-hold-100.png"); }
+#custom-battery.weak.lvl-0 { background-image: url("@_icons@/battery-weak-0.png"); }
+#custom-battery.weak.lvl-10 { background-image: url("@_icons@/battery-weak-10.png"); }
+#custom-battery.weak.lvl-20 { background-image: url("@_icons@/battery-weak-20.png"); }
+#custom-battery.weak.lvl-30 { background-image: url("@_icons@/battery-weak-30.png"); }
+#custom-battery.weak.lvl-40 { background-image: url("@_icons@/battery-weak-40.png"); }
+#custom-battery.weak.lvl-50 { background-image: url("@_icons@/battery-weak-50.png"); }
+#custom-battery.weak.lvl-60 { background-image: url("@_icons@/battery-weak-60.png"); }
+#custom-battery.weak.lvl-70 { background-image: url("@_icons@/battery-weak-70.png"); }
+#custom-battery.weak.lvl-80 { background-image: url("@_icons@/battery-weak-80.png"); }
+#custom-battery.weak.lvl-90 { background-image: url("@_icons@/battery-weak-90.png"); }
+#custom-battery.weak.lvl-100 { background-image: url("@_icons@/battery-weak-100.png"); }
 #custom-battery.full { background-image: url("@_icons@/battery-full.png"); }
-#custom-battery.hold, #custom-battery.plugged { background-image: url("@_icons@/battery-hold.png"); }
-#custom-battery.weak { background-image: url("@_icons@/battery-weak.png"); }
 #custom-battery.none { background-image: none; background-color: transparent; min-width: 0; min-height: 0; margin: 0; padding: 0; }
 /* Updates: a mark that is there only when something is ready (the panel hides the module while the update
    program's text is empty, which is what "hide-empty-text" in its settings says), and another when a

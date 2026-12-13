@@ -14,10 +14,12 @@ for f in personal-os-desktop personal-os-settings personal-os-look personal-os-m
          personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
+# the short list that "Power off" in the Start menu opens
+[ -x /usr/local/bin/personal-os-power ] || stop "/usr/local/bin/personal-os-power is missing or cannot run."
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
          /etc/personal-os/apps.conf /usr/lib/personal-os/patient-desktop.so \
          /usr/share/applications/personal-os-settings.desktop /usr/share/applications/personal-os-wallpaper.desktop \
-         /usr/share/applications/personal-os-usb.desktop \
+         /usr/share/applications/personal-os-usb.desktop /usr/share/applications/personal-os-power.desktop \
          /usr/share/personal-os/mark.png /usr/share/personal-os/wallpapers/index.txt; do
   [ -s "$f" ] || stop "$f is not in the image."
 done
@@ -59,8 +61,13 @@ case $_bluetooth in
   *'"reason": "not-installed"'*) stop "the Bluetooth service (package bluez) is not where the Bluetooth program looks for it." ;;
 esac
 # ... and the pictures it names: a state of the battery with no picture would leave the rail's button empty.
-for f in battery battery-25 battery-50 battery-75 battery-100 battery-warn battery-low battery-charging battery-full battery-hold battery-weak mouse bluetooth headphones keyboard phone; do
+for f in battery battery-full mouse bluetooth headphones keyboard phone; do
   [ -s "/usr/share/personal-os/shell/$f.png" ] || stop "the picture $f.png is not in the image."
+done
+for l in 0 10 20 30 40 50 60 70 80 90 100; do
+  for f in "battery-$l" "battery-chg-$l" "battery-hold-$l" "battery-weak-$l"; do
+    [ -s "/usr/share/personal-os/shell/$f.png" ] || stop "the picture $f.png is not in the image."
+  done
 done
 # What may write a stick is a polkit action that always asks for the password (see the audit's check of the actions).
 grep -q 'org.personal-os.usb-write' /usr/share/polkit-1/actions/org.personal-os.policy ||

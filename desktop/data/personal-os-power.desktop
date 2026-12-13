@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+# The name begins with a space on purpose: the Start menu lists its entries by name, and the space keeps this one at the top of the
+# list, where it can be seen without scrolling. (A space in front of a name is not shown as anything but a little room.)
+Name= Power off
+GenericName=Shut down, restart, log out, lock
+Comment=Lock the screen, log out, restart or shut down
+Exec=personal-os-power
+Icon=personal-os-power
+Terminal=false
+Categories=System;
+Keywords=power;shutdown;shut down;turn off;switch off;restart;reboot;log out;logout;sign out;lock;
