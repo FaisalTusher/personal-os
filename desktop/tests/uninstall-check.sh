@@ -183,44 +183,38 @@ rm -f "$D/drive_c/boot-test-register.bat" "$D/drive_c/boot-test-uninstall.bat" "
 
 echo "--- a real program: 7-Zip, taken away with its own uninstaller"
 Z=/tmp/7z-setup.exe
-# seven_zip WAY: installs 7-Zip quietly, makes its uninstall command quiet (nobody is here to press the button) the way WAY says,
-# takes it away with "open-app --uninstall 7-Zip", and says what is left. WAY is "quoted" (the command as 7-Zip writes its quiet
-# one: the path in quotes, then /S) or "unquoted" (the path without quotes and /S after it, which Windows runs by trying the path
-# word by word). -> the number of times the list holds the program afterwards
+# its_command: the uninstall command of 7-Zip as the registry file holds it (the file is written when Wine's service ends)
+its_command() { grep -a -A 12 -F 'CurrentVersion\\Uninstall\\7-Zip]' "$D/system.reg" 2>/dev/null | grep -a '"UninstallString"=' | head -n 1 | cut -c 1-120; }
+# seven_zip WAY: installs 7-Zip quietly, makes its uninstall command quiet (nobody is here to press a button) the way WAY says,
+# takes it away with "open-app --uninstall 7-Zip", and says what is left. WAY is "quoted" (the command as 7-Zip itself writes
+# its quiet one: the path in quotes, then /S) or "unquoted" (the path without quotes and /S after it, which Windows runs by
+# trying the path word by word, and which the program then reads its own command line from). -> SEVEN_LEFT, the number of
+# times the list holds the program afterwards
 seven_zip() {
   tw 300 "wine $Z /S" >"$OUT/7zip-install-$1.txt" 2>&1
   wait_server
   echo "installed: $(find "$D/drive_c/Program Files/7-Zip" -maxdepth 1 -printf '%f ' 2>/dev/null | cut -c 1-100); the list: $(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep '^7-Zip|' | cut -c 1-100)"
   if [ "$1" = quoted ]; then
-    sed 's/$/\r/' > "$D/drive_c/quiet-7zip.reg" <<'EOT'
-Windows Registry Editor Version 5.00
-
-[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall\7-Zip]
-"UninstallString"="\"C:\\Program Files\\7-Zip\\Uninstall.exe\" /S"
-
-EOT
+    _cmd='\"C:\Program Files\7-Zip\Uninstall.exe\" /S'
   else
-    sed 's/$/\r/' > "$D/drive_c/quiet-7zip.reg" <<'EOT'
-Windows Registry Editor Version 5.00
-
-[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall\7-Zip]
-"UninstallString"="C:\\Program Files\\7-Zip\\Uninstall.exe /S"
-
-EOT
+    _cmd='C:\Program Files\7-Zip\Uninstall.exe /S'
   fi
-  chown tester "$D/drive_c/quiet-7zip.reg"
-  tw 120 "wine regedit /S 'C:\\quiet-7zip.reg'" >"$OUT/7zip-quiet-$1.txt" 2>&1
+  printf '@echo off\r\nreg add "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\7-Zip" /v UninstallString /t REG_SZ /d "%s" /f /reg:64\r\n' "$_cmd" > "$D/drive_c/quiet-7zip.bat"
+  chown tester "$D/drive_c/quiet-7zip.bat"
+  tw 120 "wine cmd /c 'C:\\quiet-7zip.bat'" >"$OUT/7zip-quiet-$1.txt" 2>&1
   wait_server
-  rm -f "$D/drive_c/quiet-7zip.reg"
-  echo "its command now: $(grep -a '"UninstallString"=' "$D/system.reg" | grep -a -i 'uninstall.exe' | head -n 1 | cut -c 1-120)"
+  rm -f "$D/drive_c/quiet-7zip.bat"
+  echo "its command now: $(its_command)"
   t0=$(date +%s)
   tw 200 "open-app --no-sandbox --force --uninstall 7-Zip" >"$OUT/7zip-uninstall-$1.txt" 2>&1
   rc=$?
   echo "open-app --uninstall 7-Zip: exit status $rc after $(($(date +%s) - t0)) s; says: $(tr '\n' ' ' < "$OUT/7zip-uninstall-$1.txt" | cut -c 1-300)"
+  echo "right after it: programs of the drive still running: $(pgrep -af -i 'Uninstall|Au_|nsu|7-Zip' | cut -c 1-100 | head -n 4 | tr '\n' ';')"
+  echo "right after it, in Wine's service: $(tw 60 'wine reg query "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\7-Zip" /v DisplayName /reg:64' 2>&1 | grep -v '^$' | head -n 2 | cut -c 1-100 | tr '\n' ';')"
   wait_server
   echo "its folder afterwards: $([ -d "$D/drive_c/Program Files/7-Zip" ] && echo "still there: $(find "$D/drive_c/Program Files/7-Zip" -maxdepth 1 -printf '%f ' | cut -c 1-120)" || echo gone)"
   SEVEN_LEFT=$(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep -c '^7-Zip|')
-  echo "what is left of it in the registry file: $(grep -n -i '7-zip' "$D/system.reg" 2>/dev/null | head -n 8 | cut -c 1-110 | tr '\n' ';')"
+  echo "its command in the registry file: $(its_command); the file names 7-Zip on $(grep -a -c -i '7-zip' "$D/system.reg" 2>/dev/null) line(s)"
 }
 if curl -fsSL --retry 3 --max-time 120 -o "$Z" https://www.7-zip.org/a/7z2409-x64.exe && [ -s "$Z" ]; then
   chmod 644 "$Z"
