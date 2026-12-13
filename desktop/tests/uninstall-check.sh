@@ -207,6 +207,19 @@ EOT
   after=$(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep -c '^7-Zip|')
   echo "RESULT 7-Zip: the list holds the program afterwards $after time(s) (none is right)"
   [ "$after" = 0 ] || ALL_OK=no
+  echo "what is left of it in the registry files: system.reg: $(grep -n -i '7-zip' "$D/system.reg" 2>/dev/null | head -n 12 | cut -c 1-150 | tr '\n' ';')"
+  echo "                                         user.reg: $(grep -n -i '7-zip' "$D/user.reg" 2>/dev/null | head -n 12 | cut -c 1-150 | tr '\n' ';')"
+  # again, with the program's uninstaller started by hand (not through Wine's uninstaller), and with what it asks of the registry
+  echo "--- 7-Zip again: its own uninstaller started by hand, and what it does to the registry"
+  tw 300 "wine $Z /S" >"$OUT/7zip-install2.txt" 2>&1
+  wait_server
+  echo "installed again: $(find "$D/drive_c/Program Files/7-Zip" -maxdepth 1 -printf '%f ' 2>/dev/null | cut -c 1-60); the registry file names it on $(grep -c -i '7-zip' "$D/system.reg") line(s)"
+  su tester -c ". $OUT/env.sh; WINEDEBUG=+reg timeout 120 wine 'C:\\Program Files\\7-Zip\\Uninstall.exe' /S" >"$OUT/7zip-uninstall-trace.txt" 2>&1
+  wait_server
+  echo "what it did to keys with its name (from Wine's trace; $(wc -l < "$OUT/7zip-uninstall-trace.txt") lines):"
+  grep -i '7-zip' "$OUT/7zip-uninstall-trace.txt" | grep -i -E 'delete|DeleteKey|NtDeleteKey|create|open' | sed 's/^[^ ]* *//' | cut -c 1-180 | head -n 30
+  echo "after that: its folder: $([ -d "$D/drive_c/Program Files/7-Zip" ] && echo still there || echo gone); the list holds it $(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep -c '^7-Zip|') time(s); the registry file names it on $(grep -c -i '7-zip' "$D/system.reg") line(s)"
+  grep -n -i '7-zip' "$D/system.reg" 2>/dev/null | head -n 8 | cut -c 1-170
 else
   echo "RESULT 7-Zip: the installer could not be fetched, so this was not tried"
 fi
