@@ -352,6 +352,100 @@ esac
 # no wineserver in the sandbox (Wine not installed): the program still runs
 check wait-without-wineserver 3 "$(code "$SB" --wineprefix "$T/drive-wait" -- sh -c 'exit 3')"
 
+# ---- the sandbox of a .exe program takes the next one from outside: --pc-serve ----------
+# Only one sandbox can use the drive, and it stays while any .exe program is in it. With --pc-serve a helper program is started
+# in the background inside it (personal-os-pc-serve), which takes the next program from a socket in the folder that
+# --pc-serve names, and starts it in the same sandbox. Here the helper is a stand-in that writes down how it was started.
+RT3=$T/run-user3
+mkdir -p "$RT3/personal-os-pc/abc" "$RT3/personal-os-vm/win"
+chmod 700 "$RT3"
+ps3() { env XDG_RUNTIME_DIR="$RT3" "$SB" "$@"; }
+check pcserve-needs-a-name 2 "$(code env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" --pc-serve)"
+for bad in "personal-os-vm/win" "personal-os-pc/" "personal-os-pc/../x" "personal-os-pc/a b" "personal-os-pc/.x" "/personal-os-pc/abc" \
+           "personal-os-pc/abc/def" "personal-os-pc" "abc" "personal-os-pc/-x" 'personal-os-pc/a;b'; do
+  check "refuse-pcserve-[$bad]" 2 "$(code env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" --pc-serve "$bad" -- true)"
+done
+check refuse-pcserve-without-a-drive 2 "$(code env XDG_RUNTIME_DIR="$RT3" "$SB" --pc-serve personal-os-pc/abc -- true)"
+case $(env XDG_RUNTIME_DIR="$RT3" "$SB" --pc-serve personal-os-pc/abc -- true 2>&1) in
+  *"needs --wineprefix"*) check refuse-pcserve-without-a-drive-says-why yes yes ;;
+  *) check refuse-pcserve-without-a-drive-says-why yes no ;;
+esac
+check refuse-pcserve-no-folder 2 "$(code env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" --pc-serve personal-os-pc/none -- true)"
+check refuse-pcserve-no-session-folder 2 "$(code env -u XDG_RUNTIME_DIR "$SB" --wineprefix "$T/drive-serve" --pc-serve personal-os-pc/abc -- true)"
+ln -s "$T/elsewhere" "$RT3/personal-os-pc/linked"
+mkdir -p "$T/elsewhere"
+check refuse-pcserve-link 2 "$(code env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" --pc-serve personal-os-pc/linked -- true)"
+rm -f "$RT3/personal-os-pc/linked"
+# what is run is named in the command
+dry=$(env XDG_RUNTIME_DIR="$RT3" PERSONAL_OS_PC_SERVE=/x/helper "$SB" --dry-run --wineprefix "$T/drive-serve" --pc-serve personal-os-pc/abc -- wine app.exe)
+case $dry in
+  *"'/x/helper' '$RT3/personal-os-pc/abc/sock' '$T/drive-serve' 'wine' 'app.exe'"*) check pcserve-dry-run-names-the-helper-and-its-socket yes yes ;;
+  *) check pcserve-dry-run-names-the-helper-and-its-socket yes "no: $dry" ;;
+esac
+case $dry in
+  *"$RT3/personal-os-pc/abc"*) check pcserve-dry-run-shows-the-folder yes yes ;;
+  *) check pcserve-dry-run-shows-the-folder yes no ;;
+esac
+dry=$(env XDG_RUNTIME_DIR="$RT3" "$SB" --dry-run --wineprefix "$T/drive-serve" -- wine app.exe)
+case $dry in
+  *"'' '' '$T/drive-serve' 'wine' 'app.exe'"*) check pcserve-not-asked-for-no-helper yes yes ;;
+  *) check pcserve-not-asked-for-no-helper yes "no: $dry" ;;
+esac
+# the stand-in for the helper
+HELPER=$T/pcserve-helper.sh
+cat > "$HELPER" <<'EOT'
+#!/bin/sh
+# --sock FILE --drive DIR: writes down how it was started, then stays on
+d=$(dirname "$2")
+echo "$*" > "$d/args"
+if [ -e /proc/self/fd/9 ]; then echo open > "$d/fd9"; else echo closed > "$d/fd9"; fi
+printf '%s %s %s\n' "$(readlink /proc/$$/fd/0)" "$(readlink /proc/$$/fd/1)" "$(readlink /proc/$$/fd/2)" > "$d/stdio"
+echo "$WINEPREFIX" > "$d/wineprefix"
+exec sleep 31.371
+EOT
+chmod 755 "$HELPER"
+SD=$RT3/personal-os-pc/abc
+rm -f "$SD"/args "$SD"/fd9 "$SD"/stdio "$SD"/wineprefix
+started=$(date +%s)
+env XDG_RUNTIME_DIR="$RT3" PERSONAL_OS_PC_SERVE="$HELPER" "$SB" --wineprefix "$T/drive-serve" --ro "$HELPER" --pc-serve personal-os-pc/abc -- sh -c 'sleep 1; exit 7'
+rc=$?
+took=$(( $(date +%s) - started ))
+check pcserve-the-program-keeps-its-number 7 "$rc"
+check pcserve-the-helper-does-not-keep-the-sandbox-open yes "$([ "$took" -le 10 ] && echo yes || echo "no: $took seconds")"
+check pcserve-the-helper-is-told-its-socket-and-the-drive "--sock $RT3/personal-os-pc/abc/sock --drive $T/drive-serve" "$(cat "$SD/args" 2>/dev/null)"
+check pcserve-the-helper-does-not-get-the-lock closed "$(cat "$SD/fd9" 2>/dev/null)"
+check pcserve-the-helper-has-no-terminal "/dev/null /dev/null /dev/null" "$(cat "$SD/stdio" 2>/dev/null)"
+check pcserve-the-helper-has-the-drive "$T/drive-serve" "$(cat "$SD/wineprefix" 2>/dev/null)"
+# (the numbers inside the sandbox are not the ones outside: the helper is looked for by what it runs)
+if command -v pgrep >/dev/null 2>&1; then
+  check pcserve-the-helper-ends-with-the-sandbox 0 "$(pgrep -f 'sleep 31.371' | wc -l)"
+fi
+if command -v flock >/dev/null 2>&1; then
+  check pcserve-the-drive-is-free-afterwards 0 "$(code env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" -- true)"
+fi
+# the helper lives while the .exe side does: it is there for the whole of the program, and also after it ended, as long as
+# something of the .exe side is left
+rm -f "$WSD/late" "$WSD/main-done" "$WSD/ws.log"
+env XDG_RUNTIME_DIR="$RT3" PERSONAL_OS_PC_SERVE="$HELPER" PERSONAL_OS_WINESERVER="$WSD/fake-wineserver" "$SB" --wineprefix "$T/drive-serve" --ro "$HELPER" \
+  --share "$WSD" --pc-serve personal-os-pc/abc -- sh -c '(sleep 1; echo late > "$1/late") & echo done > "$1/main-done"; exit 4' sh "$WSD"
+check pcserve-with-a-wait-the-number-is-kept 4 "$?"
+check pcserve-with-a-wait-the-wait-was-asked-for "called with: -w (main program finished: yes)" "$(cat "$WSD/ws.log" 2>/dev/null)"
+# a helper that is not there, or that fails, changes nothing
+rm -f "$SD"/args
+check pcserve-no-helper-the-program-runs 3 "$(env XDG_RUNTIME_DIR="$RT3" PERSONAL_OS_PC_SERVE=/nonexistent/helper "$SB" --wineprefix "$T/drive-serve" --pc-serve personal-os-pc/abc -- sh -c 'exit 3'; echo $?)"
+printf '#!/bin/sh\nexit 1\n' > "$T/failing-helper.sh"
+chmod 755 "$T/failing-helper.sh"
+check pcserve-failing-helper-the-program-runs 3 "$(env XDG_RUNTIME_DIR="$RT3" PERSONAL_OS_PC_SERVE="$T/failing-helper.sh" "$SB" --wineprefix "$T/drive-serve" --ro "$T/failing-helper.sh" --pc-serve personal-os-pc/abc -- sh -c 'sleep 0.5; exit 3'; echo $?)"
+check pcserve-the-program-gets-its-words-as-they-are "a b|c'd|" "$(env XDG_RUNTIME_DIR="$RT3" PERSONAL_OS_PC_SERVE="$HELPER" "$SB" --wineprefix "$T/drive-serve" --ro "$HELPER" --pc-serve personal-os-pc/abc -- sh -c 'printf "%s|" "$@"' x 'a b' "c'd")"
+# without --pc-serve nothing is started
+rm -f "$SD"/args
+PERSONAL_OS_PC_SERVE="$HELPER" env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" --ro "$HELPER" -- sh -c 'sleep 0.5'
+check pcserve-not-asked-for-not-started no "$([ -e "$SD/args" ] && echo yes || echo no)"
+# the folder is for the sockets: the session folder stays hidden, and the other folders of it too
+check pcserve-the-folder-is-shown yes "$(env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" --pc-serve personal-os-pc/abc -- sh -c '[ -d "$1/personal-os-pc/abc" ] && echo yes || echo no' sh "$RT3")"
+check pcserve-the-other-folders-stay-hidden hidden "$(env XDG_RUNTIME_DIR="$RT3" "$SB" --wineprefix "$T/drive-serve" --pc-serve personal-os-pc/abc -- sh -c '[ -e "$1/personal-os-vm" ] && echo visible || echo hidden' sh "$RT3")"
+rm -rf "$T/drive-serve"
+
 # ---- what a virtual PC is given: --rw, --run-dir, --kvm, --no-gpu, --info-file ----
 # the files of Personal OS's own data: only those, only plain files
 OWNDIR=$HOME/.local/share/personal-os/vm/win

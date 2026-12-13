@@ -874,6 +874,15 @@ check pc-drive-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubu
 check pc-drive-hook-checks-the-program yes "$(grep -q 'personal-os-rail-poke personal-os-pc-drive' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
   grep -q 'personal-os-pc-drive --help' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check pc-drive-open-app-asks-it-to-stop 1 "$(grep -c 'personal-os-pc-drive stop' "$REPO/launcher/bin/open-app")"
+# starting the next PC program next to the one that runs (personal-os-pc-serve inside the sandbox, `personal-os-pc-drive join` outside;
+# their checks of what they do are in launcher/tests/pc-serve-test.py and pc-join-test.py)
+PCSERVE=$REPO/launcher/bin/personal-os-pc-serve
+check pc-serve-program-is-executable yes "$([ -x "$PCSERVE" ] && echo yes || echo no)"
+check pc-serve-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$PCSERVE")"
+check pc-serve-hook-checks-the-program yes "$(grep -q 'personal-os-pc-drive personal-os-pc-serve; do' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+  grep -q 'personal-os-pc-serve --help' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check pc-serve-open-app-joins 2 "$(grep -c '^    personal-os-pc-drive join --status' "$REPO/launcher/bin/open-app")"
+check pc-serve-sandbox-starts-it 1 "$(grep -c 'personal-os-pc-serve}' "$REPO/launcher/bin/personal-os-sandbox")"
 check wallpapers-are-copied 1 "$(grep -c 'desktop/data/wallpapers/\*.jpg' "$REPO/image/build.sh")"
 check_has wallpapers-are-checked-by-the-image-hook "$(cat "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot")" '^done < /usr/share/personal-os/wallpapers/index\.txt$'
 # the ready-made wallpapers: every picture the list names is there and is a picture, and no picture is left out of the list
@@ -2163,7 +2172,7 @@ check python-compiles "" "$(python3 -c 'import ast, sys
 for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
-  check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$REPO/launcher/bin/personal-os-pc-menu" "$REPO/launcher/tests/pc-menu-test.py" "$REPO/launcher/bin/personal-os-pc-drive" "$REPO/launcher/tests/pc-drive-test.py" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
+  check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$REPO/launcher/bin/personal-os-pc-menu" "$REPO/launcher/tests/pc-menu-test.py" "$REPO/launcher/bin/personal-os-pc-drive" "$REPO/launcher/tests/pc-drive-test.py" "$REPO/launcher/bin/personal-os-pc-serve" "$REPO/launcher/tests/pc-serve-test.py" "$REPO/launcher/tests/pc-join-test.py" "$HERE/usb-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"

@@ -15,6 +15,12 @@
 #                      (/run/user/...), for the sockets a program makes there
 #                      (a virtual PC's control socket, say); nothing else of the
 #                      session folder is shown
+#   --pc-serve NAME    with --wineprefix: also start personal-os-pc-serve inside
+#                      the sandbox, which takes a request for the next .exe
+#                      program on the socket NAME/sock and starts that program
+#                      in the same sandbox, next to the first. NAME is a folder
+#                      personal-os-pc/NAME of your session folder, and is shown
+#                      to the sandbox like --run-dir shows its folder.
 #   --kvm              hand over /dev/kvm (hardware help for virtual PCs)
 #   --no-gpu           do not hand over the graphics card (/dev/dri)
 #   --info-file FILE   write what bubblewrap says about the sandbox (in JSON,
@@ -101,6 +107,7 @@ SHARES=
 ROS=
 RWS=
 RUNDIRS=
+PCSERVE=
 INFO=
 
 HOMEC=
@@ -202,6 +209,17 @@ while [ $# -gt 0 ]; do
       fi
       RUNDIRS="$RUNDIRS $(quote "$2")"
       shift ;;
+    --pc-serve)
+      [ $# -ge 2 ] || { say "--pc-serve needs a name like personal-os-pc/NAME"; exit 2; }
+      if ! printf '%s\n' "$2" | grep -q -E '^personal-os-pc/[A-Za-z0-9][A-Za-z0-9._-]*$'; then
+        say "--pc-serve takes a name like personal-os-pc/NAME, not: $2"; exit 2
+      fi
+      if [ -z "$RTC" ] || [ "$(canon_dir "$RTC/$2")" != "$RTC/$2" ]; then
+        say "there is no folder $2 (and no link in its place) in your session folder"; exit 2
+      fi
+      PCSERVE=$2
+      RUNDIRS="$RUNDIRS $(quote "$2")"
+      shift ;;
     --info-file)
       [ $# -ge 2 ] || { say "--info-file needs a file name"; exit 2; }
       INFO=$2
@@ -285,6 +303,10 @@ done
 
 # A private, empty home folder; then only what was asked for.
 add --tmpfs "$HOME"
+if [ -n "$PCSERVE" ] && [ -z "$PREFIX" ]; then
+  say "--pc-serve is for a .exe drive: it needs --wineprefix"
+  exit 2
+fi
 if [ -n "$PREFIX" ]; then
   mkdir -p "$PREFIX" && chmod 0700 "$PREFIX" 2>/dev/null
   PREFIX=$(canon_dir "$PREFIX") || { say "cannot create the .exe drive folder"; exit 2; }
@@ -395,8 +417,17 @@ if [ -n "$PREFIX" ]; then
   # File descriptor 9 is the lock taken below: this small shell keeps it, the
   # programs it starts do not get it.
   WS=${PERSONAL_OS_WINESERVER:-wineserver}
+  # With --pc-serve a small program stays next to the first one, in the background, for as long as this shell lasts: it takes
+  # the next .exe program from outside (personal-os-pc-serve). It does not get the lock, it does not keep this shell from
+  # ending, and when the shell has ended the sandbox ends and takes it along. Nothing in how the first program is started
+  # changes, and when the helper is not there or does not start, the first program does not notice.
+  SRV=; SOCK=
+  if [ -n "$PCSERVE" ]; then
+    SRV=${PERSONAL_OS_PC_SERVE:-personal-os-pc-serve}
+    SOCK=$RT/$PCSERVE/sock
+  fi
   # shellcheck disable=SC2016  # the text is a program for the inner shell
-  set -- sh -c 'ws=$1; shift; trap : INT; "$@" 9>&-; rc=$?; if command -v "$ws" >/dev/null 2>&1; then "$ws" -w 9>&-; fi; exit "$rc"' "$PROG" "$WS" "$@"
+  set -- sh -c 'ws=$1; srv=$2; sock=$3; drv=$4; shift 4; trap : INT; if [ -n "$srv" ] && command -v "$srv" >/dev/null 2>&1; then "$srv" --sock "$sock" --drive "$drv" </dev/null >/dev/null 2>&1 9>&- & fi; "$@" 9>&-; rc=$?; if command -v "$ws" >/dev/null 2>&1; then "$ws" -w 9>&-; fi; exit "$rc"' "$PROG" "$WS" "$SRV" "$SOCK" "$PREFIX" "$@"
 fi
 
 if [ "$DRY" -eq 1 ]; then
