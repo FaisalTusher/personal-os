@@ -1,3 +1,11 @@
+- Fixed: a PC program that you opened from the Start menu, or with its
+  shortcut, could say "This program stopped ... ended after 0 second(s), with
+  the code 4" while it was running fine. The layer that runs PC programs
+  answers 4 at once for every shortcut, whatever the program does, and that
+  was taken for a failure. Now a shortcut that only starts a program opens
+  that program itself: it can run next to another PC program, it lasts as long
+  as the program runs, and it says how it really ended. For other shortcuts
+  the answer 4 is no longer taken for a failure.
 - Fixed: PC programs (.exe files) that stopped at once with "ended after 0
   second(s), with the code 5". Before, only one PC program could run in your
   .exe drive at a time, and the drive stayed taken until every part of the

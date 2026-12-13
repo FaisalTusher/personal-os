@@ -660,6 +660,15 @@ lnk_target() {
   personal-os-pc-menu target "$1" 2>/dev/null || true
 }
 
+# lnk_launch FILE -> prints the file of the .exe drive that the shortcut FILE starts, when that file can be opened itself in the
+# shortcut's place: its program is known, and the shortcut adds no words to it and no other folder to work in. Nothing otherwise.
+# Wine's own "start", which is what is left for the other shortcuts, does not wait for what a shortcut starts and answers 4 at
+# once, whatever happens to the program: a shortcut opened that way could neither last as long as its program nor say that it failed.
+lnk_launch() {
+  command -v personal-os-pc-menu >/dev/null 2>&1 || return 0
+  personal-os-pc-menu launch "$1" 2>/dev/null || true
+}
+
 # The Start menu of the PC programs that were installed in the .exe drive (see personal-os-pc-menu): made again each
 # time a PC program has ended, because that is when an installer is done, and now and then while one runs, because an
 # installer that starts the new program at its end (most of them ask for that) would otherwise leave the menu without
@@ -1013,6 +1022,17 @@ if [ "$DOTNET_ONLY" -eq 1 ]; then
   exit 0
 fi
 
+# A shortcut of the .exe drive that adds nothing to its program is opened as that program (see lnk_launch): the program then
+# lasts as long as it runs, can be started next to another one, and says how it ended.
+if [ "$KIND" = lnk ] && [ -z "$EXTRA" ]; then
+  _lk=$(lnk_launch "$ABS")
+  if [ -n "$_lk" ] && [ -f "$_lk" ]; then
+    ABS=$_lk
+    KIND=exe
+    NETFILE=$ABS
+  fi
+fi
+
 if ! plan "$KIND" "$ABS"; then
   stop 4 "$NOTE"
 fi
@@ -1154,6 +1174,9 @@ if [ "$LAYER" = wine ]; then
     fi
     _code=$?
   fi
+  # Wine's "start" answers 4, at once, for every shortcut it starts (the program of the shortcut goes on, and is waited for by the
+  # sandbox): that is not the number of a program that failed
+  if [ "$KIND" = lnk ] && [ "$_code" -eq 4 ]; then _code=0; fi
   pc_menu_watch_stop
   pc_menu_update
   stop_runlog

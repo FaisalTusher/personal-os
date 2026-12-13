@@ -7,6 +7,8 @@ Usage: personal-os-pc-menu update [--notify]   look at the shortcuts that progra
        personal-os-pc-menu list                say what update would make (id, name, shortcut, program); change nothing
        personal-os-pc-menu run ID              open the program of one entry (what the entry itself does)
        personal-os-pc-menu target FILE         say which program (as a file of the .exe drive) the shortcut FILE starts
+       personal-os-pc-menu launch FILE         the same, but only when the shortcut adds nothing to its program (no words, no
+                                               other folder to work in), so that the program can be opened itself
        personal-os-pc-menu clear               take all of the entries away
 
 A program that is installed with a .exe installer says where it wants to be in the Start menu by making shortcut
@@ -46,6 +48,7 @@ USAGE = """Usage: personal-os-pc-menu update [--notify]   make the Start menu en
        personal-os-pc-menu list                say what update would make; change nothing
        personal-os-pc-menu run ID              open the program of one entry
        personal-os-pc-menu target FILE         say which program the shortcut FILE starts
+       personal-os-pc-menu launch FILE         say which program the shortcut FILE starts, when it adds nothing to it
        personal-os-pc-menu clear               take all of the entries away"""
 MAX_SHORTCUT = 65536          # bytes: a shortcut is small; a bigger file is something else
 MIN_SHORTCUT = 76             # the header of a shortcut is 76 bytes long
@@ -53,6 +56,7 @@ MAX_SEEN = 6000               # directory entries looked at, all places together
 MAX_FOUND = 300               # entries made
 MAX_DEPTH = 5                 # folders below a place
 MAX_TARGET = 1024             # signs of a program's path that are taken
+MAX_STRING = 2048             # signs of each text of a shortcut that are taken (its arguments, its folder)
 HEADER = bytes([0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46])
 SKIP_FOLDERS = {"accessories", "system tools", "wine", "startup", "administrative tools"}
 SKIP_NAMES = re.compile(r"\b(uninstall\w*|uninst|remove|read ?me|release notes|licen[sc]e\w*|manual|help|web ?site|"
@@ -313,6 +317,64 @@ def program_of(data):
     if names is None:
         return None
     return os.path.join(os.path.abspath(drive_folder()), "drive_c", *names)
+
+
+def strings_of(data):
+    """-> the texts that follow the part of a shortcut that tells where the program is (its name, the folder it is relative to,
+    the folder it works in, its arguments, its icon) as a dictionary, or None when the shortcut cannot be read that far.
+    Every length is checked against what is there."""
+    try:
+        if data[:len(HEADER)] != HEADER:
+            return None
+        flags = u32(data, 20)
+        position = 76
+        if flags & 0x01:                                   # a list of places comes first
+            position += 2 + int.from_bytes(data[position:position + 2], "little")
+        if flags & 0x02:                                   # the part that tells where the program is
+            total = u32(data, position)
+            if total < 28 or position + total > len(data):
+                return None
+            position += total
+        wide = bool(flags & 0x80)
+        found = {}
+        for bit, name in ((0x04, "name"), (0x08, "relative"), (0x10, "folder"), (0x20, "arguments"), (0x40, "icon")):
+            if not flags & bit:
+                continue
+            if position + 2 > len(data):
+                return None
+            count = int.from_bytes(data[position:position + 2], "little")
+            position += 2
+            size = count * (2 if wide else 1)
+            if count > MAX_STRING or position + size > len(data):
+                return None
+            raw = data[position:position + size]
+            position += size
+            text = raw.decode("utf-16-le", "replace") if wide else raw.decode("latin-1")
+            found[name] = text.split("\0", 1)[0]          # Wine's shell counts the zero sign that ends the text
+        return found
+    except (ValueError, IndexError):
+        return None
+
+
+def launch_of(data):
+    """-> the file of the .exe drive that the shortcut DATA starts, when that file can be opened itself instead of the shortcut:
+    its program is known (program_of), the shortcut adds no words to it, and it does not ask for another folder to work in than
+    the one the program is in. None otherwise. Wine's own "start" does not wait for what a shortcut starts and answers 4 at
+    once, whatever happens to the program (open-app has to use it for the other shortcuts, and says nothing about that answer)."""
+    program = program_of(data)
+    if not program:
+        return None
+    texts = strings_of(data)
+    if texts is None:
+        return None
+    if texts.get("arguments", "").strip():
+        return None
+    folder = texts.get("folder", "").strip().replace("/", "\\").rstrip("\\")
+    if folder:
+        target = (target_of(data) or "").replace("/", "\\")
+        if folder.lower() != target.rsplit("\\", 1)[0].lower().rstrip("\\"):
+            return None
+    return program
 
 
 class Scan:
@@ -684,6 +746,37 @@ def cmd_target(args):
     return 0
 
 
+def read_shortcut_file(path):
+    """-> the bytes of the shortcut file PATH (an ordinary small file), or None"""
+    try:
+        fd = os.open(path, FILE_FLAGS)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not MIN_SHORTCUT <= info.st_size <= MAX_SHORTCUT:
+            return None
+        data = os.read(fd, MAX_SHORTCUT + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return data if len(data) <= MAX_SHORTCUT else None
+
+
+def cmd_launch(args):
+    """prints the file of the .exe drive that the shortcut starts, when that file can be opened itself in the shortcut's place;
+    nothing when not (open-app then uses the shortcut, and a missing answer is no harm)"""
+    if len(args) != 1:
+        say("launch needs the file of a shortcut")
+        return 2
+    data = read_shortcut_file(args[0])
+    program = launch_of(data) if data is not None else None
+    if program:
+        print(program)
+    return 0
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(USAGE, file=sys.stderr if len(argv) < 2 else sys.stdout)
@@ -697,6 +790,8 @@ def main(argv):
         return cmd_run(rest)
     if command == "target":
         return cmd_target(rest)
+    if command == "launch":
+        return cmd_launch(rest)
     if command == "clear":
         return cmd_clear(rest)
     say("unknown word: %s" % command)

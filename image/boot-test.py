@@ -602,6 +602,44 @@ if asuser timeout 180 wget -q -O "$Z" https://www.7-zip.org/a/7z2409-x64.exe && 
   asuser personal-os-pc-menu update 2>&1 | head -n 3 | cut -c 1-200 | sed 's/^/the Start menu program says: /'
   asuser personal-os-pc-menu list 2>&1 | head -n 12 | cut -c 1-170 | sed 's/^/Start menu list: /'
   echo "Start menu entries: $(grep -l '^X-Personal-OS-PC-Menu=1' "$SMD"/personal-os-pc-*.desktop 2>/dev/null | wc -l); names: $(sed -n 's/^Name=//p' "$SMD"/personal-os-pc-*.desktop 2>/dev/null | sort | tr '\n' '|')"
+  # What a shortcut says: the program that it starts with nothing added. The launcher opens that program itself then: Wine's own
+  # "start" cannot wait for a shortcut and answers 4 at once, whatever the program does, which made a false "This program stopped".
+  LNK7=$(find "$D/drive_c/ProgramData" "$D/drive_c/users" -iname '7-Zip File Manager.lnk' 2>/dev/null | head -n 1)
+  L1=$(asuser personal-os-pc-menu launch "$LNK7" 2>&1 | sed "s|^$D/drive_c/||" | head -n 1 | cut -c 1-120)
+  echo "7-Zip shortcut starts the program itself: ${L1:-nothing}"
+  # The same for shortcuts as Wine's own script host writes them (many installers do): one with nothing added, and one with
+  # words added, which must stay the old way (the words would be lost).
+  printf '%s\r\n' \
+    'Set sh = CreateObject("WScript.Shell")' \
+    'Set a = sh.CreateShortcut("C:\wine-plain.lnk")' \
+    'a.TargetPath = "C:\Program Files\7-Zip\7zFM.exe"' \
+    'a.WorkingDirectory = "C:\Program Files\7-Zip"' \
+    'a.Save' \
+    'Set b = sh.CreateShortcut("C:\wine-words.lnk")' \
+    'b.TargetPath = "C:\Program Files\7-Zip\7zFM.exe"' \
+    'b.Arguments = "/x"' \
+    'b.WorkingDirectory = "C:\Program Files\7-Zip"' \
+    'b.Save' | asuser tee "$D/drive_c/mk-shortcuts.vbs" >/dev/null
+  inwin wine wscript.exe 'C:\mk-shortcuts.vbs' >/tmp/mk-shortcuts.log 2>&1
+  calm
+  if [ -f "$D/drive_c/wine-plain.lnk" ] && [ -f "$D/drive_c/wine-words.lnk" ]; then
+    L2=$(asuser personal-os-pc-menu launch "$D/drive_c/wine-plain.lnk" 2>&1 | sed "s|^$D/drive_c/||" | head -n 1 | cut -c 1-120)
+    L3=$(asuser personal-os-pc-menu launch "$D/drive_c/wine-words.lnk" 2>&1 | head -n 1 | cut -c 1-120)
+    echo "shortcuts that Wine wrote: with nothing added starts: ${L2:-nothing}; with words added starts: ${L3:-nothing}"
+  else
+    echo "shortcuts that Wine wrote: not made ($(head -n 2 /tmp/mk-shortcuts.log | tr '\n' ' ' | cut -c 1-120))"
+  fi
+  # what the reader sees inside them (for the log, not judged: an installer may set any working folder, and a shortcut with
+  # another folder correctly takes the old way)
+  PCM=$(asuser sh -c 'command -v personal-os-pc-menu')
+  for F in "$LNK7" "$D/drive_c/wine-plain.lnk" "$D/drive_c/wine-words.lnk"; do
+    [ -f "$F" ] || continue
+    echo "what the shortcut says, $(basename "$F"): $(asuser python3 -c 'import importlib.machinery as m, importlib.util as u, sys
+sys.dont_write_bytecode = True
+l = m.SourceFileLoader("pcm", sys.argv[1]); s = u.spec_from_loader("pcm", l); p = u.module_from_spec(s); l.exec_module(p)
+d = open(sys.argv[2], "rb").read()
+print(p.target_of(d), p.strings_of(d))' "$PCM" "$F" 2>&1 | head -n 3 | tr '\n' ' ' | cut -c 1-300)"
+  done
   ENT=$(grep -l '^Name=7-Zip File Manager$' "$SMD"/personal-os-pc-*.desktop 2>/dev/null | head -n 1)
   if [ -n "$ENT" ]; then
     RUN7=$(sed -n 's/^Exec=//p' "$ENT" | head -n 1)
@@ -3495,6 +3533,20 @@ def judge_apps(report, finished):
                             % (menu_line or "no line"))
         elif re.search(r"(?i)uninstall|\bhelp\b|read ?me|licen[cs]e", menu_line):
             problems.append("the Start menu holds entries that are no programs (uninstall, help, notes): " + menu_line[:100])
+        # what a shortcut says: with nothing added it is the program itself (the launcher opens the program, which then lasts as
+        # long as it runs and says how it ended), with words added it is not (the words would be lost)
+        launch_line = line_of("7-Zip shortcut starts the program itself:")
+        if not re.search(r"starts the program itself: (Program Files/7-Zip/7zFM\.exe|nothing)$", launch_line):
+            problems.append("the answer for the shortcut that 7-Zip's installer made is neither a program nor the word nothing (%s)"
+                            % (launch_line or "no line"))
+        wine_line = line_of("shortcuts that Wine wrote:")
+        if "not made" in wine_line:
+            print("the Windows shortcuts: the test could not make shortcuts with Wine's script host, so how they are read was "
+                  "not tried", flush=True)
+        elif not re.match(r"shortcuts that Wine wrote: with nothing added starts: Program Files/7-Zip/7zFM\.exe; "
+                          r"with words added starts: nothing$", wine_line):
+            problems.append("a shortcut that Wine wrote was not read right: with nothing added it has to start the program, with "
+                            "words added it has to start nothing itself (%s)" % (wine_line or "no line"))
         if not re.match(r"7-Zip started from its Start menu entry: running: [1-9]",
                         line_of("7-Zip started from its Start menu entry:")):
             problems.append("7-Zip did not start from its entry in the Start menu (%s)"

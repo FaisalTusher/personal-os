@@ -1452,6 +1452,7 @@ cat > "$FAKE_LNK/personal-os-pc-menu" <<MENUEOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/menucalls.log"
 if [ "\$1" = target ] && [ -e "$T/menu-target" ]; then cat "$T/menu-target"; fi
+if [ "\$1" = launch ] && [ -e "$T/menu-launch" ]; then cat "$T/menu-launch"; fi
 exit 0
 MENUEOF
 chmod +x "$FAKE_LNK/personal-os-pc-menu"
@@ -1478,12 +1479,12 @@ echo "$T/net64.exe" > "$T/menu-target"
 OUT=$(PATH="$FAKE_LNK:/usr/bin:/bin" PERSONAL_OS_ROOT=$T/rootdn "$OA" --dry-run "$INLNK" 2>&1)
 check lnk-dry-run-command "personal-os-sandbox --wineprefix '$LNKDRIVE' -- wine start /wait /unix '$INLNK'" "$(printf '%s\n' "$OUT" | tail -n 1)"
 check lnk-dry-run-says-dotnet yes "$(printf '%s\n' "$OUT" | grep -q '^# a .NET program: Wine Mono is put into the .exe drive first' && echo yes || echo no)"
-check lnk-dry-run-does-not-make-the-menu "target $INLNK;" "$(menucalls)"
+check lnk-dry-run-does-not-make-the-menu "target $INLNK;launch $INLNK;" "$(menucalls)"
 check lnk-dry-run-touches-no-drive no "$([ -e "$LNKDRIVE/system.reg" ] && echo yes || echo no)"
 # a run: Wine's start, .NET put in first when the shortcut's program needs it, and the Start menu made again at the end
 OUT=$(lnkrun "$OA")
 check lnk-run-dotnet-program "msiexec /i $MSI /qn;start /wait /unix $INLNK;" "$(calls)"
-check lnk-run-makes-the-menu-again "target $INLNK;update --notify;" "$(menucalls)"
+check lnk-run-makes-the-menu-again "target $INLNK;launch $INLNK;update --notify;" "$(menucalls)"
 rm -rf "$LNKDRIVE/drive_c/windows"
 echo "$T/native64.exe" > "$T/menu-target"
 OUT=$(lnkrun "$OA")
@@ -1491,18 +1492,54 @@ check lnk-run-native-program "start /wait /unix $INLNK;" "$(calls)"
 rm -f "$T/menu-target"
 OUT=$(lnkrun "$OA")
 check lnk-run-program-not-known "start /wait /unix $INLNK;" "$(calls)"
-check lnk-run-program-not-known-still-makes-the-menu "target $INLNK;update --notify;" "$(menucalls)"
+check lnk-run-program-not-known-still-makes-the-menu "target $INLNK;launch $INLNK;update --notify;" "$(menucalls)"
 # a program that ends with a failure code: the code is passed on, and the menu is made again all the same
 printf '#!/bin/sh\nexit 7\n' > "$FAKE_LNK/wine"
 chmod +x "$FAKE_LNK/wine"
 _rc=0; OUT=$(lnkrun "$OA") || _rc=$?
 check lnk-run-failure-code-is-passed-on 7 "$_rc"
-check lnk-run-failure-makes-the-menu-again "target $INLNK;update --notify;" "$(menucalls)"
+check lnk-run-failure-makes-the-menu-again "target $INLNK;launch $INLNK;update --notify;" "$(menucalls)"
 check lnk-run-failure-says-what-ended yes "$(printf '%s\n' "$OUT" | grep -q 'Prog.lnk ended after .* second(s), with the code 7' && echo yes || echo no)"
 cp "$FAKE_DN/wine" "$FAKE_LNK/wine"
+# Wine's "start" answers 4 for every shortcut it starts, at once, whatever happens to the program: that is not a failure
+printf '#!/bin/sh\nexit 4\n' > "$FAKE_LNK/wine"
+chmod +x "$FAKE_LNK/wine"
+_rc=0; OUT=$(lnkrun "$OA") || _rc=$?
+check lnk-start-answer-4-is-not-a-failure 0 "$_rc"
+check lnk-start-answer-4-says-nothing no "$(printf '%s\n' "$OUT" | grep -q 'ended after' && echo yes || echo no)"
+cp "$FAKE_DN/wine" "$FAKE_LNK/wine"
+# a shortcut that adds nothing to its program (the Start menu program names the file: "launch") is opened as that program
+echo "$T/native64.exe" > "$T/menu-launch"
+OUT=$(PATH="$FAKE_LNK:/usr/bin:/bin" PERSONAL_OS_ROOT=$T/rootdn "$OA" --dry-run "$INLNK" 2>&1)
+check lnk-launch-dry-run-command "personal-os-sandbox --wineprefix '$LNKDRIVE' --ro '$T/native64.exe' -- wine '$T/native64.exe'" "$(printf '%s\n' "$OUT" | tail -n 1)"
+check lnk-launch-detect-is-still-a-shortcut lnk "$("$OA" --detect "$INLNK")"
+OUT=$(lnkrun "$OA")
+check lnk-launch-run-opens-the-program "$T/native64.exe;" "$(calls)"
+check lnk-launch-run-makes-the-menu-again "target $INLNK;launch $INLNK;update --notify;" "$(menucalls)"
+# the number it ends with is its own, and a program that fails at once is told, with its own name
+printf '#!/bin/sh\nexit 7\n' > "$FAKE_LNK/wine"
+chmod +x "$FAKE_LNK/wine"
+_rc=0; OUT=$(lnkrun "$OA") || _rc=$?
+check lnk-launch-failure-code-is-passed-on 7 "$_rc"
+check lnk-launch-failure-says-what-ended yes "$(printf '%s\n' "$OUT" | grep -q 'native64.exe ended after .* second(s), with the code 7' && echo yes || echo no)"
+printf '#!/bin/sh\nexit 4\n' > "$FAKE_LNK/wine"
+chmod +x "$FAKE_LNK/wine"
+_rc=0; OUT=$(lnkrun "$OA") || _rc=$?
+check lnk-launch-its-own-4-is-its-own 4 "$_rc"
+check lnk-launch-its-own-4-is-told yes "$(printf '%s\n' "$OUT" | grep -q 'native64.exe ended after .* second(s), with the code 4' && echo yes || echo no)"
+cp "$FAKE_DN/wine" "$FAKE_LNK/wine"
+# extra words are not left out: the shortcut is used
+: > "$T/winecalls.log"; : > "$T/menucalls.log"
+PATH="$FAKE_LNK:/usr/bin:/bin" PERSONAL_OS_ROOT=$T/rootdn PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" -- "$INLNK" extra >/dev/null 2>&1
+check lnk-launch-not-with-extra-words "no" "$(grep -q '^launch ' "$T/menucalls.log" && echo yes || echo no)"
+# a name that is not a file is not taken
+echo "$T/no-such-file.exe" > "$T/menu-launch"
+OUT=$(lnkrun "$OA")
+check lnk-launch-answer-that-is-not-a-file-is-not-taken "start /wait /unix $INLNK;" "$(calls)"
+rm -f "$T/menu-launch"
 # without the sandbox the program does not use this drive: its menu is left alone
 OUT=$(lnkrun "$OA" --no-sandbox)
-check lnk-no-sandbox-leaves-the-menu "target $INLNK;" "$(menucalls)"
+check lnk-no-sandbox-leaves-the-menu "target $INLNK;launch $INLNK;" "$(menucalls)"
 # a program that is run for a while: the menu is kept up to date meanwhile (here every second), and the watcher ends with it
 printf '#!/bin/sh\nsleep 3\n' > "$FAKE_LNK/wine"
 chmod +x "$FAKE_LNK/wine"
@@ -1532,7 +1569,7 @@ if command -v python3 >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
     printf 'FAIL pc-menu\n%s\n' "$menu_bad"
   fi
-  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 150 ] && echo yes || echo no)"
+  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 190 ] && echo yes || echo no)"
 else
   echo "the Start menu program was not tried: python3 is not installed"
 fi
