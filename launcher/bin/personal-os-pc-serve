@@ -36,7 +36,13 @@ import threading
 PROG = "personal-os-pc-serve"
 USAGE = "Usage: personal-os-pc-serve --sock FILE --drive DIR"
 MAX_REQUEST = 4096          # bytes of a request line
-MAX_RUNNING = 8             # programs started here that run at the same time
+try:
+    # programs started here that run at the same time. It was 8: the ninth program was turned away, and a person who opens one PC
+    # program after the other wants none of them refused. What keeps the computer from being overfilled is the memory check of
+    # open-app, which asks before a program is started when little is free. PERSONAL_OS_PC_SERVE_MAX is for the tests.
+    MAX_RUNNING = max(1, min(1000, int(os.environ.get("PERSONAL_OS_PC_SERVE_MAX", "64"))))
+except ValueError:
+    MAX_RUNNING = 64
 DETAIL = 3000               # bytes of what a program wrote on its error output, the last ones, that are handed back
 try:
     LISTEN_SECONDS = min(30.0, max(0.1, float(os.environ.get("PERSONAL_OS_PC_SERVE_WAIT", "3"))))

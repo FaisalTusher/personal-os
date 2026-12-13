@@ -447,10 +447,16 @@ if [ -n "$PREFIX" ] && command -v flock >/dev/null 2>&1; then
     exit 2
   fi
   exec 9>>"$LOCK"
-  if ! flock -n 9; then
+  # Not at once but after up to a second: whoever only looks whether the drive is taken (open-app, personal-os-pc-drive status,
+  # Settings) holds the lock for a moment while it looks, and a sandbox that started in that moment was turned away by a look.
+  if ! flock -w 1 9; then
     say "another program is already running in this .exe drive ($PREFIX). Wait until it has closed (that takes a few seconds after its last window), then try again. Two at once would overwrite each other's settings."
     exit 5
   fi
+  # The lock is ours: nobody else serves this drive now. A socket that is still in the folder was left by a sandbox that was ended
+  # by force, and would make a program that asks for the helper of this sandbox believe that it listens already (open-app waits for
+  # the new socket before it lets the next program in).
+  if [ -n "$PCSERVE" ] && [ -n "$RT" ]; then rm -f -- "$RT/$PCSERVE/sock" 2>/dev/null; fi
 fi
 
 eval "exec bwrap $BW -- \"\$@\"$REDIR"

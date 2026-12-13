@@ -1,3 +1,23 @@
+- New: you can uninstall a PC program. Settings -> Installed apps lists the
+  programs that were installed in your .exe drive (name, version, maker,
+  size); "Uninstall" asks once, closes nothing without telling you which
+  programs would be lost, and runs the program's own uninstaller. Parts of
+  the layer itself and updates of other programs are not listed. From a
+  terminal: open-app --uninstall NAME.
+- Fixed: you could not open many PC programs at the same time. A program that
+  you opened while another one was still starting was turned away at once
+  ("ended after 0 second(s), with the code 5"), and so were most of the rest
+  when you opened several together. Now the programs that start in the same
+  moment wait for their turn for a few seconds, one of them starts the .exe
+  drive and the others start next to it (up to 64 at once). If the drive is
+  busy for a long time, a window says that PC programs are starting.
+- New: Settings -> Installed apps has two buttons for PC programs. "Check PC
+  programs" tries what a PC program needs one step at a time (the layer, the
+  engine, memory, disk space, the sandbox, the screen, the helper that starts
+  programs next to each other), then starts one small test program and four
+  at the same moment, and says in plain words what is wrong and what to do.
+  "Stop all PC programs" closes all of them after asking. From a terminal:
+  personal-os-pc-check.
 - Fixed: a PC program that you opened from the Start menu, or with its
   shortcut, could say "This program stopped ... ended after 0 second(s), with
   the code 4" while it was running fine. The layer that runs PC programs

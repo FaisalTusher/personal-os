@@ -3988,6 +3988,11 @@ still running after that: notepad.exe running: 1; the drive: busy|program notepa
 the next program while the drive is taken: exit status 5 after 0 seconds; says: open-app: Another PC program is still running in your .exe drive, and only one can run there at a time. Running now: notepad.exe. Run this again with --replace to stop it first, or close it (Settings, Apps and memory).
 the same with --replace: exit status 0 after 2 seconds; says: VM
 after that: notepad.exe running: 0; the drive: free|
+six programs opened in the same moment: running: 6 after 31 seconds; the drive: busy; says: 
+the check of PC programs: exit status 0 after 74 seconds; 12 good, 0 to look at, 0 problems, 1 not tried; result|good|Everything that was tried works.
+the check says: skip|lastrun|Not tried|The last PC program that was opened said nothing, which is fine.
+the check, one program: ok A test program ran; several: ok 4 test programs ran at the same moment
+the check left in the drive: 0 file(s); the drive: free
 7-Zip installer: 1589510 bytes, sha256 abc, seen as exe
 7-Zip installer window running: 1
 7-Zip installed without questions: exit status 0
@@ -4001,6 +4006,10 @@ Start menu entries: 1; names: 7-Zip File Manager|
 shortcuts that Wine wrote: with nothing added starts: Program Files/7-Zip/7zFM.exe; with words added starts: nothing
 Start menu entry of 7-Zip: Exec=personal-os-pc-menu run 4f2a9c01b7de; Icon=personal-os-pc-program; rights 644
 7-Zip started from its Start menu entry: running: 1
+the programs that can be uninstalled: PersonalOSBootTest|Boot Test Program|1.2.3|Test Maker|5120;7-Zip|7-Zip 24.09 (x64)|24.09|Igor Pavlov|5800;
+uninstalling it: exit status 0 after 6 seconds; its mark: gone; says: 
+the programs that can be uninstalled afterwards: 7-Zip|7-Zip 24.09 (x64)|24.09|Igor Pavlov|5800;
+uninstalling it a second time: exit status 2; says: open-app: no PC program with the name 'PersonalOSBootTest' is installed in your .exe drive (see: personal-os-pc-menu installed).
 extras on the disk: wine-mono-9.4.0-x86.msi 
 the layer said: 
 the .exe drive before the first .NET program: 1386 MB; the runtime in it: 
@@ -4084,6 +4093,32 @@ for what, old, new in (
         ("--replace fails", "the same with --replace: exit status 0", "the same with --replace: exit status 5"),
         ("the program stays after --replace", "after that: notepad.exe running: 0;", "after that: notepad.exe running: 1;"),
         ("the drive is still taken after --replace", "the drive: free|", "the drive: busy|"),
+        ("only one of six programs runs", "the same moment: running: 6 after 31 seconds", "the same moment: running: 1 after 31 seconds"),
+        ("the others of six are refused", "the drive: busy; says: ", "the drive: busy; says: ended after 0 second(s), with the code 5"),
+        ("the others of six are asked about", "the drive: busy; says: ", "the drive: busy; says: Running now: notepad.exe."),
+        ("six programs are slow to start", "running: 6 after 31 seconds", "running: 6 after 400 seconds"),
+        ("the drive is not taken by six", "the drive: busy; says: ", "the drive: free; says: "),
+        ("no line about six programs", "six programs opened in the same moment:", "some programs were opened:"),
+        ("the check does not finish", "the check of PC programs: exit status 0", "the check of PC programs: exit status 124"),
+        ("the check finds a problem", "0 problems, 1 not tried", "2 problems, 1 not tried"),
+        ("the check tries too little", "exit status 0 after 74 seconds; 12 good", "exit status 0 after 74 seconds; 3 good"),
+        ("the check does not call it good", "result|good|Everything", "result|problems|One thing needs a look"),
+        ("the check takes too long", "after 74 seconds; 12 good", "after 900 seconds; 12 good"),
+        ("one test program does not run", "ok A test program ran", "problem A test program did not start"),
+        ("four test programs do not run together", "ok 4 test programs ran at the same moment", "problem 2 of 4 test programs did not start"),
+        ("no line about the check", "the check of PC programs: exit", "the checking: exit"),
+        ("the check leaves files", "the check left in the drive: 0 file(s)", "the check left in the drive: 3 file(s)"),
+        ("the check leaves a program", "0 file(s); the drive: free", "0 file(s); the drive: busy"),
+        ("the program of the installer is not listed", "PersonalOSBootTest|Boot Test Program|1.2.3|Test Maker|5120;7-Zip", "7-Zip"),
+        ("the listed program has lost its name", "|Boot Test Program|1.2.3|", "||1.2.3|"),
+        ("the program's own command did not run", "its mark: gone", "its mark: still there"),
+        ("uninstalling fails", "uninstalling it: exit status 0", "uninstalling it: exit status 5"),
+        ("uninstalling is slow", "exit status 0 after 6 seconds; its mark", "exit status 0 after 500 seconds; its mark"),
+        ("uninstalling blames the program", "its mark: gone; says: ", "its mark: gone; says: the uninstaller of PersonalOSBootTest ended with the code 3."),
+        ("the program is still listed afterwards", "uninstalled afterwards: 7-Zip", "uninstalled afterwards: PersonalOSBootTest|Boot Test Program|1.2.3|Test Maker|5120;7-Zip"),
+        ("no line about the list afterwards", "the programs that can be uninstalled afterwards:", "the programs now:"),
+        ("an unknown program is not turned away", "a second time: exit status 2;", "a second time: exit status 0;"),
+        ("an unknown program is turned away without words", "no PC program with the name", "something happened to"),
         ("installer does not open", "installer window running: 1", "installer window running: 0"),
         ("7-Zip does not run", "7-Zip says: 7-Zip 24.09", "7-Zip says: "),
         ("7-Zip window missing", "window program running: 1", "window program running: 0"),
@@ -4225,6 +4260,32 @@ the refusal does not say how to go on: a program opened while another one stays 
 --replace fails: --replace did not stop the program that stays and open the next one (the same with --replace: exit status
 the program stays after --replace: after --replace the program that stays was still running, or the drive still taken (after that: notepad.e
 the drive is still taken after --replace: after --replace the program that stays was still running, or the drive still taken (after that: notepad.e
+only one of six programs runs: six PC programs that were opened in the same moment were not all started, or one was refused (six program
+the others of six are refused: six PC programs that were opened in the same moment were not all started, or one was refused (six program
+the others of six are asked about: six PC programs that were opened in the same moment were not all started, or one was refused (six program
+six programs are slow to start: six PC programs that were opened in the same moment were not all started, or one was refused (six program
+the drive is not taken by six: six PC programs that were opened in the same moment were not all started, or one was refused (six program
+no line about six programs: six PC programs that were opened in the same moment were not all started, or one was refused (no line)
+the check does not finish: the check of PC programs did not finish, or found something wrong on a system where PC programs work (the
+the check finds a problem: the check of PC programs did not finish, or found something wrong on a system where PC programs work (the
+the check tries too little: the check of PC programs did not finish, or found something wrong on a system where PC programs work (the
+the check does not call it good: the check of PC programs did not finish, or found something wrong on a system where PC programs work (the
+the check takes too long: the check of PC programs did not finish, or found something wrong on a system where PC programs work (the
+one test program does not run: the check of PC programs did not run one test program and then four together (the check, one program: pro
+four test programs do not run together: the check of PC programs did not run one test program and then four together (the check, one program: ok 
+no line about the check: the check of PC programs did not finish, or found something wrong on a system where PC programs work (no 
+the check leaves files: the check of PC programs left files in the .exe drive, or left a program running (the check left in the d
+the check leaves a program: the check of PC programs left files in the .exe drive, or left a program running (the check left in the d
+the program of the installer is not listed: a program that was registered the way an installer does it is not in the list of programs that can be uni
+the listed program has lost its name: a program that was registered the way an installer does it is not in the list of programs that can be uni
+the program's own command did not run: a PC program was not taken away with its own uninstall command (uninstalling it: exit status 0 after 6 se
+uninstalling fails: a PC program was not taken away with its own uninstall command (uninstalling it: exit status 5 after 6 se
+uninstalling is slow: a PC program was not taken away with its own uninstall command (uninstalling it: exit status 0 after 500 
+uninstalling blames the program: a PC program was not taken away with its own uninstall command (uninstalling it: exit status 0 after 6 se
+the program is still listed afterwards: the program that was taken away is still in the list of programs that can be uninstalled (the programs th
+no line about the list afterwards: the program that was taken away is still in the list of programs that can be uninstalled (no line)
+an unknown program is not turned away: a program that is not in the list was not turned away in words (uninstalling it a second time: exit statu
+an unknown program is turned away without words: a program that is not in the list was not turned away in words (uninstalling it a second time: exit statu
 installer does not open: the 7-Zip installer (a program from outside) did not open
 7-Zip does not run: 7-Zip, installed by its own installer, did not run
 7-Zip window missing: 7-Zip's window program did not start
@@ -4286,7 +4347,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 50" "$got"
+nothing: 58" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 

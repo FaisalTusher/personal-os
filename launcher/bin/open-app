@@ -27,6 +27,12 @@
 # stop). Use --share DIR to let one use a folder, or --no-sandbox to switch the
 # protection off.
 #
+# --uninstall NAME takes a PC program that was installed in the .exe drive away again, with the program's own
+# uninstaller: the command that the program put in the drive's list of programs (the list that a real PC shows for its "uninstall"
+# button). Wine's uninstaller runs it, in the same sandbox as the programs are, for the one program that NAME is the key of. Only
+# a key that "personal-os-pc-menu installed" lists is taken (it checks the letters of every key; nothing else is handed to the
+# uninstaller). Settings, Installed apps, is the window for it.
+#
 # Status: file-type detection, command selection, the sandbox wrapping and the
 # refusal to run as root are covered by tests/run-tests.sh. The commands handed
 # to Darling and Waydroid have not been run against the real programs yet.
@@ -52,9 +58,12 @@ SANDBOX=0
 NOSANDBOX=0
 REPLACE=0
 STOPEXE=0
+UNINSTALL=
 RUNLOG=
 JOINING=0
+GATED=0
 SERVEARG=
+SERVENAME=
 SHAREARGS=
 SBX=personal-os-sandbox
 
@@ -81,6 +90,9 @@ program or a native one).
   --replace      when another PC program is still running in the .exe drive
                  (only one can run there), stop it first and then open FILE
 
+$PROG --uninstall NAME
+                 take the PC program NAME away again, with its own uninstaller (NAME is
+                 the first word of a line of: personal-os-pc-menu installed)
 $PROG --stop-exe stop the PC programs that are running in your .exe drive
 $PROG --prepare-exe
                  set up your .exe drive now (it is otherwise set up the
@@ -247,6 +259,11 @@ plan() {
     msi)
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
       CMDSTR="wine msiexec /i $(quote "$file")" ;;
+    uninstall)
+      # not a file: the key of a program in the drive's list (--uninstall). Wine's own uninstaller runs the uninstall command that the
+      # program left there (an .msi program is taken away the right way by it too), and waits for it
+      LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
+      CMDSTR="wine uninstaller --remove $(quote "$file")" ;;
     lnk)
       # the shortcut of an installed PC program (the Start menu entries of the .exe drive lead here): Wine's own
       # "start" reads it and starts what it names. /wait: this program then lasts as long as the PC program
@@ -289,6 +306,22 @@ plan() {
   return 0
 }
 
+# uninstall_ok NAME -> true when NAME is the key of a program that "personal-os-pc-menu installed" lists, the only names that are
+# handed on to Wine's uninstaller (that program checks the key's letters, and what it lists comes from the drive's own list of programs).
+# Says why not, and is false, otherwise.
+uninstall_ok() {
+  if ! command -v personal-os-pc-menu >/dev/null 2>&1; then
+    say "the program that lists the PC programs (personal-os-pc-menu) is not installed, so nothing was uninstalled."
+    return 1
+  fi
+  _uo_list=$(personal-os-pc-menu installed 2>/dev/null) || _uo_list=
+  if ! printf '%s\n' "$_uo_list" | UNINSTALL_NAME=$1 awk -F'|' '$1 == ENVIRON["UNINSTALL_NAME"] { found = 1 } END { exit !found }'; then
+    say "no PC program with the name $(quote "$1") is installed in your .exe drive (see: personal-os-pc-menu installed)."
+    return 1
+  fi
+  return 0
+}
+
 # module_of LAYER -> the name the layer has in Settings and personal-os-module
 module_of() {
   case $1 in
@@ -321,6 +354,7 @@ has_window() {
 stop() {
   _code=$1
   [ $# -lt 2 ] || say "$2"
+  gate_leave
   if [ "$_code" -ne 0 ] && [ -n "$LASTSAY" ] && [ "$DRY" -eq 0 ] && has_window; then
     personal-os-settings ask --title "This could not be opened" --text "$LASTSAY" --ok OK --cancel "" >/dev/null 2>&1 || true
   fi
@@ -390,6 +424,85 @@ stop_drive() {
   return 0
 }
 
+# The gate. Programs that are started at the same moment (several files opened at once; one more while the first is still coming
+# up; the first start of all, which sets the drive up for a minute) each looked at the drive and decided alone. The sandbox of the
+# first one takes the drive a moment before the small helper inside it listens for the next program, so a program that came in that
+# moment found the drive taken and nobody to hand itself to, and was refused; two that both saw a free drive started a sandbox each,
+# and the second was refused at once, with "ended after 0 second(s), with the code 5". Now every start goes through a gate, a lock on
+# the file DRIVE.start (next to the drive, where no PC program can reach it): one program at a time looks at the drive and starts
+# itself or hands itself to the one that runs, and the first one opens the gate for the next only when its sandbox is ready for it
+# (gate_ready), so that the next one finds the way open. A program that waits more than a moment is told so in a small window.
+# PERSONAL_OS_GATE=0 switches it off; without flock there is none. The gate is a lock on file descriptor 6 and is let go explicitly
+# (flock -u), because a program that was started while it was held can have the descriptor too, and would keep the lock.
+gate_enter() {
+  [ "$GATED" -eq 0 ] || return 0
+  [ "${PERSONAL_OS_GATE:-1}" = 1 ] || return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  [ -n "${HOME:-}" ] || return 0
+  _ge_file=$(wine_drive).start
+  ( umask 077; mkdir -p "${_ge_file%/*}" && : >> "$_ge_file" ) 2>/dev/null || return 0
+  ( exec 6>>"$_ge_file" ) 2>/dev/null || return 0
+  exec 6>>"$_ge_file"
+  if flock -w 2 6 2>/dev/null; then GATED=1; return 0; fi
+  busy_start "Starting PC programs" "Another PC program is starting right now. This one follows it in a moment." 300
+  if flock -w "${PERSONAL_OS_GATE_SECONDS:-240}" 6 2>/dev/null; then GATED=1; fi
+  busy_stop
+  [ "$GATED" -eq 1 ] || exec 6>&-
+  return 0
+}
+
+gate_leave() {
+  [ "$GATED" -eq 1 ] || return 0
+  GATED=0
+  flock -u 6 2>/dev/null || true
+  exec 6>&-
+}
+
+# gate_prepare -> before the sandbox of the first program is started: when the drive is free, a socket that is in the helper's folder
+# was left by a sandbox that was ended by force (stopping the drive does that); it is taken away, so that the socket that
+# gate_ready sees is the one of the sandbox that is about to start (the gate keeps every other start of ours out meanwhile)
+gate_prepare() {
+  [ "$GATED" -eq 1 ] || return 0
+  [ -n "$SERVENAME" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] || return 0
+  drive_busy && return 0
+  rm -f -- "$XDG_RUNTIME_DIR/$SERVENAME/sock" 2>/dev/null || true
+}
+
+# gate_ready PID -> waits until the sandbox that the process PID runs is ready for the next program: it keeps the drive, and the
+# helper inside it listens on its socket (or, where there is no helper, the keeping is enough). Ends as well when the process has
+# ended, or after twelve seconds: a helper that does not come is not waited for any longer, the next program then says what runs,
+# as before.
+gate_ready() {
+  [ "$GATED" -eq 1 ] || return 0
+  _gr_sock=
+  if [ -n "$SERVENAME" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then _gr_sock=$XDG_RUNTIME_DIR/$SERVENAME/sock; fi
+  _gr_n=0
+  while [ "$_gr_n" -lt "${PERSONAL_OS_GATE_READY:-120}" ]; do
+    kill -0 "$1" 2>/dev/null || return 0
+    if drive_busy; then
+      [ -z "$_gr_sock" ] && return 0
+      [ -S "$_gr_sock" ] && return 0
+    fi
+    sleep 0.1
+    _gr_n=$((_gr_n + 1))
+  done
+}
+
+# start_first -> starts the sandbox of this program in the background, with the input and the error channel it would have had in
+# the foreground (a command in the background gets no input of its own); sets _child. The gate is not passed on to it.
+start_first() {
+  if ( exec 5<&0 ) 2>/dev/null; then exec 5<&0; else exec 5</dev/null; fi
+  if [ -n "$RUNLOG" ]; then
+    # shellcheck disable=SC2086
+    eval "$RUNNER$CMDSTR" <&5 5<&- 2>&7 7>&- 6>&- &
+  else
+    # shellcheck disable=SC2086
+    eval "$RUNNER$CMDSTR" <&5 5<&- 6>&- &
+  fi
+  _child=$!
+  exec 5<&-
+}
+
 # join_ok -> true when this program can be started next to the PC programs that run in the drive instead of waiting for them
 # (personal-os-pc-drive join): one of the kinds that the sandbox's helper knows, without extra words, and not a .NET program
 # that needs Wine Mono put into the drive first (that needs a sandbox of its own, which a running drive does not allow).
@@ -409,11 +522,13 @@ join_ok() {
 # (personal-os-sandbox --pc-serve). Nothing when it cannot be done; the program is then started as it always was.
 serve_arg() {
   SERVEARG=
+  SERVENAME=
   [ "${PERSONAL_OS_JOIN:-1}" = 1 ] || return 0
   command -v personal-os-pc-serve >/dev/null 2>&1 || return 0
   command -v personal-os-pc-drive >/dev/null 2>&1 || return 0
   _sa_name=$(personal-os-pc-drive rundir "$WINEDRIVE" 2>/dev/null) || _sa_name=
   [ -z "$_sa_name" ] || SERVEARG=" --pc-serve $(quote "$_sa_name")"
+  [ -z "$_sa_name" ] || SERVENAME=$_sa_name
 }
 
 # tidy_inbox -> the copies that an earlier "join" made in the drive are taken away when they are old and nothing runs
@@ -429,11 +544,17 @@ run_join() {
   _joined=0
   _code=7
   _rj_file=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/open-app-join.XXXXXX" 2>/dev/null) || return 0
+  # in the background, to open the gate for the next program as soon as this one was taken (the sandbox's helper says so by
+  # writing into the file) and not when this one has ended
   if [ -n "$RUNLOG" ]; then
-    personal-os-pc-drive join --status "$_rj_file" --drive "$(wine_drive)" "$KIND" "$ABS" 2>&7 7>&-
+    personal-os-pc-drive join --status "$_rj_file" --drive "$(wine_drive)" "$KIND" "$ABS" 2>&7 7>&- 6>&- &
   else
-    personal-os-pc-drive join --status "$_rj_file" --drive "$(wine_drive)" "$KIND" "$ABS"
+    personal-os-pc-drive join --status "$_rj_file" --drive "$(wine_drive)" "$KIND" "$ABS" 6>&- &
   fi
+  _rj_pid=$!
+  while [ ! -s "$_rj_file" ] && kill -0 "$_rj_pid" 2>/dev/null; do sleep 0.05; done
+  if [ -s "$_rj_file" ]; then gate_leave; fi
+  wait "$_rj_pid"
   _code=$?
   if [ -s "$_rj_file" ]; then _joined=1; fi
   rm -f "$_rj_file"
@@ -444,6 +565,8 @@ run_join() {
 # False when the person does not want it or it did not work (the exit code is 5, nothing more is said).
 busy_choice() {
   _bc_words=$(busy_words)
+  _bc_do="open this one"
+  if [ "$KIND" = uninstall ]; then _bc_do="uninstall it"; fi
   if [ "$REPLACE" -eq 1 ]; then
     stop_drive && return 0
     say "$_bc_words They could not be stopped. Restart the computer and try again."
@@ -451,10 +574,12 @@ busy_choice() {
   fi
   if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
     say "$_bc_words"
+    # the question can wait for a long time: the programs that come after this one do not
+    gate_leave
     if personal-os-settings ask --warning --title "A PC program is still running" \
-         --text "$_bc_words Stop it and open this one? Whatever it has not saved is lost." \
-         --ok "Stop it and open this one" --cancel "Cancel" >/dev/null 2>&1; then
-      stop_drive && return 0
+         --text "$_bc_words Stop it and $_bc_do? Whatever it has not saved is lost." \
+         --ok "Stop it and $_bc_do" --cancel "Cancel" >/dev/null 2>&1; then
+      if stop_drive; then gate_enter; return 0; fi
       personal-os-settings ask --title "This could not be done" --text "The running PC program could not be stopped. Restart the computer and try again." --ok OK --cancel "" >/dev/null 2>&1 || true
     fi
     return 1
@@ -651,6 +776,19 @@ quick_stop() {
       personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" >/dev/null 2>&1 || true
     fi
   fi
+}
+
+# uninstall_done CODE: the words for an uninstaller that did not end well. The number is Wine's uninstaller's own, and it is 0 also when the
+# program's own uninstaller was closed without finishing: whether the program is gone is for the caller to look at (the list).
+uninstall_done() {
+  [ "$1" -ne 0 ] || return 0
+  if [ "$1" -gt 128 ] && [ "$1" -le 159 ]; then return 0; fi
+  _ud_text="the uninstaller of $UNINSTALL ended with the code $1."
+  _ud_detail=$(run_detail)
+  if [ -n "$_ud_detail" ]; then
+    _ud_text="$_ud_text What the system said: $_ud_detail"
+  fi
+  say "$_ud_text"
 }
 
 # lnk_target FILE -> prints the file of the program that the shortcut FILE starts, when it can be told (the shortcuts
@@ -947,6 +1085,10 @@ while [ $# -gt 0 ]; do
       if [ ! -d "$2" ]; then say "no such folder: $2"; exit 2; fi
       SHAREARGS="$SHAREARGS --share $(quote "$2")"
       shift ;;
+    --uninstall)
+      if [ $# -lt 2 ]; then say "--uninstall needs the name of a program (see: personal-os-pc-menu installed)"; exit 2; fi
+      UNINSTALL=$2
+      shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift; FILE=${1-}; [ $# -eq 0 ] || shift
                   for _w in "$@"; do EXTRA="$EXTRA $(quote "$_w")"; done
@@ -989,24 +1131,36 @@ if [ "$PREPARE" -eq 1 ]; then
     exit 3
   fi
   if [ -z "${HOME:-}" ]; then say "HOME is not set, so there is no place for the .exe drive."; exit 2; fi
+  gate_enter
   prepare_exe || exit 5
   echo "Your .exe drive is ready."
   exit 0
 fi
 
-if [ -z "$FILE" ]; then usage; exit 2; fi
+if [ -n "$UNINSTALL" ]; then
+  # not a file but the name of a program that was installed in the .exe drive
+  if [ -n "$FILE" ] || [ -n "$EXTRA" ]; then
+    say "--uninstall takes the name of a program and nothing else"
+    exit 2
+  fi
+  uninstall_ok "$UNINSTALL" || exit 2
+  ABS=$UNINSTALL
+  KIND=uninstall
+else
+  if [ -z "$FILE" ]; then usage; exit 2; fi
 
-if [ ! -e "$FILE" ]; then
-  stop 2 "no such file: $FILE"
+  if [ ! -e "$FILE" ]; then
+    stop 2 "no such file: $FILE"
+  fi
+
+  # Make the path absolute so layers that change directory still find it.
+  case $FILE in
+    /*) ABS=$FILE ;;
+    *)  ABS=$(cd "$(dirname -- "$FILE")" && pwd)/$(basename -- "$FILE") ;;
+  esac
+
+  KIND=$(detect "$ABS")
 fi
-
-# Make the path absolute so layers that change directory still find it.
-case $FILE in
-  /*) ABS=$FILE ;;
-  *)  ABS=$(cd "$(dirname -- "$FILE")" && pwd)/$(basename -- "$FILE") ;;
-esac
-
-KIND=$(detect "$ABS")
 
 if [ "$DETECT_ONLY" -eq 1 ]; then
   echo "$KIND"
@@ -1016,6 +1170,7 @@ fi
 # The file to look at for ".NET": the file itself, or the program that a shortcut starts (none when that is not known).
 NETFILE=$ABS
 if [ "$KIND" = lnk ]; then NETFILE=$(lnk_target "$ABS"); fi
+if [ "$KIND" = uninstall ]; then NETFILE=; fi
 
 if [ "$DOTNET_ONLY" -eq 1 ]; then
   if [ -n "$NETFILE" ] && needs_dotnet "$NETFILE"; then echo dotnet; else echo native; fi
@@ -1069,11 +1224,12 @@ if [ "$SANDBOX" -eq 1 ]; then
     # A program that lives in the .exe drive can be reached already. Sharing
     # its file a second time, read-only, would only stop it from updating or
     # removing itself.
-    case $ABS in
-      "$WINEDRIVE"/*) ROARG= ;;
+    case $KIND:$ABS in
+      uninstall:*|*:"$WINEDRIVE"/*) ROARG= ;;
       *)              ROARG=" --ro $(quote "$ABS")" ;;
     esac
-    serve_arg
+    # nothing is started next to an uninstaller: the sandbox ends with it
+    if [ "$KIND" = uninstall ]; then SERVEARG=; else serve_arg; fi
     CMDSTR="$SBX --wineprefix $(quote "$WINEDRIVE")$SERVEARG$SHAREARGS$ROARG -- $CMDSTR"
   fi
 fi
@@ -1103,6 +1259,13 @@ if [ "$LAYER" = waydroid ]; then
   phone_open "$ABS" || stop 5
 fi
 
+# A PC program takes a few seconds to show its window; from the file manager nothing would seem to
+# happen meanwhile, so a small notice says that it is on its way (at once, before the gate: a program that has to wait for the
+# one that is starting is answered too).
+if [ "$LAYER" = wine ] && [ "$KIND" != uninstall ] && has_window && command -v notify-send >/dev/null 2>&1; then
+  notify-send --app-name=open-app --icon=personal-os-settings "Opening a PC program" "It can take a few seconds to start." >/dev/null 2>&1 || true
+fi
+
 if [ "$LAYER" = wine ]; then
   # Wine's own windows for a program that crashes ("Wine Debugger", then "Program Error ... Application
   # Database") say nothing a person can use. They come from Wine's debugger, the program winedbg.exe; with
@@ -1115,6 +1278,7 @@ if [ "$LAYER" = wine ]; then
   WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d;winemenubuilder.exe=d"
   export WINEDLLOVERRIDES
   if [ "$NOSANDBOX" -eq 0 ]; then
+    gate_enter
     prepare_exe || stop 5
     # The drive is taken by a program that is still running. This one is started next to it, in the same sandbox, when the
     # sandbox can take it (personal-os-pc-drive join); when it cannot, say what runs and ask (busy_choice).
@@ -1125,12 +1289,6 @@ if [ "$LAYER" = wine ]; then
     fi
     if [ -n "$NETFILE" ] && needs_dotnet "$NETFILE"; then ensure_mono; fi
   fi
-fi
-
-# A PC program takes a few seconds to show its window; from the file manager nothing would seem to
-# happen meanwhile, so a small notice says that it is on its way.
-if [ "$LAYER" = wine ] && has_window && command -v notify-send >/dev/null 2>&1; then
-  notify-send --app-name=open-app --icon=personal-os-settings "Opening a PC program" "It can take a few seconds to start." >/dev/null 2>&1 || true
 fi
 
 # Every program opened here is an app of its own: one that tries to take the
@@ -1159,20 +1317,32 @@ if [ "$LAYER" = wine ]; then
   if [ "$JOINING" -eq 1 ]; then
     run_join
     if [ "$_joined" -eq 0 ]; then
-      # the sandbox that runs did not take it (it was started without the helper, or it ended just now): as before, say
-      # what runs and ask
-      if ! busy_choice; then pc_menu_watch_stop; stop_runlog; exit 5; fi
+      # the sandbox that runs did not take it (it was started without the helper, or it ended just now): when the drive is free
+      # now this one starts a sandbox of its own, otherwise, as before, say what runs and ask
+      if drive_busy && ! busy_choice; then gate_leave; pc_menu_watch_stop; stop_runlog; exit 5; fi
     fi
   fi
   if [ "$_joined" -eq 0 ]; then
-    if [ -n "$RUNLOG" ]; then
+    if [ "$GATED" -eq 1 ] && [ ! -t 0 ]; then
+      # in the background, to open the gate for the next program as soon as this one's sandbox is ready for it; with a terminal
+      # for input (somebody typing to the program) it runs in the foreground, as before, and the gate is let go of first
+      gate_prepare
+      start_first
+      gate_ready "$_child"
+      gate_leave
+      wait "$_child"
+      _code=$?
+    elif [ -n "$RUNLOG" ]; then
+      gate_leave
       # shellcheck disable=SC2086
       eval "$RUNNER$CMDSTR" 2>&7 7>&-
+      _code=$?
     else
+      gate_leave
       # shellcheck disable=SC2086
       eval "$RUNNER$CMDSTR"
+      _code=$?
     fi
-    _code=$?
   fi
   # Wine's "start" answers 4, at once, for every shortcut it starts (the program of the shortcut goes on, and is waited for by the
   # sandbox): that is not the number of a program that failed
@@ -1180,7 +1350,11 @@ if [ "$LAYER" = wine ]; then
   pc_menu_watch_stop
   pc_menu_update
   stop_runlog
-  quick_stop "$_code" $(( $(up_seconds) - _started ))
+  if [ "$KIND" = uninstall ]; then
+    uninstall_done "$_code"
+  else
+    quick_stop "$_code" $(( $(up_seconds) - _started ))
+  fi
   exit "$_code"
 fi
 

@@ -291,7 +291,8 @@ check("a-name-is-made-safe", "abc", got["devices"][0]["name"])
 check("a-battery-or-signal-that-is-not-sane-is-nothing", (None, None, False), (got["devices"][1]["battery"], got["devices"][1]["rssi"], got["devices"][1]["paired"]))
 check("plain-cuts-and-cleans", ("a b", 5, ""), (s.plain("a\n\tb"), len(s.plain("x" * 99, 5)), s.plain(None)))
 check("signal-words", ["", "Very close", "Close", "Far away"], [s.signal_words(v) for v in (None, -40, -65, -90)])
-check("the-page-is-after-network", ["network", "bluetooth", "sound"], [p[0] for p in s.PAGES][2:5])
+_names = [p[0] for p in s.PAGES]
+check("the-page-is-after-network", ["network", "bluetooth", "sound"], _names[_names.index("network"):_names.index("network") + 3])
 
 # ---- the program does not answer ----------------------------------------------------------------------------------------------
 nearby = [PHONE, UNNAMED, device("AA:BB:CC:DD:EE:05", "<b>Bold</b> & co", "keyboard", rssi=-80)]

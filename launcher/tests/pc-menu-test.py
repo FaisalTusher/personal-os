@@ -790,6 +790,201 @@ check("damaged-shortcuts-entries-are-the-ones-that-still-begin-like-one", True, 
 result = place.run("list", timeout=60)
 check("damaged-shortcuts-list-exit", (0, ""), (result.returncode, result.stderr))
 
+# ---- "installed": the programs that can be taken away again ------------------------------------------------------------------------------------------
+# The list is read from the two registry files of the drive, which a program can write whatever it likes into.
+UNINSTALL = "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall"
+WOW = "Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall"
+
+
+def program(key, values, base=UNINSTALL):
+    """one section of a registry file, as Wine writes it: VALUES is a list of (name, text) or (name, number)"""
+    lines = ["[%s\\\\%s] 1700000000" % (base, key), "#time=1db4e5a2f1d8d3a"]
+    for name, value in values:
+        if isinstance(value, int):
+            lines.append('"%s"=dword:%08x' % (name, value))
+        else:
+            lines.append('"%s"="%s"' % (name, value))
+    return "\n".join(lines) + "\n\n"
+
+
+def registry(*sections, head="WINE REGISTRY Version 2\n;; All keys relative to \\\\Machine\n\n#arch=win64\n\n"):
+    return (head + "".join(sections)).encode("utf-8")
+
+
+def drive_files(place, system=None, user=None):
+    for name, data in (("system.reg", system), ("user.reg", user)):
+        if data is not None:
+            with open(os.path.join(place.drive, name), "wb") as handle:
+                handle.write(data)
+
+
+def listing(place, **more):
+    result = place.run("installed", **more)
+    return result.returncode, result.stdout.splitlines(), result.stderr
+
+
+GOOD = [("DisplayName", "7-Zip 23.01 (x64)"), ("DisplayVersion", "23.01"), ("Publisher", "Igor Pavlov"),
+        ("UninstallString", "C:\\\\Program Files\\\\7-Zip\\\\Uninstall.exe"), ("EstimatedSize", 0x16a8)]
+place = Place()
+drive_files(place, system=registry(program("7-Zip", GOOD)))
+check("installed-one-program", (0, ["7-Zip|7-Zip 23.01 (x64)|23.01|Igor Pavlov|5800"], ""), listing(place))
+check("installed-needs-no-shortcut-files", [], os.listdir(place.apps) if os.path.isdir(place.apps) else [])
+
+place = Place()
+drive_files(place, system=registry(
+    program("zeta", [("DisplayName", "zeta tool"), ("UninstallString", "x")]),
+    program("Alpha", [("DisplayName", "Alpha Tool"), ("UninstallString", "x")]),
+    program("beta", [("DisplayName", "beta Tool"), ("UninstallString", "x")])))
+check("installed-sorted-by-name-without-looking-at-the-case", ["Alpha|Alpha Tool|||0", "beta|beta Tool|||0", "zeta|zeta tool|||0"], listing(place)[1])
+
+# both files: the computer's own list, then this person's; the same key once; the 32-bit view too
+place = Place()
+drive_files(place,
+            system=registry(program("Both", [("DisplayName", "From the system file"), ("UninstallString", "x")]),
+                            program("Old32", [("DisplayName", "A 32-bit program"), ("UninstallString", "x")], base=WOW)),
+            user=registry(program("Both", [("DisplayName", "From the user file"), ("UninstallString", "x")]),
+                          program("Mine", [("DisplayName", "Only in the user file"), ("UninstallString", "x")])))
+check("installed-both-files-and-the-32-bit-view",
+      ["Old32|A 32-bit program|||0", "Both|From the system file|||0", "Mine|Only in the user file|||0"], listing(place)[1])
+
+# what is not a program that can be taken away
+NAME = ("DisplayName", "A program")
+CMD = ("UninstallString", "x")
+cases = [
+    ("no-name", [CMD]), ("empty-name", [("DisplayName", ""), CMD]), ("blank-name", [("DisplayName", "   "), CMD]),
+    ("no-uninstall-command", [NAME]), ("blank-uninstall-command", [NAME, ("UninstallString", "  ")]),
+    ("a-system-component", [NAME, CMD, ("SystemComponent", 1)]), ("cannot-be-removed", [NAME, CMD, ("NoRemove", 1)]),
+    ("an-update-of-another", [NAME, CMD, ("ParentKeyName", "Other")]), ("an-update-of-another-by-name", [NAME, CMD, ("ParentDisplayName", "Other")]),
+    ("a-hotfix", [NAME, CMD, ("ReleaseType", "Hotfix")]), ("an-update", [NAME, CMD, ("ReleaseType", "Update")]),
+    ("a-security-update", [NAME, CMD, ("ReleaseType", "Security Update")]), ("a-service-pack", [NAME, CMD, ("ReleaseType", "Service Pack")]),
+    ("a-part-of-the-layer", [("DisplayName", "Wine Mono Windows Support"), CMD]),
+    ("by-the-layers-maker", [NAME, CMD, ("Publisher", "The Wine Project")]),
+]
+for label, values in cases:
+    place = Place()
+    drive_files(place, system=registry(program("Candidate", values)))
+    check("installed-leaves-out-%s" % label, (0, [], ""), listing(place))
+# ... while the same with a value that does not matter is a program
+place = Place()
+drive_files(place, system=registry(program("Candidate", [NAME, CMD, ("SystemComponent", 0), ("NoRemove", 0), ("ReleaseType", "Application")])))
+check("installed-the-flags-that-are-off-do-not-matter", ["Candidate|A program|||0"], listing(place)[1])
+
+# keys whose letters are not plain are never handed on (the key is what open-app --uninstall is given)
+for label, key in (("a-bar", "a|b"), ("a-leading-space", " lead"), ("a-leading-dot", ".hidden"), ("a-leading-minus", "-rf"),
+                   ("a-semicolon", "a;b"), ("a-dollar", "a$(b)"), ("a-quote", "a'b"), ("a-star", "a*"), ("a-slash", "a/b"),
+                   ("too-long", "x" * 121)):
+    place = Place()
+    drive_files(place, system=registry(program(key, [NAME, CMD])))
+    check("installed-leaves-out-a-key-with-%s" % label, [], listing(place)[1])
+place = Place()
+drive_files(place, system=registry(program("x" * 120, [NAME, CMD]), program("{GUID-1}_is1", [NAME, CMD]), program("Some Program 2", [NAME, CMD])))
+check("installed-keeps-plain-keys", sorted(["x" * 120, "{GUID-1}_is1", "Some Program 2"]), sorted(line.split("|")[0] for line in listing(place)[1]))
+place = Place()
+drive_files(place, system=registry(program("a\\x0Ab", [NAME, CMD]), program("a\\x00b", [NAME, CMD])))
+check("installed-leaves-out-a-key-with-a-line-end-or-a-zero-sign", [], listing(place)[1])
+
+# only the keys right below the Uninstall key
+place = Place()
+drive_files(place, system=registry(
+    "[%s] 1700000000\n#time=1db4e5a2f1d8d3a\n\"DisplayName\"=\"The key itself\"\n\"UninstallString\"=\"x\"\n\n" % UNINSTALL,
+    program("Outer\\\\Inner", [NAME, CMD]),
+    program("Other", [NAME, CMD], base="Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run"),
+    program("Other2", [NAME, CMD], base="Software\\\\Classes\\\\Uninstall"),
+    program("Below", [NAME, CMD], base="System\\\\" + UNINSTALL),
+    program("Real", [("DisplayName", "The real one"), CMD])))
+check("installed-only-the-keys-right-below-the-uninstall-key", ["Real|The real one|||0"], listing(place)[1])
+place = Place()
+drive_files(place, system=registry("[%s\\\\Real] 1700000000\n#time=1db4e5a2f1d8d3a\n\"DisplayName\"=\"First\"\n\"UninstallString\"=\"x\"\n\n[Elsewhere] 1\n"
+                                   "\"DisplayName\"=\"Not mine\"\n\n" % UNINSTALL))
+check("installed-values-of-another-key-are-not-mixed-in", ["Real|First|||0"], listing(place)[1])
+place = Place()
+drive_files(place, system=registry("[%s\\\\Real] 1700000000\n#time=1db4e5a2f1d8d3a\n\"DisplayName\"=\"First\"\n\"UninstallString\"=\"x\"\n"
+                                   "[%s\\\\Other] 1700000000\n#time=1db4e5a2f1d8d3a\n\"UninstallString\"=\"y\"\n\n" % (UNINSTALL, UNINSTALL)))
+check("installed-a-new-section-ends-the-old-one", ["Real|First|||0"], listing(place)[1])
+
+# the words: plain, no bars, no backslashes, cut
+place = Place()
+drive_files(place, system=registry(program("Words", [
+    ("DisplayName", "Name | with bars \\\\ and\\x0Aa line end and " + "long " * 30), ("DisplayVersion", "1.0 | beta " + "9" * 40),
+    ("Publisher", "Maker | " + "m" * 80), CMD, ("EstimatedSize", 0xffffffff)])))
+rows = listing(place)[1]
+check("installed-words-one-line", 1, len(rows))
+fields = rows[0].split("|")
+check("installed-words-five-fields", 5, len(fields))
+check("installed-words-name-is-cut", True, len(fields[1]) <= 80 and "\\" not in fields[1] and "\n" not in fields[1])
+check("installed-words-version-is-cut", True, len(fields[2]) <= 30)
+check("installed-words-publisher-is-cut", True, len(fields[3]) <= 50)
+check("installed-words-the-size-is-a-number", True, fields[4].isdigit() and int(fields[4]) <= 2 ** 31)
+place = Place()
+drive_files(place, system=registry(program("Plain", [("DisplayName", "Name\\x07with\\x1b[31m signs"), CMD])))
+check("installed-words-no-control-signs", True, all(32 <= ord(sign) or sign == "" for sign in listing(place)[1][0]))
+
+# the files themselves
+place = Place()
+drive_files(place, user=registry(program("OnlyUser", [NAME, CMD])))
+check("installed-one-file-is-enough", ["OnlyUser|A program|||0"], listing(place)[1])
+place = Place()
+check("installed-no-registry-files-no-programs", (0, [], ""), listing(place))
+place = Place()
+shutil.rmtree(place.drive)
+check("installed-no-drive-no-programs", (0, [], ""), listing(place))
+place = Place()
+other = os.path.join(TMP, "linked-registry.reg")
+with open(other, "wb") as handle:
+    handle.write(registry(program("Linked", [NAME, CMD])))
+os.symlink(other, os.path.join(place.drive, "system.reg"))
+code, rows, err = listing(place)
+check("installed-a-linked-file-is-not-read", (0, []), (code, rows))
+check("installed-a-linked-file-is-said", True, "system.reg (not an ordinary file)" in err)
+place = Place()
+os.mkdir(os.path.join(place.drive, "system.reg"))
+code, rows, err = listing(place)
+check("installed-a-folder-is-not-read", (0, [], True), (code, rows, "system.reg (not an ordinary file)" in err))
+place = Place()
+os.mkfifo(os.path.join(place.drive, "system.reg"))
+code, rows, err = listing(place, timeout=20)
+check("installed-a-pipe-is-not-read-and-does-not-hold-it-up", (0, [], True), (code, rows, "not an ordinary file" in err))
+place = Place()
+with open(os.path.join(place.drive, "system.reg"), "wb") as handle:
+    handle.truncate(pcmenu.MAX_REGISTRY + 1)
+code, rows, err = listing(place)
+check("installed-a-file-that-is-too-big-is-not-read", (0, [], True), (code, rows, "system.reg (too big)" in err))
+place = Place()
+drive_files(place, system=registry(program("Cut", [NAME, CMD])), user=b"")
+with open(os.path.join(place.drive, "user.reg"), "wb") as handle:
+    handle.truncate(pcmenu.MAX_REGISTRY + 1)
+code, rows, err = listing(place)
+check("installed-the-other-file-is-still-read", (0, ["Cut|A program|||0"], True), (code, rows, "user.reg (too big)" in err))
+
+# hostile lines
+place = Place()
+drive_files(place, system=registry(
+    "[%s\\\\Long] 1700000000\n#time=1db4e5a2f1d8d3a\n\"DisplayName\"=\"%s\"\n\"UninstallString\"=\"x\"\n\n" % (UNINSTALL, "L" * (pcmenu.MAX_REGISTRY_LINE + 5)),
+    program("Fine", [NAME, CMD])))
+check("installed-a-line-that-is-too-long-is-not-read", ["Fine|A program|||0"], listing(place)[1])
+place = Place()
+drive_files(place, system=registry(
+    program("Binary", [NAME, CMD]).replace("A program", "\\x0001\\xD800 text").replace("\n", "\r\n"), head="\ufeffnot a registry file\n"))
+code, rows, err = listing(place)
+check("installed-lines-with-carriage-returns-and-damage-do-not-break-it", (0, ""), (code, err))
+place = Place()
+with open(os.path.join(place.drive, "system.reg"), "wb") as handle:
+    handle.write(os.urandom(200000))
+code, rows, err = listing(place)
+check("installed-random-bytes-are-no-programs", (0, [], ""), (code, rows, err))
+place = Place()
+drive_files(place, system=registry(*[program("P%03d" % number, [("DisplayName", "Program %03d" % number), CMD]) for number in range(330)]))
+check("installed-the-list-has-a-limit", pcmenu.MAX_PROGRAMS, len(listing(place)[1]))
+
+# how it is called
+place = Place()
+result = place.run("installed", "more")
+check("installed-with-more-words-exit-2", 2, result.returncode)
+check("installed-with-more-words-says-so", True, "installed takes nothing more" in result.stderr)
+check("installed-the-administrator-may-look", 0, place.run("installed", PERSONAL_OS_TEST_UID="0").returncode)
+result = subprocess.run([sys.executable, PROGRAM, "--help"], capture_output=True, text=True)
+check("help-names-installed", True, "personal-os-pc-menu installed" in result.stdout)
+
 # ---- how it is called ------------------------------------------------------------------------------------------------------------------------------
 result = subprocess.run([sys.executable, PROGRAM], capture_output=True, text=True)
 check("no-words-says-how-and-exits-2", (2, True), (result.returncode, "Usage: personal-os-pc-menu update" in result.stderr))

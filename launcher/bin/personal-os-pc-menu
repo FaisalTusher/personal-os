@@ -9,6 +9,8 @@ Usage: personal-os-pc-menu update [--notify]   look at the shortcuts that progra
        personal-os-pc-menu target FILE         say which program (as a file of the .exe drive) the shortcut FILE starts
        personal-os-pc-menu launch FILE         the same, but only when the shortcut adds nothing to its program (no words, no
                                                other folder to work in), so that the program can be opened itself
+       personal-os-pc-menu installed           list the programs that are installed in the .exe drive and can be taken away
+                                               (key|name|version|publisher|size in KB); change nothing
        personal-os-pc-menu clear               take all of the entries away
 
 A program that is installed with a .exe installer says where it wants to be in the Start menu by making shortcut
@@ -27,6 +29,14 @@ at again when the entry is used. The program in the shortcut runs in the sandbox
 
 Not taken: shortcuts to the drive's own programs (Notepad and the like, which Wine puts in), shortcuts to remove a
 program, to read about it, to open its web site, and the Startup folder.
+
+"installed" reads the list that the programs in the drive keep of themselves (the registry files of the drive, which a program
+can write whatever it likes into), and prints the programs that can be taken away again with their own uninstaller, which
+is what Settings, Installed apps, shows: a program with a name and an uninstall command, that is not a part of the system
+(a hidden entry, an update of another program, the layer's own parts). The two files are read as hostile as the shortcuts
+are: ordinary files only, never through a link, not more than a fixed size, one line at a time, and only the keys right below
+an Uninstall key are looked at. A key that is not made of plain letters, digits and a few signs is left out (it is the
+name that open-app --uninstall is given, and it must stay one harmless word), and so are texts that are not plain.
 
 The places can be changed for tests with PERSONAL_OS_PC_DRIVE (the .exe drive), PERSONAL_OS_PC_APPLICATIONS (where the
 entries go) and PERSONAL_OS_OPEN_APP (the program that opens a shortcut). Exit codes: 0 done, 2 bad usage or no place
@@ -49,6 +59,7 @@ USAGE = """Usage: personal-os-pc-menu update [--notify]   make the Start menu en
        personal-os-pc-menu run ID              open the program of one entry
        personal-os-pc-menu target FILE         say which program the shortcut FILE starts
        personal-os-pc-menu launch FILE         say which program the shortcut FILE starts, when it adds nothing to it
+       personal-os-pc-menu installed           list the programs of the .exe drive that can be uninstalled
        personal-os-pc-menu clear               take all of the entries away"""
 MAX_SHORTCUT = 65536          # bytes: a shortcut is small; a bigger file is something else
 MIN_SHORTCUT = 76             # the header of a shortcut is 76 bytes long
@@ -57,12 +68,28 @@ MAX_FOUND = 300               # entries made
 MAX_DEPTH = 5                 # folders below a place
 MAX_TARGET = 1024             # signs of a program's path that are taken
 MAX_STRING = 2048             # signs of each text of a shortcut that are taken (its arguments, its folder)
+MAX_REGISTRY = 64 * 1024 * 1024    # bytes of a registry file of the drive that are read; a bigger one is not looked at
+MAX_REGISTRY_LINES = 3000000       # lines of it that are looked at
+MAX_REGISTRY_LINE = 8192           # a longer line is not read (a text that long is no name of a program)
+MAX_PROGRAM_KEYS = 3000            # program keys looked at in one registry file
+MAX_PROGRAMS = 300                 # programs that "installed" lists
 HEADER = bytes([0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46])
 SKIP_FOLDERS = {"accessories", "system tools", "wine", "startup", "administrative tools"}
 SKIP_NAMES = re.compile(r"\b(uninstall\w*|uninst|remove|read ?me|release notes|licen[sc]e\w*|manual|help|web ?site|"
                         r"homepage|documentation|changelog|what'?s new)\b", re.IGNORECASE)
 SKIP_REMOVERS = re.compile(r"\b(uninstall\w*|uninst)\b", re.IGNORECASE)
 SKIP_PROGRAMS = re.compile(r"(^|[\\/])(unins\w*|uninst\w*|uninstall\w*)\.exe$", re.IGNORECASE)
+UNINSTALL_PARTS = ("software", "microsoft", "windows", "currentversion", "uninstall")
+KEY_NAME = re.compile(r"[A-Za-z0-9{][A-Za-z0-9 ._(){}+,=@#~&-]{0,119}")     # what open-app --uninstall is given
+REG_SECTION = re.compile(r"\[(.*)\](?: [0-9]+)?")
+REG_VALUE = re.compile(r'"((?:[^"\\]|\\.)*)"=(.*)')
+REG_TEXT = re.compile(r'(?:str\([0-9a-fA-F]+\):)?"((?:[^"\\]|\\.)*)"')
+REG_NUMBER = re.compile(r"dword:([0-9a-fA-F]{8})")
+REG_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{1,4})|(.))", re.DOTALL)
+REG_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+REG_WANTED = {"displayname", "displayversion", "publisher", "uninstallstring", "systemcomponent", "parentkeyname",
+              "parentdisplayname", "releasetype", "estimatedsize", "noremove"}
+NOT_A_PROGRAM = {"update", "hotfix", "security update", "service pack", "update rollup", "critical update"}
 MARK = "X-Personal-OS-PC-Menu=1"
 ENTRY_NAME = re.compile(r"^personal-os-pc-([0-9a-f]{12})\.desktop$")
 ID = re.compile(r"^[0-9a-f]{12}$")
@@ -136,9 +163,9 @@ def open_path(root_fd, parts, lax=False):
     return current
 
 
-def clean_name(text):
+def clean_name(text, limit=60):
     """-> the name of a shortcut as a plain line: no control or format signs, no backslash, one space between words, at
-    most 60 signs"""
+    most LIMIT signs"""
     out = []
     for sign in text:
         kind = unicodedata.category(sign)
@@ -146,7 +173,7 @@ def clean_name(text):
             out.append(" ")
         else:
             out.append(sign)
-    return " ".join("".join(out).split())[:60].strip()
+    return " ".join("".join(out).split())[:limit].strip()
 
 
 def short_id(relative):
@@ -375,6 +402,160 @@ def launch_of(data):
         if folder.lower() != target.rsplit("\\", 1)[0].lower().rstrip("\\"):
             return None
     return program
+
+
+def unescape_registry(text):
+    """-> TEXT as a registry file of the drive writes it, with the escapes undone: \\\\ and \\" and the signs that have a letter
+    (\\n, \\t, ...) and \\x followed by up to four hexadecimal digits, which is one UTF-16 unit (two of them make one sign)"""
+    pieces = []
+    at = 0
+    for match in REG_ESCAPE.finditer(text):
+        if match.start() > at:
+            pieces.append(text[at:match.start()].encode("utf-16-le", "surrogatepass"))
+        if match.group(1) is not None:
+            pieces.append(int(match.group(1), 16).to_bytes(2, "little"))
+        else:
+            sign = match.group(2)
+            pieces.append(REG_SIMPLE.get(sign, sign).encode("utf-16-le", "surrogatepass"))
+        at = match.end()
+    pieces.append(text[at:].encode("utf-16-le", "surrogatepass"))
+    return b"".join(pieces).decode("utf-16-le", "replace")
+
+
+def program_key_of(header):
+    """-> the name of a program's key when HEADER (the text between the square brackets of a section) is a key right below
+    an Uninstall key, in the drive's own view or in the one for 32-bit programs; None for every other key"""
+    parts = [unescape_registry(part) for part in header.split("\\\\")]
+    lowered = [part.lower() for part in parts]
+    if len(parts) == 6 and tuple(lowered[:5]) == UNINSTALL_PARTS:
+        return parts[5]
+    if len(parts) == 7 and lowered[0] == "software" and lowered[1] == "wow6432node" and tuple(lowered[2:6]) == UNINSTALL_PARTS[1:]:
+        return parts[6]
+    return None
+
+
+def program_keys(data):
+    """-> {key name: {value name in small letters: text or number}} for the keys of programs in the text DATA of one registry
+    file, with only the values that are used. A line is read only inside such a key, and a long one is not read."""
+    found = {}
+    current = None
+    count = 0
+    for line in data.decode("utf-8", "replace").split("\n"):
+        count += 1
+        if count > MAX_REGISTRY_LINES:
+            break
+        if line.endswith("\r"):
+            line = line[:-1]
+        if not line:
+            current = None                                  # a blank line ends a section
+        elif line[0] == "[":
+            current = None
+            match = REG_SECTION.fullmatch(line) if len(line) <= MAX_REGISTRY_LINE else None
+            key = program_key_of(match.group(1)) if match else None
+            if key is not None and (key in found or len(found) < MAX_PROGRAM_KEYS):
+                current = found.setdefault(key, {})
+        elif current is not None and line[0] == '"' and len(line) <= MAX_REGISTRY_LINE:
+            match = REG_VALUE.fullmatch(line)
+            if not match:
+                continue
+            name = unescape_registry(match.group(1)).lower()
+            if name not in REG_WANTED:
+                continue
+            as_text = REG_TEXT.fullmatch(match.group(2))
+            as_number = REG_NUMBER.fullmatch(match.group(2))
+            if as_text:
+                current[name] = unescape_registry(as_text.group(1))
+            elif as_number:
+                current[name] = int(as_number.group(1), 16)
+    return found
+
+
+def installed_row(key, values):
+    """-> (key, name, version, publisher, size in KB) for a program that can be taken away with its own uninstaller, or None:
+    the key is a plain word (see KEY_NAME), the program has a name and an uninstall command, is not hidden or something that
+    cannot be removed, is not an update of another program and is not a part of the layer itself (Wine Mono, and the like)"""
+    def text_of(name):
+        value = values.get(name)
+        return value if isinstance(value, str) else ""
+
+    def number_of(name):
+        value = values.get(name)
+        return value if isinstance(value, int) else 0
+
+    if not KEY_NAME.fullmatch(key) or key != key.strip():
+        return None
+    name = clean_name(text_of("displayname"), 80).replace("|", "/")
+    if not name or not text_of("uninstallstring").strip():
+        return None
+    if number_of("systemcomponent") or number_of("noremove"):
+        return None
+    if text_of("parentkeyname").strip() or text_of("parentdisplayname").strip():
+        return None
+    if text_of("releasetype").strip().lower() in NOT_A_PROGRAM:
+        return None
+    publisher = clean_name(text_of("publisher"), 50).replace("|", "/")
+    if publisher.lower() == "the wine project" or name.lower().startswith("wine "):
+        return None
+    version = clean_name(text_of("displayversion"), 30).replace("|", "/")
+    return (key, name, version, publisher, min(number_of("estimatedsize"), 2 ** 31))
+
+
+def read_registry(dir_fd, name):
+    """-> (the bytes of the file NAME in the folder DIR_FD, ""), or (None, why not): not there, not an ordinary file, too big
+    or not readable. Never through a link."""
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None, "not there"
+    except OSError:
+        return None, "not an ordinary file"
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, "not an ordinary file"
+        if info.st_size > MAX_REGISTRY:
+            return None, "too big"
+        data = b""
+        while len(data) <= MAX_REGISTRY:
+            more = os.read(fd, 1 << 20)
+            if not more:
+                break
+            data += more
+        if len(data) > MAX_REGISTRY:
+            return None, "too big"
+        return data, ""
+    except OSError:
+        return None, "not readable"
+    finally:
+        os.close(fd)
+
+
+def installed_programs(drive):
+    """-> ([(key, name, version, publisher, size in KB), ...] sorted by name, [what could not be read]) for the .exe drive in the
+    folder DRIVE: the programs of both registry files (the computer's own list, then this person's), a key once"""
+    rows = []
+    problems = []
+    seen = set()
+    try:
+        drive_fd = os.open(drive, DIR_FLAGS)
+    except OSError:
+        return rows, problems
+    try:
+        for name in ("system.reg", "user.reg"):
+            data, why = read_registry(drive_fd, name)
+            if data is None:
+                if why != "not there":
+                    problems.append("%s (%s)" % (name, why))
+                continue
+            for key, values in program_keys(data).items():
+                row = installed_row(key, values)
+                if row is not None and key not in seen and len(rows) < MAX_PROGRAMS:
+                    seen.add(key)
+                    rows.append(row)
+    finally:
+        os.close(drive_fd)
+    rows.sort(key=lambda row: (row[1].casefold(), row[0]))
+    return rows, problems
 
 
 class Scan:
@@ -764,6 +945,19 @@ def read_shortcut_file(path):
     return data if len(data) <= MAX_SHORTCUT else None
 
 
+def cmd_installed(args):
+    """prints one line for each program of the .exe drive that can be taken away: key|name|version|publisher|size in KB"""
+    if args:
+        say("installed takes nothing more")
+        return 2
+    rows, problems = installed_programs(drive_folder())
+    for problem in problems:
+        say("the list of programs in the .exe drive could not be read: %s" % problem)
+    for row in rows:
+        print("%s|%s|%s|%s|%d" % row)
+    return 0
+
+
 def cmd_launch(args):
     """prints the file of the .exe drive that the shortcut starts, when that file can be opened itself in the shortcut's place;
     nothing when not (open-app then uses the shortcut, and a missing answer is no harm)"""
@@ -792,6 +986,8 @@ def main(argv):
         return cmd_target(rest)
     if command == "launch":
         return cmd_launch(rest)
+    if command == "installed":
+        return cmd_installed(rest)
     if command == "clear":
         return cmd_clear(rest)
     say("unknown word: %s" % command)

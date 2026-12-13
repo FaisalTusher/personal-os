@@ -4,7 +4,8 @@
 Usage: personal-os-settings [PAGE] [options]
        personal-os-settings ask --title TEXT --text TEXT [--ok TEXT] [--cancel TEXT] [--extra TEXT] [--warning]
 
-Pages: apps (which kinds of apps the computer can run), pcs (virtual PCs: another
+Pages: apps (which kinds of apps the computer can run), installed (the PC programs that were
+installed here, each with a button that takes it away again), pcs (virtual PCs: another
 system on a disc image), network (Wi-Fi),
 sound (volume, microphone, screen brightness), look (every colour, typeface,
 size, corner, place and text of the desktop), updates (new versions: look, install, how they are handled, go
@@ -27,6 +28,8 @@ program that can also be used from a terminal, and says which:
   sound    wpctl, brightnessctl,  look     personal-os-look
            personal-os-screen
   pcs      personal-os-vm         updates  personal-os-update
+  installed  personal-os-pc-menu (the list), open-app --uninstall (taking one away), personal-os-pc-check (the
+             check of PC programs) and open-app --stop-exe (stopping them all)
 What needs the administrator's rights asks for the password in the system's
 own password window (pkexec); this program never sees a password of yours,
 except a Wi-Fi password, which it hands to NetworkManager in a file only you
@@ -63,6 +66,16 @@ DEVELOPER_LINE = "Developed by FaisalTusher-info@faisaltusher.com"      # shown 
 MODULE = os.environ.get("PERSONAL_OS_MODULE", "personal-os-module")
 LOOK = os.environ.get("PERSONAL_OS_LOOK", "personal-os-look")
 VM = os.environ.get("PERSONAL_OS_VM", "personal-os-vm")
+PC_MENU = os.environ.get("PERSONAL_OS_PC_MENU", "personal-os-pc-menu")                 # lists the PC programs that can be taken away
+OPEN_APP = os.environ.get("PERSONAL_OS_OPEN_APP", "open-app")                          # takes one away (--uninstall)
+PC_DRIVE = os.environ.get("PERSONAL_OS_PC_DRIVE_PROGRAM", "personal-os-pc-drive")      # says what runs in the .exe drive
+PC_CHECK = os.environ.get("PERSONAL_OS_PC_CHECK", "personal-os-pc-check")              # says why PC programs do not start
+CHECK_SECONDS = 300                                                                    # the most that the check is given
+STOP_SECONDS = 90
+# how a step of the check is shown: the words of its chip, and the style of it
+CHECK_CHIPS = {"ok": ("OK", "chip"), "note": ("Look", "chip-note"), "problem": ("Problem", "chip-bad"), "skip": ("Not tried", "chip-off")}
+PC_KEY = re.compile(r"[A-Za-z0-9{][A-Za-z0-9 ._(){}+,=@#~&-]{0,119}")                  # what a program's name for open-app looks like
+UNINSTALL_SECONDS = 3600            # how long a program's own uninstaller may take
 UPDATE = os.environ.get("PERSONAL_OS_UPDATE", "personal-os-update")
 UPDATE_NOW = os.environ.get("PERSONAL_OS_UPDATE_NOW_PROGRAM", "personal-os-update-now")
 UPDATE_STATE = os.environ.get("PERSONAL_OS_UPDATE_STATE", "/var/lib/personal-os/update")
@@ -92,7 +105,7 @@ BT_ABSENT = {"not-installed": "Bluetooth is not installed in this system. An upd
              "no-adapter": "Some computers have none. A small Bluetooth stick in a USB socket adds it.",
              "service": "The Bluetooth service is starting, or has stopped. Try this page again in a moment.",
              "access": "Your account is not allowed to use it. The person who set this computer up can allow it."}
-PAGES = (("apps", "Apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("bluetooth", "Bluetooth", "bluetooth"),
+PAGES = (("apps", "Apps", "apps"), ("installed", "Installed apps", "apps"), ("pcs", "Virtual PCs", "screen"), ("network", "Network", "net-wifi"), ("bluetooth", "Bluetooth", "bluetooth"),
          ("sound", "Sound and screen", "vol"),
          ("pointer", "Mouse and touchpad", "mouse"), ("wallpaper", "Wallpaper", "wallpaper"), ("clock", "Clock", "clock"), ("look", "Look", "look"), ("updates", "Updates", "updates"), ("power", "Power", "power"),
          ("about", "About", "about"))
@@ -206,6 +219,72 @@ def pc_words(entry):
     if entry["disc"]:
         parts.append("disc: %s" % os.path.basename(entry["disc"]))
     return ", ".join(parts)
+
+
+def installed_list(text):
+    """-> the PC programs that `personal-os-pc-menu installed` printed (KEY|NAME|VERSION|PUBLISHER|SIZE IN KB), as dicts; lines
+    that do not look like one (or whose key is not a plain word) are left out"""
+    found = []
+    for line in text.splitlines():
+        part = line.split("|")
+        if len(part) != 5 or not PC_KEY.fullmatch(part[0]) or not part[1].strip():
+            continue
+        found.append({"key": part[0], "name": part[1], "version": part[2], "publisher": part[3],
+                      "size": int(part[4]) if part[4].isdigit() else 0})
+    return found
+
+
+def installed_words(entry):
+    """-> the line under the name of an installed program: its version, who made it, how much room it takes"""
+    parts = []
+    if entry["version"]:
+        parts.append("Version %s" % entry["version"])
+    if entry["publisher"]:
+        parts.append(entry["publisher"])
+    if entry["size"] >= 1024:
+        parts.append("about %s" % size_words(entry["size"] // 1024))
+    return ", ".join(parts)
+
+
+def drive_state(text):
+    """-> (is the .exe drive taken, the names of the PC programs that run in it) from what `personal-os-pc-drive status` printed:
+    "free", or "busy" and a line "program NAME" for each program"""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines or lines[0] != "busy":
+        return False, []
+    names = []
+    for line in lines[1:]:
+        if line.startswith("program ") and re.fullmatch(r"[\w .()+,=@#~&'-]{1,60}", line[8:].strip()):
+            names.append(line[8:].strip())
+    return True, names
+
+
+def check_list(text):
+    """-> ([{"level", "key", "title", "detail"}, ...], (kind, words) or None) from what `personal-os-pc-check --machine` printed:
+    one line "LEVEL|KEY|TITLE|DETAIL" for each step and a last one, "result|good|WORDS" or "result|problems|WORDS". A line that
+    does not look like one is left out, and what it holds is cut to a size and shown as plain text."""
+    found, verdict = [], None
+    for line in text.splitlines():
+        part = line.split("|", 3)
+        if len(part) == 3 and part[0] == "result" and part[1] in ("good", "problems"):
+            verdict = (part[1], part[2].strip()[:400])
+        elif len(part) == 4 and part[0] in CHECK_CHIPS and re.fullmatch(r"[a-z]{2,12}", part[1]) and part[2].strip():
+            found.append({"level": part[0], "key": part[1], "title": part[2].strip()[:200], "detail": part[3].strip()[:700]})
+    return found, verdict
+
+
+def uninstall_question(entry, busy, names):
+    """What to ask before a PC program is taken away -> (title, text, word on the button)"""
+    text = ("The program's own uninstaller opens, in the same sandbox as the program, and it may ask you things. "
+            "The documents you made with it stay in your own folders.")
+    if busy:
+        if names:
+            text += ("\n\nThese PC programs are still running. They are closed first, and whatever they have not saved is "
+                     "lost: %s." % ", ".join(names))
+        else:
+            text += ("\n\nSomething that a PC program left running in the background is still using the .exe drive. It is "
+                     "closed first.")
+    return ("Uninstall %s?" % entry["name"], text, "Uninstall")
 
 
 def after_on_words(info):
@@ -998,6 +1077,18 @@ class Settings:
         self.pcs_timer = None
         self.pcs_shown = None
         self.pcs_layer_on = False
+        self.installed_shown = None     # the Installed apps page: what it was drawn from
+        self.installed_busy = None      # the name of the program whose uninstaller is going, or None
+        self.installed_box = None
+        self.installed_buttons = []
+        self.installed_progress = None
+        self.installed_layer_on = True
+        self.check_box = None           # the check of PC programs: where its answer is shown, and the button that starts it
+        self.check_progress = None
+        self.check_button = None
+        self.check_busy = False
+        self.stop_button = None
+        self.stop_busy = False
         self.settling = False           # a switch is being put where it belongs, not clicked
         self.update_busy = None         # the words of what personal-os-update is doing now, or None
         self.update_progress = None     # the label that shows its last line
@@ -1390,6 +1481,205 @@ class Settings:
                 self.tell("That did not work", text[-900:] or "The program ended with status %d." % status, True)
             elif turning_on:
                 self.tell("Turned on: %s" % info.get("title", name), after_on_words(info))
+
+        self.background(work, done)
+
+    # ---- Installed apps -----------------------------------------------------------
+
+    def fill_installed(self, box):
+        Gtk = self.Gtk
+        self.clear(box)
+        self.heading(box, "Installed apps", "The PC programs you installed on this computer. Uninstalling runs the program's "
+                                            "own uninstaller, and the documents you made with it stay in your own folders.")
+        info = layer("exe")
+        self.installed_layer_on = not info or info.get("state") == "on"
+        self.installed_shown = None
+        self.installed_buttons = []
+        if not self.installed_layer_on:
+            note = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            note.pack_start(self.label("%s are off. Turn them on under Apps to uninstall one." % info.get("title", "PC programs"),
+                                       "notice"), True, True, 0)
+            go = Gtk.Button(label="Open Apps")
+            go.connect("clicked", self.on_pcs_open_apps)
+            go.set_valign(Gtk.Align.CENTER)
+            note.pack_end(go, False, False, 0)
+            box.pack_start(note, False, False, 0)
+        self.installed_progress = self.label("", "progress")
+        box.pack_start(self.installed_progress, False, False, 0)
+        self.installed_progress.set_no_show_all(True)
+        self.installed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.pack_start(self.installed_box, False, False, 0)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        again = Gtk.Button(label="Look again")
+        again.connect("clicked", lambda *_: self.load_installed())
+        buttons.pack_start(again, False, False, 0)
+        self.check_button = Gtk.Button(label="Check PC programs")
+        self.check_button.connect("clicked", self.on_check)
+        self.check_button.set_sensitive(not self.check_busy)
+        buttons.pack_start(self.check_button, False, False, 0)
+        self.stop_button = Gtk.Button(label="Stop all PC programs")
+        self.stop_button.connect("clicked", self.on_stop_all)
+        self.stop_button.set_sensitive(self.installed_layer_on and not self.stop_busy)
+        buttons.pack_start(self.stop_button, False, False, 0)
+        box.pack_start(buttons, False, False, 0)
+        self.check_progress = self.label("Looking at what PC programs need... This takes about a minute." if self.check_busy else "",
+                                         "progress")
+        box.pack_start(self.check_progress, False, False, 0)
+        self.check_progress.set_no_show_all(True)
+        if self.check_busy:
+            self.check_progress.show()
+        self.check_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.pack_start(self.check_box, False, False, 0)
+        box.pack_start(self.label("What comes with Personal OS (Files, Settings, the web browser and the rest) is part of the "
+                                  "system and stays. A virtual PC is taken away on the page Virtual PCs. Check PC programs says "
+                                  "why a PC program does not start (it runs a few small test programs). From a terminal: "
+                                  "personal-os-pc-menu installed, open-app --uninstall NAME, personal-os-pc-check, and "
+                                  "open-app --stop-exe.", "small"), False, False, 0)
+        self.load_installed()
+
+    def on_check(self, _button):
+        if self.check_busy:
+            return
+        self.check_busy = True
+        self.check_button.set_sensitive(False)
+        self.check_progress.set_text("Looking at what PC programs need... This takes about a minute.")
+        self.check_progress.show()
+        self.clear(self.check_box)
+        self.background(lambda: run_out([PC_CHECK, "--machine"], timeout=CHECK_SECONDS), self.show_check)
+
+    def show_check(self, result):
+        self.check_busy = False
+        box = self.check_box
+        if box is None or box.get_parent() is None:
+            return                              # the page was left and filled again meanwhile
+        self.check_button.set_sensitive(True)
+        self.check_progress.hide()
+        status, text = result
+        found, verdict = check_list(text) if status == 0 else ([], None)
+        self.clear(box)
+        if not found:
+            box.pack_start(self.label("The check could not be done (%s did not answer)." % PC_CHECK, "notice"), False, False, 0)
+            box.show_all()
+            return
+        card = self.card(box)
+        for entry in found:
+            words, style = CHECK_CHIPS[entry["level"]]
+            self.row(card, entry["title"], entry["detail"], self.chip(words, style))
+        if verdict:
+            box.pack_start(self.label(verdict[1], "name"), False, False, 0)
+        box.show_all()
+
+    def on_stop_all(self, _button):
+        if self.stop_busy:
+            return
+        self.stop_busy = True
+        self.stop_button.set_sensitive(False)
+        self.background(lambda: run_out([PC_DRIVE, "status"], timeout=20), self.ask_stop_all)
+
+    def stop_free(self):
+        self.stop_busy = False
+        if self.stop_button is not None and self.stop_button.get_parent() is not None:
+            self.stop_button.set_sensitive(self.installed_layer_on)
+
+    def ask_stop_all(self, result):
+        busy, names = drive_state(result[1] if result[0] == 0 else "")
+        if not busy:
+            self.stop_free()
+            self.tell("Nothing runs", "No PC program runs in your .exe drive now.")
+            return
+        shown = ", ".join(names[:6]) if names else "a PC program"
+        if not self.ask("Stop all PC programs?", "These run now: %s. They are all stopped, and whatever they have not saved is "
+                                                  "lost." % shown, ok="Stop them", warning=True):
+            self.stop_free()
+            return
+
+        def done(outcome):
+            self.stop_free()
+            status, said = outcome
+            if status == 0:
+                self.tell("Stopped", "The PC programs that ran are stopped. The next one you open starts at once.")
+            else:
+                self.tell("That did not work", said[-900:] or "The program ended with status %d." % status, True)
+
+        self.background(lambda: run([OPEN_APP, "--stop-exe"], timeout=STOP_SECONDS), done)
+
+    def load_installed(self):
+        self.background(lambda: run_out([PC_MENU, "installed"], timeout=30), self.show_installed)
+
+    def show_installed(self, result):
+        status, text = result
+        box = self.installed_box
+        if box is None or box.get_parent() is None:
+            return                              # the page was left and filled again meanwhile
+        found = installed_list(text) if status == 0 else None
+        if found == self.installed_shown and found is not None:
+            return
+        self.installed_shown = found
+        Gtk = self.Gtk
+        self.clear(box)
+        self.installed_buttons = []
+        if found is None:
+            box.pack_start(self.label("The list of installed programs could not be read (%s installed)." % PC_MENU, "notice"),
+                           False, False, 0)
+            box.show_all()
+            return
+        card = self.card(box)
+        if not found:
+            self.row(card, "No PC program installed yet", "A program that you install from a .exe or .msi file shows up "
+                                                           "here, once it is installed.")
+        for entry in found:
+            button = Gtk.Button(label="Uninstall")
+            button.connect("clicked", self.on_uninstall, entry)
+            button.set_sensitive(self.installed_layer_on and self.installed_busy is None)
+            self.installed_buttons.append(button)
+            self.row(card, entry["name"], installed_words(entry), button)
+        box.show_all()
+
+    def on_uninstall(self, _button, entry):
+        if self.installed_busy is not None:
+            return
+        self.installed_busy = entry["key"]          # no second click meanwhile
+        for button in self.installed_buttons:
+            button.set_sensitive(False)
+        self.background(lambda: run_out([PC_DRIVE, "status"], timeout=20), lambda result: self.ask_uninstall(entry, result))
+
+    def installed_free(self):
+        self.installed_busy = None
+        for button in self.installed_buttons:
+            button.set_sensitive(self.installed_layer_on)
+
+    def ask_uninstall(self, entry, result):
+        busy, names = drive_state(result[1] if result[0] == 0 else "")
+        title, text, button = uninstall_question(entry, busy, names)
+        if not self.ask(title, text, ok=button, warning=True):
+            self.installed_free()
+            return
+        progress = self.installed_progress
+        progress.set_text("Uninstalling %s... Its own uninstaller may open a window of its own." % entry["name"])
+        progress.show()
+        command = [OPEN_APP] + (["--replace"] if busy else []) + ["--uninstall", entry["key"]]
+
+        def work():
+            status, said = run(command, timeout=UNINSTALL_SECONDS)
+            return status, said, run_out([PC_MENU, "installed"], timeout=30)
+
+        def done(outcome):
+            status, said, listed = outcome
+            progress.hide()
+            self.installed_free()
+            self.installed_shown = None
+            self.show_installed(listed)
+            found = installed_list(listed[1]) if listed[0] == 0 else None
+            gone = found is not None and all(item["key"] != entry["key"] for item in found)
+            if gone:
+                self.tell("%s was uninstalled" % entry["name"], "It is gone from this computer. The documents you made with "
+                                                                "it stay in your own folders.")
+            elif status != 0:
+                self.tell("That did not work", said[-900:] or "The program ended with status %d." % status, True)
+            else:
+                self.tell("%s is still installed" % entry["name"], "Its uninstaller ended, but the program is still in the list. "
+                                                                    "If you closed the uninstaller before it was done, nothing "
+                                                                    "was taken away. Press Uninstall to try again.")
 
         self.background(work, done)
 
