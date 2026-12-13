@@ -50,6 +50,9 @@ CMDSTR=
 PREPSTR=
 SANDBOX=0
 NOSANDBOX=0
+REPLACE=0
+STOPEXE=0
+RUNLOG=
 SHAREARGS=
 SBX=personal-os-sandbox
 
@@ -73,7 +76,10 @@ program or a native one).
   --share DIR    let a .exe program read and change the folder DIR
                  (repeat for more folders)
   --no-sandbox   run a .exe program without the sandbox (risky)
+  --replace      when another PC program is still running in the .exe drive
+                 (only one can run there), stop it first and then open FILE
 
+$PROG --stop-exe stop the PC programs that are running in your .exe drive
 $PROG --prepare-exe
                  set up your .exe drive now (it is otherwise set up the
                  first time a .exe program is opened; about a minute)
@@ -345,6 +351,67 @@ wine_drive() {
   printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/personal-os/wine/default"
 }
 
+# drive_busy -> true while a sandbox is running a PC program in the person's .exe drive. personal-os-sandbox keeps one lock
+# on the drive (the file "default.lock" next to it) and refuses a second sandbox on the same drive with the code 5, because
+# two copies of Wine's background service would overwrite each other's settings. A sandbox stays until every program in it has
+# ended, and many programs leave something running in the background (a tray icon, an updater, a service), so one of them
+# kept every other PC program from starting. The refusal is said on the terminal, which a double-click does not have: the
+# person read "ended after 0 second(s), with the code 5" for one program after the other.
+drive_busy() {
+  command -v flock >/dev/null 2>&1 || return 1
+  _db_lock=$(wine_drive).lock
+  [ -e "$_db_lock" ] || return 1
+  ( exec 8>>"$_db_lock" && ! flock -n 8 ) 2>/dev/null
+}
+
+BUSY_DRIVE_TEXT="Another PC program is still running in your .exe drive, and only one can run there at a time."
+
+# busy_words -> what to say when the drive is taken: the sentence above and, when they can be found, the names of the programs
+# that are running (personal-os-pc-drive looks for them)
+busy_words() {
+  _bw_names=
+  if command -v personal-os-pc-drive >/dev/null 2>&1; then
+    _bw_names=$(personal-os-pc-drive status 2>/dev/null | sed -n 's/^program //p' | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g')
+  fi
+  if [ -n "$_bw_names" ]; then
+    printf '%s Running now: %s.' "$BUSY_DRIVE_TEXT" "$_bw_names"
+  else
+    printf '%s Something that an earlier program left running in the background may be using it.' "$BUSY_DRIVE_TEXT"
+  fi
+}
+
+# stop_drive -> stop the sandbox that keeps the drive, with everything that runs in it; true when the drive is free after
+stop_drive() {
+  command -v personal-os-pc-drive >/dev/null 2>&1 || return 1
+  personal-os-pc-drive stop >/dev/null 2>&1
+  drive_busy && return 1
+  return 0
+}
+
+# busy_choice -> the drive is taken. With --replace the programs in it are stopped and this goes on (true). With a window and
+# no terminal the person is asked, with the names of what is running; on a terminal the words say how to go on.
+# False when the person does not want it or it did not work (the exit code is 5, nothing more is said).
+busy_choice() {
+  _bc_words=$(busy_words)
+  if [ "$REPLACE" -eq 1 ]; then
+    stop_drive && return 0
+    say "$_bc_words They could not be stopped. Restart the computer and try again."
+    return 1
+  fi
+  if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
+    say "$_bc_words"
+    if personal-os-settings ask --warning --title "A PC program is still running" \
+         --text "$_bc_words Stop it and open this one? Whatever it has not saved is lost." \
+         --ok "Stop it and open this one" --cancel "Cancel" >/dev/null 2>&1; then
+      stop_drive && return 0
+      personal-os-settings ask --title "This could not be done" --text "The running PC program could not be stopped. Restart the computer and try again." --ok OK --cancel "" >/dev/null 2>&1 || true
+    fi
+    return 1
+  fi
+  say "$_bc_words Run this again with --replace to stop it first, or close it (Settings, Apps and memory)."
+  return 1
+}
+
 prepare_exe() {
   _drive=$(wine_drive)
   if [ -f "$_drive/system.reg" ]; then return 0; fi
@@ -436,6 +503,60 @@ up_seconds() {
 # able to run here. Say so in plain words: on the terminal that it was started from, or, when there is none (the
 # file manager started it), in a small window. A program that was ended by a signal (code 129 to 159: the person
 # closed it, the computer is shutting down) did not fail, and one that ran for a while is left alone.
+# From a double-click there is no terminal for what a run says on its error channel: the sandbox's own refusals, Wine's
+# errors, the program's own words. start_runlog keeps the first part of it in a file of the person's own (the state folder), so
+# that a program that stops at once can say why instead of "ended after 0 seconds". Everything is quiet and optional: when
+# anything about it does not work, the run goes on without it (RUNLOG stays empty). Not on a terminal (the person sees it there),
+# and not with PERSONAL_OS_RUNLOG=0.
+start_runlog() {
+  RUNLOG=
+  [ "${PERSONAL_OS_RUNLOG:-1}" = 1 ] || return 0
+  [ ! -t 2 ] || return 0
+  [ -n "${HOME:-}" ] || return 0
+  command -v mkfifo >/dev/null 2>&1 || return 0
+  _rl_dir=${XDG_STATE_HOME:-$HOME/.local/state}/personal-os
+  ( umask 077; mkdir -p "$_rl_dir" ) 2>/dev/null || return 0
+  [ -d "$_rl_dir" ] && [ -w "$_rl_dir" ] || return 0
+  # what an earlier run left behind (it was stopped from outside) is cleared away after two days
+  find "$_rl_dir" -maxdepth 1 -type f -name 'open-app.*.log' -mtime +1 -exec rm -f {} + 2>/dev/null || true
+  find "$_rl_dir" -maxdepth 1 -type p -name 'open-app.*.pipe' -mtime +1 -exec rm -f {} + 2>/dev/null || true
+  _rl_file=$_rl_dir/open-app.$$.log
+  _rl_pipe=$_rl_dir/open-app.$$.pipe
+  rm -f "$_rl_file" "$_rl_pipe" 2>/dev/null
+  ( umask 077; mkfifo "$_rl_pipe" ) 2>/dev/null || return 0
+  # The pipe is opened for reading and writing at once, which never waits for another end to come: a run cannot get
+  # stuck on a pipe that nobody reads. (Tried in a shell of its own first: a failed "exec" would end this one.)
+  if ! ( exec 7<>"$_rl_pipe" ) 2>/dev/null; then rm -f "$_rl_pipe"; return 0; fi
+  exec 7<>"$_rl_pipe"
+  # One reader keeps the pipe open for the whole run: the first part of what comes in goes to the file, the rest is thrown
+  # away, so that a program that says a great deal neither fills the disk nor is stopped by a pipe that nobody reads. It
+  # does not hold the number 7 itself (it would never see the end), and says nothing, to keep a caller that waits for this
+  # program's output from waiting for it.
+  ( umask 077; head -c 30000 > "$_rl_file"; cat > /dev/null ) < "$_rl_pipe" > /dev/null 2>&1 7>&- &
+  RUNLOG=$_rl_file
+}
+
+# stop_runlog -> the pipe is not needed any more; the file stays as "open-app.log" (the last run) for whoever looks into it
+stop_runlog() {
+  [ -n "$RUNLOG" ] || return 0
+  exec 7>&-
+  rm -f "${RUNLOG%.log}.pipe" 2>/dev/null
+  mv -f "$RUNLOG" "${RUNLOG%/*}/open-app.log" 2>/dev/null || true
+  RUNLOG=${RUNLOG%/*}/open-app.log
+}
+
+# run_detail -> the last lines of what the run said, in plain signs and in the words of this system (no names of other systems),
+# for the window that says that a program stopped; nothing when it said nothing
+run_detail() {
+  [ -n "$RUNLOG" ] || return 0
+  _rd_n=0
+  while [ ! -s "$RUNLOG" ] && [ "$_rd_n" -lt 3 ]; do sleep 0.1; _rd_n=$((_rd_n + 1)); done
+  [ -s "$RUNLOG" ] || return 0
+  grep -v -E '^(fixme|warn|trace)(:|$)' "$RUNLOG" 2>/dev/null | tr -d '\r' | tr -c 'A-Za-z0-9 ._:()/,=+\n-' '?' \
+    | sed -e 's/[Ww][Ii][Nn][Ee]/engine/g' -e 's/[Ww]indows/PC/g' -e 's/^[?]*//' -e '/^[ ?]*$/d' \
+    | tail -n 3 | cut -c1-140 | tr '\n' '|' | sed -e 's/|$//' -e 's/|/ | /g'
+}
+
 quick_stop() {
   [ "$1" -ne 0 ] || return 0
   if [ "$1" -gt 128 ] && [ "$1" -le 159 ]; then return 0; fi
@@ -443,6 +564,16 @@ quick_stop() {
   if [ "$2" -lt 0 ]; then set -- "$1" 0; fi
   [ "$2" -le "${PERSONAL_OS_QUICK_STOP_SECONDS:-20}" ] || return 0
   _qs_name=${ABS##*/}
+  # the code 5 within a moment while the drive is taken: the sandbox refused the program (another one was started in
+  # between), and that is not the program's fault
+  if [ "$1" -eq 5 ] && [ "$2" -le 2 ] && [ "$NOSANDBOX" -eq 0 ] && drive_busy; then
+    _qs_words="$(busy_words) Open this one again, and say yes to stopping it."
+    say "$_qs_words"
+    if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
+      personal-os-settings ask --title "This program did not start" --text "$_qs_words" --ok OK --cancel "" >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
   _qs_text="$_qs_name ended after $2 second(s), with the code $1. If you did not close it yourself, it could not work here. Some PC programs cannot: mostly those that need to reach the computer's disks, USB sticks or other devices (a program that writes USB sticks, for example) or that need a driver of their own. A virtual PC (Settings, Virtual PCs) can run a whole other system for them."
   # a program that writes USB sticks (the best known ones are named): the menu has one that does work here
   _qs_usb=0
@@ -451,6 +582,10 @@ quick_stop() {
   esac
   if [ "$_qs_usb" -eq 1 ]; then
     _qs_text="$_qs_text To put a disk image on a USB stick, use \"Make a USB stick\" from the menu: it is made for this computer."
+  fi
+  _qs_detail=$(run_detail)
+  if [ -n "$_qs_detail" ]; then
+    _qs_text="$_qs_text What the system said: $_qs_detail"
   fi
   say "$_qs_text"
   if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
@@ -740,6 +875,8 @@ PREPARE=0
 while [ $# -gt 0 ]; do
   case $1 in
     --prepare-exe) PREPARE=1 ;;
+    --stop-exe)   STOPEXE=1 ;;
+    --replace)    REPLACE=1 ;;
     --dry-run)    DRY=1 ;;
     --detect)     DETECT_ONLY=1 ;;
     --detect-dotnet) DOTNET_ONLY=1 ;;
@@ -759,6 +896,24 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$STOPEXE" -eq 1 ]; then
+  if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+    say "refusing to work on a .exe drive for root. Log in as a normal user and try again."
+    exit 6
+  fi
+  if [ -z "${HOME:-}" ]; then say "HOME is not set, so there is no .exe drive."; exit 2; fi
+  if ! drive_busy; then
+    echo "Nothing is running in your .exe drive."
+    exit 0
+  fi
+  if stop_drive; then
+    echo "The PC programs that were running in your .exe drive are stopped."
+    exit 0
+  fi
+  say "they could not be stopped. Restart the computer and try again."
+  exit 5
+fi
 
 if [ "$PREPARE" -eq 1 ]; then
   if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
@@ -877,10 +1032,6 @@ if [ "$LAYER" = waydroid ]; then
 fi
 
 if [ "$LAYER" = wine ]; then
-  # Wine's own notes about what it has not implemented fill a screen for
-  # every program; ask for them with WINEDEBUG when something does not work.
-  : "${WINEDEBUG:=-all}"
-  export WINEDEBUG
   # Wine's own windows for a program that crashes ("Wine Debugger", then "Program Error ... Application
   # Database") say nothing a person can use. They come from Wine's debugger, the program winedbg.exe; with
   # that switched off a program that cannot go on simply ends, and this program says so in its own words
@@ -893,6 +1044,8 @@ if [ "$LAYER" = wine ]; then
   export WINEDLLOVERRIDES
   if [ "$NOSANDBOX" -eq 0 ]; then
     prepare_exe || stop 5
+    # the drive is taken by a program that is still running: say so, and do not start a second one next to it
+    if drive_busy; then busy_choice || exit 5; fi
     if [ -n "$NETFILE" ] && needs_dotnet "$NETFILE"; then ensure_mono; fi
   fi
 fi
@@ -915,13 +1068,27 @@ fi
 
 if [ "$LAYER" = wine ]; then
   # Not "exec": this program waits, to be able to say so when a PC program stops at once.
+  #
+  # Wine's own notes about what it has not implemented fill a screen for every program; ask for them with WINEDEBUG when
+  # something does not work. Where the run is written down (start_runlog, last thing before the program starts, so that
+  # nothing can end this program with the pipe open) its errors are kept too, a few lines a program at most: they say why a
+  # program that stops at once could not go on.
+  start_runlog
+  if [ -n "$RUNLOG" ]; then : "${WINEDEBUG:=fixme-all}"; else : "${WINEDEBUG:=-all}"; fi
+  export WINEDEBUG
   _started=$(up_seconds)
   pc_menu_watch_start
-  # shellcheck disable=SC2086
-  eval "$RUNNER$CMDSTR"
+  if [ -n "$RUNLOG" ]; then
+    # shellcheck disable=SC2086
+    eval "$RUNNER$CMDSTR" 2>&7 7>&-
+  else
+    # shellcheck disable=SC2086
+    eval "$RUNNER$CMDSTR"
+  fi
   _code=$?
   pc_menu_watch_stop
   pc_menu_update
+  stop_runlog
   quick_stop "$_code" $(( $(up_seconds) - _started ))
   exit "$_code"
 fi

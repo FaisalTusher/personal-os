@@ -15,6 +15,9 @@ mkdir -p "$HOME"
 unset XDG_DATA_HOME
 PERSONAL_OS_TEST_UID=1000
 export PERSONAL_OS_TEST_UID
+# what a run says is kept in a file only where a test asks for it (the default would depend on how this suite is started)
+PERSONAL_OS_RUNLOG=0
+export PERSONAL_OS_RUNLOG
 
 PASS=0
 FAIL=0
@@ -401,6 +404,245 @@ case $(cat "$T/window.log" 2>/dev/null) in
   *) check quick-stop-other-programs-keep-their-window "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;;
 esac
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/wine.log"\n' "$T" > "$FAKE/wine"
+
+# ---- the .exe drive is taken by a program that still runs ----------------------
+# personal-os-sandbox keeps one lock on the drive (the file default.lock next to it) and refuses a second sandbox with the
+# code 5. That was said only on a terminal, which a double-click does not have: the person read "ended after 0 second(s),
+# with the code 5, it could not work here" and took the program for broken, one program after the other, because one that
+# stayed on in the background kept the drive. Now the drive being taken is said in words, with what is running, and the
+# person can stop it and go on with one click.
+if command -v flock >/dev/null 2>&1; then
+  LOCK=$DRIVE.lock
+  PD=$T/fake-pcdrive
+  mkdir -p "$PD"
+  # a stand-in for personal-os-pc-drive: "status" says what is held (the names are in holder.names), "stop" ends the holder
+  # (unless the file stop-does-nothing is there) and writes down that it was asked to
+  cat > "$PD/personal-os-pc-drive" <<EOT
+#!/bin/sh
+case \$1 in
+  status)
+    if [ -s "$T/holder.pid" ] && kill -0 "\$(cat "$T/holder.pid")" 2>/dev/null; then
+      echo busy
+      [ -s "$T/holder.names" ] && sed 's/^/program /' "$T/holder.names"
+    else
+      echo free
+    fi ;;
+  stop)
+    echo stop >> "$T/pcdrive.log"
+    if [ ! -e "$T/stop-does-nothing" ] && [ -s "$T/holder.pid" ]; then
+      kill "\$(cat "$T/holder.pid")" 2>/dev/null
+      n=0; while kill -0 "\$(cat "$T/holder.pid")" 2>/dev/null && [ \$n -lt 30 ]; do sleep 0.1; n=\$((n + 1)); done
+    fi
+    exit 0 ;;
+esac
+EOT
+  chmod +x "$PD/personal-os-pc-drive"
+  start_holder() { # [NAMES...]: another program takes the drive, and says it is there
+    rm -f "$T/ready" "$T/holder.names"
+    for _n in "$@"; do echo "$_n" >> "$T/holder.names"; done
+    sh -c 'exec 9>>"$1"; flock -n 9 || exit 1; : > "$2"; exec sleep 25' sh "$LOCK" "$T/ready" >/dev/null 2>&1 &
+    HOLDER=$!
+    echo "$HOLDER" > "$T/holder.pid"
+    n=0; while [ ! -e "$T/ready" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+  }
+  end_holder() {
+    kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+    n=0; while [ "$n" -lt 100 ] && ( exec 8>>"$LOCK"; ! flock -n 8 ); do sleep 0.1; n=$((n + 1)); done
+    rm -f "$T/holder.pid" "$T/holder.names"
+  }
+  start_holder
+  rm -f "$T/wine.log"
+  # no window, and nothing that can say what runs: the words are said, nothing is started
+  out=$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check drive-busy-exit 5 "$rc"
+  case $out in *"Another PC program is still running in your .exe drive"*"--replace"*"Apps and memory"*) check drive-busy-says ok ok ;; *) check drive-busy-says "that the drive is taken" "$out" ;; esac
+  case $out in *"left running in the background"*) check drive-busy-without-names-says-what-it-may-be ok ok ;; *) check drive-busy-without-names-says-what-it-may-be "a guess in words" "$out" ;; esac
+  check drive-busy-starts-nothing no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  case $out in *"ended after"*|*"could not work here"*) check drive-busy-does-not-blame-the-program "no blame" "$out" ;; *) check drive-busy-does-not-blame-the-program ok ok ;; esac
+  case $out in *indows*|*Wine*) check drive-busy-names-no-other-system "no name" "$out" ;; *) check drive-busy-names-no-other-system ok ok ;; esac
+  end_holder
+  # what runs is named
+  start_holder tray.exe updater.exe
+  out=$(PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check drive-busy-with-names-exit 5 "$rc"
+  case $out in *"Running now: tray.exe, updater.exe."*) check drive-busy-names-what-runs ok ok ;; *) check drive-busy-names-what-runs "the names" "$out" ;; esac
+  # with a window to show it in and no terminal, the person is asked, with the names, and can say no
+  rm -f "$T/window.log" "$T/pcdrive.log"
+  FAKE_ASK_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$PD:$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check drive-busy-no-means-exit-5 5 "$rc"
+  case $(cat "$T/window.log" 2>/dev/null) in
+    "ask|--warning|--title|A PC program is still running|--text|Another PC program is still running in your .exe drive, and only one can run there at a time. Running now: tray.exe, updater.exe. Stop it and open this one? Whatever it has not saved is lost.|--ok|Stop it and open this one|--cancel|Cancel|") check drive-busy-window-asks-and-names ok ok ;;
+    *) check drive-busy-window-asks-and-names "the question" "$(cat "$T/window.log" 2>/dev/null)" ;;
+  esac
+  check drive-busy-no-stops-nothing "" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check drive-busy-no-starts-nothing no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  check drive-busy-no-leaves-the-program-running yes "$(kill -0 "$HOLDER" 2>/dev/null && echo yes || echo no)"
+  # ... and yes: the program in the drive is stopped and this one is opened
+  rm -f "$T/window.log" "$T/pcdrive.log" "$T/wine.log"
+  FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$PD:$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check drive-busy-yes-exit 0 "$rc"
+  check drive-busy-yes-stops-the-program stop "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check drive-busy-yes-starts-this-one yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  # yes, but the program does not go: it is said, and nothing is started on top of it
+  end_holder
+  start_holder tray.exe
+  : > "$T/stop-does-nothing"
+  rm -f "$T/window.log" "$T/pcdrive.log" "$T/wine.log"
+  FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$PD:$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check drive-busy-cannot-stop-exit 5 "$rc"
+  case $(cat "$T/window.log" 2>/dev/null) in
+    "ask|--title|This could not be done|--text|The running PC program could not be stopped. Restart the computer and try again.|--ok|OK|--cancel||") check drive-busy-cannot-stop-says ok ok ;;
+    *) check drive-busy-cannot-stop-says "the window that says it" "$(cat "$T/window.log" 2>/dev/null)" ;;
+  esac
+  check drive-busy-cannot-stop-starts-nothing no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  # --replace: stopped without asking
+  rm -f "$T/stop-does-nothing" "$T/window.log" "$T/pcdrive.log" "$T/wine.log"
+  PATH=$PD:$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --replace "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check drive-busy-replace-exit 0 "$rc"
+  check drive-busy-replace-stops-the-program stop "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check drive-busy-replace-asks-nothing no "$([ -e "$T/window.log" ] && echo yes || echo no)"
+  check drive-busy-replace-starts-this-one yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  # --replace with a drive that nobody holds is an ordinary run
+  rm -f "$T/pcdrive.log" "$T/wine.log"
+  PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --replace "$T/app.exe" >/dev/null 2>&1; rc=$?
+  check drive-free-replace-exit 0 "$rc"
+  check drive-free-replace-stops-nothing "" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check drive-free-replace-starts-the-program yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  # --replace when the program does not go
+  start_holder tray.exe
+  : > "$T/stop-does-nothing"
+  rm -f "$T/pcdrive.log" "$T/wine.log"
+  out=$(PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --replace "$T/app.exe" 2>&1); rc=$?
+  check drive-busy-replace-cannot-stop-exit 5 "$rc"
+  case $out in *"could not be stopped"*) check drive-busy-replace-cannot-stop-says ok ok ;; *) check drive-busy-replace-cannot-stop-says "that it could not be stopped" "$out" ;; esac
+  check drive-busy-replace-cannot-stop-starts-nothing no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  # --stop-exe: the programs in the drive are stopped, and that is all
+  rm -f "$T/stop-does-nothing" "$T/pcdrive.log" "$T/wine.log"
+  out=$(PATH=$PD:$WITH "$OA" --stop-exe 2>&1); rc=$?
+  check stop-exe-exit 0 "$rc"
+  case $out in *"are stopped"*) check stop-exe-says ok ok ;; *) check stop-exe-says "that they are stopped" "$out" ;; esac
+  check stop-exe-asks-for-the-stop stop "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check stop-exe-starts-nothing no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  end_holder
+  out=$(PATH=$PD:$WITH "$OA" --stop-exe 2>&1); rc=$?
+  check stop-exe-nothing-running-exit 0 "$rc"
+  case $out in *"Nothing is running in your .exe drive"*) check stop-exe-nothing-running-says ok ok ;; *) check stop-exe-nothing-running-says "that nothing runs" "$out" ;; esac
+  start_holder tray.exe
+  : > "$T/stop-does-nothing"
+  out=$(PATH=$PD:$WITH "$OA" --stop-exe 2>&1); rc=$?
+  check stop-exe-cannot-exit 5 "$rc"
+  case $out in *"could not be stopped"*) check stop-exe-cannot-says ok ok ;; *) check stop-exe-cannot-says "that it could not be stopped" "$out" ;; esac
+  rm -f "$T/stop-does-nothing"
+  check stop-exe-for-root-is-refused 6 "$(code env PERSONAL_OS_TEST_UID=0 PATH="$PD:$WITH" "$OA" --stop-exe)"
+  # a test run of the command (--dry-run) only prints it, whatever the drive is doing
+  out=$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --dry-run "$T/app.exe" 2>&1); rc=$?
+  check drive-busy-dry-run-exit 0 "$rc"
+  # the program that holds the drive ends: the next one starts
+  end_holder
+  rm -f "$T/wine.log"
+  PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+  check drive-free-again-starts-the-program yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  # a program that is refused at the very moment (another one took the drive after the look): it is not the program's fault
+  cat > "$FAKE/wine" <<EOT
+#!/bin/sh
+sh -c 'exec 9>>"\$1"; flock -n 9 || exit 1; exec sleep 3' sh "$LOCK" >/dev/null 2>&1 &
+sleep 0.5
+exit 5
+EOT
+  chmod +x "$FAKE/wine"
+  out=$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check drive-taken-at-the-moment-code-is-passed-on 5 "$rc"
+  case $out in *"Another PC program is still running in your .exe drive"*"say yes to stopping it"*) check drive-taken-at-the-moment-says ok ok ;; *) check drive-taken-at-the-moment-says "that the drive is taken" "$out" ;; esac
+  case $out in *"ended after"*) check drive-taken-at-the-moment-does-not-blame-the-program "no blame" "$out" ;; *) check drive-taken-at-the-moment-does-not-blame-the-program ok ok ;; esac
+  # wait until that stand-in's lock is gone, then: the same code 5 with nobody holding the drive is the program's own
+  n=0; while [ "$n" -lt 100 ] && ( exec 8>>"$LOCK"; ! flock -n 8 ); do sleep 0.1; n=$((n + 1)); done
+  rm -f "$FAKE/wine"
+  printf '#!/bin/sh\nexit 5\n' > "$FAKE/wine"; chmod +x "$FAKE/wine"
+  out=$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
+  case $out in *"app.exe ended after "*"with the code 5."*) check code-5-with-a-free-drive-keeps-the-old-words ok ok ;; *) check code-5-with-a-free-drive-keeps-the-old-words "the old words" "$out" ;; esac
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/wine.log"\n' "$T" > "$FAKE/wine"; chmod +x "$FAKE/wine"
+fi
+
+# ---- what a run says is kept, and a program that stops at once says why ------------------------------------------
+# From a double-click there is no terminal for what a program says on its error channel: Wine's errors, the sandbox's
+# refusals. The first part of it is kept in a file (state folder, only for the person) and the last lines of it are
+# added to the window that says that a program stopped, in the words of this system.
+RL=$HOME/.local/state/personal-os
+rm -rf "$RL" "$T/winedebug.log"
+printf '#!/bin/sh\nprintf "%%s" "${WINEDEBUG:-unset}" > "%s/winedebug.log"\n' "$T" > "$FAKE/wine"
+PERSONAL_OS_RUNLOG=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check runlog-wine-keeps-its-errors-only "fixme-all" "$(cat "$T/winedebug.log")"
+PERSONAL_OS_RUNLOG=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo WINEDEBUG=+relay "$OA" "$T/app.exe" >/dev/null 2>&1
+check runlog-wine-notes-when-asked "+relay" "$(cat "$T/winedebug.log")"
+check runlog-the-folder-is-the-persons-own 700 "$(stat -c %a "$RL" 2>/dev/null)"
+check runlog-the-file-is-the-persons-own 600 "$(stat -c %a "$RL/open-app.log" 2>/dev/null)"
+pipes=0; for f in "$RL"/*.pipe; do [ -e "$f" ] && pipes=$((pipes + 1)); done
+check runlog-no-pipe-is-left 0 "$pipes"
+check runlog-nothing-else-is-left "open-app.log" "$(ls "$RL" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+# off: nothing is written, and Wine is quiet as before
+rm -rf "$RL" "$T/winedebug.log"
+PERSONAL_OS_RUNLOG=0 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check runlog-off-writes-nothing no "$([ -e "$RL" ] && echo yes || echo no)"
+check runlog-off-keeps-wine-quiet "-all" "$(cat "$T/winedebug.log")"
+# a program that stops at once: the window says what the run said (errors only, in the words of this system)
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+echo "fixme:ntdll:NtQuerySomething stub" >&2
+echo "wine: cannot find the file C:\\users\\x\\Foo.dll" >&2
+echo "err:module:import_dll Library MSVCP140.dll (which is needed by Windows program app.exe) not found" >&2
+exit 3
+EOT
+chmod +x "$FAKE/wine"
+rm -f "$T/window.log"
+PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+win=$(cat "$T/window.log" 2>/dev/null)
+case $win in *"What the system said: "*"err:module:import_dll Library MSVCP140.dll"*"not found"*) check runlog-window-says-what-the-run-said ok ok ;; *) check runlog-window-says-what-the-run-said "the last lines" "$win" ;; esac
+case $win in *fixme*) check runlog-window-leaves-out-the-notes "no fixme lines" "$win" ;; *) check runlog-window-leaves-out-the-notes ok ok ;; esac
+case $win in *indows*|*Wine*|*wine:*) check runlog-window-names-no-other-system "no names" "$win" ;; *) check runlog-window-names-no-other-system ok ok ;; esac
+case $win in *"engine: cannot find the file"*"PC program app.exe"*) check runlog-window-uses-the-words-of-this-system ok ok ;; *) check runlog-window-uses-the-words-of-this-system "engine / PC" "$win" ;; esac
+case $win in *"ended after "*"with the code 3."*"What the system said: "*) check runlog-window-keeps-the-usual-words-first ok ok ;; *) check runlog-window-keeps-the-usual-words-first "usual words, then the lines" "$win" ;; esac
+# nothing was said: the usual window, as before
+printf '#!/bin/sh\nexit 3\n' > "$FAKE/wine"; chmod +x "$FAKE/wine"
+rm -f "$T/window.log"
+PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+case $(cat "$T/window.log" 2>/dev/null) in *"What the system said"*) check runlog-silent-run-adds-nothing "the usual window" "$(cat "$T/window.log")" ;; *"ended after "*) check runlog-silent-run-adds-nothing ok ok ;; *) check runlog-silent-run-adds-nothing "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;; esac
+# a program that says a great deal is neither stopped nor lets the file grow without end
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+i=0; while [ "$i" -lt 3000 ]; do echo "err:test:flood this line is long enough to fill the pipe quickly, number $i, 0123456789012345678901234567890123456789012345678901234567890123456789" >&2; i=$((i + 1)); done
+exit 0
+EOT
+chmod +x "$FAKE/wine"
+rm -rf "$RL"
+start=$(date +%s)
+PERSONAL_OS_RUNLOG=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo timeout 40 "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+check runlog-flood-does-not-stop-the-program 0 "$rc"
+check runlog-flood-is-quick yes "$([ $(( $(date +%s) - start )) -le 8 ] && echo yes || echo no)"
+n=0; while [ "$n" -lt 30 ] && [ "$(wc -c < "$RL/open-app.log" 2>/dev/null || echo 0)" -lt 30000 ]; do sleep 0.1; n=$((n + 1)); done
+check runlog-flood-file-is-capped 30000 "$(wc -c < "$RL/open-app.log" 2>/dev/null)"
+# a program that leaves something running in the background (the usual case): the run is over when the program is,
+# and what is left holds nothing that the caller waits for
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+sleep 6 >/dev/null &
+echo "err:test:started a helper" >&2
+exit 0
+EOT
+chmod +x "$FAKE/wine"
+rm -rf "$RL"
+start=$(date +%s)
+out=$(PERSONAL_OS_RUNLOG=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+check runlog-background-helper-exit 0 "$rc"
+check runlog-background-helper-is-not-waited-for yes "$([ $(( $(date +%s) - start )) -le 4 ] && echo yes || echo no)"
+# the state folder cannot be made: the run goes on without a file
+rm -rf "$HOME/.local/state"; mkdir -p "$HOME/.local"; : > "$HOME/.local/state"
+printf '#!/bin/sh\nprintf "%%s" "${WINEDEBUG:-unset}" > "%s/winedebug.log"\nexit 0\n' "$T" > "$FAKE/wine"; chmod +x "$FAKE/wine"
+rm -f "$T/winedebug.log"
+PERSONAL_OS_RUNLOG=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+check runlog-no-folder-the-program-still-runs 0 "$rc"
+check runlog-no-folder-wine-is-quiet "-all" "$(cat "$T/winedebug.log" 2>/dev/null)"
+rm -f "$HOME/.local/state"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/wine.log"\n' "$T" > "$FAKE/wine"; chmod +x "$FAKE/wine"
 
 # ---- a kind of app that is switched off is not used -----------------------------
 OFFROOT=$T/offroot
@@ -1153,6 +1395,21 @@ if command -v python3 >/dev/null 2>&1; then
   check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 150 ] && echo yes || echo no)"
 else
   echo "the Start menu program was not tried: python3 is not installed"
+fi
+
+# ---- what keeps the .exe drive busy, and stopping it (personal-os-pc-drive) ----------------------
+# A made-up process list for what it reads and decides, and real processes for what it ends.
+if command -v python3 >/dev/null 2>&1; then
+  drive_out=$(timeout 300 python3 "$HERE/pc-drive-test.py" "$HERE/../bin/personal-os-pc-drive" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$drive_out" | grep -c '^ok ')))
+  drive_bad=$(printf '%s\n' "$drive_out" | grep -v '^ok ' | head -n 40)
+  if [ -n "$drive_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL pc-drive\n%s\n' "$drive_bad"
+  fi
+  check pc-drive-ran-all-its-checks yes "$([ "$(printf '%s\n' "$drive_out" | grep -c '^ok ')" -ge 75 ] && echo yes || echo no)"
+else
+  echo "the .exe drive program was not tried: python3 is not installed"
 fi
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

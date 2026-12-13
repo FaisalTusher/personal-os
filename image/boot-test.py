@@ -492,6 +492,27 @@ echo "a program with the execute mark, started directly: running: $(pgrep -c -x 
 tail -n 3 /tmp/marked.log | cut -c 1-200 | sed 's/^/the direct start says: /'
 pkill -x marked.exe
 calm
+# A program that stays on in the background (an installer that starts the program and ends is the usual case; a tray icon, an
+# updater and a service of its own are others): only one sandbox can use the drive, and it is taken until the last program
+# of the first one has gone, so every other PC program was refused at once with "ended after 0 second(s), with the code 5".
+# Now the next one says what is running, and --replace stops it and goes on. (Notepad stands for the program that stays.)
+echo "--- a program that stays on in the background"
+SYS="$D/drive_c/windows/system32"
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/cmd.exe" /c start /b notepad.exe >/tmp/busy-1.log 2>&1 &
+i=0
+while [ "$i" -lt 60 ] && ! pgrep -x notepad.exe >/dev/null; do sleep 1; i=$((i + 1)); done
+sleep 3
+echo "a program left something running in the background: notepad.exe running: $(pgrep -c -x notepad.exe)"
+echo "the drive says: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
+t0=$(date +%s)
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$SYS/hostname.exe" >/tmp/busy-2.log 2>&1
+echo "the next program while the drive is taken: exit status $? after $(($(date +%s) - t0)) seconds; says: $(tr '\n' ' ' < /tmp/busy-2.log | cut -c 1-330)"
+t0=$(date +%s)
+asuser env PERSONAL_OS_NO_WINDOW=1 open-app --replace "$SYS/hostname.exe" >/tmp/busy-3.log 2>&1
+echo "the same with --replace: exit status $? after $(($(date +%s) - t0)) seconds; says: $(tr '\n' ' ' < /tmp/busy-3.log | cut -c 1-200)"
+echo "after that: notepad.exe running: $(pgrep -c -x notepad.exe); the drive: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
+wait
+calm
 echo "--- a program from outside: 7-Zip, from its makers' site"
 apt-get install -y --no-install-recommends wget >/dev/null 2>&1
 asuser mkdir -p "/home/$U/Downloads"
@@ -3365,6 +3386,25 @@ def judge_apps(report, finished):
                     line_of("a program with the execute mark, started directly: running:")):
         problems.append("a Windows program with its execute mark set did not start when it was started directly (%s)"
                         % (line_of("the direct start says:") or "no word from open-app"))
+    # a program that stays on in the background keeps the drive: the next program says what runs, and --replace goes on
+    left = line_of("a program left something running in the background:")
+    if not re.match(r"a program left something running in the background: notepad\.exe running: [1-9]", left):
+        problems.append("the test could not leave a program running in the background of the .exe drive (%s)" % (left or "no line"))
+    else:
+        if line_of("the drive says:") != "the drive says: busy|program notepad.exe|":
+            problems.append("the program that looks into the .exe drive did not name the program that stays (%s)"
+                            % (line_of("the drive says:") or "no line"))
+        refused = line_of("the next program while the drive is taken:")
+        if not refused.startswith("the next program while the drive is taken: exit status 5") or "Running now: notepad.exe." not in refused \
+                or "--replace" not in refused or "ended after" in refused:
+            problems.append("a program opened while another one stays in the drive was not refused in words that name it (%s)"
+                            % (refused or "no line"))
+        replaced = line_of("the same with --replace:")
+        if not replaced.startswith("the same with --replace: exit status 0"):
+            problems.append("--replace did not stop the program that stays and open the next one (%s)" % (replaced or "no line"))
+        if line_of("after that:") != "after that: notepad.exe running: 0; the drive: free|":
+            problems.append("after --replace the program that stays was still running, or the drive still taken (%s)"
+                            % (line_of("after that:") or "no line"))
     if "could not be downloaded" not in line_of("7-Zip installer:"):
         # it was there, so it has to work: installer window, quiet install, the program itself
         if not re.match(r"7-Zip installer window running: [1-9]", line_of("7-Zip installer window running:")):

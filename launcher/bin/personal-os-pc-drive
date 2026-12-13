@@ -1,0 +1,301 @@
+#!/usr/bin/python3
+"""personal-os-pc-drive - what keeps the .exe drive busy, and stopping it.
+
+Usage: personal-os-pc-drive status [DRIVE]   say "free", or "busy" and the PC programs that are running in the drive
+       personal-os-pc-drive stop [DRIVE]     stop the sandbox that keeps the .exe drive, and every PC program in it
+
+Only one sandbox can use the .exe drive at a time: personal-os-sandbox takes a lock on the file DRIVE.lock and refuses a
+second sandbox (two copies of Wine's background service would overwrite each other's settings). A sandbox stays until
+every program in it has ended, the ones that a program left running in the background too (a tray icon, an updater, a
+service of its own). So one program that stays on in the background kept every other PC program from starting, and the
+person saw only "ended after 0 second(s), with the code 5". This program says what is running and ends it.
+
+How the sandbox is found: the lock is held by a small program inside the sandbox, whose parent is the sandbox's first
+process (called bwrap) and whose parent in turn is the process that started the sandbox (also bwrap). A program that has
+the lock file open but does not stand under a bwrap is not taken for a sandbox and is left alone. "stop" ends the outer
+one (it takes the whole sandbox with it, which is how the sandbox is made: it dies with its parent), waits for the lock
+to be free, and only when it is not, ends everything below it by force. Only programs of the person who runs this are
+looked at or ended, never the administrator's, never this program's own parents.
+
+DRIVE is the folder of the .exe drive (default: the person's own, under ~/.local/share/personal-os/wine/default).
+PERSONAL_OS_PROC is the place of the process list (/proc), and PERSONAL_OS_PC_DRIVE_WAIT the seconds that "stop" waits for
+a polite ending before it ends by force (4), both for the tests.
+
+Exit codes: 0 done ("status" always), 1 the drive is still busy after "stop", 2 bad usage, 6 refused to work for the
+administrator."""
+import errno
+import fcntl
+import os
+import re
+import signal
+import sys
+import time
+import unicodedata
+
+PROG = "personal-os-pc-drive"
+USAGE = """Usage: personal-os-pc-drive status [DRIVE]   say "free", or "busy" and the PC programs that are running in the drive
+       personal-os-pc-drive stop [DRIVE]     stop the sandbox that keeps the .exe drive, and every PC program in it"""
+PROC = os.environ.get("PERSONAL_OS_PROC") or "/proc"
+MAX_NAMES = 8
+try:
+    PATIENCE = min(30.0, max(0.1, float(os.environ.get("PERSONAL_OS_PC_DRIVE_WAIT", "4"))))
+except ValueError:
+    PATIENCE = 4.0
+
+# Wine's own programs, and the shells: always there while a sandbox runs, not what a person started
+PARTS = {
+    "wineserver", "wineserver32", "wineserver64", "services.exe", "winedevice.exe", "plugplay.exe", "svchost.exe",
+    "rpcss.exe", "explorer.exe", "conhost.exe", "start.exe", "wineboot.exe", "winemenubuilder.exe", "sh", "bwrap",
+}
+
+
+def say(text):
+    print("%s: %s" % (PROG, text), file=sys.stderr)
+
+
+def drive_folder(argument):
+    if argument:
+        return os.path.abspath(argument)
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "personal-os", "wine", "default")
+
+
+def held(lock):
+    """True when somebody holds the lock (the same lock that personal-os-sandbox takes). Takes it for a moment, and
+    gives it back, when nobody does."""
+    try:
+        descriptor = os.open(lock, os.O_WRONLY | os.O_APPEND | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as problem:
+            return problem.errno in (errno.EWOULDBLOCK, errno.EAGAIN)
+        return False
+    finally:
+        os.close(descriptor)
+
+
+def read_status(pid):
+    """-> (name, parent, owner) of a process, or None when it is gone or cannot be read."""
+    name, parent, owner = None, None, None
+    try:
+        with open("%s/%s/status" % (PROC, pid), encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if line.startswith("Name:"):
+                    name = line.split(None, 1)[1].strip() if len(line.split(None, 1)) > 1 else ""
+                elif line.startswith("PPid:"):
+                    parent = int(line.split()[1])
+                elif line.startswith("Uid:"):
+                    owner = int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    if name is None or parent is None or owner is None:
+        return None
+    return name, parent, owner
+
+
+def processes():
+    """-> {pid: (name, parent, owner)} of every process that can be read."""
+    found = {}
+    try:
+        names = os.listdir(PROC)
+    except OSError:
+        return found
+    for entry in names:
+        if entry.isdigit():
+            facts = read_status(int(entry))
+            if facts:
+                found[int(entry)] = facts
+    return found
+
+
+def holders(lock, everyone):
+    """-> the processes that keep the lock file open. Compared by device and number, so a different spelling of the
+    path (a link in the person's home folder, say) does not hide one."""
+    try:
+        wanted = os.stat(lock)
+    except OSError:
+        return []
+    mine = os.getuid()
+    found = []
+    for pid, (_name, _parent, owner) in sorted(everyone.items()):
+        if owner != mine or pid == os.getpid():
+            continue
+        folder = "%s/%d/fd" % (PROC, pid)
+        try:
+            descriptors = os.listdir(folder)
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                seen = os.stat("%s/%s" % (folder, descriptor))
+            except OSError:
+                continue
+            if seen.st_dev == wanted.st_dev and seen.st_ino == wanted.st_ino:
+                found.append(pid)
+                break
+    return found
+
+
+def ancestors(pid, everyone):
+    found = set()
+    while pid in everyone and pid not in found and pid > 1:
+        found.add(pid)
+        pid = everyone[pid][1]
+    return found
+
+
+def sandbox_of(holder, everyone):
+    """-> (inner, top): the sandbox's first process (the one the programs inside are children of) and the process that
+    started the sandbox, both called bwrap and the holder's parent and grandparent. None when the holder does not stand
+    under a bwrap: it is then not taken for a sandbox, and nothing is done to it."""
+    inner = everyone[holder][1]
+    if inner not in everyone or everyone[inner][0] != "bwrap":
+        return None
+    outer = everyone[inner][1]
+    if outer in everyone and everyone[outer][0] == "bwrap":
+        return inner, outer
+    return inner, inner
+
+
+def below(pid, everyone):
+    """-> every process below pid, in the order of their numbers."""
+    children = {}
+    for number, (_name, parent, _owner) in everyone.items():
+        children.setdefault(parent, []).append(number)
+    found, queue = [], list(children.get(pid, []))
+    while queue:
+        number = queue.pop(0)
+        if number in found:
+            continue
+        found.append(number)
+        queue.extend(children.get(number, []))
+    return sorted(found)
+
+
+def plain(letter):
+    """-> the letter when it is safe to show in a window (a letter, digit or mark of any language, or one of a few signs),
+    else nothing: no markup, no quoting, no control or direction-changing characters"""
+    if letter in " ._()+,-" or letter.isalnum() or unicodedata.category(letter).startswith("M"):
+        return letter
+    return ""
+
+
+def program_name(pid):
+    """-> the name of the .exe program that a process is, as the program says it (the first word of its command line, up
+    to the first ".exe"), cleaned of everything that is not a plain letter, digit or sign; "" when it is not one."""
+    try:
+        with open("%s/%d/cmdline" % (PROC, pid), "rb") as handle:
+            first = handle.read(512).split(b"\0")[0].decode("utf-8", "replace")
+    except OSError:
+        return ""
+    found = re.search(r"\.exe(?=$|[\s\"'])", first, re.IGNORECASE)
+    if not found:
+        return ""
+    base = re.split(r"[\\/]", first[:found.end()])[-1].strip().strip("\"'")
+    return "".join(plain(letter) for letter in base)[:40]
+
+
+def running_programs(inner, holder, everyone):
+    names = []
+    for pid in below(inner, everyone):
+        if pid == holder:
+            continue
+        name = program_name(pid)
+        if name and name.lower() not in PARTS and name not in names:
+            names.append(name)
+    return names[:MAX_NAMES]
+
+
+def status(drive):
+    lock = drive + ".lock"
+    if not held(lock):
+        print("free")
+        return 0
+    everyone = processes()
+    print("busy")
+    seen = []
+    for holder in holders(lock, everyone):
+        found = sandbox_of(holder, everyone)
+        if not found:
+            continue
+        for name in running_programs(found[0], holder, everyone):
+            if name not in seen:
+                seen.append(name)
+    for name in seen[:MAX_NAMES]:
+        print("program %s" % name)
+    return 0
+
+
+def wait_free(lock, seconds):
+    end = time.monotonic() + seconds
+    while True:
+        if not held(lock):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+
+
+def stop(drive):
+    lock = drive + ".lock"
+    if not held(lock):
+        return 0
+    everyone = processes()
+    forbidden = ancestors(os.getpid(), everyone) | {os.getpid(), 1}
+    me = os.getuid()
+    tops = []
+    for holder in holders(lock, everyone):
+        found = sandbox_of(holder, everyone)
+        if not found:
+            continue
+        top = found[1]
+        if top not in tops and top not in forbidden and everyone.get(top, (0, 0, -1))[2] == me:
+            tops.append(top)
+    if not tops:
+        say("the program that keeps the .exe drive busy could not be found (it may belong to somebody else)")
+        return 1
+    for top in tops:
+        try:
+            os.kill(top, signal.SIGTERM)
+        except OSError:
+            pass
+    if wait_free(lock, PATIENCE):
+        return 0
+    # it does not end: everything below it, by force
+    everyone = processes()
+    victims = []
+    for top in tops:
+        victims.append(top)
+        victims.extend(below(top, everyone))
+    for pid in victims:
+        if pid in forbidden or everyone.get(pid, (0, 0, -1))[2] != me:
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    if wait_free(lock, PATIENCE * 0.75 + 0.1):
+        return 0
+    say("the .exe drive is still busy")
+    return 1
+
+
+def main(arguments):
+    if arguments and arguments[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0
+    if os.getuid() == 0 and not os.environ.get("PERSONAL_OS_TEST_UID"):
+        say("refusing to work for the administrator: PC programs belong to a person")
+        return 6
+    if not arguments or len(arguments) > 2 or arguments[0] not in ("status", "stop"):
+        print(USAGE, file=sys.stderr)
+        return 2
+    drive = drive_folder(arguments[1] if len(arguments) == 2 else "")
+    return status(drive) if arguments[0] == "status" else stop(drive)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
