@@ -155,10 +155,16 @@ def link_info(target, wide=False, flags_value=1, suffix=""):
     return head + volume + base_ansi + suffix_ansi + wide_part
 
 
-def lnk(target=None, wide=False, link_flags=1, idlist=b"\x14\x00\x1f\x50" + bytes(16) + b"\x00\x00", suffix="", extra=b""):
+TEXT_FLAGS = (("name", 0x04), ("relative", 0x08), ("folder", 0x10), ("arguments", 0x20), ("icon", 0x40))
+
+
+def lnk(target=None, wide=False, link_flags=1, idlist=b"\x14\x00\x1f\x50" + bytes(16) + b"\x00\x00", suffix="", extra=b"",
+        texts=None, unicode_texts=True):
+    """texts: the texts that follow the part that tells where the program is ("folder", "arguments", ...), each written with the
+    number of its signs in front (a text that ends with a zero sign counts it, as Wine's shell writes them)"""
     header = bytearray(76)
     header[:20] = HEADER
-    flags = 0x80                                  # the strings are Unicode
+    flags = 0x80 if unicode_texts else 0           # the strings are Unicode
     body = b""
     if idlist is not None:
         flags |= 1
@@ -166,6 +172,13 @@ def lnk(target=None, wide=False, link_flags=1, idlist=b"\x14\x00\x1f\x50" + byte
     if target is not None:
         flags |= 2
         body += link_info(target, wide, link_flags, suffix)
+    for name, bit in TEXT_FLAGS:
+        if texts and name in texts:
+            flags |= bit
+    for name, bit in TEXT_FLAGS:
+        if texts and name in texts:
+            raw = texts[name].encode("utf-16-le") if unicode_texts else texts[name].encode("latin-1", "replace")
+            body += struct.pack("<H", len(raw) // (2 if unicode_texts else 1)) + raw
     header[20:24] = struct.pack("<I", flags)
     return bytes(header) + body + extra
 
@@ -658,6 +671,100 @@ check("target-of-a-fifo-does-not-wait", True, time.time() - started < 10 and res
 big = place.write("x/big.lnk", lnk("C:\\Program Files\\Net App\\NetApp.exe", extra=bytes(70000)))
 check("target-of-a-too-big-file", "", place.run("target", big).stdout)
 
+# ---- a shortcut that adds nothing to its program: "launch" ------------------------------------------------------------------------------------
+# Wine's own "start" does not wait for what a shortcut starts and answers 4 at once, so open-app opens the program itself when the
+# shortcut adds nothing to it: the texts of a shortcut are read for that.
+check("strings-none-there", {}, pcmenu.strings_of(lnk("C:\\a\\b.exe")))
+check("strings-folder-and-arguments", {"folder": "C:\\a", "arguments": '-x "y z"'},
+      pcmenu.strings_of(lnk("C:\\a\\b.exe", texts={"folder": "C:\\a", "arguments": '-x "y z"'})))
+check("strings-all-five", {"name": "n", "relative": "r", "folder": "f", "arguments": "a", "icon": "i"},
+      pcmenu.strings_of(lnk("C:\\a\\b.exe", texts={"icon": "i", "name": "n", "arguments": "a", "relative": "r", "folder": "f"})))
+check("strings-the-zero-sign-wine-writes-is-cut", {"folder": "C:\\a", "arguments": ""},
+      pcmenu.strings_of(lnk("C:\\a\\b.exe", texts={"folder": "C:\\a\0", "arguments": "\0"})))
+check("strings-one-byte-signs", {"arguments": "-x"}, pcmenu.strings_of(lnk("C:\\a\\b.exe", texts={"arguments": "-x"}, unicode_texts=False)))
+check("strings-unicode-signs", {"arguments": "\u00fcbung"}, pcmenu.strings_of(lnk("C:\\a\\b.exe", texts={"arguments": "\u00fcbung"})))
+check("strings-without-a-list-of-places", {"arguments": "-x"},
+      pcmenu.strings_of(lnk("C:\\a\\b.exe", idlist=None, texts={"arguments": "-x"})))
+check("strings-without-the-part-that-tells-where", {"arguments": "-x"},
+      pcmenu.strings_of(lnk(None, texts={"arguments": "-x"})))
+check("strings-none-for-a-text", None, pcmenu.strings_of(b"hello" * 40))
+check("strings-none-when-cut-short", None, pcmenu.strings_of(lnk("C:\\a\\b.exe", texts={"arguments": "abcdef"})[:-3]))
+check("strings-none-when-the-number-is-too-big", None,
+      pcmenu.strings_of(lnk("C:\\a\\b.exe", texts={"arguments": "x" * 2100})))
+check("strings-none-when-the-link-part-is-cut", None, pcmenu.strings_of(lnk("C:\\a\\b.exe")[:90]))
+
+place = Place()
+exe = place.exe("Program Files/Net App/NetApp.exe")
+NAME = "C:\\Program Files\\Net App\\NetApp.exe"
+
+
+def launch_of(name, data):
+    shortcut = place.write("x/%s.lnk" % name, data)
+    result = place.run("launch", shortcut)
+    return (result.stdout, result.returncode, result.stderr)
+
+
+check("launch-a-plain-shortcut", ("%s\n" % exe, 0, ""), launch_of("plain", lnk(NAME)))
+check("launch-in-the-folder-of-the-program", ("%s\n" % exe, 0, ""),
+      launch_of("folder", lnk(NAME, texts={"folder": "C:\\Program Files\\Net App"})))
+check("launch-in-the-folder-in-any-letter-case-and-with-a-sign-at-its-end", ("%s\n" % exe, 0, ""),
+      launch_of("folder2", lnk(NAME, texts={"folder": "c:/PROGRAM FILES/net app\\"})))
+check("launch-with-the-zero-signs-wine-writes", ("%s\n" % exe, 0, ""),
+      launch_of("zeros", lnk(NAME, texts={"folder": "C:\\Program Files\\Net App\0", "arguments": "\0", "name": "Net App\0"})))
+check("launch-with-only-spaces-as-words", ("%s\n" % exe, 0, ""), launch_of("spaces", lnk(NAME, texts={"arguments": "  "})))
+check("launch-with-a-name-and-an-icon", ("%s\n" % exe, 0, ""), launch_of("name", lnk(NAME, texts={"name": "Net App", "icon": "x.ico"})))
+check("launch-not-with-words", ("", 0, ""), launch_of("words", lnk(NAME, texts={"arguments": "--tray"})))
+check("launch-not-with-words-and-the-folder", ("", 0, ""),
+      launch_of("words2", lnk(NAME, texts={"folder": "C:\\Program Files\\Net App", "arguments": "/s"})))
+check("launch-not-in-another-folder", ("", 0, ""), launch_of("other", lnk(NAME, texts={"folder": "C:\\Users\\x\\Documents"})))
+check("launch-not-in-a-folder-that-only-starts-the-same", ("", 0, ""),
+      launch_of("start", lnk(NAME, texts={"folder": "C:\\Program Files\\Net"})))
+check("launch-not-in-a-folder-with-a-variable", ("", 0, ""), launch_of("variable", lnk(NAME, texts={"folder": "%ProgramFiles%\\Net App"})))
+for name, data in (("other-drive", lnk("D:\\Program Files\\Net App\\NetApp.exe")),
+                   ("not-there", lnk("C:\\Program Files\\Net App\\Missing.exe")),
+                   ("not-an-exe", lnk("C:\\Program Files\\Net App\\readme.txt")),
+                   ("dotdot", lnk("C:\\Program Files\\..\\..\\..\\etc\\passwd.exe")),
+                   ("nothing-to-find", lnk(None)),
+                   ("not-a-shortcut", b"nothing" * 30),
+                   ("texts-cut-short", lnk(NAME, texts={"arguments": "abcdef"})[:-3])):
+    check("launch-says-nothing-for-%s" % name, ("", 0, ""), launch_of("n-" + name, data))
+os.symlink("/bin/sh", os.path.join(place.c, "Program Files", "Net App", "Linked.exe"))
+check("launch-does-not-follow-a-link-to-a-program", ("", 0, ""), launch_of("linked", lnk("C:\\Program Files\\Net App\\Linked.exe")))
+missing = place.run("launch", os.path.join(TMP, "nothing-here.lnk"))
+check("launch-of-a-file-that-is-not-there", ("", 0, ""), (missing.stdout, missing.returncode, missing.stderr))
+check("launch-of-a-folder", "", place.run("launch", place.c).stdout)
+result = place.run("launch")
+check("launch-needs-a-file", 2, result.returncode)
+fifo = os.path.join(TMP, "launch-fifo.lnk")
+os.mkfifo(fifo)
+started = time.time()
+result = place.run("launch", fifo, timeout=20)
+check("launch-of-a-fifo-does-not-wait", True, time.time() - started < 10 and result.stdout == "")
+big = place.write("x/big2.lnk", lnk(NAME, extra=bytes(70000)))
+check("launch-of-a-too-big-file", "", place.run("launch", big).stdout)
+good = lnk(NAME, wide=True, texts={"folder": "C:\\Program Files\\Net App"})
+crashed = 0
+for round_number in range(2000):
+    data = bytearray(good)
+    kind = round_number % 4
+    if kind == 0:
+        for _ in range(rng.randint(1, 8)):
+            data[rng.randrange(len(data))] = rng.randrange(256)
+    elif kind == 1:
+        data = data[:rng.randrange(len(data))]
+    elif kind == 2:
+        data[76 + rng.randrange(40):] = bytes(rng.randrange(256) for _ in range(rng.randint(0, 60)))
+    else:
+        at = 76 + rng.randrange(0, 60)
+        data[at:at + 4] = struct.pack("<I", rng.choice([0, 1, 0xffffffff, 0x7fffffff, 28, 36, 200, 65536, rng.randrange(2 ** 32)]))
+    try:
+        found = pcmenu.launch_of(bytes(data))
+        if found is not None and not isinstance(found, str):
+            crashed += 1
+    except Exception:
+        crashed += 1
+check("launch-2000-damaged-shortcuts-no-crash", 0, crashed)
+
 # ---- 300 damaged shortcuts in a drive ------------------------------------------------------------------------------------------------------------
 place = Place()
 place.exe("Program Files/Net App/NetApp.exe")
@@ -688,6 +795,7 @@ result = subprocess.run([sys.executable, PROGRAM], capture_output=True, text=Tru
 check("no-words-says-how-and-exits-2", (2, True), (result.returncode, "Usage: personal-os-pc-menu update" in result.stderr))
 result = subprocess.run([sys.executable, PROGRAM, "--help"], capture_output=True, text=True)
 check("help-says-how-and-exits-0", (0, True), (result.returncode, "personal-os-pc-menu run ID" in result.stdout))
+check("help-names-launch", True, "personal-os-pc-menu launch FILE" in result.stdout)
 result = subprocess.run([sys.executable, PROGRAM, "frobnicate"], capture_output=True, text=True)
 check("an-unknown-word-exits-2", 2, result.returncode)
 
