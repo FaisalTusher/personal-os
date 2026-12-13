@@ -4,6 +4,9 @@
 # is added at the end.
 [main]
 font=@launcher.font@:size=@launcher.size@
+# The text is as big on every screen as the text of the other programs of the desktop: it is not sized by how many dots the
+# screen has to the inch (on a laptop that came out nearly twice as big as the rest).
+dpi-aware=no
 prompt="@launcher.prompt@"
 icon-theme=@launcher.icons@
 width=@launcher.width@

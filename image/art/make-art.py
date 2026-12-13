@@ -179,6 +179,10 @@ APPS = {
                             '<rect x="52" y="22" width="24" height="28" rx="5" fill="none" stroke="#fff" stroke-width="6"/>'
                             '<rect x="58" y="30" width="5" height="9" rx="1.5" fill="#fff"/><rect x="66" y="30" width="5" height="9" rx="1.5" fill="#fff"/>'
                             '<rect x="42" y="50" width="44" height="58" rx="12" fill="#fff"/><circle cx="64" cy="88" r="6" fill="#5b4fd6"/>'),
+    # the power button (Power off in the Start menu): a ring that is open at the top, and a bar standing in the opening
+    "personal-os-power": tile("#ff8f7a", "#d93d5f",
+                              '<path d="M44.700 47a30 30 0 1 0 38.600 0" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
+                              '<path d="M64 30v36" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'),
     # a PC program (what the Start menu shows for a program that was installed in the .exe drive): a window with its three
     # dots, a picture and two lines of words
     "personal-os-pc-program": tile("#ff918c", "#d3427c",
