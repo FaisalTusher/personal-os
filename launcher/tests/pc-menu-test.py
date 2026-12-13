@@ -826,9 +826,117 @@ def listing(place, **more):
 GOOD = [("DisplayName", "7-Zip 23.01 (x64)"), ("DisplayVersion", "23.01"), ("Publisher", "Igor Pavlov"),
         ("UninstallString", "C:\\\\Program Files\\\\7-Zip\\\\Uninstall.exe"), ("EstimatedSize", 0x16a8)]
 place = Place()
+place.exe("Program Files/7-Zip/Uninstall.exe")
 drive_files(place, system=registry(program("7-Zip", GOOD)))
 check("installed-one-program", (0, ["7-Zip|7-Zip 23.01 (x64)|23.01|Igor Pavlov|5800"], ""), listing(place))
 check("installed-needs-no-shortcut-files", [], os.listdir(place.apps) if os.path.isdir(place.apps) else [])
+
+# a program that was taken away can leave its entry behind (7-Zip does, in the real Wine): an entry whose uninstaller is not there
+# any more is not listed, because it cannot be taken away. Only a sure answer hides an entry.
+def entry(command, name="Some tool"):
+    return [("DisplayName", name), ("UninstallString", command)]
+
+
+def listed(place, command, key="Some"):
+    drive_files(place, system=registry(program(key, entry(command))))
+    return listing(place)[1]
+
+
+place = Place()
+check("installed-gone-a-quoted-command-whose-program-is-not-there", [], listed(place, '\\"C:\\\\Program Files\\\\Gone\\\\Uninstall.exe\\" /S'))
+place = Place()
+check("installed-gone-an-unquoted-command-whose-program-is-not-there", [], listed(place, "C:\\\\Program Files\\\\Gone\\\\unins000.exe /SILENT"))
+place = Place()
+check("installed-gone-a-command-with-nothing-after-the-program", [], listed(place, "C:\\\\Gone\\\\u.exe"))
+place = Place()
+check("installed-gone-the-folder-is-not-there-either", [], listed(place, '\\"C:\\\\Program Files\\\\Gone\\\\Deeper\\\\Still\\\\u.exe\\"'))
+place = Place()
+place.exe("Program Files/Here/Uninstall.exe")
+check("installed-here-a-quoted-command-whose-program-is-there", ["Some|Some tool|||0"], listed(place, '\\"C:\\\\Program Files\\\\Here\\\\Uninstall.exe\\" /S'))
+place = Place()
+place.exe("Program Files/Here/Uninstall.exe")
+check("installed-here-an-unquoted-command-whose-program-is-there", ["Some|Some tool|||0"], listed(place, "C:\\\\Program Files\\\\Here\\\\Uninstall.exe /S"))
+place = Place()
+place.exe("Program Files/Here/Uninstall.exe")
+check("installed-here-letter-case-and-slashes-do-not-matter", ["Some|Some tool|||0"], listed(place, "c:/PROGRAM FILES/here/UNINSTALL.EXE /S"))
+place = Place()
+place.exe("Program Files/Two Words/Uninstall.exe")
+check("installed-here-the-program-may-be-the-longer-one-of-two-guesses", ["Some|Some tool|||0"], listed(place, "C:\\\\Program Files\\\\Two Words\\\\Uninstall.exe"))
+place = Place()
+place.exe("Program Files/a.exe files/u.exe")
+check("installed-here-a-folder-that-ends-in-exe-does-not-hide-it", ["Some|Some tool|||0"], listed(place, "C:\\\\Program Files\\\\a.exe files\\\\u.exe /S"))
+place = Place()
+place.exe("Program Files/a.exe")
+check("installed-here-the-shortest-guess-is-enough", ["Some|Some tool|||0"], listed(place, "C:\\\\Program Files\\\\a.exe files\\\\u.exe /S"))
+place = Place()
+check("installed-gone-none-of-the-guesses-is-there", [], listed(place, "C:\\\\Program Files\\\\a.exe files\\\\u.exe /S"))
+place = Place()
+os.makedirs(os.path.join(place.c, "Program Files", "Folder", "u.exe"))
+check("installed-gone-a-folder-in-the-place-of-the-program-is-no-program", [], listed(place, "C:\\\\Program Files\\\\Folder\\\\u.exe"))
+place = Place()
+os.makedirs(os.path.join(place.c, "Program Files", "Link"))
+os.symlink("/bin/sh", os.path.join(place.c, "Program Files", "Link", "u.exe"))
+check("installed-gone-a-link-in-the-place-of-the-program-is-not-followed", [], listed(place, "C:\\\\Program Files\\\\Link\\\\u.exe"))
+
+place = Place()
+check("installed-gone-the-ending-is-read-in-capital-letters-too", [], listed(place, "C:\\\\Gone\\\\U.EXE /S"))
+place = Place()
+place.exe("Program Files/a.exe")
+check("installed-gone-a-name-that-only-starts-with-the-ending-is-no-guess", [], listed(place, "C:\\\\Program Files\\\\a.exe2\\\\u.exe /S"))
+
+# what cannot be told stays in the list
+for label, command in (
+        ("another-drive", '\\"D:\\\\Tools\\\\u.exe\\" /S'), ("the-unix-drive", "Z:\\\\home\\\\me\\\\u.exe"),
+        ("a-variable", "%ProgramFiles%\\\\Tool\\\\u.exe"), ("a-variable-in-quotes", '\\"%windir%\\\\u.exe\\" /x'),
+        ("a-short-name", "C:\\\\PROGRA~1\\\\Tool\\\\u.exe /S"), ("a-variable-inside-the-path", "C:\\\\%APPDATA%\\\\Tool\\\\u.exe /S"), ("no-path-at-all", "x"), ("a-program-without-a-path", "MsiExec.exe /X{ABC-1}"),
+        ("the-command-interpreter", "cmd /c del C:\\\\gone.txt"), ("a-batch-file", "C:\\\\gone\\\\u.bat"),
+        ("a-path-that-goes-up", "C:\\\\a\\\\..\\\\..\\\\u.exe"), ("a-path-with-a-dot", "C:\\\\a\\\\.\\\\u.exe"),
+        ("the-installer-service", '\\"C:\\\\windows\\\\system32\\\\msiexec.exe\\" /x {ABC-1}'),
+        ("the-installer-service-of-32-bit-programs", "C:\\\\Windows\\\\SysWOW64\\\\msiexec.exe /x {ABC-1}"),
+        ("an-open-quote", '\\"C:\\\\Gone\\\\u.exe /S'), ("an-empty-quote", '\\"\\" /S'),
+        ("a-very-long-text", "A" * 8000), ("a-very-long-text-with-exe-in-it", ".exe " * 1500)):
+    place = Place()
+    check("installed-unknown-%s-stays-in-the-list" % label, ["Some|Some tool|||0"], listed(place, command))
+
+# the first file says it: a program that is gone in the computer's list is gone, also when the person's list has the key again
+place = Place()
+place.exe("Program Files/Here/Uninstall.exe")
+drive_files(place, system=registry(program("Some", entry("C:\\\\Program Files\\\\Gone\\\\u.exe"))),
+            user=registry(program("Some", entry("C:\\\\Program Files\\\\Here\\\\Uninstall.exe"))))
+check("installed-gone-the-first-file-says-it", [], listing(place)[1])
+place = Place()
+place.exe("Program Files/Here/Uninstall.exe")
+drive_files(place, system=registry(program("Some", entry("C:\\\\Program Files\\\\Here\\\\Uninstall.exe"))),
+            user=registry(program("Some", entry("C:\\\\Program Files\\\\Gone\\\\u.exe"))))
+check("installed-here-the-first-file-says-it", ["Some|Some tool|||0"], listing(place)[1])
+# the 32-bit view and the other file are looked at the same way
+place = Place()
+drive_files(place, system=registry(program("Old32", entry("C:\\\\Gone\\\\u.exe"), base=WOW)),
+            user=registry(program("Mine", entry("C:\\\\Gone\\\\v.exe"))))
+check("installed-gone-in-the-32-bit-view-and-the-other-file", [], listing(place)[1])
+# the other programs stay
+place = Place()
+place.exe("Program Files/Here/Uninstall.exe")
+drive_files(place, system=registry(program("Gone", entry("C:\\\\Gone\\\\u.exe", "A gone one")), program("Here", entry("C:\\\\Program Files\\\\Here\\\\Uninstall.exe", "A here one")),
+                                   program("Other", entry("x", "No path"))))
+check("installed-only-the-ones-that-are-gone-leave", ["Here|A here one|||0", "Other|No path|||0"], listing(place)[1])
+# a drive without a C drive: nothing can be told, nothing is hidden
+place = Place()
+os.rmdir(place.c)
+drive_files(place, system=registry(program("Some", entry("C:\\\\Gone\\\\u.exe"))))
+check("installed-unknown-a-drive-without-a-c-drive-hides-nothing", ["Some|Some tool|||0"], listing(place)[1])
+# the helper itself
+fd_c = os.open(Place().c, os.O_RDONLY | os.O_DIRECTORY)
+check("installed-gone-helper-paths-of-a-quoted-command", ["C:\\Program Files\\A B\\u.exe"], pcmenu.program_paths('"C:\\Program Files\\A B\\u.exe" /S'))
+check("installed-gone-helper-paths-of-an-unquoted-command", ["C:\\Program Files\\a.exe", "C:\\Program Files\\a.exe files\\u.exe"],
+      pcmenu.program_paths("C:\\Program Files\\a.exe files\\u.exe /S"))
+check("installed-gone-helper-paths-of-an-unquoted-command-with-one-program", ["C:\\Program Files\\u.exe"], pcmenu.program_paths("C:\\Program Files\\u.exe /S"))
+check("installed-gone-helper-paths-without-a-program-name", [], pcmenu.program_paths("cmd /c del x"))
+check("installed-gone-helper-paths-are-at-most", pcmenu.MAX_CANDIDATES, len(pcmenu.program_paths(".exe " * 50)))
+check("installed-gone-helper-nothing-from-nothing", ([], [], []), (pcmenu.program_paths(None), pcmenu.program_paths(""), pcmenu.program_paths('"')))
+check("installed-gone-helper-no-drive-says-no", False, pcmenu.uninstaller_is_gone(None, "C:\\Gone\\u.exe"))
+check("installed-gone-helper-says-yes", True, pcmenu.uninstaller_is_gone(fd_c, "C:\\Gone\\u.exe"))
+os.close(fd_c)
 
 place = Place()
 drive_files(place, system=registry(

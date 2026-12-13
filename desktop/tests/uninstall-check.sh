@@ -215,6 +215,7 @@ seven_zip() {
   echo "its folder afterwards: $([ -d "$D/drive_c/Program Files/7-Zip" ] && echo "still there: $(find "$D/drive_c/Program Files/7-Zip" -maxdepth 1 -printf '%f ' | cut -c 1-120)" || echo gone)"
   SEVEN_LEFT=$(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep -c '^7-Zip|')
   echo "its command in the registry file: $(its_command); the file names 7-Zip on $(grep -a -c -i '7-zip' "$D/system.reg" 2>/dev/null) line(s)"
+  echo "its entry in the registry file: $(grep -a -c -F 'CurrentVersion\\Uninstall\\7-Zip]' "$D/system.reg" 2>/dev/null) section(s) (7-Zip's own uninstaller leaves it; the list does not show a program whose uninstaller is gone)"
 }
 if curl -fsSL --retry 3 --max-time 120 -o "$Z" https://www.7-zip.org/a/7z2409-x64.exe && [ -s "$Z" ]; then
   chmod 644 "$Z"
