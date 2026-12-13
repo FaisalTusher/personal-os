@@ -16,7 +16,7 @@ window#waybar { @_window_style@ }
   padding: @_capsule_padding@;
 }
 #custom-orb, #custom-files, #custom-web, #custom-terminal, #custom-power, #custom-settings,
-#network, #pulseaudio, #battery, #memory, #custom-updates {
+#network, #pulseaudio, #battery, #custom-battery, #memory, #custom-updates {
   min-width: @rail.button:px@;
   min-height: @rail.button:px@;
   margin: @_button_margin@;
@@ -35,7 +35,7 @@ window#waybar { @_window_style@ }
 #custom-power { background-image: url("@_icons@/power.png"); }
 #custom-settings { background-image: url("@_icons@/settings.png"); background-size: @_icon_small@px; @_small_dims@ }
 #custom-files:hover, #custom-web:hover, #custom-terminal:hover, #custom-power:hover, #custom-settings:hover,
-#network:hover, #pulseaudio:hover, #battery:hover, #memory:hover, #custom-updates:hover { background-color: @rail.hover@; }
+#network:hover, #pulseaudio:hover, #battery:hover, #custom-battery:hover, #memory:hover, #custom-updates:hover { background-color: @rail.hover@; }
 #taskbar { @_taskbar_edge@ }
 #taskbar button { min-width: @rail.button:px@; min-height: @rail.button:px@; margin: @_button_margin@; padding: 0; border-radius: @_button_radius@px; background: transparent; box-shadow: none; transition: @_transition@; }
 #taskbar button:hover { background: @rail.hover@; }

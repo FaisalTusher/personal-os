@@ -1,0 +1,563 @@
+#!/usr/bin/python3
+"""personal-os-battery - what a laptop's battery and charger are doing, said in plain words.
+
+Usage: personal-os-battery status [--json]
+       personal-os-battery rail [--tip TEXT]
+       personal-os-battery watch
+
+  status   one line about the battery (--json: every fact, for programs; the same words are in "summary")
+  rail     what the rail's battery button shows: one line of JSON (text, class, tooltip). TEXT is what the pointer
+           resting on the button says; in it, [summary] is the whole sentence, [state] its first words, [capacity]
+           the percentage and [time] the time to full or to empty (empty when the battery does not say).
+  watch    runs for as long as the session does: tells you in a notice when the charger is connected or taken out
+           (and whether the battery really takes the charge), when the battery is full, and when it is getting low;
+           and makes the rail's button look again at once. Only one runs at a time, and it ends at once on a
+           computer that has no battery.
+
+The battery says three things that matter, and this program puts them side by side: the charger (is it
+connected), the battery's own word (charging, full, not charging, discharging) and the percentage. "Connected
+but not charging" and "connected, and still going down" are told apart from "charging", which a bare
+percentage cannot do. The times are the battery's own, or counted from how fast it fills or empties.
+
+Where it reads from: /sys/class/power_supply (PERSONAL_OS_POWER_SUPPLY_DIR to read another folder). Only
+the computer's own battery counts, not the one of a mouse or a keyboard. Nothing is written anywhere.
+
+Exit status: 0 done, 2 words that are not understood."""
+import errno
+import fcntl
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import time
+
+PROG = "personal-os-battery"
+DIR = os.environ.get("PERSONAL_OS_POWER_SUPPLY_DIR", "/sys/class/power_supply")
+SHELL_ICONS = os.environ.get("PERSONAL_OS_SHELL_ICONS", "/usr/share/personal-os/shell")
+NAME_OK = re.compile(r"[A-Za-z0-9_.:+-]{1,64}")
+LOW, VERY_LOW, EMPTY_SOON = 20, 10, 5
+TIP_PLACES = ("summary", "state", "capacity", "time")
+MAX_MINUTES = 60 * 48                             # a time longer than two days is a guess that means nothing
+
+
+class Bad(Exception):
+    pass
+
+
+# ---- reading -------------------------------------------------------------------------------------------------------
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read(256).strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    text = read_text(path)
+    if text is None:
+        return None
+    try:
+        return int(text.split()[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def supplies():
+    """-> [(name, folder, kind in lower case)] of everything that is a power source or a battery here"""
+    try:
+        names = sorted(os.listdir(DIR))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        if not NAME_OK.fullmatch(name):
+            continue
+        folder = os.path.join(DIR, name)
+        if (read_text(os.path.join(folder, "scope")) or "").lower() == "device":
+            continue                                  # the battery of something plugged in (a mouse), not of this computer
+        found.append((name, folder, (read_text(os.path.join(folder, "type")) or "").lower()))
+    return found
+
+
+def one_battery(name, folder):
+    """-> the facts of one battery (a dict), or None when it is not there or says nothing"""
+    if read_int(os.path.join(folder, "present")) == 0:
+        return None
+    word = (read_text(os.path.join(folder, "status")) or "").lower()
+    status = word if word in ("charging", "discharging", "full", "not charging") else "unknown"
+    # what is in it now and what it holds when full, and how fast it fills or empties: in energy (µWh, µW) when the
+    # battery says so, else in charge (µAh, µA); the unit does not matter, only that the three agree
+    now = full = design_name = rate_name = None
+    for now_name, full_name, design_, rate_ in (("energy_now", "energy_full", "energy_full_design", "power_now"),
+                                                ("charge_now", "charge_full", "charge_full_design", "current_now")):
+        now, full = read_int(os.path.join(folder, now_name)), read_int(os.path.join(folder, full_name))
+        if now is not None and full:
+            design_name, rate_name = design_, rate_
+            break
+        now = full = None
+    rate = read_int(os.path.join(folder, rate_name)) if rate_name else None
+    percent = read_int(os.path.join(folder, "capacity"))
+    if (percent is None or not 0 <= percent <= 100) and now is not None and full:
+        percent = int(round(100.0 * now / full))
+    if percent is None or not 0 <= percent <= 100:
+        return None
+    design = read_int(os.path.join(folder, design_name)) if design_name else None
+    limit = read_int(os.path.join(folder, "charge_control_end_threshold"))
+    return {"name": name, "status": status, "percent": percent, "now": now, "full": full, "rate": abs(rate) if rate else None,
+            "design": design, "limit": limit if limit is not None and 1 <= limit < 100 else None,
+            "seconds_to_empty": read_int(os.path.join(folder, "time_to_empty_now")),
+            "seconds_to_full": read_int(os.path.join(folder, "time_to_full_now"))}
+
+
+def joined(batteries):
+    """one battery, or what several make together (a laptop can have two): the sums, and the word that matters most"""
+    if len(batteries) == 1:
+        return batteries[0]
+    statuses = [b["status"] for b in batteries]
+    status = "charging" if "charging" in statuses else "discharging" if "discharging" in statuses else \
+        "full" if all(s == "full" for s in statuses) else "not charging" if "not charging" in statuses else "unknown"
+    both = all(b["now"] is not None and b["full"] for b in batteries)
+    now, full = (sum(b["now"] for b in batteries), sum(b["full"] for b in batteries)) if both else (None, None)
+    percent = int(round(100.0 * now / full)) if both else int(round(sum(b["percent"] for b in batteries) / len(batteries)))
+    rates, designs = [b["rate"] for b in batteries], [b["design"] for b in batteries]
+    limits = [b["limit"] for b in batteries if b["limit"]]
+    return {"name": "+".join(b["name"] for b in batteries), "status": status, "percent": max(0, min(100, percent)),
+            "now": now, "full": full, "rate": sum(rates) if both and all(rates) else None,
+            "design": sum(designs) if both and all(designs) else None,
+            "limit": min(limits) if len(limits) == len(batteries) else None,
+            "seconds_to_empty": None, "seconds_to_full": None}
+
+
+def read_all():
+    """-> (the battery, or None when this computer has none; whether a charger is connected: True, False, or None
+    when the computer does not say)"""
+    found = supplies()
+    batteries = [b for b in (one_battery(n, f) for n, f, kind in found if kind == "battery") if b]
+    online = [read_int(os.path.join(f, "online")) for _n, f, kind in found if kind == "mains" or kind.startswith("usb")]
+    online = [c for c in online if c is not None]
+    charger = any(c == 1 for c in online) if online else None
+    return (joined(batteries) if batteries else None), charger
+
+
+# ---- judging -------------------------------------------------------------------------------------------------------
+
+def minutes_text(minutes):
+    if minutes < 1:
+        return "less than a minute"
+    hours, rest = divmod(int(round(minutes)), 60)
+    if not hours:
+        return "%d min" % rest
+    return "%d h" % hours if not rest else "%d h %d min" % (hours, rest)
+
+
+def minutes_of(battery, state):
+    """minutes to full (charging) or to empty (on battery): the battery's own number, else counted; None when unknown"""
+    if state == "charging":
+        own = battery["seconds_to_full"]
+        left = battery["full"] - battery["now"] if battery["now"] is not None and battery["full"] else None
+    elif state in ("discharging", "weak"):
+        own, left = battery["seconds_to_empty"], battery["now"]
+    else:
+        return None
+    minutes = None
+    if own and own > 0:
+        minutes = own / 60.0
+    elif left and left > 0 and battery["rate"]:
+        minutes = 60.0 * left / battery["rate"]
+    if minutes is None or minutes < 1 or minutes > MAX_MINUTES:
+        return None
+    return int(round(minutes))
+
+
+def level_of(percent):
+    """the picture of the battery that comes closest: a quarter, a half, three quarters, full"""
+    return 25 if percent < 38 else 50 if percent < 63 else 75 if percent < 88 else 100
+
+
+def low_level(facts):
+    """which of the three warnings (20, 10, 5 percent) this is low enough for; None when none, or not on battery"""
+    if facts["state"] != "discharging":
+        return None
+    percent = facts["percent"]
+    return EMPTY_SOON if percent <= EMPTY_SOON else VERY_LOW if percent <= VERY_LOW else LOW if percent <= LOW else None
+
+
+STATES = {"discharging": "On battery", "charging": "Charging", "full": "Fully charged", "hold": "Plugged in, not charging",
+          "weak": "Charger connected, battery going down", "plugged": "Plugged in", "unknown": "Battery"}
+
+
+def judge(battery, charger):
+    """-> everything that is known, in words and in a few plain facts"""
+    status, percent, limit = battery["status"], battery["percent"], battery["limit"]
+    if status == "charging":
+        state = "charging"
+    elif status == "full":
+        state = "full" if charger is not False else "discharging"       # (a battery that has just been unplugged still says "full")
+    elif status == "not charging":
+        state = "hold" if charger is not False else "unknown"
+    elif status == "discharging":
+        if charger:
+            state = "full" if percent >= 98 else "hold" if limit and percent >= limit - 1 else "weak"
+        else:
+            state = "discharging"
+    else:
+        state = "plugged" if charger else "unknown"
+    plugged = state in ("charging", "full", "hold", "weak", "plugged")
+    minutes = minutes_of(battery, state)
+    when = minutes_text(minutes) if minutes is not None else ""
+    # the sentence after the percentage: what it means, in a few words
+    if state == "charging":
+        detail = "About %s until full." % when if when else ""
+    elif state == "full":
+        detail = "The charger is connected." if charger else ""
+    elif state == "hold":
+        detail = ("The battery stops at %d%% to last longer." % limit if limit and percent >= limit - 1
+                  else "If it should be charging, check the charger and its cable.")
+    elif state == "weak":
+        detail = "The charger may be too weak for this computer, or its cable loose."
+    elif state == "plugged":
+        detail = "The battery does not say whether it is charging."
+    elif state == "discharging":
+        detail = "About %s left." % when if when else ""
+        if percent <= VERY_LOW:
+            detail = (detail + " Plug in the charger now.").strip()
+        elif percent <= LOW:
+            detail = (detail + " Plug in the charger soon.").strip()
+    else:
+        detail = ""
+    if state == "hold":
+        lead = "Plugged in, but not charging: %d%%." % percent
+    elif state == "weak":
+        lead = "The charger is connected, but the battery is still going down: %d%%." % percent
+    elif state == "plugged":
+        lead = "Plugged in: %d%%." % percent
+    elif state == "unknown":
+        lead = "Battery: %d%%." % percent
+    else:
+        lead = "%s: %d%%." % (STATES[state], percent)
+    classes = [state, "lvl-%d" % level_of(percent)]
+    if state == "discharging" and percent <= VERY_LOW:
+        classes.append("critical")
+    elif state == "discharging" and percent <= LOW:
+        classes.append("warning")
+    health = None
+    if battery["full"] and battery["design"]:
+        health = max(0, min(100, int(round(100.0 * battery["full"] / battery["design"]))))
+    return {"present": True, "name": battery["name"], "state": state, "percent": percent, "charger": charger,
+            "plugged": plugged, "minutes": minutes, "limit": limit, "health": health,
+            "summary": (lead + " " + detail).strip(), "detail": detail, "words": STATES[state], "time": when,
+            "class": classes, "status": status}
+
+
+def snapshot():
+    """-> what is known now (see judge), or {"present": False} on a computer that has no battery"""
+    battery, charger = read_all()
+    if battery is None:
+        return {"present": False, "summary": "This computer has no battery.", "state": "none", "class": ["none"]}
+    facts = judge(battery, charger)
+    facts["icon"] = icon_of(facts)
+    return facts
+
+
+# ---- the commands that print ---------------------------------------------------------------------------------------
+
+def tip_text(template, facts):
+    """a tooltip of the rail from the person's own words: [summary], [state], [capacity] and [time] are filled in"""
+    if not template:
+        return facts["summary"]
+    fill = {"summary": facts["summary"], "state": facts["words"], "capacity": str(facts["percent"]), "time": facts["time"]}
+    out = template
+    for word in TIP_PLACES:
+        out = out.replace("[%s]" % word, fill[word])
+    return re.sub(r"[ \t]+", " ", out).strip() or facts["summary"]
+
+
+def markup_safe(text):
+    """the rail's tooltips are marked-up text: a & or < in it would be taken for markup"""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def cmd_status(args):
+    as_json = False
+    for word in args:
+        if word != "--json":
+            raise Bad("status takes --json or nothing, not '%s'" % word)
+        as_json = True
+    facts = snapshot()
+    if as_json:
+        sys.stdout.write(json.dumps({k: v for k, v in facts.items() if k != "class"}, sort_keys=True) + "\n")
+    else:
+        sys.stdout.write(facts["summary"] + "\n")
+    return 0
+
+
+def cmd_rail(args):
+    template, words = "", list(args)
+    while words:
+        word = words.pop(0)
+        if word != "--tip":
+            raise Bad("rail takes --tip TEXT or nothing, not '%s'" % word)
+        if not words:
+            raise Bad("--tip needs the words that the pointer resting on the button says")
+        template = words.pop(0)
+    facts = snapshot()
+    if not facts["present"]:
+        out = {"text": "", "class": ["none"], "tooltip": ""}
+    else:
+        out = {"text": "B", "class": facts["class"], "percentage": facts["percent"],
+               "tooltip": markup_safe(tip_text(template, facts))}
+    sys.stdout.write(json.dumps(out) + "\n")
+    return 0
+
+
+# ---- watching ------------------------------------------------------------------------------------------------------
+
+def env_number(name, default):
+    try:
+        return max(0.0, float(os.environ.get(name, default)))
+    except ValueError:
+        return float(default)
+
+
+def send(title, text, icon="battery", urgent=False):
+    """a notice. The next one replaces it (a charger put in and taken out again leaves one notice, not two)."""
+    command = [os.environ.get("PERSONAL_OS_BATTERY_NOTIFY", "notify-send"), "--app-name=Battery",
+               "--urgency=%s" % ("critical" if urgent else "normal"), "--expire-time=%d" % (15000 if urgent else 8000),
+               "--hint=string:x-canonical-private-synchronous:personal-os-battery"]
+    path = os.path.join(SHELL_ICONS, icon + ".png")
+    if os.path.isfile(path):
+        command.append("--icon=" + path)
+    try:
+        subprocess.run(command + ["--", title, text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def refresh_rail():
+    """the rail's battery button looks again now (it listens for this signal, and looks by itself every few seconds)"""
+    try:
+        subprocess.run(["pkill", "-RTMIN+%s" % os.environ.get("PERSONAL_OS_BATTERY_SIGNAL", "9"), "-x", "waybar"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def icon_of(facts):
+    """the name of the picture (in the rail's folder of pictures) that goes with the state"""
+    state = facts["state"]
+    if state == "discharging":
+        level = low_level(facts)
+        return "battery-low" if level in (VERY_LOW, EMPTY_SOON) else "battery-warn" if level == LOW else "battery-%d" % level_of(facts["percent"])
+    return {"charging": "battery-charging", "full": "battery-full", "hold": "battery-hold", "weak": "battery-weak",
+            "plugged": "battery-hold"}.get(state, "battery")
+
+
+def plug_notice(facts):
+    """-> (title, text, picture, urgent) for a charger that was put in or taken out, as it stands once the battery has
+    had its moment to say what it does with it"""
+    state, percent, detail = facts["state"], facts["percent"], facts["detail"]
+    if state == "charging":
+        return "Charging", ("%d%%. %s" % (percent, detail)).strip(), "battery-charging", False
+    if state == "full":
+        return "Fully charged", "%d%%. You can take the charger out." % percent, "battery-full", False
+    if state == "hold":
+        return "Plugged in, but not charging", "%d%%. %s" % (percent, detail), "battery-hold", False
+    if state == "weak":
+        return ("The charger is connected, but the battery is not charging",
+                "%d%% and still going down. %s" % (percent, detail), "battery-weak", True)
+    if state == "plugged":
+        return "Plugged in", "%d%%. %s" % (percent, detail), "battery-hold", False
+    return "Charger taken out", ("On battery: %d%%. %s" % (percent, detail)).strip(), icon_of(facts), False
+
+
+def low_notice(level, percent):
+    if level == LOW:
+        return "Battery low", "%d%% left. Plug in the charger soon." % percent, "battery-warn", False
+    if level == VERY_LOW:
+        return "Battery very low", "%d%% left. Plug in the charger now, or save your work." % percent, "battery-low", True
+    return "Battery almost empty", "%d%% left. Save your work: the computer will switch off soon." % percent, "battery-low", True
+
+
+def settled(facts):
+    """has the battery finished changing its word after the charger came or went?"""
+    if facts["plugged"]:
+        return facts["state"] in ("charging", "full", "hold")
+    return facts["state"] == "discharging"
+
+
+class Watcher:
+    """Looks at the battery again and again, and tells what is worth telling. What is there when it starts is not news."""
+
+    def __init__(self):
+        self.last = None
+        self.told_low = None             # the warning (20, 10 or 5) that was told for this stretch on battery
+        self.weak_since = None           # since when the charger is connected and the battery still goes down
+        self.told_weak = False
+        self.settle = env_number("PERSONAL_OS_BATTERY_SETTLE", 8)
+        self.weak_after = env_number("PERSONAL_OS_BATTERY_WEAK_AFTER", 90)
+
+    def wait_for_the_battery(self, facts):
+        """after a charger came or went: wait (a few seconds at most) until the battery says what it does with it"""
+        end = time.time() + self.settle
+        while not settled(facts) and time.time() < end:
+            time.sleep(min(1.0, max(0.05, self.settle / 8)))
+            fresh = snapshot()
+            if not fresh["present"]:
+                return fresh
+            facts = fresh
+        return facts
+
+    def step(self, now):
+        """look at what is now and tell what is worth telling; -> what is now (waiting can change it)"""
+        before = self.last
+        if not now["present"]:
+            self.last = now
+            return now
+        news = []
+        if before is None or not before["present"]:
+            self.told_low = low_level(now)
+            self.told_weak = now["state"] == "weak"
+            self.weak_since = time.time() if now["state"] == "weak" else None
+        elif before["plugged"] != now["plugged"]:
+            now = self.wait_for_the_battery(now)
+            if now["present"]:
+                news.append(plug_notice(now))
+                self.told_low = low_level(now)
+                self.told_weak = now["state"] == "weak"
+                self.weak_since = time.time() if now["state"] == "weak" else None
+        else:
+            if (before["state"] == "charging" and now["state"] in ("full", "hold")) or \
+                    (before["state"] in ("weak", "plugged") and now["state"] in ("charging", "full", "hold")):
+                news.append(plug_notice(now))             # full; or kept at its limit; or the trouble with the charger is over
+            if now["state"] == "weak":
+                if self.weak_since is None:
+                    self.weak_since = time.time()
+                elif not self.told_weak and time.time() - self.weak_since >= self.weak_after:
+                    self.told_weak = True
+                    news.append(plug_notice(now))
+            else:
+                self.weak_since, self.told_weak = None, False
+            level = low_level(now)
+            if level is not None and (self.told_low is None or level < self.told_low):
+                self.told_low = level
+                news.append(low_notice(level, now["percent"]))
+            elif level is None and self.told_low is not None and (now["state"] != "discharging" or now["percent"] > self.told_low + 5):
+                self.told_low = None
+        for title, text, icon, urgent in news:
+            send(title, text, icon, urgent)
+        changed = not before or not before["present"] or any(before.get(k) != now.get(k) for k in ("state", "percent", "charger"))
+        self.last = now
+        if changed or news:
+            refresh_rail()
+        return now
+
+
+def lock_file():
+    """-> the open lock, or None when another watcher holds it"""
+    path = os.environ.get("PERSONAL_OS_BATTERY_LOCK") or \
+        os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "%s-%d.lock" % (PROG, os.getuid()))
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as why:
+        os.close(fd)
+        if why.errno not in (errno.EAGAIN, errno.EACCES):
+            sys.stderr.write("%s: the lock could not be taken: %s\n" % (PROG, why.strerror))
+        return None
+    return fd
+
+
+def open_events():
+    """-> the program that tells when a power source changes (a charger put in or taken out, the battery's word), or None"""
+    if os.environ.get("PERSONAL_OS_BATTERY_EVENTS", "udevadm") == "none":
+        return None
+    try:
+        return subprocess.Popen(["udevadm", "monitor", "--udev", "--subsystem-match=power_supply"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
+def session_is_over():
+    """the screen server of this session is gone: so is the session"""
+    display, runtime = os.environ.get("WAYLAND_DISPLAY"), os.environ.get("XDG_RUNTIME_DIR")
+    if not display or not runtime:
+        return False
+    return not os.path.exists(display if display.startswith("/") else os.path.join(runtime, display))
+
+
+def drain(events):
+    """-> the program that tells, or None when it has ended; everything it said so far is read (it says a change in many lines)"""
+    try:
+        while True:
+            if not os.read(events.stdout.fileno(), 65536):
+                return None
+            if not select.select([events.stdout], [], [], 0.3)[0]:
+                return events
+    except OSError:
+        return None
+
+
+def cmd_watch(args):
+    if args:
+        raise Bad("watch takes nothing, not '%s'" % args[0])
+    if not snapshot()["present"]:
+        return 0
+    held = lock_file()
+    if held is None:
+        return 0
+    poll = env_number("PERSONAL_OS_BATTERY_POLL", 30) or 30
+    events = open_events()
+    watcher = Watcher()
+    try:
+        watcher.step(snapshot())
+        refresh_rail()
+        while True:
+            if events is not None:
+                if select.select([events.stdout], [], [], poll)[0]:
+                    events = drain(events)
+            else:
+                time.sleep(poll)
+            if session_is_over():
+                return 0
+            watcher.step(snapshot())
+    finally:
+        if events is not None:
+            try:
+                events.terminate()
+            except OSError:
+                pass
+        os.close(held)
+
+
+def main(argv):
+    if not argv:
+        sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
+        return 2
+    if argv[0] in ("-h", "--help", "help"):
+        sys.stdout.write(__doc__.rsplit("\n\nExit status", 1)[0] + "\n")
+        return 0
+    command, args = argv[0], argv[1:]
+    try:
+        if command == "status":
+            return cmd_status(args)
+        if command == "rail":
+            return cmd_rail(args)
+        if command == "watch":
+            return cmd_watch(args)
+        raise Bad("say one of: status, rail, watch")
+    except Bad as why:
+        sys.stderr.write("%s: %s\n" % (PROG, why))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

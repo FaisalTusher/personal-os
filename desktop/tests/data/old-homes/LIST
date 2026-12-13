@@ -1,0 +1,25 @@
+# The desktop's own files (the start-up list, the keys and the mouse, the menu, the environment) as every version of
+# Personal OS shipped them in /etc/skel/.config/labwc, one folder for each distinct set: the files that a computer
+# installed with that version has in its home folder (a person's copy is theirs and an update does not change it).
+# Made from the history of the project (git log of image/config/includes.chroot/etc/skel/.config/labwc), oldest first;
+# the folder is named by the first commit that had the set. session-check.sh puts the newest software over each of them.
+# The first six start-up lists do not start the look program (personal-os-look): they are from versions before updates
+# existed and nothing can update such a computer, so session-check.sh names them and leaves them out; the other ten are tried.
+# The newest folder is the set of version 0.3.3 (the start-up list of this tree has one more thing in it, a second look at the
+# taskbar); when the desktop's own files change again, the files they replace are added here as a new folder (a number higher).
+01-82a2b64  Personal OS: build scripts, security settings, launcher and tests
+02-0c3cfc8  Desktop: plain background everywhere, no automatic lock in the live session
+03-bc6a645  Scroll bars always visible; install test recognises the chosen "Erase disk"
+04-227c991  Installer can make its file system; a look of its own ("Dawn")
+05-3106ab4  Password window from a GTK 3 program; a style sheet for the installer's pages
+06-81e417f  Laptop keys for sound and brightness; Ctrl+Alt+Delete; documents updated
+07-8e5eba2  The start-up picture again; Settings, with the switches for the kinds of apps
+08-225b669  Windows apps: measured sizes, clean-up after installing, placement of their windows; tests for the clicked switch and for Wi-Fi; an Android experiment
+09-17fd393  One greedy app cannot take the whole computer; Windows programs lose the desktop's Wayland connection; the browser leaves X11
+10-b4d8580  Apps and memory: what each app takes, sleep and wake, one app made fast; the desktop is patient with slow programs
+11-538903d  Updates like a phone's, a look that can be changed everywhere, no other system's name on the surface, lighter log
+12-dceb4d1  Menus open on a right click only; the power entries leave the desktop menu
+13-192eded  Screen size, screenshots, a lock that waits for media, one Settings window, browser and .exe fixes, a softer look
+14-da30aab  Version 0.2.7: a Wallpaper page in Settings, and "Change wallpaper" in the desktop menu
+15-e996a72  Brightness: a program that sets every backlight and checks that it worked
+16-a9392dc  Settings: Mouse and touchpad, the speed of the pointer

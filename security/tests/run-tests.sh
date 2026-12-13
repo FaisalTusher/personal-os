@@ -2079,12 +2079,17 @@ if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null
   pbreak injection 's#^          set -eu$#          echo ${{ inputs.tag }}#' 'expression inside a script'
   pbreak tag-typed-in-text 's#TAG: ${{ inputs.tag }}#TAG: v1#' 'TAG must come from'
   pbreak no-repository '/^          GH_REPO:/d' 'GH_REPO must be the repository'
-  pbreak no-prerelease 's/ --prerelease//' 'pre-release'
+  pbreak no-prerelease 's/flags=--prerelease; fi/flags=; fi/' 'marked as a pre-release'
+  pbreak box-comes-unticked 's/^        default: true$/        default: false/' 'comes ticked'
+  pbreak box-not-checked '/^          case \$PRERELEASE in /d' 'box for the pre-release must be checked'
+  pbreak box-typed-in-text 's#PRERELEASE: ${{ inputs.prerelease }}#PRERELEASE: false#' 'PRERELEASE must come from'
+  pbreak name-not-the-version '/^          \[ "\$TAG" = "v\$osv" \]/d' 'called v and the version'
+  pbreak version-not-read 's#contents/image/settings.sh?ref=#contents/README.md?ref=#' 'read from image/settings.sh'
   pbreak no-checksum 's#^          sha256sum -c SHA256SUMS$#          true#' 'SHA256SUMS before'
   pbreak any-workflow 's#build-iso.yml#other.yml#g' 'build recipe may be published'
   pbreak any-conclusion 's#\[ "\$conclusion" = success \]#true#' 'went green'
   pbreak no-timeout '/timeout-minutes/d' 'needs a timeout'
-  pbreak third-box 's#^      tag:$#      sneaky:\n        required: false\n        type: string\n      tag:#' 'exactly run_id and tag'
+  pbreak third-box 's#^      tag:$#      sneaky:\n        required: false\n        type: string\n      tag:#' 'exactly run_id, tag and prerelease'
 
   # what the script does: its text is taken out of the recipe and run with a stand-in for gh
   python3 -I - "$PWF" "$T/pub-step.sh" "$T/pub-repo" <<'EOF'
@@ -2111,6 +2116,9 @@ case "$1 $2" in
   "api repos/x/y/actions/runs/124") printf 'completed\tfailure\t.github/workflows/build-iso.yml\tabc123\n' ;;
   "api repos/x/y/actions/runs/125") printf 'completed\tsuccess\t.github/workflows/other.yml\tabc123\n' ;;
   "api repos/x/y/actions/runs/126") printf 'in_progress\t\t.github/workflows/build-iso.yml\tabc123\n' ;;
+  "api repos/x/y/contents/image/settings.sh?ref=abc123")
+    case "${FAKE_OSV:-0.1.0}" in none) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
+    printf '#!/bin/sh\n# image settings\nIMAGE_NAME="personal-os"\nOS_VERSION="%s"\nUPDATE_URL="https://example.invalid/"\n' "${FAKE_OSV:-0.1.0}" ;;
   "release view") [ "$3" = v9.9.9 ] ;;
   "run download")
     while [ "$#" -gt 0 ]; do [ "$1" = --dir ] && d=$2; shift; done
@@ -2126,12 +2134,12 @@ case "$1 $2" in
 esac
 EOF
   chmod +x "$PB/gh"
-  pubrun() { # RUN_ID TAG [HOW THE DOWNLOAD GOES] -> $OUT, $RC, $PLOG (what the stand-in was asked), $PDIR
+  pubrun() { # RUN_ID TAG [HOW THE DOWNLOAD GOES] [VERSION INSIDE THE IMAGE] [PRERELEASE BOX] -> $OUT, $RC, $PLOG (what the stand-in was asked), $PDIR
     PDIR=$(mktemp -d "$T/pubrun.XXXXXX")
     PLOG=$PDIR/gh.log
     : > "$PLOG"
     OUT=$(cd "$PDIR" && env PATH="$PB:$PATH" GH_TOKEN=x GH_REPO="$PGHREPO" GITHUB_REPOSITORY=x/y RUN_ID="$1" TAG="$2" \
-      FAKE_DOWNLOAD="${3:-good}" FAKE_LOG="$PLOG" bash -e "$T/pub-step.sh" 2>&1); RC=$?
+      PRERELEASE="${5-true}" FAKE_OSV="${4:-0.1.0}" FAKE_DOWNLOAD="${3:-good}" FAKE_LOG="$PLOG" bash -e "$T/pub-step.sh" 2>&1); RC=$?
   }
   made() { grep -c '^gh release create' "$PLOG"; }
 
@@ -2140,9 +2148,40 @@ EOF
   check_has publish-good-says "$OUT" '^Published: v0\.1\.0$'
   check publish-good-made-one 1 "$(made)"
   check_has publish-good-pre-release "$(grep '^gh release create' "$PLOG")" \
-    '^gh release create v0\.1\.0 personal-os-1-amd64\.iso SHA256SUMS --target abc123 --prerelease --title Personal OS v0\.1\.0 --notes-file notes\.md$'
+    '^gh release create v0\.1\.0 personal-os-0\.1\.0-amd64\.iso SHA256SUMS --target abc123 --prerelease --title Personal OS v0\.1\.0 --notes-file notes\.md$'
+  check publish-image-has-the-version-in-its-name yes "$([ -f "$PDIR/image/personal-os-0.1.0-amd64.iso" ] && [ ! -f "$PDIR/image/personal-os-1-amd64.iso" ] && echo yes || echo no)"
+  check_has publish-sums-name-the-new-file "$(cat "$PDIR/image/SHA256SUMS")" '^[0-9a-f]{64}  personal-os-0\.1\.0-amd64\.iso$'
+  check publish-sums-match-the-new-file "personal-os-0.1.0-amd64.iso: OK" "$(cd "$PDIR/image" && sha256sum -c SHA256SUMS 2>&1)"
+  check_has publish-notes-say-the-version "$(cat "$PDIR/image/notes.md")" 'Version inside this image: 0\.1\.0'
+  check_has publish-notes-say-pre-release "$(cat "$PDIR/image/notes.md")" 'This is a pre-release\.'
   check_has publish-notes-say-what-was-not-tried "$(cat "$PDIR/image/notes.md")" 'Not tested:\*\* real computers'
   check_has publish-notes-give-the-sum "$(cat "$PDIR/image/notes.md")" 'SHA-256 of the image file: `[0-9a-f]{64}`'
+  pubrun 123 v0.1.0 good 0.1.0 false
+  check publish-normal-exit 0 "$RC"
+  check_has publish-normal-says "$OUT" '^Published: v0\.1\.0$'
+  check_has publish-normal-release "$(grep '^gh release create' "$PLOG")" \
+    '^gh release create v0\.1\.0 personal-os-0\.1\.0-amd64\.iso SHA256SUMS --target abc123 --title Personal OS v0\.1\.0 --notes-file notes\.md$'
+  check_lacks publish-normal-release-is-not-marked "$(grep '^gh release create' "$PLOG")" 'prerelease'
+  check_lacks publish-normal-notes-are-not-pre-release "$(cat "$PDIR/image/notes.md")" 'This is a pre-release'
+  check_has publish-normal-notes-say-so "$(cat "$PDIR/image/notes.md")" 'This is a normal release'
+  check_has publish-normal-notes-keep-the-warning "$(cat "$PDIR/image/notes.md")" 'erases the disk that you choose'
+  pubrun 123 v0.9.0
+  check publish-other-name-than-version-exit 1 "$RC"
+  check_has publish-other-name-than-version-says "$OUT" 'must be called v0\.1\.0'
+  check publish-other-name-than-version-nothing-made 0 "$(made)"
+  pubrun 123 v0.1.0 good none
+  check publish-version-unreadable-exit 1 "$RC"
+  check_has publish-version-unreadable-says "$OUT" 'Could not read OS_VERSION'
+  check publish-version-unreadable-nothing-made 0 "$(made)"
+  pubrun 123 v0.1.0 good 0.1.0 maybe
+  check publish-box-not-yes-no-exit 1 "$RC"
+  check_has publish-box-not-yes-no-says "$OUT" 'must be true or false'
+  check publish-box-not-yes-no-asked-nothing 0 "$(wc -l < "$PLOG" | tr -d ' ')"
+  pubrun 123 v0.1.0 good 0.1.0 'true;touch pwned'
+  check publish-box-with-semicolon-exit 1 "$RC"
+  check publish-box-with-semicolon-ran-nothing no "$([ -e "$PDIR/pwned" ] && echo yes || echo no)"
+  pubrun 123 v0.1.0 good 0.1.0 ''
+  check publish-box-empty-exit 1 "$RC"
   _repo=$PGHREPO; PGHREPO=
   pubrun 123 v0.1.0
   PGHREPO=$_repo
@@ -2180,7 +2219,7 @@ EOF
   pubrun 123 "$(printf 'x%.0s' $(seq 1 41))"
   check publish-long-name-exit 1 "$RC"
   check_has publish-long-name-says "$OUT" 'too long'
-  pubrun 123 v9.9.9
+  pubrun 123 v9.9.9 good 9.9.9
   check publish-taken-name-exit 1 "$RC"
   check_has publish-taken-name-says "$OUT" 'exists already'
   check publish-taken-name-nothing-made 0 "$(made)"
@@ -2867,6 +2906,15 @@ check_has installer-brand-name "$(cat "$BRAND/branding.desc")" '^    productName
 # EFI partition is kept "debian" by the hook below and by the start-up menu's
 # settings, not by this name any more.
 check_has installer-brand-system-name "$(cat "$BRAND/branding.desc")" '^    bootloaderEntryName: +Personal OS$'
+# The image's copy names the version of the system that it puts on the disk (the build stamps it; the file in the
+# tree stays valid as it is): the first page then reads "Welcome to the Personal OS 0.3.4 installer".
+_osv=$(sed -n 's/^OS_VERSION="\([0-9][0-9.]*\)"$/\1/p' "$REPO/image/settings.sh" | head -n 1)
+_osv_re=$(printf '%s' "$_osv" | sed 's/\./\\./g')
+check_has installer-brand-says-the-version "$(cat "$BRAND/branding.desc")" '^    version: +"'"$_osv_re"'"$'
+check_has installer-brand-says-the-short-version "$(cat "$BRAND/branding.desc")" '^    shortVersion: +"'"$_osv_re"'"$'
+check_has installer-brand-says-the-versioned-name "$(cat "$BRAND/branding.desc")" '^    versionedName: +"Personal OS '"$_osv_re"'"$'
+check_has installer-brand-says-the-short-versioned-name "$(cat "$BRAND/branding.desc")" '^    shortVersionedName: +"Personal OS '"$_osv_re"'"$'
+check installer-brand-tree-file-keeps-its-plain-form 1 "$(grep -c '^    versionedName: *Personal OS$' "$REPO/image/config/includes.chroot/etc/calamares/branding/personal-os/branding.desc")"
 check installer-brand-no-link "" "$(grep -E '^ +[a-zA-Z]+Url:' "$BRAND/branding.desc" | grep -v '""$')"
 missing=
 for f in logo.png welcome.png slide1.png show.qml; do [ -s "$BRAND/$f" ] || missing="$missing $f"; done

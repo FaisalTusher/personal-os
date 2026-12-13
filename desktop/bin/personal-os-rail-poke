@@ -1,0 +1,91 @@
+#!/usr/bin/python3
+"""personal-os-rail-poke - makes the taskbar look again at one of its buttons (the update mark, the battery).
+
+Usage: personal-os-rail-poke N
+
+The taskbar (the program waybar) is asked to look again at a button with a real-time signal: number N is the
+signal SIGRTMIN+N (8 for the update mark, 9 for the battery). A program that does not listen for such a signal is
+ended by it, and a taskbar that is still starting up does not listen yet. A signal that came a moment too early
+ended the taskbar, and a laptop's desktop came up without one (versions 0.3.2 and 0.3.3: the program that watches
+the battery signalled it while it started).
+
+So only a taskbar that has taken the signal over is told. For each taskbar this reads which signals it listens for
+(the line SigCgt of /proc/PID/status) and leaves alone the one that does not listen for this one yet: its buttons
+look by themselves when it starts and every few seconds after. Run by a person it tells that person's taskbars, run
+by the administrator (the update timer) it tells everybody's. It says nothing.
+
+Exit status: 0 when N is a number from 1 to 30 (nobody to tell is not a fault), 2 for anything else."""
+import os
+import signal
+import sys
+
+PROG = "personal-os-rail-poke"
+TASKBAR = "waybar"
+MOST = 30                                         # the numbers that the taskbar listens for are 1 up to the last real-time signal
+
+
+def facts(pid):
+    """-> (name, the user it runs as, the signals it has taken over as a number) of a process, or None"""
+    try:
+        with open("/proc/%s/status" % pid, encoding="ascii", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    name, user, caught = None, None, None
+    try:
+        for line in lines:
+            if line.startswith("Name:"):
+                name = line.split(None, 1)[1].strip()
+            elif line.startswith("Uid:"):
+                user = int(line.split()[1])
+            elif line.startswith("SigCgt:"):
+                caught = int(line.split()[1], 16)
+    except (IndexError, ValueError):
+        return None
+    if name is None or user is None or caught is None:
+        return None
+    return name, user, caught
+
+
+def taskbars(number, me):
+    """-> the processes of the taskbar that this person may tell and that listen for the signal"""
+    found = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        got = facts(entry)
+        if got is None:
+            continue
+        name, user, caught = got
+        if name != TASKBAR or (me != 0 and user != me):
+            continue
+        if (caught >> (number - 1)) & 1:
+            found.append(int(entry))
+    return found
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help", "help"):
+        sys.stdout.write(__doc__.rsplit("\n\nExit status", 1)[0] + "\n")
+        return 0
+    if len(argv) != 1 or argv[0] not in [str(n) for n in range(1, MOST + 1)]:
+        sys.stderr.write("%s: say the number of the button's signal, from 1 to %d (8 is the update mark, 9 the battery)\n"
+                         % (PROG, MOST))
+        return 2
+    number = signal.SIGRTMIN + int(argv[0])
+    if number > signal.SIGRTMAX:
+        return 0
+    for pid in taskbars(number, os.getuid()):
+        try:
+            os.kill(pid, number)
+        except OSError:
+            pass                                  # it ended in the meantime, or is not ours to tell
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

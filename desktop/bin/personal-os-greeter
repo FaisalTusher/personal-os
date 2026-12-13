@@ -55,6 +55,20 @@ LIMIT = 1 << 20     # no message from greetd is anywhere near this long
 DONE_MARK = "personal-os-greeter.done"
 
 
+def system_version(path="/etc/os-release"):
+    """-> the version of the system ("0.3.4") as the system's own description says it, or "" when the file cannot be
+    read or the version is not a plain number (it is written on the screen, so only digits and dots are taken)"""
+    try:
+        with open(path, encoding="utf-8") as lines:
+            for line in lines:
+                if line.startswith("VERSION_ID="):
+                    value = line.split("=", 1)[1].strip().strip('"')
+                    return value if re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){0,3}", value) else ""
+    except (OSError, UnicodeDecodeError):
+        pass
+    return ""
+
+
 def leave_mark():
     folder = os.environ.get("XDG_RUNTIME_DIR", "")
     if folder and os.path.isdir(folder):
@@ -439,7 +453,9 @@ class Screen:
                              False, False, 0)
         except glib.Error:
             pass
-        brand.pack_start(gtk.Label(label="Personal OS"), False, False, 0)
+        # The version stands beside the name, so that a person can tell at a glance which version this computer runs.
+        version = system_version()
+        brand.pack_start(gtk.Label(label="Personal OS" + (" " + version if version else "")), False, False, 0)
         overlay.add_overlay(brand)
 
         times = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)

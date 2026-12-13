@@ -286,5 +286,5 @@ else
 fi
 
 echo
-echo "Done. Google Chrome is this computer's web browser: the Web button of the rail opens it."
+echo "Done. Google Chrome is this computer's web browser: the Web button of the taskbar opens it."
 exit 0

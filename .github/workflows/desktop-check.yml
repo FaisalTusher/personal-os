@@ -10,8 +10,10 @@
 # Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh); and whether well-known
 # .exe programs (a USB writer, a text editor, an SSH client) start in the .exe layer, with and without its sandbox
 # (desktop/tests/exe-check.sh); and whether the file manager's words for the kinds of files, in Debian 13's own list of
-# them with Personal OS's list on top, name no other system (desktop/tests/mime-names-check.py). It prints what it finds
-# and keeps the pictures; the image is not built here.
+# them with Personal OS's list on top, name no other system (desktop/tests/mime-names-check.py); and whether the whole
+# desktop comes up WITH its taskbar on a computer that is like a laptop (a battery, a screen with a size that gives it a larger
+# scale), in the home folders that older versions made, with the programs of this tree over them (desktop/tests/session-check.sh).
+# It prints what it finds and keeps the pictures; the image is not built here.
 #
 # Safety: only someone who may change the repository can start it (with the button, or by pushing to the branch
 # "desktop-check"), it can only read the repository, it uses no secrets, and it uses only actions published by
@@ -294,5 +296,43 @@ jobs:
         with:
           name: installer
           path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  session:
+    name: The desktop of a laptop that was updated
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Start the whole desktop on a laptop-like computer, over the home folders of older versions
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon \
+                python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core fonts-inter-variable adwaita-icon-theme \
+                procps ca-certificates librsvg2-common
+              status=0
+              sh desktop/tests/session-check.sh --install-share --out /work/out/session || status=$?
+              chmod -R a+rX /work/out
+              exit $status
+            ' 2>&1 | tee out/session.txt
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: session
+          path: out/
           if-no-files-found: ignore
           retention-days: 14

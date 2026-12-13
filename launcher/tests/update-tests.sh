@@ -711,6 +711,22 @@ base_source "$T/repo-base"
 up check >/dev/null 2>&1
 check badge-both '{"text":"U","class":"ready","tooltip":"Updates are ready: Personal OS 0.2.1, 1 other"}' "$(up badge)"
 
+# ---- 17b. the taskbar is told through the poke program, never with a plain signal ----------------------------------------------------------------------------------
+# A signal reaches a taskbar that has not taken it over yet and ends it: personal-os-rail-poke tells only one that has. (The check
+# can run as the desktop starts: the timer's catch-up after a computer was off at 3 in the morning does.)
+new_world
+rm -f "$W/poke.log"
+cat > "$W/bin/personal-os-rail-poke" <<STANDIN
+#!/bin/sh
+printf '%s\n' "\$*" >> "$W/poke.log"
+STANDIN
+chmod 0755 "$W/bin/personal-os-rail-poke"
+env PATH="$W/bin:$PATH" sh "$UPDATE" check >/dev/null 2>&1
+check update-tells-the-taskbar-through-the-poke-program 8 "$(sort -u "$W/poke.log" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+rm -f "$W/bin/personal-os-rail-poke" "$W/poke.log"
+env PATH="$W/bin:$PATH" sh "$UPDATE" check >/dev/null 2>&1
+check update-without-the-poke-program-still-ends-well 0 "$?"
+
 # ---- 18. after the package is installed -----------------------------------------------------------------------------------------------------------------------------
 new_world
 printf 'What is new in 0.2.0: everything.\n' > "$W/release-notes.txt"

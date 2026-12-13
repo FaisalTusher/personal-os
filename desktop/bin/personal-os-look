@@ -32,7 +32,7 @@ Usage: personal-os-look show
   preset     without a name: the looks there are; with a name: use that look
   wallpaper  a picture file (JPEG or PNG) for the desktop and the lock screen
   accent     the one bright colour (the same as: set color.accent)
-  rail       the edge of the screen the rail sits at (rail.position)
+  rail       the edge of the screen the taskbar sits at (rail.position)
   export     write the colours, fonts and shapes in use to a file you can
              share; import: use such a file (it is kept as one of your looks)
   undo       take back the last change
@@ -219,8 +219,8 @@ add("wallpaper", "file", "", "Picture (JPEG or PNG)")
 colour("wallpaper.color", "=color.ink0", "Colour behind the picture", theme=True)
 choose("wallpaper.mode", "fill", MODES, "How the picture fills the screen")
 
-group("rail", "Rail", "The taskbar: the launcher, the open windows, the network, the sound and the clock. At the bottom (the way it comes) or the top it is a bar across the screen, the launcher and the open windows at the left and the network, the sound and the clock at the right; at the left or the right edge it is a strip that floats.")
-add("rail.items", "list", ",".join(RAIL_ITEMS), "What is on the rail, in this order", choices=RAIL_CHOICES, theme=False)
+group("rail", "Taskbar", "The taskbar: the launcher, the open windows, the network, the sound and the clock. At the bottom (the way it comes) or the top it is a bar across the screen, the launcher and the open windows at the left and the network, the sound and the clock at the right; at the left or the right edge it is a strip that floats.")
+add("rail.items", "list", ",".join(RAIL_ITEMS), "What is on the taskbar, in this order", choices=RAIL_CHOICES, theme=False)
 choose("rail.position", "bottom", SIDES, "Edge of the screen (bottom or top: a bar; left or right: a strip)", theme=False)
 number("rail.gap", 6, 0, 300, "Distance from the edge (px; a bar at the bottom or top has none)")
 number("rail.button", 34, 24, 96, "Size of a button (px)")
@@ -228,7 +228,7 @@ number("rail.icon", 20, 12, 64, "Size of an icon (px)")
 number("rail.taskbar.icon", 24, 16, 64, "Size of the icons of open windows (px)")
 number("rail.spacing", 4, 0, 24, "Space beside the buttons (px)")
 number("rail.padding", 6, 0, 40, "Space at the ends (px)")
-number("rail.radius", 22, 0, 60, "Corners of the rail (px; a bar along the bottom or top has none)")
+number("rail.radius", 22, 0, 60, "Corners of the taskbar (px; a bar along the bottom or top has none)")
 yesno("rail.button.round", "yes", "Round buttons")
 number("rail.button.radius", 8, 0, 48, "Corners of a button when they are not round (px)")
 colour("rail.bg", "=color.ink1", "Background")
@@ -250,7 +250,7 @@ number("rail.dial.tight", 80, 30, 99, "Memory in use that turns the dial to the 
 number("rail.dial.full", 92, 40, 100, "Memory in use that turns the dial to the danger colour (%)", theme=False)
 yesno("rail.tooltips", "yes", "Say what a button does when the pointer rests on it", theme=False)
 
-group("clock", "Clock", "The clock on the rail: its design, its colours, its typeface and what it shows.")
+group("clock", "Clock", "The clock on the taskbar: its design, its colours, its typeface and what it shows.")
 choose("clock.layout", "stacked", CLOCK_DESIGNS, "Design: the hour above the minutes, in one line, on two cards, or a round watch", theme=False)
 colour("clock.hour.color", "=color.text", "Colour of the hour (the short hand of the watch)")
 colour("clock.minute.color", "=color.gold", "Colour of the minutes (the long hand)")
@@ -311,8 +311,8 @@ number("menu.size", 11, 6, 32, "Menus: text size (pt)")
 colour("osd.border", "=color.accent", "Pop-ups such as volume: border")
 number("osd.border.width", 1, 0, 8, "Pop-ups such as volume: border width (px)")
 
-group("launcher", "Launcher", "The Start menu: the list of programs that opens from the round button at the top of the "
-                              "rail. It opens at the bottom of the screen, beside the rail, and is small.")
+group("launcher", "Launcher", "The Start menu: the list of programs that opens from the round Start button of the "
+                              "taskbar. It opens at the bottom left of the screen, beside the taskbar, and is small.")
 typeface("launcher.font", "=font.ui", "Typeface")
 number("launcher.size", 11, 6, 40, "Text size (pt)")
 words("launcher.prompt", "  ", "Text before what you type")
@@ -326,7 +326,7 @@ number("launcher.pad.x", 12, 0, 80, "Space at the sides (px)")
 number("launcher.pad.y", 10, 0, 80, "Space above and below (px)")
 number("launcher.pad.inner", 6, 0, 60, "Space between what you type and the entries (px)")
 choose("launcher.anchor", "bottom-left", CORNERS, "Where on the screen", theme=False)
-number("launcher.margin", 6, 0, 300, "Distance from the edge of the screen and from the rail (px)", theme=False)
+number("launcher.margin", 6, 0, 300, "Distance from the edge of the screen and from the taskbar (px)", theme=False)
 colour("launcher.bg", "=color.ink1", "Background")
 fraction("launcher.opacity", 0.97, 0.1, 1, "Opacity of the background")
 colour("launcher.text", "=color.text", "Text")
@@ -397,13 +397,13 @@ yesno("gtk.dark", "yes", "Dark look for programs that ask for it")
 themename("gtk.cursor", "PersonalOS", "Mouse pointer set (empty is the system's own)", theme=False, blank=True)
 number("gtk.cursor.size", 0, 0, 128, "Mouse pointer size (0 is the system's own)", theme=False)
 
-group("apps", "Programs the rail starts", "Which program a button starts.", theme=False)
+group("apps", "Programs the taskbar starts", "Which program a button starts.", theme=False)
 add("app.launcher", "command", "fuzzel", "Launcher (the round button at the top)")
 add("app.files", "command", "pcmanfm", "Files")
 add("app.web", "command", "personal-os-browser", "Web")
 add("app.terminal", "command", "foot", "Terminal")
 
-group("texts", "Texts on the rail", "What the pointer resting on a button says. Words in [brackets] are filled in "
+group("texts", "Texts on the taskbar", "What the pointer resting on a button says. Words in [brackets] are filled in "
                                     "by the system.", theme=False)
 words("text.orb", "All programs", "Launcher")
 words("text.files", "Files", "Files")
@@ -1044,7 +1044,7 @@ def hook_text(name):
     return hook_raw(name) if hook_in_use(name) else ""
 
 
-HOOKS = (("rail.css", "the rail's style (CSS)"), ("rail.json", "the rail's settings, merged into the made ones (JSON)"),
+HOOKS = (("rail.css", "the taskbar's style (CSS)"), ("rail.json", "the taskbar's settings, merged into the made ones (JSON)"),
          ("windows.themerc", "window and menu colours and shapes (labwc theme lines)"),
          ("gtk.css", "programs built with GTK (CSS)"), ("settings.css", "the Settings window (CSS)"),
          ("launcher.ini", "the launcher (fuzzel settings)"), ("notices.conf", "notifications (mako settings)"),

@@ -20,6 +20,9 @@ if command -v xdg-user-dirs-update >/dev/null 2>&1; then xdg-user-dirs-update >/
 # The rail: launcher, open windows, network, sound, clock, power (at the edge of
 # the screen you chose, in Settings, under Look)
 waybar >/dev/null 2>&1 &
+# A few seconds later the taskbar is looked for once more, and started again when it is not there: whatever ends it
+# while it starts (a signal that came too early, a fault) must not leave the desktop without a taskbar.
+( sleep 6; pgrep -u "$(id -u)" -x waybar >/dev/null 2>&1 || waybar >/dev/null 2>&1 ) >/dev/null 2>&1 &
 
 # Notifications (what programs say in a corner of the screen), and a look at
 # whether the system has something new to tell (updates).

@@ -114,6 +114,29 @@ held.release(99)        # a key that was never down
 check("rules-letting-go-of-a-key-that-was-not-down-is-harmless", False, held.press(99, "q"))
 held.release(99)
 
+# ---- the version that stands beside the name ------------------------------------------------------------------------
+
+import os  # noqa: E402
+import tempfile  # noqa: E402
+
+
+def version_of(description):
+    with tempfile.NamedTemporaryFile("w", suffix=".os-release", delete=False, encoding="utf-8") as handle:
+        handle.write(description)
+    try:
+        return g.system_version(handle.name)
+    finally:
+        os.unlink(handle.name)
+
+
+check("version-is-read-from-the-systems-description", "0.3.4", version_of('PRETTY_NAME="Personal OS 0.3.4"\nVERSION_ID="0.3.4"\n'))
+check("version-may-stand-without-quotation-marks", "0.3.4", version_of("VERSION_ID=0.3.4\n"))
+check("version-with-more-than-a-number-is-not-shown", "", version_of('VERSION_ID="0.3.4; reboot"\n'))
+check("version-with-letters-is-not-shown", "", version_of('VERSION_ID="trixie"\n'))
+check("version-too-long-is-not-shown", "", version_of('VERSION_ID="' + "1" * 30 + '"\n'))
+check("version-that-the-description-does-not-have-is-not-shown", "", version_of('NAME="Personal OS"\n'))
+check("version-of-a-description-that-is-not-there-is-not-shown", "", g.system_version("/nonexistent/os-release"))
+
 # ---- the real window ----------------------------------------------------------------------------------------------
 
 screen = g.Screen(Gtk, GLib, Gdk, GdkPixbuf, g.DemoGreetd(), g.read_conf(), False, True)
@@ -122,6 +145,22 @@ window.show_all()
 pump(20)
 screen.entry.grab_focus()
 pump(10)
+
+
+def words_on(widget, found=None):
+    """-> the text of every label in the window"""
+    found = [] if found is None else found
+    if isinstance(widget, Gtk.Label):
+        found.append(widget.get_text())
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            words_on(child, found)
+    return found
+
+
+_version = g.system_version()
+check("window-the-name-has-the-version-of-the-system-beside-it", True,
+      ("Personal OS" + (" " + _version if _version else "")) in words_on(window))
 gdk_window = window.get_window()
 display = Gdk.Display.get_default()
 keyboard = display.get_default_seat().get_keyboard()

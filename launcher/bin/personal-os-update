@@ -285,8 +285,11 @@ evaluate() {
 }
 
 signal_panel() {
-  # the little mark on the panel looks again (the panel listens for this signal)
-  if command -v pkill >/dev/null 2>&1; then pkill "-RTMIN+$SIGNAL" -x waybar 2>/dev/null || true; fi
+  # the little mark on the panel looks again (the panel listens for this signal). The signal goes through
+  # personal-os-rail-poke, which tells only a taskbar that has taken it over: a signal that reaches one that is still
+  # starting ends it (a plain pkill here once could do that when the check ran while somebody logged in). Where the
+  # program is not there nobody is told, and the mark looks by itself every 15 minutes.
+  if command -v personal-os-rail-poke >/dev/null 2>&1; then personal-os-rail-poke "$SIGNAL" >/dev/null 2>&1 || true; fi
 }
 
 # ---- check ----------------------------------------------------------------------------------------

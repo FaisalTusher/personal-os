@@ -287,6 +287,19 @@ stage() {
   mkdir -p "$inc/usr/lib"
   sed -e "s|@VERSION@|$OS_VERSION|g" -e "s|@CODENAME@|$DISTRIBUTION|g" "$HERE/os-release.in" > "$inc/usr/lib/os-release"
 
+  # The installer says which version it puts on the disk (its first page reads "Welcome to the Personal OS 0.3.4
+  # installer"), so that a person can tell which image they started from before anything is installed. The file in
+  # the tree is valid as it is; the copy in the image gets the number.
+  _brand=$inc/etc/calamares/branding/personal-os/branding.desc
+  [ -f "$_brand" ] || die "the installer's look is missing: etc/calamares/branding/personal-os/branding.desc"
+  sed -i \
+    -e "s|^\([[:space:]]*version:[[:space:]]*\).*|\1\"$OS_VERSION\"|" \
+    -e "s|^\([[:space:]]*shortVersion:[[:space:]]*\).*|\1\"$OS_VERSION\"|" \
+    -e "s|^\([[:space:]]*versionedName:[[:space:]]*\).*|\1\"Personal OS $OS_VERSION\"|" \
+    -e "s|^\([[:space:]]*shortVersionedName:[[:space:]]*\).*|\1\"Personal OS $OS_VERSION\"|" "$_brand"
+  [ "$(grep -Ec "^[[:space:]]*(version|shortVersion|versionedName|shortVersionedName):[[:space:]]*\"(Personal OS )?$OS_VERSION\"\$" "$_brand")" = 4 ] ||
+    die "the installer's look (branding.desc) must have the four lines version, shortVersion, versionedName and shortVersionedName"
+
   # The public key that updates must be signed with, and where they come from.
   # Without the key the image is built without that source: the settings file
   # says so (an empty address) and personal-os-update tells the person.
