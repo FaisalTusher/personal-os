@@ -113,11 +113,13 @@ stop_server() { # HOME PREFIX: ends Wine's background service of that drive and 
   _s0=$(now)
   TW_LIMIT=30 tw "$1" "$2" "wineserver -k" >/dev/null 2>&1; _krc=$?
   TW_LIMIT=30 tw "$1" "$2" "wineserver -w" >/dev/null 2>&1; _wrc=$?
-  _i=0
-  while [ "$_i" -lt 40 ] && pgrep -u tester wineserver >/dev/null 2>&1; do sleep 0.25; _i=$((_i + 1)); done
+  # (its own counter: the loops that call this function count with _i, and a shared name made every one of them start over
+  # at each turn, for ever; that, and not Wine, was why the first two runs of this check never came to an end)
+  _sw=0
+  while [ "$_sw" -lt 40 ] && pgrep -u tester wineserver >/dev/null 2>&1; do sleep 0.25; _sw=$((_sw + 1)); done
   _s1=$(now)
   # said only when something was odd (a call that did not end by itself, or a service that would not go)
-  if [ "$_krc" = 124 ] || [ "$_wrc" = 124 ] || [ "$_i" -ge 40 ]; then
+  if [ "$_krc" = 124 ] || [ "$_wrc" = 124 ] || [ "$_sw" -ge 40 ]; then
     say "  (ending the service: kill said $_krc, wait said $_wrc, $(span "$_s0" "$_s1") s, still there: $(pgrep -u tester -c wineserver 2>/dev/null))"
     wine_state
   fi
