@@ -393,15 +393,22 @@ jobs:
               apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
                 labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon \
                 python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core fonts-inter-variable adwaita-icon-theme \
-                fuzzel foot wlrctl procps ca-certificates librsvg2-common hicolor-icon-theme
+                fuzzel foot wlrctl swaybg procps ca-certificates librsvg2-common hicolor-icon-theme
               status=0
-              echo "=== the settings of this tree ==="
+              echo "=== the settings of this tree (with the picture on the wall, as a person has it) ==="
               sh desktop/tests/menu-check.sh --install-share --out /work/out/menu || status=$?
               echo "=== the same, with the old setting of the keyboard (exclusive), only to compare ==="
               sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-exclusive \
                 --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" || true
               echo "=== the desktop before 0.4.5 (the old keyboard setting, and the mouse does nothing for the empty desktop), only to compare ==="
               sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-before \
+                --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" \
+                --rc-filter "s/personal-os-menu --close/true/g" || true
+              echo "=== the new keyboard setting alone (the mouse does nothing for the empty desktop), only to compare ==="
+              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-keyboard-only \
+                --rc-filter "s/personal-os-menu --close/true/g" || true
+              echo "=== the desktop before 0.4.5, with no picture on the wall, only to compare ==="
+              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-before-no-wall --no-wallpaper \
                 --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" \
                 --rc-filter "s/personal-os-menu --close/true/g" || true
               chmod -R a+rX /work/out

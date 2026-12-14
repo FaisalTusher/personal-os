@@ -2,7 +2,7 @@
 # menu-check.sh - does the Start menu close when it should? With Debian 13's own window manager (labwc), taskbar (waybar) and launcher
 # (fuzzel), worked with a pointer and a keyboard that the window manager gets from a program (wlrctl), the way a person works them.
 #
-#   sh desktop/tests/menu-check.sh [--install-share] [--out DIR] [--only NAME] [--ini-filter SED-SCRIPT] [--rc-filter SED-SCRIPT]
+#   sh desktop/tests/menu-check.sh [--install-share] [--out DIR] [--only NAME] [--ini-filter SED-SCRIPT] [--rc-filter SED-SCRIPT] [--no-wallpaper]
 #
 # What the other checks never did: use the Start menu. A person has said that a click outside the Start menu did not close it, so that it could only be
 # closed with the Escape key. The Start menu is the launcher (fuzzel), which took the keyboard for itself while it was open, so a click on another
@@ -17,16 +17,23 @@
 #                      behind it); said, not complained about: what is typed finds a made-up program, Enter starts it (a computer that
 #                      sends keys through a program can lose them); the Start menu ends when a program was started
 #   key-closes         the logo key and D a second time closes it
-#   bare-desktop       with no window open, a click on the empty desktop closes the Start menu and the list of "Power off" (no window can take the
-#                      keyboard from them then; this is what a person sees just after signing in); a click on an empty part of the taskbar is said
-#   desktop-click      with windows open, a click on the empty desktop closes it
-#   window-click       a click on another window closes it, and that window gets the keyboard (not the one that had it before)
+#   bare-desktop       with no window open, a click on the empty desktop (the picture on the wall, as a person has it) closes the Start menu, however it
+#                      was opened (the logo key and D, the round button of the taskbar, or a program that started the launcher), and the list of
+#                      "Power off" (no window can take the keyboard from them then; this is what a person sees just after signing in); a click
+#                      on an empty part of the taskbar is said
+#   trace              only said: what the launcher saw of the keyboard (its own record of the conversation with the window manager) when the
+#                      empty desktop was clicked
+#   desktop-click      with windows open, a click on the empty desktop closes it, however it was opened
+#   window-click       a click on another window closes it, however it was opened, and that window gets the keyboard (not the one that had it before)
 #   button             a click on the round button of the taskbar opens it (and what is typed then finds a program), a second click closes it
 #   power-list         the list of "Power off" (the same launcher, with a list of its own) closes for a click on the desktop too
 #   taskbar-click      only said (a click on an empty part of the taskbar closes it or not): no complaint either way
 # It prints "ok NAME", "FAIL NAME: ..." or "info NAME: ..." for each, keeps a picture of the screen at the steps in --out, and exits 1 when anything failed.
 #
-# Needs: labwc waybar grim dbus-run-session wlrctl foot fuzzel pgrep pkill ps python3 (--install-share: the pictures and the look files of this tree are
+# The picture on the wall is the real one (swaybg, started the way the desktop's start-up list starts it) unless --no-wallpaper says not to: a click on
+# the wall is what a person does most when they click away from the Start menu.
+#
+# Needs: labwc waybar grim dbus-run-session wlrctl foot fuzzel pgrep pkill ps python3, and swaybg for the picture on the wall (--install-share: the pictures and the look files of this tree are
 # put into /usr/share, for a throw-away machine only). --ini-filter and --rc-filter run a sed script over the launcher's settings and over the
 # desktop's keys and mouse (rc.xml) after they are made, to look at how a Start menu that is set up in another way behaves: the cloud recipe
 # tries the old keyboard setting ("exclusive") and the desktop before version 0.4.5 (the mouse does nothing for the empty desktop), to
@@ -42,6 +49,7 @@ INSTALL=0
 ONLY=
 FILTER=
 RCFILTER=
+WALL=1
 while [ $# -gt 0 ]; do
   case $1 in
     --out) OUT=$2; shift ;;
@@ -49,6 +57,7 @@ while [ $# -gt 0 ]; do
     --only) ONLY=$2; shift ;;
     --ini-filter) FILTER=$2; shift ;;
     --rc-filter) RCFILTER=$2; shift ;;
+    --no-wallpaper) WALL=0 ;;
     *) echo "menu-check.sh: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -78,7 +87,7 @@ info() { echo "info $1: $2"; }
 # wanted NAME: is this scene asked for (--only)?
 wanted() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 
-echo "versions: $(labwc --version 2>&1 | head -n 1); $(waybar --version 2>&1 | head -n 1); $(fuzzel --version 2>&1 | head -n 1); $(foot --version 2>&1 | head -n 1);" \
+echo "versions: $(labwc --version 2>&1 | head -n 1); $(waybar --version 2>&1 | head -n 1); $(fuzzel --version 2>&1 | head -n 1); $(foot --version 2>&1 | head -n 1); swaybg $(/usr/bin/swaybg --version 2>&1 | head -n 1);" \
      "wlrctl $(wlrctl --version 2>&1 | head -n 1); $(dpkg-query -W -f='${Package} ${Version}; ' libwlroots-0.18 libwlroots-0.19 2>/dev/null)"
 
 # ---- the programs of this tree on a path of their own, and the stand-ins ---------------------------------
@@ -141,6 +150,17 @@ cat > "$H/.config/labwc/autostart" <<EOT
 #!/bin/sh
 waybar -c $H/.config/waybar/config -s $H/.config/waybar/style.css >$OUT/waybar.log 2>&1 &
 EOT
+# the picture on the wall, the way the look program starts it (the real program, not the stand-in that the path has)
+if [ "$WALL" -eq 1 ] && [ -x /usr/bin/swaybg ]; then
+  if [ -s /usr/share/personal-os/wallpaper.jpg ]; then
+    echo "/usr/bin/swaybg -c '#0d1522' -i /usr/share/personal-os/wallpaper.jpg -m fill >$OUT/swaybg.log 2>&1 &" >> "$H/.config/labwc/autostart"
+  else
+    echo "/usr/bin/swaybg -c '#0d1522' >$OUT/swaybg.log 2>&1 &" >> "$H/.config/labwc/autostart"
+  fi
+  WALL_RUNS=1
+else
+  WALL_RUNS=0
+fi
 chmod +x "$H/.config/labwc/autostart"
 
 PIDS=
@@ -148,6 +168,9 @@ cleanup() {
   for _p in $PIDS; do kill "$_p" 2>/dev/null; done
   # the window manager and the taskbar of this desktop, found by the folder of their own files, and what they started (by the runtime folder)
   for _p in $(pgrep -f "labwc -C $H/.config/labwc" 2>/dev/null) $(pgrep -f "waybar -c $H/.config" 2>/dev/null); do kill "$_p" 2>/dev/null; done
+  for _p in $(pgrep -u "$(id -u)" -x swaybg 2>/dev/null); do
+    if [ -r "/proc/$_p/environ" ] && tr '\0' '\n' < "/proc/$_p/environ" 2>/dev/null | grep -qx "XDG_RUNTIME_DIR=$R"; then kill "$_p" 2>/dev/null; fi
+  done
   sleep 1
   if [ -n "${SCRATCH:-}" ] && [ -d "$SCRATCH" ]; then rm -rf "${SCRATCH:?}"; fi
 }
@@ -170,6 +193,11 @@ i=0
 while [ "$i" -lt 60 ] && ! grep -q "Bar configured" "$OUT/waybar.log" 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
 sleep 2
 if grep -q "Bar configured" "$OUT/waybar.log" 2>/dev/null; then ok desktop-starts; else bad desktop-starts "the taskbar did not come up"; fi
+if [ "$WALL_RUNS" -eq 1 ]; then
+  if pgrep -u "$(id -u)" -x swaybg >/dev/null 2>&1; then info picture-on-the-wall "swaybg runs"; else info picture-on-the-wall "swaybg did not start ($(head -n 2 "$OUT/swaybg.log" 2>/dev/null | tr '\n' ' ' | cut -c 1-120))"; fi
+else
+  info picture-on-the-wall "none (not asked for, or swaybg is not installed)"
+fi
 
 # ---- the pointer, the keyboard and the eyes -------------------------------------------------------------
 ME=$(id -u)
@@ -224,6 +252,40 @@ HEIGHT=${SIZE#* }
 ORB_Y=$((HEIGHT - 22))
 echo "the screen is $WIDTH x $HEIGHT dots; the round button is looked for at $ORB_X,$ORB_Y"
 
+# open_by HOW: the Start menu opened the way a person opens it: key (the logo key and D), orb (a click on the round button of the taskbar) or
+# program (the launcher started by a program, the way the list of "Power off" is started); true when it is open
+open_by() {
+  case $1 in
+    key) open_menu; return $? ;;
+    orb)
+      close_menu
+      _try=0
+      while [ "$_try" -lt 3 ]; do
+        _try=$((_try + 1))
+        click_at "$ORB_X" "$ORB_Y"
+        if wait_alive 4; then sleep 1; return 0; fi
+      done
+      return 1 ;;
+    program)
+      close_menu
+      setsid fuzzel > "$OUT/fuzzel-program.log" 2>&1 &
+      PIDS="$PIDS $!"
+      if wait_alive 6; then sleep 1; return 0; fi
+      return 1 ;;
+  esac
+  return 1
+}
+# click_closes NAME HOW X Y WHERE: the Start menu opened HOW, a click at X,Y: it must end
+click_closes() {
+  if open_by "$2"; then
+    click_at "$3" "$4"
+    if wait_gone 6; then ok "$1"; else bad "$1" "the Start menu (opened by: $2) stayed open after a click on $5"; snap "$1-failed"; fi
+  else
+    bad "$1" "the Start menu did not open (opened by: $2)"
+  fi
+  close_menu
+}
+
 # ---- the scenes ----------------------------------------------------------------------------------------
 # A program that sends keys to the window manager (wlrctl) makes a keyboard of its own each time; in a computer without a keyboard device the
 # window manager only knows of it while that program runs, so the first key that is sent can be lost and a program that is already open can miss
@@ -252,12 +314,9 @@ if wanted bare-desktop; then
   if [ "$windows" -ne 0 ]; then
     info click-on-the-bare-desktop "not tried: $windows window(s) are open"
   else
-    if open_menu; then
-      click_at 1100 150
-      if wait_gone 6; then ok click-on-the-bare-desktop-closes-the-menu; else bad click-on-the-bare-desktop-closes-the-menu "the Start menu stayed open after a click on the empty desktop, with no window open"; snap bare-desktop-click-failed; fi
-    else
-      bad click-on-the-bare-desktop-closes-the-menu "the Start menu did not open"
-    fi
+    click_closes click-on-the-bare-desktop-closes-the-menu key 1100 150 "the empty desktop, with no window open"
+    click_closes click-on-the-bare-desktop-closes-the-menu-from-the-round-button orb 1100 150 "the empty desktop, with no window open"
+    click_closes click-on-the-bare-desktop-closes-a-menu-that-a-program-started program 1100 150 "the empty desktop, with no window open"
     if open_menu; then
       click_at 700 "$ORB_Y"
       if wait_gone 4; then info click-on-an-empty-part-of-the-taskbar-with-no-window "the Start menu closed"; else info click-on-an-empty-part-of-the-taskbar-with-no-window "the Start menu stayed open"; fi
@@ -272,6 +331,30 @@ if wanted bare-desktop; then
       if wait_gone 6; then ok click-on-the-bare-desktop-closes-the-power-list; else bad click-on-the-bare-desktop-closes-the-power-list "the list of Power off stayed open after a click on the empty desktop, with no window open"; fi
     else
       bad click-on-the-bare-desktop-closes-the-power-list "the list of Power off did not open ($(head -n 2 "$OUT/power-list-bare.log" | tr '\n' ' ' | cut -c 1-160))"
+    fi
+    close_menu
+  fi
+fi
+
+# What the launcher itself says of the keyboard when the empty desktop is clicked (its own record of what the window manager told it): only said
+if wanted trace; then
+  windows=$(wlrctl toplevel list 2>/dev/null | grep -c .)
+  if [ "$windows" -ne 0 ]; then
+    info trace "not tried: $windows window(s) are open"
+  else
+    close_menu
+    WAYLAND_DEBUG=1 setsid fuzzel > /dev/null 2> "$OUT/fuzzel-trace.log" &
+    PIDS="$PIDS $!"
+    if wait_alive 6; then
+      sleep 1
+      click_at 1100 150
+      if wait_gone 6; then _end="the launcher ended"; else _end="the launcher stayed"; fi
+      _enter=$(grep -c 'wl_keyboard@[0-9]*\.enter' "$OUT/fuzzel-trace.log" 2>/dev/null)
+      _leave=$(grep -c 'wl_keyboard@[0-9]*\.leave' "$OUT/fuzzel-trace.log" 2>/dev/null)
+      _how=$(grep -o 'set_keyboard_interactivity([0-9]*)' "$OUT/fuzzel-trace.log" 2>/dev/null | sort -u | tr '\n' ' ')
+      info trace "after a click on the empty desktop $_end; the keyboard entered it $_enter time(s) and left it $_leave time(s); it asked for: $_how"
+    else
+      info trace "the launcher did not open"
     fi
     close_menu
   fi
@@ -360,12 +443,9 @@ if wanted key-closes; then
 fi
 
 if wanted desktop-click; then
-  if open_menu; then
-    click_at 1100 150
-    if wait_gone 6; then ok click-on-the-empty-desktop-closes-the-menu; else bad click-on-the-empty-desktop-closes-the-menu "the Start menu stayed open after a click on the empty desktop"; snap desktop-click-failed; fi
-  else
-    bad click-on-the-empty-desktop-closes-the-menu "the Start menu did not open"
-  fi
+  click_closes click-on-the-empty-desktop-closes-the-menu key 1100 150 "the empty desktop"
+  click_closes click-on-the-empty-desktop-closes-the-menu-from-the-round-button orb 1100 150 "the empty desktop"
+  click_closes click-on-the-empty-desktop-closes-a-menu-that-a-program-started program 1100 150 "the empty desktop"
 fi
 
 # the window behind is clicked: the Start menu ends, and the window that was clicked has the keyboard
@@ -390,6 +470,10 @@ if wanted window-click; then
     close_menu
   else
     bad click-on-a-window-closes-the-menu "the Start menu did not open"
+  fi
+  if [ "$windows" -eq 2 ]; then
+    click_closes click-on-a-window-closes-the-menu-from-the-round-button orb 320 140 "another window"
+    click_closes click-on-a-window-closes-a-menu-that-a-program-started program 320 140 "another window"
   fi
 fi
 

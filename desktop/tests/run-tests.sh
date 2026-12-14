@@ -1493,9 +1493,19 @@ check start-menu-keys-are-the-only-change-to-the-keys-of-0.4.4 "" "$(cat "$T/rc-
 # settings of this tree, and twice more to compare (the old keyboard setting, and the desktop before this version)
 check menu-check-script-is-valid-shell ok "$(sh -n "$HERE/menu-check.sh" 2>&1 && echo ok)"
 check menu-check-is-run-by-the-cloud-recipe 1 "$(grep -cF 'sh desktop/tests/menu-check.sh --install-share --out /work/out/menu || status=$?' "$REPO/.github/workflows/desktop-check.yml")"
-check menu-check-is-run-for-comparison-without-changing-the-result 2 "$(grep -c '^                --ini-filter "s/^keyboard-focus=.\*/keyboard-focus=exclusive/".*\(|| true\|\\\)$' "$REPO/.github/workflows/desktop-check.yml")"
-check menu-check-tries-the-desktop-before-this-version 1 "$(grep -cF -- '--rc-filter "s/personal-os-menu --close/true/g" || true' "$REPO/.github/workflows/desktop-check.yml")"
-check menu-check-looks-at-the-keyboard-the-clicks-and-the-keys 7 "$(grep -c '^if wanted \(keyboard\|key-opens\|key-closes\|bare-desktop\|desktop-click\|window-click\|button\)' "$HERE/menu-check.sh")"
+# the runs of it in the recipe (each run is joined into one line first): the first one, with the settings of this tree, decides the result of the job;
+# the other four only compare (they cannot change the result): the old keyboard setting, the desktop before this version (the old keyboard
+# setting and the mouse that does nothing for the empty desktop), the new keyboard setting alone, and the desktop before this version with
+# no picture on the wall
+MENU_RUNS=$(awk '/menu-check.sh --install-share/ { line = $0; while (line ~ /\\$/) { sub(/\\$/, "", line); getline more; line = line more } print line }' "$REPO/.github/workflows/desktop-check.yml" | sed 's/  */ /g')
+check menu-check-runs-five-times-in-the-cloud-recipe 5 "$(printf '%s\n' "$MENU_RUNS" | grep -c .)"
+check menu-check-first-run-decides-the-result 1 "$(printf '%s\n' "$MENU_RUNS" | grep -c '^ sh desktop/tests/menu-check.sh --install-share --out /work/out/menu || status=\$?$')"
+check menu-check-the-others-only-compare 4 "$(printf '%s\n' "$MENU_RUNS" | grep -c ' || true$')"
+check menu-check-tries-the-old-keyboard-setting 3 "$(printf '%s\n' "$MENU_RUNS" | grep -cF -- '--ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/"')"
+check menu-check-tries-the-desktop-before-this-version 3 "$(printf '%s\n' "$MENU_RUNS" | grep -cF -- '--rc-filter "s/personal-os-menu --close/true/g"')"
+check menu-check-tries-it-with-no-picture-on-the-wall 1 "$(printf '%s\n' "$MENU_RUNS" | grep -cF -- '--no-wallpaper')"
+check menu-check-recipe-installs-the-program-of-the-picture-on-the-wall 1 "$(grep -c '^                fuzzel foot wlrctl swaybg procps ' "$REPO/.github/workflows/desktop-check.yml")"
+check menu-check-looks-at-the-keyboard-the-clicks-and-the-keys 8 "$(grep -c '^if wanted \(keyboard\|key-opens\|key-closes\|bare-desktop\|trace\|desktop-click\|window-click\|button\)' "$HERE/menu-check.sh")"
 # the cloud's look at the Start menu (layout-check.sh, with the real launcher) asks layout-probe.py whether the entry "Power off" is the
 # first of the list; the decision is tried here with made-up pictures (it needs PIL)
 if "$PY" -c 'import PIL' >/dev/null 2>&1; then
