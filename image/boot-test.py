@@ -220,6 +220,43 @@ asuser() {
     WAYLAND_DISPLAY="${W:-wayland-0}" XDG_RUNTIME_DIR="$RT" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" "$@"
 }
+if [ -e /var/tmp/personal-os-restart.marker ]; then
+  # The second time this script runs on the installed system: after the restart that the first run asked for (see the end of this
+  # script). It looks only at what the settings of before are now, and puts them back.
+  # shellcheck source=/dev/null
+  . /var/tmp/personal-os-restart.marker
+  rm -f /var/tmp/personal-os-restart.marker
+  echo PERSONAL-OS-AFTER-BEGIN
+  echo "after the restart: the system has been up for $(cut -d. -f1 /proc/uptime) seconds"
+  echo "after the restart, the look: lock after $(asuser personal-os-look get lock.timeout 2>&1 | head -n 1) minutes, pointer speed $(asuser personal-os-look get pointer.mouse.speed 2>&1 | head -n 1)"
+  FB=/var/tmp/personal-os-fake-backlight
+  if [ -d "$FB/fake_backlight" ]; then
+    echo 100 >"$FB/fake_backlight/brightness"
+    asuser env PERSONAL_OS_BACKLIGHT_DIR="$FB" personal-os-brightness restore >/tmp/restart-bright.out 2>&1
+    echo "after the restart, the brightness (a made-up backlight): the firmware started it at 100; put back: exit status $?; says: $(head -n 1 /tmp/restart-bright.out | cut -c 1-100); it holds $(cat "$FB/fake_backlight/brightness")"
+  else
+    echo "after the restart, the brightness was not tried: the made-up backlight is gone"
+  fi
+  nmget() { nmcli -g "$1" connection show uuid "$NETID" 2>&1 | tr '\n' ' ' | sed 's/ *$//; s/^--$//'; }
+  if [ -n "${NETID:-}" ]; then
+    echo "after the restart, the cable connection as the system keeps it: method $(nmget ipv4.method), address '$(nmget ipv4.addresses)'; the computer has: $(ip -4 -o addr show dev "${NETDEV:-none}" scope global 2>/dev/null | awk '{print $4; exit}')"
+    asuser timeout 120 personal-os-network set "$NETID" --ipv4 auto >/tmp/net-back.out 2>&1
+    echo "the cable connection given back to the network: exit status $?; method $(nmget ipv4.method)"
+  else
+    echo "after the restart, the cable connection was not tried before the restart"
+  fi
+  echo "after the restart, the kinds of apps: $(personal-os-module list 2>&1 | tr '\n' ';')"
+  echo "after the restart, the choices for updates: $(grep -v '^#' /etc/personal-os/update.conf 2>&1 | grep -v '^$' | tr '\n' ';' | cut -c 1-200)"
+  echo "after the restart, the volume (said, not judged): $(asuser wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>&1 | head -n 1 | cut -c 1-80)"
+  asuser personal-os-look reset lock.timeout pointer.mouse.speed >/dev/null 2>&1
+  rm -rf "$FB"
+  echo PERSONAL-OS-AFTER-END
+  # (the last words have to leave through the serial port before this ends)
+  sleep 4
+  echo
+  sleep 1
+  exit 0
+fi
 if grep -qw 'boot=live' /proc/cmdline; then
   echo PERSONAL-OS-INSTALL-BEGIN
   echo "disks: $(lsblk -dn -o NAME,SIZE,TYPE | tr -s ' ' | tr '\n' ';')"
@@ -1067,6 +1104,59 @@ shot apps-8-switch-clicked
 echo "PERSONAL-OS-KEY ret"
 sleep 3
 pkill -f bin/personal-os-settings
+# The address of a cable connection, the way the Network page of Settings sets it (personal-os-network is the program behind it),
+# on the real network service (NetworkManager) and the real cable of this virtual PC: the virtual network gives it an address,
+# a router and a name server. The connection is put in by hand with those same numbers (so that the network goes on working),
+# read back from the system itself, given back to the network, and a gateway outside the network is turned away before anything
+# is changed; IPv6 is switched off and on again, and a new cable connection is saved and taken away.
+echo "--- the address of a cable connection, through the network program"
+nmget() { nmcli -g "$1" connection show uuid "$NETID" 2>&1 | tr '\n' ' ' | sed 's/ *$//; s/^--$//'; }
+asuser timeout 90 personal-os-network list --json >/tmp/net-list.json 2>/tmp/net-list.err
+echo "the network program lists: exit status $?; $(head -c 160 /tmp/net-list.err | tr '\n' ' ')"
+NETIN=$(python3 -c 'import json
+try:
+    data = json.load(open("/tmp/net-list.json"))
+    use = [c for c in data["connections"] if c["kind"] == "wired" and c["active"]]
+    print("%s %s" % (use[0]["id"], use[0]["device"]) if use else "")
+except Exception as error:
+    print("")' 2>/dev/null)
+NETID=${NETIN%% *}
+NETDEV=${NETIN#* }
+[ -n "$NETID" ] || NETDEV=
+echo "the cable connection in use: $(nmcli -g connection.id connection show uuid "$NETID" 2>&1 | head -n 1 | cut -c 1-60) on ${NETDEV:-none}"
+NETADDR=$(ip -4 -o addr show dev "${NETDEV:-none}" scope global 2>/dev/null | awk '{print $4; exit}')
+NETGW=$(ip -4 route show default dev "${NETDEV:-none}" 2>/dev/null | awk '{print $3; exit}')
+NETDNS=$(nmcli -g IP4.DNS device show "${NETDEV:-none}" 2>/dev/null | tr '|' '\n' | head -n 1)
+echo "the network now: address ${NETADDR:-none}, gateway ${NETGW:-none}, name server ${NETDNS:-none}"
+echo "as the system keeps it before: method $(nmget ipv4.method), address '$(nmget ipv4.addresses)', gateway '$(nmget ipv4.gateway)', dns '$(nmget ipv4.dns)'"
+if [ -n "$NETID" ] && [ -n "$NETADDR" ] && [ -n "$NETGW" ] && [ -n "$NETDNS" ]; then
+  asuser timeout 120 personal-os-network set "$NETID" --ipv4 manual --address "$NETADDR" --gateway "$NETGW" --dns "$NETDNS" >/tmp/net-set.out 2>&1
+  echo "set by hand: exit status $?; says: $(tail -n 1 /tmp/net-set.out | cut -c 1-100)"
+  i=0
+  while [ "$i" -lt 30 ] && ! ip -4 -o addr show dev "$NETDEV" 2>/dev/null | grep -q "inet $NETADDR "; do sleep 1; i=$((i + 1)); done
+  echo "set by hand, as the system keeps it: method $(nmget ipv4.method), address '$(nmget ipv4.addresses)', gateway '$(nmget ipv4.gateway)', dns '$(nmget ipv4.dns)'"
+  echo "set by hand, as the computer has it: address $(ip -4 -o addr show dev "$NETDEV" scope global | awk '{print $4; exit}'), gateway $(ip -4 route show default dev "$NETDEV" | awk '{print $3; exit}'), name server $(nmcli -g IP4.DNS device show "$NETDEV" 2>/dev/null | tr '|' '\n' | head -n 1)"
+  echo "set by hand, the network works (said, not judged): a name is found: $(getent ahosts deb.debian.org >/dev/null 2>&1 && echo yes || echo no); a web site is reached: $(timeout 60 wget -q -T 20 -t 1 -O /dev/null https://deb.debian.org/debian/dists/trixie/InRelease >/dev/null 2>&1 && echo yes || echo no)"
+  asuser timeout 120 personal-os-network set "$NETID" --ipv4 auto >/tmp/net-auto.out 2>&1
+  echo "given back to the network: exit status $?; says: $(tail -n 1 /tmp/net-auto.out | cut -c 1-100)"
+  i=0
+  while [ "$i" -lt 40 ] && ! ip -4 -o addr show dev "$NETDEV" scope global 2>/dev/null | grep -q dynamic; do sleep 1; i=$((i + 1)); done
+  echo "given back, as the system keeps it: method $(nmget ipv4.method), address '$(nmget ipv4.addresses)', gateway '$(nmget ipv4.gateway)', dns '$(nmget ipv4.dns)'"
+  echo "given back, as the computer has it: address $(ip -4 -o addr show dev "$NETDEV" scope global | awk '{print $4; exit}'), from the network: $(ip -4 -o addr show dev "$NETDEV" scope global | grep -q dynamic && echo yes || echo no)"
+  asuser timeout 60 personal-os-network set "$NETID" --ipv4 manual --address "$NETADDR" --gateway 203.0.113.1 >/tmp/net-bad.out 2>&1
+  echo "a gateway outside the network: exit status $?; says: $(head -n 1 /tmp/net-bad.out | cut -c 1-120); the connection is still: method $(nmget ipv4.method)"
+  asuser timeout 60 personal-os-network set "$NETID" --ipv6 off --no-apply >/tmp/net-v6.out 2>&1
+  echo "IPv6 off, saved only: exit status $?; as the system keeps it: $(nmget ipv6.method)"
+  asuser timeout 60 personal-os-network set "$NETID" --ipv6 auto --no-apply >/tmp/net-v6.out 2>&1
+  echo "IPv6 from the network again, saved only: exit status $?; as the system keeps it: $(nmget ipv6.method)"
+  asuser timeout 60 personal-os-network add-wired "Test cable" --ipv4 manual --address 192.168.50.5/24 --gateway 192.168.50.1 --dns 192.168.50.1 --no-apply >/tmp/net-add.out 2>&1
+  echo "a new cable connection, saved only: exit status $?; says: $(tail -n 1 /tmp/net-add.out | cut -c 1-100)"
+  echo "the new one, as the system keeps it: type $(nmcli -g connection.type connection show "Test cable" 2>&1 | head -n 1), method $(nmcli -g ipv4.method connection show "Test cable" 2>&1 | head -n 1), address '$(nmcli -g ipv4.addresses connection show "Test cable" 2>&1 | head -n 1)', gateway '$(nmcli -g ipv4.gateway connection show "Test cable" 2>&1 | head -n 1)', dns '$(nmcli -g ipv4.dns connection show "Test cable" 2>&1 | head -n 1)'"
+  asuser timeout 60 personal-os-network forget "Test cable" >/tmp/net-forget.out 2>&1
+  echo "taken away again: exit status $?; connections with that name left: $(nmcli -g NAME connection show 2>/dev/null | grep -c '^Test cable$')"
+else
+  echo "the address was not tried: there is no cable connection in use, or it has no address, router or name server"
+fi
 # Wi-Fi. A virtual PC has none, so the kernel's own test driver makes two
 # radios that hear each other. One becomes a network with a password (run by
 # hand here, outside the system's network service, like somebody else's
@@ -1953,6 +2043,60 @@ echo PERSONAL-OS-MAC-END
 sleep 4
 echo
 sleep 1
+# The settings that a person chose stay after a restart. Some of them are set the way Settings sets them (the look tool, the
+# brightness program, the network program), what each is now is written down, and the PC is restarted from here. The test logs
+# in again and runs this script once more: it finds the mark that is made here and only looks at what is there (the beginning of
+# the script). A brightness needs a backlight and a virtual PC has none, so a made-up one is used (the program takes its folder from
+# PERSONAL_OS_BACKLIGHT_DIR); what is shown is that the choice is kept in the home folder and put back by "restore" after the restart.
+echo PERSONAL-OS-RESTART-BEGIN
+nmget() { nmcli -g "$1" connection show uuid "$NETID" 2>&1 | tr '\n' ' ' | sed 's/ *$//; s/^--$//'; }
+asuser personal-os-look set lock.timeout 7 pointer.mouse.speed -0.4 >/dev/null 2>&1
+echo "before the restart, the look: lock after $(asuser personal-os-look get lock.timeout 2>&1 | head -n 1) minutes, pointer speed $(asuser personal-os-look get pointer.mouse.speed 2>&1 | head -n 1)"
+FB=/var/tmp/personal-os-fake-backlight
+rm -rf "$FB"
+mkdir -p "$FB/fake_backlight"
+echo 100 >"$FB/fake_backlight/max_brightness"
+echo 100 >"$FB/fake_backlight/brightness"
+echo raw >"$FB/fake_backlight/type"
+chmod 755 "$FB" "$FB/fake_backlight"
+chmod 666 "$FB/fake_backlight/brightness"
+asuser env PERSONAL_OS_BACKLIGHT_DIR="$FB" personal-os-brightness set 35 >/tmp/restart-bright.out 2>&1
+echo "before the restart, the brightness (a made-up backlight): set to 35: exit status $?; says: $(head -n 1 /tmp/restart-bright.out | cut -c 1-100); it holds $(cat "$FB/fake_backlight/brightness"); kept in the home folder: $(cat "/home/$U/.config/personal-os/brightness" 2>&1 | head -n 1 | cut -c 1-30)"
+asuser timeout 90 personal-os-network list --json >/tmp/net-list2.json 2>/dev/null
+NETIN=$(python3 -c 'import json
+try:
+    data = json.load(open("/tmp/net-list2.json"))
+    use = [c for c in data["connections"] if c["kind"] == "wired" and c["active"]]
+    print("%s %s" % (use[0]["id"], use[0]["device"]) if use else "")
+except Exception as error:
+    print("")' 2>/dev/null)
+NETID=${NETIN%% *}
+NETDEV=${NETIN#* }
+[ -n "$NETID" ] || NETDEV=
+NETADDR=$(ip -4 -o addr show dev "${NETDEV:-none}" scope global 2>/dev/null | awk '{print $4; exit}')
+NETGW=$(ip -4 route show default dev "${NETDEV:-none}" 2>/dev/null | awk '{print $3; exit}')
+NETDNS=$(nmcli -g IP4.DNS device show "${NETDEV:-none}" 2>/dev/null | tr '|' '\n' | head -n 1)
+if [ -n "$NETID" ] && [ -n "$NETADDR" ] && [ -n "$NETGW" ] && [ -n "$NETDNS" ]; then
+  asuser timeout 120 personal-os-network set "$NETID" --ipv4 manual --address "$NETADDR" --gateway "$NETGW" --dns "$NETDNS" >/tmp/net-set2.out 2>&1
+  echo "before the restart, the cable connection set by hand: exit status $?; as the system keeps it: method $(nmget ipv4.method), address '$(nmget ipv4.addresses)'"
+else
+  echo "before the restart, the cable connection was not tried: there is no cable connection in use, or it has no address, router or name server"
+  NETID=
+fi
+echo "before the restart, the kinds of apps: $(personal-os-module list 2>&1 | tr '\n' ';')"
+echo "before the restart, the choices for updates: $(grep -v '^#' /etc/personal-os/update.conf 2>&1 | grep -v '^$' | tr '\n' ';' | cut -c 1-200)"
+asuser wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.37 >/dev/null 2>&1
+echo "before the restart, the volume (said, not judged): $(asuser wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>&1 | head -n 1 | cut -c 1-80)"
+cat >/var/tmp/personal-os-restart.marker <<MARKEOF
+NETID='$NETID'
+NETDEV='$NETDEV'
+MARKEOF
+sync
+echo PERSONAL-OS-RESTART-READY
+sleep 3
+systemctl reboot
+sleep 150
+echo "the restart did not happen"
 exit 0
 """
 
@@ -3022,6 +3166,145 @@ def judge_browser(report):
     return problems
 
 
+def judge_network(report):
+    """-> what is wrong with the address of a cable connection, tried on the real network service (NetworkManager): the program
+    lists the connections; the address put in by hand (the numbers the network gave) is what the system keeps and what the
+    computer has; given back to the network it is dynamic again and nothing of the numbers is left; a gateway outside the
+    network is turned away and nothing is changed; IPv6 is switched off and on; a new cable connection is saved and taken away"""
+    problems = []
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    if "the address was not tried:" in report:
+        return ["the address of a cable connection could not be tried: there is no cable connection in use, or it has no address, "
+                "router or name server"]
+    listed = line_of("the network program lists:")
+    if not listed.startswith("the network program lists: exit status 0;"):
+        problems.append("the network program does not list the connections (%s)" % (listed or "no line"))
+    use = line_of("the cable connection in use:")
+    if not re.match(r"the cable connection in use: .+ on (?!none$)\S+$", use):
+        problems.append("the network program finds no cable connection in use (%s)" % (use or "no line"))
+    now = re.match(r"the network now: address (\S+), gateway (\S+), name server (\S+)$", line_of("the network now:"))
+    if not now:
+        problems.append("the address, router and name server of the cable connection are not known (%s)" % (line_of("the network now:") or "no line"))
+        return problems
+    address, gateway, server = now.groups()
+    if not line_of("set by hand: exit status 0;"):
+        problems.append("the address could not be set by hand (%s)" % (line_of("set by hand:") or "no line"))
+    kept = "set by hand, as the system keeps it: method manual, address '%s', gateway '%s', dns '%s'" % (address, gateway, server)
+    if line_of("set by hand, as the system keeps it:") != kept:
+        problems.append("the system does not keep the address that was set by hand (%s)"
+                        % (line_of("set by hand, as the system keeps it:") or "no line"))
+    has = "set by hand, as the computer has it: address %s, gateway %s, name server %s" % (address, gateway, server)
+    if line_of("set by hand, as the computer has it:") != has:
+        problems.append("the computer does not have the address that was set by hand (%s)"
+                        % (line_of("set by hand, as the computer has it:") or "no line"))
+    if not line_of("given back to the network: exit status 0;"):
+        problems.append("the connection could not be given back to the network (%s)" % (line_of("given back to the network:") or "no line"))
+    if line_of("given back, as the system keeps it:") != "given back, as the system keeps it: method auto, address '', gateway '', dns ''":
+        problems.append("after it was given back to the network the system still keeps an address, a gateway or name servers (%s)"
+                        % (line_of("given back, as the system keeps it:") or "no line"))
+    if not re.match(r"given back, as the computer has it: address \S+, from the network: yes$", line_of("given back, as the computer has it:")):
+        problems.append("after it was given back the computer does not get its address from the network (%s)"
+                        % (line_of("given back, as the computer has it:") or "no line"))
+    if not re.match(r"a gateway outside the network: exit status 2; says: .+; the connection is still: method auto$",
+                    line_of("a gateway outside the network:")):
+        problems.append("a gateway outside the network was not turned away, or the connection was changed by it (%s)"
+                        % (line_of("a gateway outside the network:") or "no line"))
+    if line_of("IPv6 off, saved only:") != "IPv6 off, saved only: exit status 0; as the system keeps it: disabled":
+        problems.append("IPv6 could not be switched off (%s)" % (line_of("IPv6 off, saved only:") or "no line"))
+    if line_of("IPv6 from the network again, saved only:") != "IPv6 from the network again, saved only: exit status 0; as the system keeps it: auto":
+        problems.append("IPv6 could not be given back to the network (%s)" % (line_of("IPv6 from the network again, saved only:") or "no line"))
+    if not line_of("a new cable connection, saved only: exit status 0;"):
+        problems.append("a new cable connection could not be saved (%s)" % (line_of("a new cable connection, saved only:") or "no line"))
+    new = ("the new one, as the system keeps it: type 802-3-ethernet, method manual, address '192.168.50.5/24', "
+           "gateway '192.168.50.1', dns '192.168.50.1'")
+    if line_of("the new one, as the system keeps it:") != new:
+        problems.append("the new cable connection is not kept as it was given (%s)" % (line_of("the new one, as the system keeps it:") or "no line"))
+    if line_of("taken away again:") != "taken away again: exit status 0; connections with that name left: 0":
+        problems.append("the new cable connection was not taken away (%s)" % (line_of("taken away again:") or "no line"))
+    return problems
+
+
+def judge_restart(report, finished):
+    """-> what is wrong in the report of the restart check: the settings that were chosen before the PC was restarted and what they
+    are after it (the look, a brightness on a made-up backlight, the address of the cable connection set by hand). The volume is
+    printed and not judged: it is kept by the sound service, and a virtual PC may have no sound output."""
+    problems = []
+    if not finished:
+        return ["the check of the settings after a restart did not finish"]
+    up = re.search(r"^after the restart: the system has been up for (\d+) seconds", report, re.M)
+    if not up:
+        problems.append("not seen: after the restart: the system has been up for N seconds")
+    elif int(up.group(1)) > 1500:
+        problems.append("the check after the restart ran on a system that had been up for %s seconds: it was not restarted" % up.group(1))
+    before = re.search(r"^before the restart, the look: lock after (\S+) minutes, pointer speed (\S+)", report, re.M)
+    after = re.search(r"^after the restart, the look: lock after (\S+) minutes, pointer speed (\S+)", report, re.M)
+    if not before or before.groups() != ("7", "-0.4"):
+        problems.append("the look settings were not set before the restart (lock.timeout 7, pointer.mouse.speed -0.4): "
+                        + (", ".join(before.groups()) if before else "no line about them"))
+    if not after:
+        problems.append("not seen: after the restart, the look: lock after N minutes, pointer speed X")
+    elif before and after.groups() != before.groups():
+        problems.append("the look settings did not stay after the restart: %s minutes and speed %s became %s minutes and speed %s"
+                        % (before.group(1), before.group(2), after.group(1), after.group(2)))
+    first = re.search(r"^before the restart, the brightness \(a made-up backlight\): set to 35: exit status (\d+); .*; it holds (\S+); "
+                      r"kept in the home folder: (\S*)$", report, re.M)
+    if not first or first.groups() != ("0", "35", "35"):
+        problems.append("the brightness was not set and kept before the restart (the program said exit status, the backlight held, "
+                        "the home folder kept): " + (", ".join(first.groups()) if first else "no line about it"))
+    second = re.search(r"^after the restart, the brightness \(a made-up backlight\): the firmware started it at 100; put back: "
+                       r"exit status (\d+); .*; it holds (\S+)$", report, re.M)
+    if not second:
+        problems.append("not seen: after the restart, the brightness (a made-up backlight): the firmware started it at 100; put back: ...")
+    elif second.groups() != ("0", "35"):
+        problems.append("the brightness that was chosen was not put back after the restart: exit status %s, the backlight holds %s (35 was chosen)"
+                        % second.groups())
+    tried = re.search(r"^before the restart, the cable connection set by hand: exit status (\d+); as the system keeps it: method (\S+), "
+                      r"address '([^']*)'", report, re.M)
+    if not tried:
+        if "before the restart, the cable connection was not tried:" in report:
+            print("(the cable connection was not tried before the restart: nothing to judge)", flush=True)
+        else:
+            problems.append("not seen: before the restart, the cable connection set by hand: ...")
+    else:
+        if tried.group(1) != "0" or tried.group(2) != "manual" or not tried.group(3):
+            problems.append("the cable connection was not set by hand before the restart: exit status %s, method %s, address '%s'" % tried.groups())
+        kept = re.search(r"^after the restart, the cable connection as the system keeps it: method (\S+), address '([^']*)'; the computer has: (\S*)",
+                         report, re.M)
+        if not kept:
+            problems.append("not seen: after the restart, the cable connection as the system keeps it: ...")
+        elif kept.group(1) != "manual" or kept.group(2) != tried.group(3):
+            problems.append("the fixed address of the cable connection did not stay after the restart: before method manual, address '%s'; "
+                            "after method %s, address '%s'" % (tried.group(3), kept.group(1), kept.group(2)))
+        elif kept.group(3) != tried.group(3):
+            problems.append("the computer did not have the fixed address after the restart: it should have %s and has '%s'"
+                            % (tried.group(3), kept.group(3)))
+        back = re.search(r"^the cable connection given back to the network: exit status (\d+); method (\S+)", report, re.M)
+        if not back or back.groups() != ("0", "auto"):
+            problems.append("the cable connection could not be given back to the network after the check: "
+                            + (", ".join(back.groups()) if back else "no line about it"))
+    apps_before = re.search(r"^before the restart, the kinds of apps: (.*)$", report, re.M)
+    apps_after = re.search(r"^after the restart, the kinds of apps: (.*)$", report, re.M)
+    if not apps_before or "exe|" not in apps_before.group(1):
+        problems.append("not seen: before the restart, the kinds of apps: exe|...")
+    elif not apps_after:
+        problems.append("not seen: after the restart, the kinds of apps: ...")
+    elif apps_after.group(1) != apps_before.group(1):
+        problems.append("the kinds of apps that are on or off did not stay as they were over the restart: before %s; after %s"
+                        % (apps_before.group(1)[:200], apps_after.group(1)[:200]))
+    updates_before = re.search(r"^before the restart, the choices for updates: (.*)$", report, re.M)
+    updates_after = re.search(r"^after the restart, the choices for updates: (.*)$", report, re.M)
+    if not updates_before or not updates_after:
+        problems.append("not seen: the choices for updates, before and after the restart")
+    elif updates_after.group(1) != updates_before.group(1):
+        problems.append("the choices for updates did not stay as they were over the restart: before %s; after %s"
+                        % (updates_before.group(1)[:200], updates_after.group(1)[:200]))
+    return problems
+
+
 def judge_look(report):
     """-> what is wrong in the part of a report that changes the look of the running desktop"""
     problems = []
@@ -3698,7 +3981,7 @@ def judge_apps(report, finished):
     elif line_of("password files left behind:").split(":")[-1].strip() != "0":
         problems.append("the Wi-Fi password was left behind in a file")
     # the look is changed, taken in another form and given back in this part of the checks (on the installed system)
-    return problems + judge_look(report) + judge_clock(report)
+    return problems + judge_look(report) + judge_clock(report) + judge_network(report)
 
 
 def apps_test(machine, slow):
@@ -3752,6 +4035,53 @@ def judge_android(report, finished):
     if "Android running 0" not in line_of("after switching off:"):
         problems.append("Android was still running after its kind of app was switched off")
     return problems
+
+
+def restart_test(machine, slow):
+    """The settings that were chosen stay after a restart. The checks inside set some of them, say what they are and restart the
+    PC; the test logs in again and runs the checks once more, which find a mark and only look at what is there.
+    -> problems"""
+    before, ready = follow(machine, "PERSONAL-OS-RESTART-BEGIN", "PERSONAL-OS-RESTART-READY", 900 * slow, slow)
+    print("--- the settings before the restart (report from inside the installed system)")
+    print(before, flush=True)
+    if not ready:
+        return ["the check of the settings after a restart did not get as far as the restart"]
+    resets_before = machine.guest_resets()
+    began = time.time()
+    while machine.guest_resets() <= resets_before:
+        if time.time() - began > 300 * slow:
+            show("the screen long after the restart was asked for", machine.screen("restart-no-restart"))
+            return ["the PC did not restart when the checks asked for it"]
+        time.sleep(1)
+    print("the PC restarted by itself %d seconds after the checks asked for it" % (time.time() - began), flush=True)
+    start = time.time()
+    beat = 0
+    while True:
+        time.sleep(1)
+        beat += 1
+        if time.time() - start > 600 * slow:
+            show("the screen long after the restart", machine.screen("restart-no-login"))
+            return ["after the restart the PC did not come back to a login screen"]
+        if beat % 4 or time.time() - start < 4:
+            continue
+        if login_screen(read_twice(*machine.screen(""), folder=machine.out)):
+            break
+    print("the login screen was back %d seconds after the PC restarted" % (time.time() - start), flush=True)
+    time.sleep(3 * slow)
+    machine.type(TEST_PASSWORD + "\n")
+    shot, seconds = wait_for_desktop(machine, 240 * slow, label="restart-desktop")
+    if seconds is None:
+        show_text("the screen after logging in again", read_screen(*shot, folder=machine.out))
+        print_picture("restart-after-login", *shot, colour=True)
+        return ["no desktop after logging in again (after the restart)"]
+    print("desktop seen %d seconds after logging in again" % seconds, flush=True)
+    _, problem = start_checks(machine, slow, password=TEST_PASSWORD)
+    if problem:
+        return [problem]
+    after, finished = follow(machine, "PERSONAL-OS-AFTER-BEGIN", "PERSONAL-OS-AFTER-END", 600 * slow, slow)
+    print("--- the same settings after the restart (report from inside the installed system)")
+    print(after, flush=True)
+    return judge_restart(before + "\n" + after, finished)
 
 
 def mac_facts(machine, slow):
@@ -4556,6 +4886,7 @@ def install(iso, out, firmware="uefi"):
                         problems += about_pc
                         if not any("did not finish" in problem for problem in about_pc):
                             mac_facts(machine, slow)
+                            problems += restart_test(machine, slow)
         return problems
     finally:
         machine.stop()

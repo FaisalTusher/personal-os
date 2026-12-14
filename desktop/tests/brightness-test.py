@@ -240,5 +240,142 @@ check("devices-that-are-not-backlights-are-left-out", ["ok"], [d["name"] for d i
 check("a-folder-without-a-backlight-at-all", 3, subprocess.run([sys.executable, PROGRAM, "get"], env=env(PERSONAL_OS_BACKLIGHT_DIR=os.path.join(TMP, "nothing-here")),
                                                              capture_output=True, user=PERSON).returncode)
 
+# ---- the chosen brightness is kept, and put back at the next start of the desktop --------------------------------------------------
+import shutil
+HOME = os.path.join(TMP, "home")
+
+
+def fresh_home():
+    shutil.rmtree(HOME, ignore_errors=True)
+    os.makedirs(HOME)
+    os.chmod(HOME, 0o777)                    # the ordinary account makes ~/.config/personal-os in it
+
+
+def kept(home=None):
+    try:
+        with open(os.path.join(home or HOME, ".config", "personal-os", "brightness")) as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def mode_of(*parts):
+    return oct(os.stat(os.path.join(HOME, *parts)).st_mode & 0o777)
+
+
+two = (("acpi_video0", "firmware", 100, 40), ("intel_backlight", "raw", 96000, 48000))
+reset(*two)
+fresh_home()
+rc, out, err = bright("restore", HOME=HOME)
+check("restore-with-nothing-kept-does-nothing", (0, "", "", 48000, 40, calls()), (rc, out, err, value("intel_backlight"), value("acpi_video0"), ""))
+check("restore-with-nothing-kept-makes-no-file", None, kept())
+rc, out, err = bright("set", "35", HOME=HOME)
+check("set-keeps-the-percentage", (0, "35\n"), (rc, kept()))
+check("the-file-is-for-the-person-alone", ("0o600", "0o700"), (mode_of(".config", "personal-os", "brightness"), mode_of(".config", "personal-os")))
+check("nothing-else-is-left-in-the-folder", ["brightness"], sorted(os.listdir(os.path.join(HOME, ".config", "personal-os"))))
+check("set-says-nothing-on-the-error-channel-when-it-could-keep-it", "", err)
+rc, out, err = bright("up", HOME=HOME)
+check("up-keeps-the-new-percentage", (0, "45\n"), (rc, kept()))
+rc, out, err = bright("down", "20", HOME=HOME)
+check("down-keeps-the-new-percentage", (0, "25\n"), (rc, kept()))
+rc, out, err = bright("set", "+5", HOME=HOME)
+check("set-plus-keeps-the-result-and-not-the-word", "30\n", kept())
+rc, out, err = bright("down", "40", HOME=HOME)
+check("down-that-stops-at-5-keeps-5", "5\n", kept())
+
+# the computer is started: the firmware (or the graphics driver) puts the screen at its own brightness, the file is still there
+rc, out, err = bright("set", "35", HOME=HOME)
+light("acpi_video0", "firmware", 100, 100)
+light("intel_backlight", "raw", 96000, 96000)
+rc, out, err = bright("restore", HOME=HOME)
+check("restore-puts-the-chosen-brightness-back", (0, 33600, 35), (rc, value("intel_backlight"), value("acpi_video0")))
+check("restore-says-what-it-did", "brightness put back to 35% (acpi_video0, intel_backlight)", out)
+check("restore-does-not-change-the-file", "35\n", kept())
+rc, out, err = bright("restore", HOME=HOME)
+check("restore-again-when-it-is-there-already-says-and-does-nothing", (0, ""), (rc, out))
+light("intel_backlight", "raw", 96000, 33000)                  # 34% of 96000 and 35 of 100: within what is the same
+light("acpi_video0", "firmware", 100, 36)
+rc, out, err = bright("restore", HOME=HOME)
+check("restore-leaves-a-brightness-that-is-near-enough", (0, "", 33000, 36), (rc, out, value("intel_backlight"), value("acpi_video0")))
+light("intel_backlight", "raw", 96000, 96000 * 5 // 100)
+rc, out, err = bright("restore", HOME=HOME)
+check("restore-puts-back-when-it-is-far-off", (0, 33600), (rc, value("intel_backlight")))
+
+# the darkest brightness that a person chose is not put back darker than 5%
+rc, out, err = bright("set", "1", HOME=HOME)
+check("set-1-is-kept-as-1", "1\n", kept())
+light("intel_backlight", "raw", 96000, 96000)
+light("acpi_video0", "firmware", 100, 100)
+rc, out, err = bright("restore", HOME=HOME)
+check("restore-never-makes-the-screen-darker-than-5-percent", (0, 4800, 5), (rc, value("intel_backlight"), value("acpi_video0")))
+check("restore-keeps-the-file-as-it-was", "1\n", kept())
+
+# a brightness that could not be set is not kept
+reset(("acpi_video0", "firmware", 100, 40, dict(writable=False)))
+fresh_home()
+open(LOG + ".no-busctl", "w").close()
+open(LOG + ".no-brightnessctl", "w").close()
+rc, out, err = bright("set", "20", HOME=HOME)
+check("a-brightness-that-no-backlight-took-is-not-kept", (1, None), (rc, kept()))
+# a computer without a backlight has nothing to keep and nothing to put back
+reset()
+rc, out, err = bright("set", "50", HOME=HOME)
+check("no-backlight-keeps-nothing", (3, None), (rc, kept()))
+rc, out, err = bright("restore", HOME=HOME)
+check("no-backlight-restore-is-done-without-a-word", (0, "", ""), (rc, out, err))
+reset(("acpi_video0", "firmware", 100, 40))
+os.makedirs(os.path.join(HOME, ".config", "personal-os"), exist_ok=True)
+with open(os.path.join(HOME, ".config", "personal-os", "brightness"), "w") as handle:
+    handle.write("60\n")
+os.chmod(os.path.join(HOME, ".config", "personal-os", "brightness"), 0o666)
+rc, out, err = bright("restore", HOME=HOME)
+check("a-computer-with-a-backlight-and-a-kept-file-puts-it-back", (0, 60), (rc, value("acpi_video0")))
+
+# a restore that cannot be done says so (and still is not a crash)
+reset(("acpi_video0", "firmware", 100, 100, dict(writable=False)))
+open(LOG + ".no-busctl", "w").close()
+open(LOG + ".no-brightnessctl", "w").close()
+rc, out, err = bright("restore", HOME=HOME)
+check("restore-that-no-backlight-takes-says-why", (1, True), (rc, err.startswith("personal-os-brightness: the brightness could not be put back (acpi_video0: sysfs: ")))
+
+# a file that is not a number from 1 to 100 is not believed
+for name, text in (("letters", "abc\n"), ("zero", "0\n"), ("over-100", "101\n"), ("minus", "-5\n"), ("two-words", "35 40\n"),
+                   ("empty", ""), ("very-long", "1" * 100 + "\n"), ("decimal", "35.5\n"), ("shell-text", "35; reboot\n")):
+    reset(("acpi_video0", "firmware", 100, 80))
+    with open(os.path.join(HOME, ".config", "personal-os", "brightness"), "w") as handle:
+        handle.write(text)
+    os.chmod(os.path.join(HOME, ".config", "personal-os", "brightness"), 0o666)
+    rc, out, err = bright("restore", HOME=HOME)
+    check("a-kept-file-with-%s-is-not-believed" % name, (0, "", 80), (rc, out, value("acpi_video0")))
+
+# where the file is: $XDG_CONFIG_HOME when it is a full path, else the home folder; no home at all: the brightness still changes
+reset(("acpi_video0", "firmware", 100, 40))
+fresh_home()
+other = os.path.join(TMP, "xdg")
+shutil.rmtree(other, ignore_errors=True)
+os.makedirs(other)
+os.chmod(other, 0o777)
+rc, out, err = bright("set", "55", HOME=HOME, XDG_CONFIG_HOME=other)
+check("a-full-xdg-folder-is-used", (0, "55\n", None), (rc, open(os.path.join(other, "personal-os", "brightness")).read(), kept()))
+rc, out, err = bright("set", "65", HOME=HOME, XDG_CONFIG_HOME="relative/folder")
+check("a-relative-xdg-folder-is-not-used", (0, "65\n"), (rc, kept()))
+rc, out, err = bright("set", "75")
+check("no-home-the-brightness-still-changes-and-says-why-it-is-not-kept", (0, 75, True), (rc, value("acpi_video0"), "there is no home folder" in err))
+rc, out, err = bright("restore")
+check("no-home-restore-does-nothing", (0, ""), (rc, out))
+
+# a folder that cannot be made: the brightness changes all the same, and it is said that it was not kept
+reset(("acpi_video0", "firmware", 100, 40))
+fresh_home()
+with open(os.path.join(HOME, ".config"), "w") as handle:
+    handle.write("a file where the folder should be\n")
+os.chmod(os.path.join(HOME, ".config"), 0o666)
+rc, out, err = bright("set", "45", HOME=HOME)
+check("a-folder-that-cannot-be-made-does-not-stop-the-brightness", (0, 45, True), (rc, value("acpi_video0"), "could not be kept for the next start" in err))
+
+# restore takes no words
+rc, out, err = bright("restore", "now", HOME=HOME)
+check("restore-with-a-word-is-refused", (2, True), (rc, "not understood" in err))
+
 import shutil
 shutil.rmtree(TMP, ignore_errors=True)

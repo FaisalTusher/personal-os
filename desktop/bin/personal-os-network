@@ -1,0 +1,636 @@
+#!/usr/bin/python3
+"""personal-os-network - the cable and Wi-Fi connections of this computer, and how each one gets its address.
+
+Usage: personal-os-network list [--json]                what is found: the network devices, and the saved cable and Wi-Fi connections
+       personal-os-network show NAME-OR-ID [--json]     one connection, with its address settings
+       personal-os-network check [OPTIONS]              looks at the address settings that are given (and at a new connection's
+                                                        --name and --device) and says what is wrong with them; changes nothing
+       personal-os-network set NAME-OR-ID [OPTIONS]     changes the address settings of a saved connection, and uses them
+                                                        at once when the connection is in use (--no-apply: only saves them)
+       personal-os-network add-wired NAME [--device DEVICE] [OPTIONS]
+                                                        saves a new cable connection (for one device, or for any)
+       personal-os-network up NAME-OR-ID                connects with a saved connection
+       personal-os-network down NAME-OR-ID              disconnects it
+       personal-os-network forget NAME-OR-ID            takes a saved connection away
+
+Options for the address settings (a family that is not named stays as it is):
+  --ipv4 auto               the address comes from the network (DHCP), with its gateway and DNS servers
+  --ipv4 auto-dns           the address comes from the network, the DNS servers are the ones given with --dns
+  --ipv4 manual             the address, the gateway and the DNS servers are the ones given
+  --address ADDRESS         IPv4 address, with its network as a mask or a number: 192.168.1.10/255.255.255.0 or 192.168.1.10/24
+  --mask MASK               the network, when it is not in the address: 255.255.255.0 or 24
+  --gateway GATEWAY         IPv4 gateway (the router); it has to be in the same network as the address
+  --dns SERVER[,SERVER...]  up to three IPv4 DNS servers
+  --ipv6 auto|manual|off    IPv6: from the network, as given, or none at all
+  --address6 ADDRESS        IPv6 address with its prefix length: 2001:db8::10/64
+  --gateway6 GATEWAY        IPv6 gateway
+  --dns6 SERVER[,SERVER...] up to three IPv6 DNS servers
+
+A connection is named by its name (when only one has it) or by its id (the long number that "list" shows). Everything given is
+looked at before anything is changed; NetworkManager (nmcli) does the work, with the rights that the person at the computer has.
+
+Exit codes: 0 done, 1 not done (the words say why), 2 something that was given is wrong, 3 the network service is not there.
+"""
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import unicodedata
+
+PROG = "personal-os-network"
+UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+DEVICE = re.compile(r"[A-Za-z0-9_.:@-]{1,15}")              # the name of a network device (the system allows 15 signs)
+MAX_DEVICES = 32
+MAX_CONNECTIONS = 200
+MAX_DNS = 3
+KINDS = {"802-3-ethernet": "wired", "ethernet": "wired", "802-11-wireless": "wifi", "wifi": "wifi"}
+FIELDS = ("connection.id,connection.uuid,connection.type,connection.interface-name,connection.autoconnect,"
+          "ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns,ipv4.ignore-auto-dns,"
+          "ipv6.method,ipv6.addresses,ipv6.gateway,ipv6.dns,ipv6.ignore-auto-dns")
+# signs that are no text: control signs, and the signs that turn the direction of the text or hide a part of it (the joiners
+# U+200C and U+200D stay: the Bengali script needs them)
+CONTROL = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]")
+
+
+class Bad(Exception):
+    """something that was given is wrong (exit 2), or something that could not be done (exit 1), or no service (exit 3)"""
+
+    def __init__(self, text, code=2):
+        super().__init__(text)
+        self.code = code
+
+
+# ---- NetworkManager's own program ---------------------------------------------------------------------------------------------
+
+def nmcli(arguments, timeout=20):
+    """-> (exit status, text): NetworkManager's command line program, in English whatever the language of the person"""
+    environment = dict(os.environ, LC_ALL="C", LANG="C", LANGUAGE="C")
+    try:
+        done = subprocess.run(["nmcli"] + list(arguments), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout, env=environment, errors="replace")
+    except FileNotFoundError:
+        raise Bad("the network program (nmcli) is not installed", 3)
+    except subprocess.TimeoutExpired:
+        return 3, "it took too long"
+    except (OSError, subprocess.SubprocessError) as problem:
+        raise Bad("the network program (nmcli) did not start: %s" % problem, 3)
+    return done.returncode, (done.stdout if done.returncode == 0 else (done.stderr or done.stdout)).strip()
+
+
+def need(arguments, timeout=20):
+    """like nmcli, but a failure ends the program with the words of nmcli (8: the service does not run)"""
+    status, text = nmcli(arguments, timeout)
+    if status == 8:
+        raise Bad("the network service (NetworkManager) is not running", 3)
+    if status != 0:
+        raise Bad(plain(text) or "it did not work (nmcli ended with %d)" % status, 1)
+    return text
+
+
+def plain(text, limit=300):
+    """the last of a text of nmcli, in one line, without its "Error: " and without signs that do not belong in a line"""
+    lines = [CONTROL.sub(" ", line).strip() for line in (text or "").splitlines() if line.strip()]
+    words = " ".join(lines)
+    words = re.sub(r"^(Error: )+", "", words)
+    return words[-limit:]
+
+
+def unescape(value):
+    """nmcli's terse output puts a backslash before ":" and "\\" inside a value"""
+    return re.sub(r"\\(.)", r"\1", value)
+
+
+def split_terse(line):
+    return [unescape(part) for part in re.split(r"(?<!\\):", line)]
+
+
+def key_values(text):
+    """the lines "KEY:VALUE" of "nmcli -t" -> {KEY: VALUE} (a key may end in [1], [2]: then the values are a list)"""
+    found = {}
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip()
+        value = unescape(value).strip()
+        found[key] = value
+    return found
+
+
+def listed(value):
+    """a value that holds several entries -> the entries ("a, b" or "a,b"; "--" and nothing are no entries)"""
+    return [part for part in re.split(r"[,\s]+", value or "") if part and part != "--"]
+
+
+def clean(text, limit=80):
+    return CONTROL.sub(" ", text or "").strip()[:limit]
+
+
+def name_is_fine(name):
+    """a name that a person gives to a connection: up to 64 letters or numbers (of any script, with the signs that go with a
+    letter), spaces and . _ ( ) -, starting with a letter or a number"""
+    if not name or len(name) > 64 or name != name.strip() or not name[0].isalnum():
+        return False
+    for sign in name:
+        if sign.isalnum() or sign in " ._()-\u200c\u200d" or unicodedata.category(sign) in ("Mn", "Mc"):
+            continue
+        return False
+    return True
+
+
+# ---- what the person gives: looked at before anything is changed -------------------------------------------------------------
+
+def ipv4_network(text, mask=None):
+    """-> an IPv4 interface from "A.B.C.D/NN", "A.B.C.D/E.F.G.H" or an address and a MASK (a number or a mask), or raises Bad"""
+    text = (text or "").strip()
+    if not text:
+        raise Bad("the IP address is empty")
+    address, slash, tail = text.partition("/")
+    if slash and mask:
+        raise Bad("the network is given twice (in the address, and as the mask)")
+    network = tail if slash else (mask or "").strip().lstrip("/")
+    try:
+        ip = ipaddress.IPv4Address(address.strip())
+    except ValueError:
+        raise Bad("'%s' is not an IPv4 address (four numbers up to 255 with dots, like 192.168.1.10)" % clean(address, 40))
+    if not network:
+        raise Bad("the network of %s is missing: give the subnet mask (like 255.255.255.0) or the number 24" % ip)
+    try:
+        if re.fullmatch(r"[0-9]{1,2}", network):
+            prefix = int(network)
+        else:
+            prefix = ipaddress.IPv4Network("0.0.0.0/" + network).prefixlen
+    except ValueError:
+        raise Bad("'%s' is not a subnet mask (like 255.255.255.0) or a number from 1 to 32 (like 24)" % clean(network, 40))
+    if not 1 <= prefix <= 32:
+        raise Bad("the number of the network, %d, has to be from 1 to 32 (24 is the usual one at home)" % prefix)
+    if ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_reserved:
+        raise Bad("%s cannot be the address of a computer in a network" % ip)
+    interface = ipaddress.IPv4Interface("%s/%d" % (ip, prefix))
+    if prefix <= 30 and ip == interface.network.network_address:
+        raise Bad("%s is the name of the whole network %s, not of a computer in it" % (ip, interface.network))
+    if prefix <= 30 and ip == interface.network.broadcast_address:
+        raise Bad("%s is the address that reaches the whole network %s at once, not a computer in it" % (ip, interface.network))
+    return interface
+
+
+def ipv6_network(text):
+    text = (text or "").strip()
+    if not text:
+        raise Bad("the IPv6 address is empty")
+    address, slash, tail = text.partition("/")
+    if not slash or not re.fullmatch(r"[0-9]{1,3}", tail.strip()):
+        raise Bad("the IPv6 address needs its prefix length after a slash, like 2001:db8::10/64")
+    try:
+        ip = ipaddress.IPv6Address(address.strip())
+    except ValueError:
+        raise Bad("'%s' is not an IPv6 address (like 2001:db8::10)" % clean(address, 60))
+    prefix = int(tail)
+    if not 1 <= prefix <= 128:
+        raise Bad("the prefix length of the IPv6 address has to be from 1 to 128 (64 is the usual one)")
+    if ip.is_unspecified or ip.is_loopback or ip.is_multicast:
+        raise Bad("%s cannot be the address of a computer in a network" % ip)
+    return ipaddress.IPv6Interface("%s/%d" % (ip, prefix))
+
+
+def gateway_of(text, interface, family):
+    """-> the gateway as text ("" for none), looked at against the address (it has to be reachable: in its network)"""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        raise Bad("'%s' is not an address of a gateway" % clean(text, 60))
+    if ip.version != family:
+        raise Bad("the gateway %s is not an IPv%d address" % (ip, family))
+    if ip.is_unspecified or ip.is_loopback or ip.is_multicast or (family == 4 and ip.is_reserved):
+        raise Bad("%s cannot be a gateway" % ip)
+    if ip == interface.ip:
+        raise Bad("the gateway is the computer's own address (%s)" % ip)
+    if family == 4 and interface.network.prefixlen < 32 and ip not in interface.network:
+        raise Bad("the gateway %s is not in the same network as %s (%s): the computer could not reach it" % (ip, interface.ip, interface.network))
+    if family == 4 and interface.network.prefixlen <= 30 and ip in (interface.network.network_address, interface.network.broadcast_address):
+        raise Bad("%s is not the address of a computer in the network %s" % (ip, interface.network))
+    return str(ip)
+
+
+def dns_of(text, family):
+    """-> [the DNS servers] from a list "a,b" (at most three), looked at"""
+    servers = []
+    for part in listed(text):
+        try:
+            ip = ipaddress.ip_address(part)
+        except ValueError:
+            raise Bad("'%s' is not the address of a DNS server" % clean(part, 60))
+        if ip.version != family:
+            raise Bad("the DNS server %s is not an IPv%d address" % (ip, family))
+        if ip.is_unspecified or ip.is_multicast or (family == 4 and ip.is_reserved):
+            raise Bad("%s cannot be a DNS server" % ip)
+        if str(ip) not in servers:
+            servers.append(str(ip))
+    if len(servers) > MAX_DNS:
+        raise Bad("at most %d DNS servers can be used (%d were given)" % (MAX_DNS, len(servers)))
+    return servers
+
+
+def settings_from(options):
+    """-> {"ipv4": {...} or None, "ipv6": {...} or None} from the options, looked at, or raises Bad. A family that is not named is None."""
+    result = {"ipv4": None, "ipv6": None}
+    mode = options.get("ipv4")
+    for key in ("address", "mask", "gateway", "dns"):
+        if options.get(key) not in (None, "") and mode is None:
+            raise Bad("--%s needs --ipv4 manual (or --ipv4 auto-dns for --dns)" % key)
+    if mode is not None:
+        if mode not in ("auto", "auto-dns", "manual"):
+            raise Bad("--ipv4 is auto, auto-dns or manual, not '%s'" % clean(mode, 30))
+        servers = dns_of(options.get("dns"), 4)
+        entry = {"mode": mode, "address": "", "gateway": "", "dns": [], "ignore_auto_dns": False}
+        if mode == "auto":
+            if options.get("address") or options.get("mask") or options.get("gateway") or servers:
+                raise Bad("--ipv4 auto takes no address, gateway or DNS server: they come from the network (use auto-dns to give DNS servers)")
+        elif mode == "auto-dns":
+            if options.get("address") or options.get("mask") or options.get("gateway"):
+                raise Bad("--ipv4 auto-dns takes no address or gateway: they come from the network")
+            if not servers:
+                raise Bad("--ipv4 auto-dns needs the DNS servers (--dns)")
+            entry.update(dns=servers, ignore_auto_dns=True)
+        else:
+            interface = ipv4_network(options.get("address"), options.get("mask"))
+            entry.update(address=str(interface), gateway=gateway_of(options.get("gateway"), interface, 4), dns=servers)
+        result["ipv4"] = entry
+    mode6 = options.get("ipv6")
+    for key in ("address6", "gateway6", "dns6"):
+        if options.get(key) not in (None, "") and mode6 is None:
+            raise Bad("--%s needs --ipv6 manual" % key)
+    if mode6 is not None:
+        if mode6 not in ("auto", "manual", "off"):
+            raise Bad("--ipv6 is auto, manual or off, not '%s'" % clean(mode6, 30))
+        servers6 = dns_of(options.get("dns6"), 6)
+        entry6 = {"mode": mode6, "address": "", "gateway": "", "dns": [], "ignore_auto_dns": False}
+        if mode6 != "manual":
+            if options.get("address6") or options.get("gateway6") or servers6:
+                raise Bad("--ipv6 %s takes no address, gateway or DNS server" % mode6)
+        else:
+            interface6 = ipv6_network(options.get("address6"))
+            entry6.update(address=str(interface6), gateway=gateway_of(options.get("gateway6"), interface6, 6), dns=servers6)
+        result["ipv6"] = entry6
+    return result
+
+
+def properties_for(settings):
+    """-> the properties for "nmcli connection modify/add" that make the settings (everything of a family is set, so that nothing
+    of an earlier setting is left behind: an address does not go with method=auto)"""
+    found = []
+    if settings["ipv4"] is not None:
+        v4 = settings["ipv4"]
+        found += ["ipv4.method", "manual" if v4["mode"] == "manual" else "auto",
+                  "ipv4.addresses", v4["address"], "ipv4.gateway", v4["gateway"], "ipv4.dns", ",".join(v4["dns"]),
+                  "ipv4.ignore-auto-dns", "yes" if v4["ignore_auto_dns"] else "no"]
+    if settings["ipv6"] is not None:
+        v6 = settings["ipv6"]
+        found += ["ipv6.method", {"auto": "auto", "manual": "manual", "off": "disabled"}[v6["mode"]],
+                  "ipv6.addresses", v6["address"], "ipv6.gateway", v6["gateway"], "ipv6.dns", ",".join(v6["dns"]),
+                  "ipv6.ignore-auto-dns", "no"]
+    return found
+
+
+# ---- what is found ---------------------------------------------------------------------------------------------------------------
+
+def mode4(values):
+    method = values.get("ipv4.method", "")
+    if method == "manual":
+        return "manual"
+    if method == "auto":
+        return "auto-dns" if values.get("ipv4.ignore-auto-dns", "no") == "yes" and listed(values.get("ipv4.dns")) else "auto"
+    return "other"
+
+
+def mode6(values):
+    method = values.get("ipv6.method", "")
+    if method in ("auto", "dhcp"):
+        return "auto"
+    if method == "manual":
+        return "manual"
+    if method in ("ignore", "disabled"):
+        return "off"
+    return "other"
+
+
+def read_connection(uuid, name, kind, device, active):
+    """-> the saved connection with its address settings"""
+    text = need(["-t", "-f", FIELDS, "connection", "show", uuid])
+    values = key_values(text)
+    addresses4 = listed(values.get("ipv4.addresses"))
+    addresses6 = listed(values.get("ipv6.addresses"))
+    return {
+        "id": uuid, "name": clean(name), "kind": kind, "active": active, "device": device,
+        "autoconnect": values.get("connection.autoconnect", "yes") != "no",
+        "bound_to": "" if values.get("connection.interface-name", "") == "--" else clean(values.get("connection.interface-name", ""), 20),
+        "ipv4": {"mode": mode4(values), "address": addresses4[0] if addresses4 else "", "more": max(0, len(addresses4) - 1),
+                 "gateway": "" if values.get("ipv4.gateway", "--") == "--" else values.get("ipv4.gateway", ""),
+                 "dns": listed(values.get("ipv4.dns"))},
+        "ipv6": {"mode": mode6(values), "address": addresses6[0] if addresses6 else "", "more": max(0, len(addresses6) - 1),
+                 "gateway": "" if values.get("ipv6.gateway", "--") == "--" else values.get("ipv6.gateway", ""),
+                 "dns": listed(values.get("ipv6.dns"))},
+    }
+
+
+def read_device(name, kind, state, connection):
+    """-> a network device with what it has now (from NetworkManager's own look at it)"""
+    values = key_values(need(["-t", "-f", "GENERAL.STATE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS,IP6.ADDRESS,IP6.GATEWAY,IP6.DNS,WIRED-PROPERTIES.CARRIER",
+                              "device", "show", name]))
+
+    def many(prefix):
+        return [value for key, value in sorted(values.items()) if key.startswith(prefix + "[") and value]
+
+    carrier = values.get("WIRED-PROPERTIES.CARRIER", "")
+    ip6 = [value for value in many("IP6.ADDRESS") if not value.lower().startswith("fe80:")]
+    return {"device": name, "kind": kind, "state": state, "connected": state.startswith("connected"),
+            "connection": clean(connection), "cable": (carrier == "on") if carrier in ("on", "off") else None,
+            "address": (many("IP4.ADDRESS") or [""])[0], "gateway": values.get("IP4.GATEWAY", "").replace("--", ""),
+            "dns": many("IP4.DNS"), "address6": ip6[0] if ip6 else "", "gateway6": values.get("IP6.GATEWAY", "").replace("--", ""),
+            "dns6": many("IP6.DNS")}
+
+
+def survey():
+    """-> {"devices": [...], "connections": [...]}: the cable and Wi-Fi devices, and the saved connections of those two kinds"""
+    devices = []
+    for line in need(["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"]).splitlines()[:200]:
+        part = split_terse(line)
+        if len(part) < 4 or part[1] not in ("ethernet", "wifi") or not DEVICE.fullmatch(part[0]):
+            continue
+        if len(devices) >= MAX_DEVICES:
+            break
+        using = ":".join(part[3:])
+        devices.append(read_device(part[0], "wired" if part[1] == "ethernet" else "wifi", clean(part[2], 40), "" if using == "--" else using))
+    connections = []
+    for line in need(["-t", "-f", "NAME,UUID,TYPE,DEVICE,ACTIVE", "connection", "show"]).splitlines()[:2000]:
+        part = split_terse(line)
+        if len(part) < 5 or part[2] not in KINDS or not UUID.fullmatch(part[1]):
+            continue
+        if len(connections) >= MAX_CONNECTIONS:
+            break
+        device = part[3] if part[3] != "--" and DEVICE.fullmatch(part[3] or "") else ""
+        connections.append(read_connection(part[1], part[0], KINDS[part[2]], device, part[4] == "yes"))
+    connections.sort(key=lambda entry: (entry["kind"] != "wired", not entry["active"], entry["name"].casefold(), entry["id"]))
+    return {"ok": True, "devices": devices, "connections": connections}
+
+
+def find(wanted, kinds=("wired", "wifi")):
+    """-> the one saved connection that WANTED (its id or its name) names, or raises Bad"""
+    wanted = (wanted or "").strip()
+    if not wanted:
+        raise Bad("name the connection (its name, or its id: see list)")
+    found = survey()["connections"]
+    if UUID.fullmatch(wanted):
+        matches = [entry for entry in found if entry["id"].lower() == wanted.lower()]
+    else:
+        matches = [entry for entry in found if entry["name"] == wanted]
+    matches = [entry for entry in matches if entry["kind"] in kinds]
+    if not matches:
+        raise Bad("no saved connection of a cable or of Wi-Fi is called '%s' (see: %s list)" % (clean(wanted, 60), PROG), 1)
+    if len(matches) > 1:
+        raise Bad("%d connections are called '%s': use the id that list shows" % (len(matches), clean(wanted, 60)), 1)
+    return matches[0]
+
+
+# ---- the words ---------------------------------------------------------------------------------------------------------------------
+
+def describe(entry):
+    """-> one line about the address settings of a connection"""
+    parts = []
+    for label, family in (("IPv4", entry["ipv4"]), ("IPv6", entry["ipv6"])):
+        mode = family["mode"]
+        if mode == "manual":
+            text = "set by hand: %s" % family["address"]
+            if family["gateway"]:
+                text += ", gateway %s" % family["gateway"]
+            if family["dns"]:
+                text += ", DNS %s" % ", ".join(family["dns"])
+        elif mode == "auto-dns":
+            text = "from the network, DNS %s" % ", ".join(family["dns"])
+        elif mode == "auto":
+            text = "from the network"
+        elif mode == "off":
+            text = "off"
+        else:
+            text = "another way (see nmtui)"
+        parts.append("%s %s" % (label, text))
+    return "; ".join(parts)
+
+
+def print_list(data):
+    wired = [d for d in data["devices"] if d["kind"] == "wired"]
+    wifi = [d for d in data["devices"] if d["kind"] == "wifi"]
+    if not data["devices"]:
+        print("no cable or Wi-Fi device was found")
+    for title, group in (("Cable", wired), ("Wi-Fi", wifi)):
+        for device in group:
+            line = "%s (%s): %s" % (title, device["device"], device["state"])
+            if device["kind"] == "wired" and device["cable"] is False:
+                line += " (no cable plugged in)"
+            if device["address"]:
+                line += ", %s" % device["address"]
+            if device["gateway"]:
+                line += ", gateway %s" % device["gateway"]
+            if device["dns"]:
+                line += ", DNS %s" % ", ".join(device["dns"])
+            print(line)
+    for entry in data["connections"]:
+        print("  %s%s  [%s]  id %s\n      %s" % (entry["name"], " (in use)" if entry["active"] else "",
+                                               "cable" if entry["kind"] == "wired" else "Wi-Fi", entry["id"], describe(entry)))
+
+
+# ---- the commands --------------------------------------------------------------------------------------------------------------
+
+OPTIONS_WITH_VALUE = {"--ipv4": "ipv4", "--address": "address", "--mask": "mask", "--gateway": "gateway", "--dns": "dns",
+                      "--ipv6": "ipv6", "--address6": "address6", "--gateway6": "gateway6", "--dns6": "dns6",
+                      "--device": "device", "--name": "name"}
+OPTIONS_FLAGS = {"--json": "json", "--no-apply": "no_apply"}
+
+
+def parse(arguments, allow=None):
+    """-> (the words that are no options, {option: value}); raises Bad for an option that is not known or has no value"""
+    words, options = [], {}
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word in OPTIONS_FLAGS:
+            options[OPTIONS_FLAGS[word]] = True
+        elif word in OPTIONS_WITH_VALUE:
+            if index + 1 >= len(arguments):
+                raise Bad("%s needs a value" % word)
+            key = OPTIONS_WITH_VALUE[word]
+            if key in options:
+                raise Bad("%s is given twice" % word)
+            options[key] = arguments[index + 1]
+            index += 1
+        elif word.startswith("-") and len(word) > 1:
+            raise Bad("'%s' is not an option of this program (see --help)" % clean(word, 40))
+        else:
+            words.append(word)
+        index += 1
+    if allow is not None:
+        for key in options:
+            if key not in allow:
+                raise Bad("that option does not belong to this command (see --help)")
+    return words, options
+
+
+ADDRESS_OPTIONS = {"ipv4", "address", "mask", "gateway", "dns", "ipv6", "address6", "gateway6", "dns6"}
+
+
+def cmd_list(arguments):
+    words, options = parse(arguments, {"json"})
+    if words:
+        raise Bad("list takes nothing more")
+    data = survey()
+    if options.get("json"):
+        print(json.dumps(data, indent=1, ensure_ascii=False))
+    else:
+        print_list(data)
+    return 0
+
+
+def cmd_show(arguments):
+    words, options = parse(arguments, {"json"})
+    if len(words) != 1:
+        raise Bad("show takes the name of one connection")
+    entry = find(words[0])
+    if options.get("json"):
+        print(json.dumps(entry, indent=1, ensure_ascii=False))
+    else:
+        print("%s%s  [%s]  id %s\n  %s" % (entry["name"], " (in use)" if entry["active"] else "", "cable" if entry["kind"] == "wired" else "Wi-Fi",
+                                           entry["id"], describe(entry)))
+    return 0
+
+
+def new_connection_problems(name, device, data):
+    """looks at the name and the device of a new cable connection (DATA is what survey() found); raises Bad when they are no good"""
+    if name is not None:
+        if not name_is_fine(name):
+            raise Bad("the name has to start with a letter or a number and have at most 64 letters, numbers, spaces and . _ ( ) -")
+        if any(entry["name"] == name for entry in data["connections"]):
+            raise Bad("a connection with the name '%s' is saved already" % name, 1)
+    if device:
+        wired = [d["device"] for d in data["devices"] if d["kind"] == "wired"]
+        if not DEVICE.fullmatch(device) or device not in wired:
+            raise Bad("'%s' is not a cable device of this computer (%s)" % (clean(device, 20), ", ".join(wired) or "there is none"))
+
+
+def cmd_check(arguments):
+    words, options = parse(arguments, ADDRESS_OPTIONS | {"name", "device"})
+    if words:
+        raise Bad("check takes only options")
+    settings = settings_from(options)
+    if "name" in options or options.get("device"):
+        new_connection_problems(options.get("name"), options.get("device"), survey())
+    elif settings["ipv4"] is None and settings["ipv6"] is None:
+        raise Bad("nothing to look at: give --ipv4 or --ipv6")
+    print(json.dumps({"ok": True, "settings": settings}, ensure_ascii=False))
+    return 0
+
+
+def apply_now(entry):
+    """starts the connection again with what is saved, when it is in use; -> the words to say"""
+    if not entry["active"]:
+        return "Saved. It is used the next time this connection is used."
+    need(["--wait", "30", "connection", "up", entry["id"]], timeout=100)
+    return "Saved and in use."
+
+
+def cmd_set(arguments):
+    words, options = parse(arguments, ADDRESS_OPTIONS | {"no_apply"})
+    if len(words) != 1:
+        raise Bad("set takes the name of one connection")
+    settings = settings_from(options)
+    if settings["ipv4"] is None and settings["ipv6"] is None:
+        raise Bad("nothing to change: give --ipv4 or --ipv6")
+    entry = find(words[0])
+    need(["connection", "modify", entry["id"]] + properties_for(settings))
+    print("%s: %s" % (entry["name"], "Saved." if options.get("no_apply") else apply_now(entry)))
+    return 0
+
+
+def cmd_add_wired(arguments):
+    words, options = parse(arguments, ADDRESS_OPTIONS | {"device", "no_apply"})
+    if len(words) != 1:
+        raise Bad("add-wired takes the name for the new connection")
+    name = words[0]
+    if not name_is_fine(name):                  # (before anything is asked of NetworkManager)
+        new_connection_problems(name, None, {"connections": [], "devices": []})
+    settings = settings_from(options)
+    if settings["ipv4"] is None:
+        settings["ipv4"] = settings_from({"ipv4": "auto"})["ipv4"]
+    data = survey()
+    device = options.get("device")
+    new_connection_problems(name, device, data)
+    need(["connection", "add", "type", "ethernet", "con-name", name, "ifname", device or "*", "connection.autoconnect", "yes"] + properties_for(settings))
+    entry = [e for e in survey()["connections"] if e["name"] == name]
+    if not entry:
+        raise Bad("the connection was saved, but is not found again", 1)
+    if options.get("no_apply") or (device and not [d for d in data["devices"] if d["device"] == device and d["cable"] is not False]):
+        print("%s: Saved. It is used when a cable is plugged in." % name)
+        return 0
+    status, text = nmcli(["--wait", "30", "connection", "up", entry[0]["id"]], timeout=100)
+    print("%s: %s" % (name, "Saved and in use." if status == 0 else "Saved. It is not in use yet (%s)" % (plain(text, 160) or "no cable?")))
+    return 0
+
+
+def cmd_up(arguments):
+    words, _options = parse(arguments, set())
+    if len(words) != 1:
+        raise Bad("up takes the name of one connection")
+    entry = find(words[0])
+    need(["--wait", "45", "connection", "up", entry["id"]], timeout=100)
+    print("%s: connected." % entry["name"])
+    return 0
+
+
+def cmd_down(arguments):
+    words, _options = parse(arguments, set())
+    if len(words) != 1:
+        raise Bad("down takes the name of one connection")
+    entry = find(words[0])
+    if not entry["active"]:
+        print("%s: was not connected." % entry["name"])
+        return 0
+    need(["connection", "down", entry["id"]], timeout=40)
+    print("%s: disconnected." % entry["name"])
+    return 0
+
+
+def cmd_forget(arguments):
+    words, _options = parse(arguments, set())
+    if len(words) != 1:
+        raise Bad("forget takes the name of one connection")
+    entry = find(words[0])
+    need(["connection", "delete", entry["id"]], timeout=40)
+    print("%s: taken away." % entry["name"])
+    return 0
+
+
+COMMANDS = {"list": cmd_list, "show": cmd_show, "check": cmd_check, "set": cmd_set, "add-wired": cmd_add_wired, "up": cmd_up,
+            "down": cmd_down, "forget": cmd_forget}
+
+
+def main(arguments):
+    if not arguments or arguments[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0 if arguments else 2
+    command = COMMANDS.get(arguments[0])
+    if command is None:
+        print("%s: '%s' is not a command (see --help)" % (PROG, clean(arguments[0], 40)), file=sys.stderr)
+        return 2
+    try:
+        return command(arguments[1:])
+    except Bad as problem:
+        print("%s: %s" % (PROG, problem), file=sys.stderr)
+        return problem.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1540,6 +1540,16 @@ def start_menu_order():
     quiet(["personal-os-start-order"], wait=False)
 
 
+def start_brightness():
+    """The brightness that was chosen last stays after a restart (personal-os-brightness restore): the firmware or the
+    graphics driver starts the screen at a brightness of its own, and the program puts the chosen one back. In the
+    background, only in a desktop (also the live one), and nothing happens where the program is not there; where
+    nothing was chosen yet or the computer has no backlight the program does nothing."""
+    if not in_session() or not shutil.which("personal-os-brightness"):
+        return
+    quiet(["personal-os-brightness", "restore"], wait=False)
+
+
 def start_browser_offer():
     """The offer to add Google Chrome (personal-os-browser --offer): it waits for the network and a quiet moment, asks
     once, and asks again after a week when the answer was "Not now". It does nothing in the live session, on a computer
@@ -2041,6 +2051,7 @@ def cmd_start(_args):
     show_wallpaper(values)
     start_idle(values)
     start_menu_order()
+    start_brightness()
     start_battery_watch()
     start_bluetooth()
     start_pc_menu()

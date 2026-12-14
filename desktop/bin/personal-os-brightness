@@ -8,7 +8,14 @@ Usage: personal-os-brightness status          what was found, as JSON
        personal-os-brightness up [N]          brighter by N (10 if no number is given)
        personal-os-brightness down [N]        darker by N (10); not below 5 (or below what it was), so that the keys
                                               of the laptop never leave a screen too dark to find the keys again
+       personal-os-brightness restore         put back the brightness that was chosen last (what the desktop does each time
+                                              it starts; nothing is done when none was chosen yet)
 Options: --notify   also say the new brightness (or why it did not work) in a notice; what the laptop's keys use
+
+The brightness that is set (by "set", "up", "down" or the slider in Settings) is kept in ~/.config/personal-os/brightness, one
+number, and "restore" puts it back at the next start of the desktop, so that it stays after a restart whatever the firmware
+and the graphics driver do while the computer starts. "restore" never makes the screen darker than 5%, so a screen cannot
+be left too dark to see the keys.
 
 Why this program and not only brightnessctl: a laptop may list several "backlights" (one made by the firmware, one by the
 platform, and the real one of the graphics chip), and a program that picks one of them, as brightnessctl does, can pick one
@@ -17,13 +24,14 @@ the laptop lists to the same percentage, checks that the number was taken, tries
 service, then brightnessctl), and says plainly which one did what.
 
 Exit codes: 0 done (at least one backlight took it), 1 not done (nothing took it; the words say why), 2 bad usage, 3 this
-computer has no backlight (a desktop PC's monitor has its own buttons).
+computer has no backlight (a desktop PC's monitor has its own buttons; "restore" is done without a word there).
 """
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 PROG = "personal-os-brightness"
@@ -78,6 +86,54 @@ def devices():
 
 def percent_of(device):
     return max(0, min(100, int(round(100.0 * device["value"] / device["max"]))))
+
+
+def state_file():
+    """where the chosen percentage is kept: ~/.config/personal-os/brightness (or in $XDG_CONFIG_HOME when that is a full path);
+    None when there is no home folder to keep it in"""
+    base = os.environ.get("XDG_CONFIG_HOME", "")
+    if not os.path.isabs(base):
+        home = os.environ.get("HOME", "")
+        if not os.path.isabs(home):
+            return None
+        base = os.path.join(home, ".config")
+    return os.path.join(base, "personal-os", "brightness")
+
+
+def remember(percent):
+    """keeps the percentage that was chosen, for the next start of the desktop -> "" or why it could not be kept"""
+    path = state_file()
+    if path is None:
+        return "there is no home folder"
+    folder = os.path.dirname(path)
+    temporary = None
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=".brightness.", dir=folder)
+        with os.fdopen(handle, "w", encoding="ascii") as out:
+            out.write("%d\n" % percent)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+        temporary = None
+    except OSError as problem:
+        return problem.strerror.lower() if problem.strerror else str(problem)
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+    return ""
+
+
+def remembered():
+    """the percentage that was chosen last, 1 to 100 -> a number, or None when none was kept (or the file is not a number)"""
+    path = state_file()
+    text = read_text(path) if path else None
+    if text is None or not re.fullmatch(r"[0-9]{1,3}", text):
+        return None
+    number = int(text)
+    return number if 1 <= number <= 100 else None
 
 
 def main_device(found):
@@ -197,6 +253,30 @@ def change(word, notice, key=None):
     if notice:
         notify("Brightness %d%%" % percent)
     print("brightness is now %d%% (%s; %s)" % (percent, ", ".join(worked), ", ".join(how)))
+    why_not = remember(percent)
+    if why_not:
+        print("%s: the brightness could not be kept for the next start (%s)" % (PROG, why_not), file=sys.stderr)
+    return 0
+
+
+def restore():
+    """puts back the brightness that was chosen last, when the screen is not at it (the firmware or the graphics driver may have
+    started the screen at its own); nothing is done when none was chosen or the computer has no backlight"""
+    wanted = remembered()
+    found = devices()
+    if wanted is None or not found:
+        return 0
+    wanted = max(wanted, DARKEST_BY_KEY)
+    tolerance = 2
+    if all(abs(percent_of(device) - wanted) <= tolerance for device in found):
+        return 0
+    results = set_percent(found, wanted)
+    worked = [name for name, how, _why in results if how]
+    if not worked:
+        why = "; ".join("%s: %s" % (name, reason) for name, _how, reason in results)
+        print("%s: the brightness could not be put back (%s)" % (PROG, why), file=sys.stderr)
+        return 1
+    print("brightness put back to %d%% (%s)" % (wanted, ", ".join(worked)))
     return 0
 
 
@@ -220,6 +300,8 @@ def main(arguments):
             return 0
         if command == "set" and len(rest) == 1:
             return change(rest[0], notice)
+        if command == "restore" and not rest:
+            return restore()
         if command in ("up", "down") and len(rest) <= 1:
             amount = rest[0] if rest else str(STEP)
             if not re.fullmatch(r"[0-9]{1,3}%?", amount):
