@@ -1409,6 +1409,33 @@ if [ -n "$face_bad" ]; then
 fi
 check clockface-ran-all-its-checks yes "$([ "$(printf '%s\n' "$face_out" | grep -c '^ok ')" -ge 120 ] && echo yes || echo no)"
 check clockface-is-executable yes "$([ -x "$BIN/personal-os-clockface" ] && echo yes || echo no)"
+# the Command Prompt: personal-os-cmd takes the commands that the prompt of other systems takes (dir, cd, copy, type, ipconfig, ping, ...),
+# with drive letters, backslash paths, %NAME%, &, &&, ||, | and >; its checks are in cmd-test.py (made-up programs and drives, no screen, no
+# network; a window is made only in a terminal of the test's own)
+cmd_out=$(timeout 240 "$PY" -B "$HERE/cmd-test.py" "$REPO" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$cmd_out" | grep -c '^ok ')))
+cmd_bad=$(printf '%s\n' "$cmd_out" | grep -v '^ok \|^skipped\|^cmd-test: [0-9]* passed, 0 failed' | head -n 30)
+if [ -n "$cmd_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL cmd-prompt\n%s\n' "$cmd_bad"
+fi
+check cmd-prompt-ran-all-its-checks yes "$([ "$(printf '%s\n' "$cmd_out" | grep -c '^ok ')" -ge 900 ] && echo yes || echo no)"
+check cmd-prompt-is-executable yes "$([ -x "$BIN/personal-os-cmd" ] && echo yes || echo no)"
+CMDENTRY=$REPO/desktop/data/personal-os-cmd.desktop
+check_has cmd-entry-exec "$(cat "$CMDENTRY")" '^Exec=personal-os-cmd --window$'
+check_has cmd-entry-name "$(cat "$CMDENTRY")" '^Name=Command Prompt$'
+check_has cmd-entry-icon-is-ours "$(cat "$CMDENTRY")" '^Icon=personal-os-cmd$'
+check_has cmd-entry-window-class "$(cat "$CMDENTRY")" '^StartupWMClass=personal-os-cmd$'
+check_has cmd-entry-is-found-by-its-short-name "$(cat "$CMDENTRY")" '^Keywords=cmd;'
+check cmd-entry-is-copied 1 "$(grep -c 'personal-os-cmd.desktop' "$REPO/image/build.sh")"
+for size in 48 64 128; do
+  check "cmd-entry-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-cmd.png" ] && echo yes || echo no)"
+done
+check cmd-entry-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$CMDENTRY")"
+check cmd-hook-checks-the-program yes "$(grep -q 'personal-os-clockface personal-os-cmd' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+  grep -q 'personal-os-cmd.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check cmd-hook-starts-the-program yes "$(grep -q 'personal-os-cmd /c ver' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check cmd-icon-is-drawn-by-the-art-script 1 "$(grep -c '"personal-os-cmd": tile(' "$REPO/image/art/make-art.py")"
 # the cloud's look at the Start menu (layout-check.sh, with the real launcher) asks layout-probe.py whether the entry "Power off" is the
 # first of the list; the decision is tried here with made-up pictures (it needs PIL)
 if "$PY" -c 'import PIL' >/dev/null 2>&1; then
@@ -2022,6 +2049,7 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
   check tasks-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-tasks.desktop" 2>&1)"
   check wallpaper-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-wallpaper.desktop" 2>&1)"
   check usb-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-usb.desktop" 2>&1)"
+  check cmd-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-cmd.desktop" 2>&1)"
   check power-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-power.desktop" 2>&1)"
 fi
 
@@ -2575,6 +2603,7 @@ if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" "$HERE/layout-probe.py" "$HERE/layout-probe-test.py" 2>&1 | head -n 6)"
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$BIN/personal-os-network" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/network-test.py" "$HERE/network-gui-test.py" "$HERE/fake-nmcli.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
+  check pyflakes-cmd "" "$(python3 -m pyflakes "$BIN/personal-os-cmd" "$HERE/cmd-test.py" 2>&1 | head -n 6)"
   check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi
 

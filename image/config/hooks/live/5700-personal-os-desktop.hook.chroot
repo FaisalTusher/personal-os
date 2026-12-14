@@ -9,11 +9,13 @@ stop() {
 }
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
-         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface \
+         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface personal-os-cmd \
          personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery personal-os-bluetooth personal-os-network \
          personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
+# the Command Prompt starts and says what system it is
+/usr/local/bin/personal-os-cmd /c ver 2>&1 | grep -q 'Personal OS \[Version ' || stop "the Command Prompt (personal-os-cmd) does not start."
 # the short list that "Power off" in the Start menu opens, and the program that keeps that entry at the top of the Start menu
 [ -x /usr/local/bin/personal-os-power ] || stop "/usr/local/bin/personal-os-power is missing or cannot run."
 [ -x /usr/local/bin/personal-os-start-order ] || stop "/usr/local/bin/personal-os-start-order is missing or cannot run."
@@ -21,6 +23,7 @@ for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.per
          /etc/personal-os/apps.conf /usr/lib/personal-os/patient-desktop.so \
          /usr/share/applications/personal-os-settings.desktop /usr/share/applications/personal-os-wallpaper.desktop \
          /usr/share/applications/personal-os-usb.desktop /usr/share/applications/personal-os-power.desktop \
+         /usr/share/applications/personal-os-cmd.desktop /usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png \
          /usr/share/personal-os/mark.png /usr/share/personal-os/wallpapers/index.txt; do
   [ -s "$f" ] || stop "$f is not in the image."
 done

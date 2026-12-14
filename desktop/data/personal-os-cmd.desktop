@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Command Prompt
+Comment=Type commands (dir, cd, copy, ipconfig, ping, ...) the way the command prompt of other systems takes them
+Exec=personal-os-cmd --window
+Icon=personal-os-cmd
+Terminal=false
+Categories=System;
+Keywords=cmd;command;prompt;dos;console;shell;batch;dir;ipconfig;
+StartupWMClass=personal-os-cmd

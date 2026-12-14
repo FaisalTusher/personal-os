@@ -193,6 +193,15 @@ APPS = {
                             '<rect x="52" y="22" width="24" height="28" rx="5" fill="none" stroke="#fff" stroke-width="6"/>'
                             '<rect x="58" y="30" width="5" height="9" rx="1.5" fill="#fff"/><rect x="66" y="30" width="5" height="9" rx="1.5" fill="#fff"/>'
                             '<rect x="42" y="50" width="44" height="58" rx="12" fill="#fff"/><circle cx="64" cy="88" r="6" fill="#5b4fd6"/>'),
+    # the Command Prompt: a black window with a grey bar on top, and in it the writing "C:\>" and the bar of the cursor (all drawn as lines)
+    "personal-os-cmd": tile("#8d95a3", "#383e49",
+                            '<rect x="22" y="32" width="84" height="64" rx="9" fill="#0c0c0c" stroke="#e4e7ec" stroke-width="3"/>'
+                            '<path d="M22 47h84" stroke="#e4e7ec" stroke-width="3"/>'
+                            '<circle cx="32" cy="39.500" r="2.200" fill="#e4e7ec"/><circle cx="40" cy="39.500" r="2.200" fill="#e4e7ec"/>'
+                            '<circle cx="48" cy="39.500" r="2.200" fill="#e4e7ec"/>'
+                            '<g fill="none" stroke="#cccccc" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">'
+                            '<path d="M44 62a8 8 0 1 0 0 13"/><path d="M62 61l7 15"/><path d="M74 61l9 7-9 7"/><path d="M88 77h10"/></g>'
+                            '<circle cx="54" cy="64.500" r="2.200" fill="#cccccc"/><circle cx="54" cy="74" r="2.200" fill="#cccccc"/>'),
     # the power button (Power off in the Start menu): a ring that is open at the top, and a bar standing in the opening
     "personal-os-power": tile("#ff8f7a", "#d93d5f",
                               '<path d="M44.700 47a30 30 0 1 0 38.600 0" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'

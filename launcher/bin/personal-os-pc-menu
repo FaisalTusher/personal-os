@@ -51,6 +51,15 @@ are: ordinary files only, never through a link, not more than a fixed size, one 
 an Uninstall key are looked at. A key that is not made of plain letters, digits and a few signs is left out (it is the
 name that open-app --uninstall is given, and it must stay one harmless word), and so are texts that are not plain.
 
+A program does not always make a shortcut (an installer may not, or make it somewhere that is not looked at). Such a program has
+its entry in the list of installed programs all the same, and that entry says which file shows its icon, which is nearly always the
+program itself: so every program of that list that no shortcut gave an entry to gets one that starts that file ("update" and "list"
+do this after the shortcuts). The file is an ordinary .exe file of the drive that starts with "MZ", reached without any link; it is
+not one of the system's own, not an uninstaller or installer, and not in the cache of installers; a program that is a runtime,
+a driver or an update is left out by its name. When the entry names no such file but its folder (InstallLocation) holds just one
+program (or just one whose name is a part of the program's name), that one is taken. A program already in the Start menu
+(by a shortcut with the same name, or one that starts a file inside the same program folder) gets no second entry.
+
 The places can be changed for tests with PERSONAL_OS_PC_DRIVE (the .exe drive), PERSONAL_OS_PC_APPLICATIONS (where the
 entries go) and PERSONAL_OS_OPEN_APP (the program that opens a shortcut). Exit codes: 0 done, 2 bad usage or no place
 to work, 4 an entry that is not there any more (for remove: a program that is not in the list), 5 the program could not be
@@ -123,6 +132,14 @@ MSI_KINDS = ("products", "features")
 MAX_MSI_PATHS = 5000               # file names of a package's record that "remove" looks at
 MAX_REMOVE_ENTRIES = 200000        # files and folders that "remove" takes away at most
 MAX_REMOVE_DEPTH = 40              # folders inside folders that it goes down
+MAX_FALLBACK = 100                 # entries made for programs that no shortcut gave one to
+MAX_FOLDER_LOOK = 600              # files of a program's folder that are looked at to find its program
+ENTRY_KINDS = ("shortcut", "program")        # what an entry of the list starts: a shortcut, or a program (a file) itself
+NOT_THE_PROGRAM = re.compile(r"^(setup|install\w*|update\w*|upgrade\w*|patch\w*|crash\w*|repair\w*|helper\w*|service\w*|"
+                             r"vc_?redist\S*|dotnet\S*|netfx\S*)\.exe$", re.IGNORECASE)    # files that are not what a program's entry starts
+NOT_A_LAUNCHER_FOLDER = {"package cache", "installer"}      # folders of the installers' caches (the system's own, "windows", is looked at first)
+NOT_AN_APPLICATION = re.compile(r"redistributable|runtime|framework|webview|directx|vulkan|\.net\b|c\+\+|visual studio|driver|"
+                                r"\bupdates?\b|hotfix|service pack|\bsdk\b|prerequisite|bootstrapper|\bcodecs?\b", re.IGNORECASE)
 MARK = "X-Personal-OS-PC-Menu=1"
 ENTRY_NAME = re.compile(r"^personal-os-pc-([0-9a-f]{12})\.desktop$")
 ID = re.compile(r"^[0-9a-f]{12}$")
@@ -194,6 +211,25 @@ def open_path(root_fd, parts, lax=False):
             return None
         current = step
     return current
+
+
+def real_parts(root_fd, parts):
+    """-> the names that the folders below ROOT_FD really have for PARTS (letter case, as a PC program wrote them), one folder at a
+    time and never through a link, or None when one of them is not there"""
+    names = []
+    current = os.dup(root_fd)
+    try:
+        for part in parts:
+            name = real_name(current, part)
+            step = open_step(current, name) if name is not None else None
+            if step is None:
+                return None
+            names.append(name)
+            os.close(current)
+            current = step
+    finally:
+        os.close(current)
+    return names
 
 
 def clean_name(text, limit=60):
@@ -601,6 +637,13 @@ def installed_programs(drive):
     """-> ([(key, name, version, publisher, size in KB), ...] sorted by name, [what could not be read]) for the .exe drive in the
     folder DRIVE: the programs of both registry files (the computer's own list, then this person's), a key once, and not the
     programs whose uninstaller is not there any more (see uninstaller_is_gone)"""
+    details, problems = installed_details(drive)
+    return [row for row, _values in details], problems
+
+
+def installed_details(drive, wanted_values=REG_WANTED):
+    """-> ([(row as installed_programs makes it, {value name: text or number of the program's key}), ...], [what could not be
+    read]): installed_programs with the values WANTED_VALUES of each program's key as well"""
     rows = []
     problems = []
     seen = set()
@@ -616,17 +659,17 @@ def installed_programs(drive):
                 if why != "not there":
                     problems.append("%s (%s)" % (name, why))
                 continue
-            for key, values in program_keys(data).items():
+            for key, values in program_keys(data, wanted_values | REG_WANTED).items():
                 row = installed_row(key, values)
                 if row is not None and key not in seen and len(rows) < MAX_PROGRAMS:
                     seen.add(key)                       # the first file says it, also when the program is not there any more
                     if not uninstaller_is_gone(c_fd, values.get("uninstallstring")):
-                        rows.append(row)
+                        rows.append((row, values))
     finally:
         if c_fd is not None:
             os.close(c_fd)
         os.close(drive_fd)
-    rows.sort(key=lambda row: (row[1].casefold(), row[0]))
+    rows.sort(key=lambda found: (found[0][1].casefold(), found[0][0]))
     return rows, problems
 
 
@@ -692,20 +735,7 @@ class Scan:
 
     def real_place(self, root_fd, place):
         """-> the place with the folder names that are really there (letter case), or None"""
-        names = []
-        current = os.dup(root_fd)
-        try:
-            for part in place:
-                name = real_name(current, part)
-                step = open_step(current, name) if name is not None else None
-                if step is None:
-                    return None
-                names.append(name)
-                os.close(current)
-                current = step
-        finally:
-            os.close(current)
-        return names
+        return real_parts(root_fd, place)
 
     def run(self):
         try:
@@ -758,6 +788,160 @@ def wanted(found):
     return out
 
 
+def is_program(dir_fd, name):
+    """-> True when the file NAME in the folder DIR_FD is an ordinary file that starts with "MZ" (a PC program), not a link"""
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        return False
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, 2) == b"MZ"
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def program_file(root_fd, parts):
+    """-> the names (from ROOT_FD, as the drive has them) of the file that PARTS name when it is a program (see is_program), reached
+    without any link, else None"""
+    names = find_file(root_fd, parts)
+    if names is None:
+        return None
+    folder_fd = open_path(root_fd, names[:-1])
+    if folder_fd is None:
+        return None
+    try:
+        return names if is_program(folder_fd, names[-1]) else None
+    finally:
+        os.close(folder_fd)
+
+
+def may_be_the_program(parts):
+    """-> True when the path PARTS (names from the C drive) can be the file that the entry of a program starts: an .exe file in a
+    folder, not in one of the system's own or of the installers' caches, not an uninstaller, an installer or the like, and with a
+    plain path (no variable, no short name)"""
+    if len(parts) < 2 or not parts[-1].lower().endswith(".exe"):
+        return False
+    if parts[0].lower() == "windows" or any(part.lower() in NOT_A_LAUNCHER_FOLDER for part in parts[:-1]):
+        return False
+    if any("~" in part or "%" in part for part in parts):
+        return False
+    return not SKIP_PROGRAMS.search(parts[-1]) and not NOT_THE_PROGRAM.match(parts[-1])
+
+
+def program_root(parts):
+    """-> the folder (names from the C drive) that holds all of the program whose file is PARTS: the folder right below a place for
+    programs (Program Files and the like) when the file is in one, else the file's own folder; the file itself when it is right in
+    such a place"""
+    folder = parts[:-1]
+    length = place_length(folder)
+    if length and len(folder) <= length:
+        return parts
+    if length:
+        return folder[:length + 1]
+    return folder
+
+
+def plain_letters(text):
+    """-> TEXT in small letters and digits only (what two names are compared by)"""
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def one_program_in(c_fd, folder, name):
+    """-> the names (from the C drive) of the one program that the folder FOLDER (below a place for programs) holds, or None: the only
+    file in it that can be a program's, or the only one of them whose name is a part of NAME (or has it as a part)"""
+    if not valid_folder(folder):
+        return None
+    names = real_parts(c_fd, folder)
+    folder_fd = open_path(c_fd, names) if names is not None else None
+    if folder_fd is None:
+        return None
+    found = []
+    try:
+        for count, entry in enumerate(os.scandir(folder_fd)):
+            if count >= MAX_FOLDER_LOOK:
+                break
+            if entry.is_file(follow_symlinks=False) and may_be_the_program(names + [entry.name]):
+                found.append(entry.name)
+    except OSError:
+        return None
+    finally:
+        os.close(folder_fd)
+    if len(found) > 1:
+        wanted_name = plain_letters(name)
+        found = [file for file in found if len(plain_letters(file[:-4])) >= 3 and wanted_name
+                 and (plain_letters(file[:-4]) in wanted_name or wanted_name in plain_letters(file[:-4]))]
+    return program_file(c_fd, names + [found[0]]) if len(found) == 1 else None
+
+
+def main_program(c_fd, name, values):
+    """-> the names (from the C drive) of the file that starts the installed program NAME, whose registry values are VALUES: the file
+    that its entry names for its icon, else the one program in its folder; None when there is none"""
+    icon = values.get("displayicon")
+    parts = windows_parts(path_text(icon)) if isinstance(icon, str) else None
+    if parts and may_be_the_program(parts):
+        found = program_file(c_fd, parts)
+        if found is not None:
+            return found
+    place = values.get("installlocation")
+    folder = windows_parts(path_text(place)) if isinstance(place, str) else None
+    return one_program_in(c_fd, folder, name) if folder else None
+
+
+def program_entries(drive, shortcuts):
+    """-> [(id, name, path from the drive, program, "program")] for the programs of the list of installed programs that no shortcut
+    gave an entry to (see the words at the top): SHORTCUTS are the entries that the shortcuts gave"""
+    details, _problems = installed_details(drive, REG_PATHS)
+    if not details:
+        return []
+    try:
+        drive_fd = os.open(drive, DIR_FLAGS)
+    except OSError:
+        return []
+    try:
+        c_fd = open_path(drive_fd, ["drive_c"])
+    finally:
+        os.close(drive_fd)
+    if c_fd is None:
+        return []
+    taken = {name.casefold() for _identifier, name, _relative, _program in shortcuts}
+    started = []
+    for _identifier, _name, _relative, program in shortcuts:
+        parts = windows_parts(program)
+        if parts:
+            started.append(lower_path(parts))
+    roots = set()
+    out = []
+    try:
+        for row, values in details:
+            if len(out) >= MAX_FALLBACK:
+                break
+            name = clean_name(row[1])
+            if not name or name.casefold() in taken or NOT_AN_APPLICATION.search(name) or SKIP_REMOVERS.search(name):
+                continue
+            found = main_program(c_fd, name, values)
+            if found is None:
+                continue
+            root = program_root(found)
+            if lower_path(root) in roots or uses_folder(root, started):
+                continue                        # a program of the same folder is in the Start menu already
+            roots.add(lower_path(root))
+            taken.add(name.casefold())
+            relative = "/".join(["drive_c"] + found)
+            out.append((short_id(relative), name, relative, "C:\\" + "\\".join(found), "program"))
+    finally:
+        os.close(c_fd)
+    return out
+
+
+def all_entries(drive):
+    """-> [(id, name, path from the drive, program, kind)]: the entries that the shortcuts give (see wanted; kind "shortcut"), then the
+    ones of the programs that have no shortcut in the Start menu (see program_entries; kind "program")"""
+    shortcuts = wanted(Scan(drive).run())
+    return [entry + ("shortcut",) for entry in shortcuts] + program_entries(drive, shortcuts)
+
+
 def entry_text(identifier, name):
     return "\n".join([
         "[Desktop Entry]",
@@ -790,7 +974,8 @@ def write_atomic(path, text, mode):
 
 
 def read_index():
-    """-> {id: {"name", "rel"}} as the last update wrote it ({} when there is none or it is not as expected)"""
+    """-> {id: {"name", "rel", "kind"}} as the last update wrote it ({} when there is none or it is not as expected); the kind
+    is "shortcut" (also for a list that has none) or "program"."""
     try:
         with open(index_file(), "r", encoding="utf-8") as handle:
             data = json.loads(handle.read(2 * 1024 * 1024))
@@ -801,8 +986,9 @@ def read_index():
         return {}
     out = {}
     for key, value in entries.items():
-        if ID.match(key) and isinstance(value, dict) and isinstance(value.get("rel"), str) and isinstance(value.get("name"), str):
-            out[key] = {"name": value["name"], "rel": value["rel"]}
+        if ID.match(key) and isinstance(value, dict) and isinstance(value.get("rel"), str) and isinstance(value.get("name"), str) \
+                and value.get("kind", "shortcut") in ENTRY_KINDS:
+            out[key] = {"name": value["name"], "rel": value["rel"], "kind": value.get("kind", "shortcut")}
     return out
 
 
@@ -851,7 +1037,7 @@ def refuse_root():
 
 
 def cmd_list(_args):
-    for identifier, name, relative, program in wanted(Scan(drive_folder()).run()):
+    for identifier, name, relative, program, _kind in all_entries(drive_folder()):
         print("%s|%s|%s|%s" % (identifier, name, relative, program))
     return 0
 
@@ -876,10 +1062,10 @@ def cmd_update(args):
     except OSError:
         return 0            # another update is at work, and does the same
     before = read_index()
-    entries = wanted(Scan(drive_folder()).run())
-    keep = {identifier for identifier, _name, _relative, _program in entries}
+    entries = all_entries(drive_folder())
+    keep = {identifier for identifier, _name, _relative, _program, _kind in entries}
     made = 0
-    for identifier, name, _relative, _program in entries:
+    for identifier, name, _relative, _program, _kind in entries:
         path = os.path.join(folder, "personal-os-pc-%s.desktop" % identifier)
         text = entry_text(identifier, name)
         try:
@@ -901,11 +1087,12 @@ def cmd_update(args):
                 pass
     try:
         write_atomic(index_file(), json.dumps({"version": 1, "entries": {
-            identifier: {"name": name, "rel": relative} for identifier, name, relative, _program in entries}}), 0o600)
+            identifier: dict({"name": name, "rel": relative}, **({"kind": kind} if kind != "shortcut" else {}))
+            for identifier, name, relative, _program, kind in entries}}), 0o600)
     except OSError as why:
         say("cannot write the list of entries: %s" % (why.strerror or why))
         return 2
-    new = [name for identifier, name, _relative, _program in entries if identifier not in before]
+    new = [name for identifier, name, _relative, _program, _kind in entries if identifier not in before]
     print("%d PC program(s) in the Start menu, %d entr%s made or changed" % (len(entries), made, "y" if made == 1 else "ies"))
     if "--notify" in args:
         notify(new)
@@ -926,9 +1113,9 @@ def cmd_clear(_args):
     return 0
 
 
-def shortcut_path(identifier):
-    """-> the full path of the shortcut that IDENTIFIER stands for, after looking at it again (it must still be an
-    ordinary shortcut file inside the drive, reached without any link), or None"""
+def entry_path(identifier):
+    """-> the full path of the file that IDENTIFIER stands for (a shortcut, or the program itself), after looking at it again (it must
+    still be an ordinary shortcut file, or an ordinary program file, inside the drive, reached without any link), or None"""
     if not ID.match(identifier):
         return None
     item = read_index().get(identifier)
@@ -948,7 +1135,10 @@ def shortcut_path(identifier):
     if folder_fd is None:
         return None
     try:
-        if read_shortcut(folder_fd, parts[-1]) is None:
+        if item["kind"] == "program":
+            if not parts[-1].lower().endswith(".exe") or not is_program(folder_fd, parts[-1]):
+                return None
+        elif read_shortcut(folder_fd, parts[-1]) is None:
             return None
     finally:
         os.close(folder_fd)
@@ -960,9 +1150,9 @@ def cmd_run(args):
     if len(args) != 1:
         say("run needs the number of an entry")
         return 2
-    path = shortcut_path(args[0])
+    path = entry_path(args[0])
     if path is None:
-        say("this entry is not there any more (the program was taken away, or its shortcut is not an ordinary one). "
+        say("this entry is not there any more (the program was taken away, or its file is not an ordinary one). "
             "Open a PC program once and the Start menu is made again.")
         return 4
     opener = os.environ.get("PERSONAL_OS_OPEN_APP") or "open-app"

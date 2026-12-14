@@ -2269,7 +2269,7 @@ if command -v python3 >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
     printf 'FAIL pc-menu\n%s\n' "$menu_bad"
   fi
-  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 245 ] && echo yes || echo no)"
+  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 650 ] && echo yes || echo no)"
 else
   echo "the Start menu program was not tried: python3 is not installed"
 fi

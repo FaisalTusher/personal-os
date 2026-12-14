@@ -1,3 +1,15 @@
+- New: Command Prompt. Open it from the Start menu (typing cmd finds it). It
+  is a black window with a prompt like C:\Users\NAME> that takes the commands
+  people know from other systems: dir, cd, copy, move, del, ren, md, rd, type,
+  tree, find, sort, set, echo, cls, color, ver, ipconfig, ping, tasklist,
+  taskkill, systeminfo, shutdown, start, help and more, with drive letters,
+  backslash paths, %NAME%, & && || | and > >> <. C: is your home folder; D:,
+  E: and so on are your USB sticks and disks. The name of a PC program (.exe,
+  .msi, .bat) opens it. Terminal stays as it was.
+- Fixed: a PC program that made no shortcut (some installers make none, or
+  make it where nobody looked) had no Start menu entry. Every program of the
+  list in Settings, Installed apps, that has none now gets an entry that
+  starts its own program file.
 - Fixed: a PC program that was opened right after another one had been
   closed was sometimes turned away with "Another PC program is still running
   in your .exe drive" while nothing ran. The drive is free only a few seconds

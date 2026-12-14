@@ -127,7 +127,7 @@ grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
 @UPDATE_STATIC@echo "--- browser"
 echo "chromium: $(asuser chromium --version 2>&1 | head -n 1)"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
-@WEB_LINES@@USB_LINES@echo "--- app sandbox"
+@WEB_LINES@@USB_LINES@@CMD_LINES@echo "--- app sandbox"
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e /home/user/.config ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "--- may the administrator open a window? (what the installer needs)"
 echo "before: $(DISPLAY="${X:-:0}" xhost 2>&1 | head -n 1)"
@@ -2251,6 +2251,16 @@ fi
 echo "password action for writing sticks: $(pkaction --action-id org.personal-os.usb-write 2>&1 | head -n 1); the window's program: $(command -v personal-os-usb)"
 """
 
+# The Command Prompt on the real image (it is a Python program that takes the commands of the prompt of other systems): it starts as the
+# person and says the name and version of the system, lists the person's folder with a drive letter and backslashes, takes two commands
+# put together with &, and its entry of the Start menu, its way of finding it by "cmd" and its picture are there.
+CMD_LINES = r"""echo "--- the Command Prompt"
+echo "the Command Prompt says: $(asuser personal-os-cmd /c ver 2>&1 | grep -v '^$' | head -n 1 | cut -c 1-60)"
+echo "the Command Prompt lists the person's folder: $(asuser personal-os-cmd /c dir 2>&1 | grep 'Directory of' | head -n 1 | cut -c 1-60)"
+echo "the Command Prompt puts commands together: $(asuser personal-os-cmd /c 'echo one & echo two' 2>&1 | tr '\n' ',' | sed 's/,$//' | cut -c 1-40)"
+echo "the Command Prompt entry: $(grep -c '^Exec=personal-os-cmd --window$' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null) window command; the picture: $([ -s /usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png ] && echo there || echo missing); found by cmd: $(grep -c '^Keywords=cmd;' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null)"
+"""
+
 UPDATE_STATIC = r"""echo "--- Personal OS updates"
 echo "update timer: $(systemctl is-enabled personal-os-update.timer 2>&1) $(systemctl is-active personal-os-update.timer 2>&1)"
 echo "update notice unit: $(systemctl --global is-enabled personal-os-update-notify.path 2>&1)"
@@ -2417,7 +2427,7 @@ KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "
 
 def guest_script(with_chrome):
     return (GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no").replace("@UPDATE_STATIC@", UPDATE_STATIC)
-            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES))
+            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES).replace("@CMD_LINES@", CMD_LINES))
 
 
 def build_probe(out):
@@ -3217,7 +3227,22 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("not seen: add-chrome: exit status 0")
         if not page_shown("chrome"):
             problems.append("Google Chrome did not show a test page")
-    return problems + judge_browser(report) + judge_usb(report) + judge_updates(report)
+    return problems + judge_browser(report) + judge_usb(report) + judge_cmd(report) + judge_updates(report)
+
+
+def judge_cmd(report):
+    """-> what is wrong with the Command Prompt on the real image: it starts and says which system it is, it lists the person's folder, it
+    takes two commands put together with &, and its entry of the Start menu and its picture are there"""
+    problems = []
+    for pattern, what in (
+            (r"^the Command Prompt says: Personal OS \[Version [0-9]+(\.[0-9]+)+\]$", "it does not start or does not say which system it is"),
+            (r"^the Command Prompt lists the person's folder: Directory of C:\\Users\\user$", "it does not list the person's own folder"),
+            (r"^the Command Prompt puts commands together: one,two$", "it does not run two commands that are put together with &"),
+            (r"^the Command Prompt entry: 1 window command; the picture: there; found by cmd: 1$",
+             "the entry of the Start menu, its way of being found by cmd or its picture is missing")):
+        if not re.search(pattern, report, re.M):
+            problems.append("Command Prompt: " + what)
+    return problems
 
 
 def judge_usb(report):
