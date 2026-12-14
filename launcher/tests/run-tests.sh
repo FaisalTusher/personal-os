@@ -22,6 +22,9 @@ export PERSONAL_OS_RUNLOG
 # here, and the tests of it switch it on for themselves
 PERSONAL_OS_JOIN=0
 export PERSONAL_OS_JOIN
+# the fonts that are put on a drive after it is made run a program of the sandbox more: off here, the tests of it switch it on
+PERSONAL_OS_FONTS=0
+export PERSONAL_OS_FONTS
 # the tests read the programs of this tree: no compiled copy may be made next to them (a folder of such copies in launcher/bin would
 # stop the image build, which copies everything in that folder)
 PYTHONDONTWRITEBYTECODE=1
@@ -125,7 +128,7 @@ mkfake_sandbox() { # DIR
   # Wine's first-time set-up: fills the drive, and writes down how it was asked to
   {
     printf '#!/bin/sh\nprintf "%%s|%%s|%%s\\n" "$*" "${WINEDLLOVERRIDES:-}" "${WINEDEBUG:-}" >> "%s/wineboot.log"\n' "$T"
-    printf '[ -e "%s/wineboot-fails" ] && exit 1\n: > "$WINEPREFIX/system.reg"\n' "$T"
+    printf '[ -e "%s/wineboot-fails" ] && exit 1\n[ -e "%s/wineboot-slow" ] && exec sleep 30\n: > "$WINEPREFIX/system.reg"\n: > "$WINEPREFIX/.update-timestamp"\n' "$T" "$T"
   } > "$1/wineboot"
   chmod +x "$1/personal-os-sandbox" "$1/wineboot"
 }
@@ -146,6 +149,8 @@ SB="personal-os-sandbox --wineprefix '$HOME/.local/share/personal-os/wine/defaul
 check cmd-exe     "$SB --ro '$T/app.exe' -- wine '$T/app.exe'"              "$(dry "$T/app.exe")"
 check cmd-msi     "$SB --ro '$T/setup.msi' -- wine msiexec /i '$T/setup.msi'" "$(dry "$T/setup.msi")"
 check cmd-bat     "$SB --ro '$T/run.BAT' -- wine cmd /c '$T/run.BAT'"       "$(dry "$T/run.BAT")"
+check cmd-msi-with-words "$SB --ro '$T/setup.msi' -- wine msiexec /i '$T/setup.msi' '/qn' 'INSTALLDIR=C:\\Tools'" "$(dry "$T/setup.msi" /qn 'INSTALLDIR=C:\Tools')"
+check cmd-bat-with-words "$SB --ro '$T/run.BAT' -- wine cmd /c '$T/run.BAT' 'one' 'two words'" "$(dry "$T/run.BAT" one 'two words')"
 check cmd-lnk     "$SB --ro '$T/prog.lnk' -- wine start /wait /unix '$T/prog.lnk'" "$(dry "$T/prog.lnk")"
 check cmd-macho   "darling '$T/macprog'"                      "$(dry "$T/macprog")"
 check cmd-app     "darling '$T/Cool.app/Contents/MacOS/coolbin'" "$(dry "$T/Cool.app")"
@@ -296,7 +301,149 @@ rm -rf "$DRIVE" "$T/wine.log"; : > "$T/wineboot-fails"
 check drive-set-up-fails 5 "$(code env PATH="$WITH" PERSONAL_OS_MEMINFO="$T/ok-meminfo" "$OA" "$T/app.exe")"
 check drive-set-up-fails-no-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
 check prepare-fails 5 "$(code env PATH="$WITH" "$OA" --prepare-exe)"
+case $(PATH=$WITH "$OA" --prepare-exe 2>&1 >/dev/null | tail -n 1) in
+  *"the .exe drive could not be set up (wineboot ended with status 1).") check prepare-fails-says ok ok ;;
+  *) check prepare-fails-says "the failure in words" "$(PATH=$WITH "$OA" --prepare-exe 2>&1 >/dev/null | tail -n 1)" ;;
+esac
 rm -f "$T/wineboot-fails"
+
+# ---- a drive that was not set up to the end is finished; one that is complete is left alone ----------------------------------
+# Wine's set-up writes the registry files early and the file ".update-timestamp" as the very last thing. A set-up that was cut short
+# (the computer hung and was switched off, the disk was full) leaves a drive that looks as if it was there, and every program that
+# is started in it stops at once. The drive is made complete with Wine's own set-up, once; DRIVE.ready (next to the drive) says that
+# it was seen to end well, so that this is not looked at again.
+drive_gone() { rm -rf "$DRIVE" "$DRIVE.ready" "$DRIVE.fonts-1" "$T/wineboot.log" "$T/wine.log"; }
+drive_half() { drive_gone; mkdir -p "$DRIVE/drive_c"; : > "$DRIVE/system.reg"; }
+drive_whole() { drive_half; : > "$DRIVE/.update-timestamp"; }
+exists() { [ -e "$1" ] && echo yes || echo no; }
+calls() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
+
+drive_whole
+out=$(PATH=$WITH "$OA" --prepare-exe 2>&1); rc=$?
+check drive-whole-is-left-alone "0 no yes" "$rc $(exists "$T/wineboot.log") $(exists "$DRIVE.ready")"
+case $out in *"Your .exe drive is ready."*) check drive-whole-says-ready ok ok ;; *) check drive-whole-says-ready "ready" "$out" ;; esac
+# an older drive (made before this check existed) that has the marker of the set-up: nothing to do either, the same with the program
+drive_whole
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
+check drive-whole-runs-the-program "0 $T/app.exe" "$(calls "$T/wineboot.log") $(cat "$T/wine.log")"
+
+drive_half
+out=$(PATH=$WITH "$OA" --prepare-exe 2>&1); rc=$?
+check drive-cut-short-is-finished "0 1 yes" "$rc $(calls "$T/wineboot.log") $(exists "$DRIVE.ready")"
+case $out in *"was not set up to the end; finishing it"*"Your .exe drive is ready."*) check drive-cut-short-says ok ok ;; *) check drive-cut-short-says "that it is finished" "$out" ;; esac
+check drive-cut-short-set-up-as-first "--init|mscoree=d;mshtml=d|-all" "$(cat "$T/wineboot.log")"
+PATH=$WITH "$OA" --prepare-exe >/dev/null 2>&1
+check drive-cut-short-finished-only-once 1 "$(calls "$T/wineboot.log")"
+drive_half
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
+check drive-cut-short-then-the-program "0 1 $T/app.exe" "$? $(calls "$T/wineboot.log") $(cat "$T/wine.log")"
+
+# finishing fails: the drive is no reason to refuse (it is tried as it is), and the way out is said in words
+drive_half; : > "$T/wineboot-fails"
+out=$(PATH=$WITH "$OA" --prepare-exe 2>&1); rc=$?
+rm -f "$T/wineboot-fails"
+check drive-cut-short-fails-is-no-refusal 0 "$rc"
+case $out in *"could not be finished (wineboot ended with status 1)."*"It is tried as it is."*"Reset .exe drive"*) check drive-cut-short-fails-says ok ok ;; *) check drive-cut-short-fails-says "the way out" "$out" ;; esac
+case $out in *"Your .exe drive is ready."*) check drive-cut-short-fails-does-not-say-ready "not ready" "$out" ;; *"could not be finished (see above)"*) check drive-cut-short-fails-does-not-say-ready ok ok ;; *) check drive-cut-short-fails-does-not-say-ready "a note" "$out" ;; esac
+check drive-cut-short-fails-is-not-marked no "$(exists "$DRIVE.ready")"
+drive_half; : > "$T/wineboot-fails"
+PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check drive-cut-short-fails-the-program-is-tried "0 $T/app.exe" "$? $(cat "$T/wine.log" 2>/dev/null)"
+rm -f "$T/wineboot-fails"
+
+# a set-up that does not end is stopped after the time that was given, and it is said why (nothing waits for ever)
+drive_gone; : > "$T/wineboot-slow"
+t0=$(date +%s)
+out=$(PERSONAL_OS_PREPARE_SECONDS=1 PATH=$WITH "$OA" --prepare-exe 2>&1); rc=$?
+t1=$(date +%s)
+rm -f "$T/wineboot-slow"
+check prepare-too-slow-exit 5 "$rc"
+check prepare-too-slow-was-stopped-in-time yes "$([ $((t1 - t0)) -le 10 ] && echo yes || echo "no ($((t1 - t0)) s)")"
+case $out in *"could not be set up (it was not done after 1 second(s), so it was stopped). A slow or a full disk is the usual reason (Settings, Apps and memory)."*) check prepare-too-slow-says ok ok ;; *) check prepare-too-slow-says "the time and the usual reason" "$out" ;; esac
+drive_half; : > "$T/wineboot-slow"
+out=$(PERSONAL_OS_HEAL_SECONDS=1 PATH=$WITH "$OA" --prepare-exe 2>&1); rc=$?
+rm -f "$T/wineboot-slow"
+check heal-too-slow-is-no-refusal 0 "$rc"
+case $out in *"could not be finished (it was not done after 1 second(s), so it was stopped)."*"It is tried as it is."*) check heal-too-slow-says ok ok ;; *) check heal-too-slow-says "the time" "$out" ;; esac
+
+# ---- the fonts that are not here are put on Liberation Sans, once for each drive, with the engine's own "reg add" ---------------------
+FONTS=$T/fake-fonts
+mkdir -p "$FONTS"
+cp "$FAKE/personal-os-sandbox" "$FAKE/wineboot" "$FONTS/"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/regcalls.log"\n' "$T" > "$FONTS/wine"
+chmod +x "$FONTS/wine"
+drive_gone; rm -f "$T/regcalls.log"
+out=$(PERSONAL_OS_FONTS=1 PATH="$FONTS:/usr/bin:/bin" "$OA" --prepare-exe 2>&1); rc=$?
+check fonts-after-the-set-up-exit 0 "$rc"
+check fonts-five-names "5" "$(calls "$T/regcalls.log")"
+check fonts-all-on-liberation-sans "5" "$(grep -c '^reg add HKCU.Software.Wine.Fonts.Replacements /v .* /t REG_SZ /d Liberation Sans /f$' "$T/regcalls.log")"
+check fonts-the-names "Microsoft YaHei|Microsoft YaHei UI|Segoe UI|Segoe UI Light|Segoe UI Semibold" "$(sed -n 's/^reg add [^ ]* \/v \(.*\) \/t REG_SZ.*/\1/p' "$T/regcalls.log" | sort | tr '\n' '|' | sed 's/|$//')"
+check fonts-marked yes "$(exists "$DRIVE.fonts-1")"
+PERSONAL_OS_FONTS=1 PATH="$FONTS:/usr/bin:/bin" "$OA" --prepare-exe >/dev/null 2>&1
+check fonts-only-once "5" "$(calls "$T/regcalls.log")"
+# a program that is opened for a drive from before: the fonts are put on it at that start, once
+drive_whole; rm -f "$T/regcalls.log"
+PERSONAL_OS_FONTS=1 PATH="$FONTS:/usr/bin:/bin" PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check fonts-for-an-older-drive "5 yes" "$(grep -c '^reg add' "$T/regcalls.log") $(exists "$DRIVE.fonts-1")"
+# a drive that is made new has the fonts put on it again, also when the marker of the old one was left
+rm -f "$T/regcalls.log"; rm -rf "$DRIVE"
+PERSONAL_OS_FONTS=1 PATH="$FONTS:/usr/bin:/bin" "$OA" --prepare-exe >/dev/null 2>&1
+check fonts-again-for-a-new-drive "5" "$(grep -c '^reg add' "$T/regcalls.log")"
+# the switch, and a command that does not work (it is not tried again at every start)
+drive_gone; rm -f "$T/regcalls.log"
+PERSONAL_OS_FONTS=0 PATH="$FONTS:/usr/bin:/bin" "$OA" --prepare-exe >/dev/null 2>&1
+check fonts-off-switch "no" "$(exists "$T/regcalls.log")"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/regcalls.log"\nexit 3\n' "$T" > "$FONTS/wine"
+drive_gone; rm -f "$T/regcalls.log"
+out=$(PERSONAL_OS_FONTS=1 PATH="$FONTS:/usr/bin:/bin" "$OA" --prepare-exe 2>&1); rc=$?
+check fonts-that-fail-are-no-reason-to-refuse "0 yes" "$rc $(exists "$DRIVE.fonts-1")"
+check fonts-that-fail-stop-at-the-first "1" "$(calls "$T/regcalls.log")"
+
+# ---- --reset-exe: a drive that does not work is taken away and made again --------------------------------------------------------
+drive_gone
+mkdir -p "$DRIVE/drive_c/users/me/Documents" "$DRIVE/dosdevices"
+: > "$DRIVE/system.reg"; : > "$DRIVE/.update-timestamp"; : > "$DRIVE.ready"; : > "$DRIVE.fonts-1"
+echo old > "$DRIVE/drive_c/users/me/Documents/old.txt"
+chmod 500 "$DRIVE/drive_c/users/me"                  # what a program made without the right to write is given back by the person's own rights
+out=$(PATH=$WITH "$OA" --reset-exe 2>&1); rc=$?
+check reset-exit 0 "$rc"
+check reset-the-old-drive-is-gone no "$(exists "$DRIVE/drive_c/users/me/Documents/old.txt")"
+check reset-a-new-one-is-made "1 yes yes" "$(calls "$T/wineboot.log") $(exists "$DRIVE/system.reg") $(exists "$DRIVE.ready")"
+check reset-the-fonts-mark-of-the-old-one-is-gone no "$(exists "$DRIVE.fonts-1")"
+case $out in *"Your .exe drive is new. What was installed in it is gone and has to be installed again; your documents stay where they are."*) check reset-says ok ok ;; *) check reset-says "the words" "$out" ;; esac
+case $out in *indows*|*Wine*) check reset-names-no-other-system "no name" "$out" ;; *) check reset-names-no-other-system ok ok ;; esac
+# a link in the place of the drive: only the link goes, what it points to stays
+drive_gone; mkdir -p "$T/linktarget" "${DRIVE%/*}"; echo keep > "$T/linktarget/keep.txt"; ln -s "$T/linktarget" "$DRIVE"
+PATH=$WITH "$OA" --reset-exe >/dev/null 2>&1; rc=$?
+check reset-link-exit 0 "$rc"
+check reset-link-what-it-pointed-to-stays "yes dir" "$([ -f "$T/linktarget/keep.txt" ] && echo yes || echo no) $([ -L "$DRIVE" ] && echo link || echo dir)"
+rm -rf "$T/linktarget"
+# links inside the drive (the folders of the person's documents in a drive can point out of it): they go with the drive, what they
+# point to stays, and its rights are not touched (the rights are given back only to what is in the drive)
+drive_gone
+mkdir -p "$DRIVE/drive_c/users/me" "$T/outside-docs"
+: > "$DRIVE/system.reg"; : > "$DRIVE/.update-timestamp"
+echo keep > "$T/outside-docs/mine.txt"
+ln -s "$T/outside-docs" "$DRIVE/drive_c/users/me/Documents"
+chmod 500 "$T/outside-docs"
+PATH=$WITH "$OA" --reset-exe >/dev/null 2>&1; rc=$?
+check reset-links-inside-exit 0 "$rc"
+check reset-links-inside-what-they-point-to-stays "yes 500" "$([ -f "$T/outside-docs/mine.txt" ] && echo yes || echo no) $(stat -c %a "$T/outside-docs")"
+check reset-links-inside-are-gone no "$([ -L "$DRIVE/drive_c/users/me/Documents" ] && echo yes || echo no)"
+chmod 700 "$T/outside-docs"; rm -rf "$T/outside-docs"
+check reset-as-root 6 "$(code env PATH="$WITH" PERSONAL_OS_TEST_UID=0 "$OA" --reset-exe)"
+check reset-no-sandbox 3 "$(code env PATH="$WITH_NOSB" "$OA" --reset-exe)"
+if ! PATH=$WITHOUT command -v wine >/dev/null 2>&1; then
+  check reset-no-wine 3 "$(code env PATH="$WITHOUT" "$OA" --reset-exe)"
+fi
+check reset-without-a-home 2 "$(code env -u HOME PATH="$WITH" "$OA" --reset-exe)"
+# the new drive cannot be made: said, and nothing is claimed
+drive_whole; : > "$T/wineboot-fails"
+out=$(PATH=$WITH "$OA" --reset-exe 2>&1); rc=$?
+rm -f "$T/wineboot-fails"
+check reset-set-up-fails 5 "$rc"
+case $out in *"Your .exe drive is new"*) check reset-set-up-fails-claims-nothing "no claim" "$out" ;; *"the .exe drive could not be set up (wineboot ended with status 1)."*) check reset-set-up-fails-claims-nothing ok ok ;; *) check reset-set-up-fails-claims-nothing "the failure" "$out" ;; esac
+drive_gone
 # Wine is told to keep its notes to itself, unless you ask for them
 printf '#!/bin/sh\nprintf "%%s" "${WINEDEBUG:-unset}" > "%s/winedebug.log"\n' "$T" > "$FAKE/wine"
 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe"
@@ -367,7 +514,7 @@ rm -f "$T/window.log"
 printf '#!/bin/sh\nexit 5\n' > "$FAKE/wine"
 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
 case $(cat "$T/window.log" 2>/dev/null) in
-  "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||") check quick-stop-window ok ok ;;
+  "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||--extra|Find out why|") check quick-stop-window ok ok ;;
   *) check quick-stop-window "a window that says why" "$(cat "$T/window.log" 2>/dev/null)" ;;
 esac
 rm -f "$T/window.log"
@@ -408,9 +555,24 @@ FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINF
 sleep 1
 check quick-stop-other-programs-open-nothing 0 "$(grep -c '^personal-os-usb$' "$T/run.log" 2>/dev/null)"
 case $(cat "$T/window.log" 2>/dev/null) in
-  "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||") check quick-stop-other-programs-keep-their-window ok ok ;;
+  "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||--extra|Find out why|") check quick-stop-other-programs-keep-their-window ok ok ;;
   *) check quick-stop-other-programs-keep-their-window "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;;
 esac
+# the third button of that window, "Find out why" (the answer 4), opens the page of Settings that checks PC programs, with the check
+# started; the other answers open nothing
+rm -f "$T/window.log" "$T/run.log"
+FAKE_ASK_ANSWER=4 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+n=0; while [ "$n" -lt 30 ] && [ "$(cat "$T/window.log" 2>/dev/null)" != "installed|--want|check|" ]; do sleep 0.1; n=$((n + 1)); done
+check quick-stop-find-out-why-opens-the-check "installed|--want|check|" "$(cat "$T/window.log" 2>/dev/null)"
+for answer in 0 1; do
+  rm -f "$T/window.log"
+  FAKE_ASK_ANSWER=$answer WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+  sleep 0.5
+  case $(cat "$T/window.log" 2>/dev/null) in
+    "ask|"*) check "quick-stop-answer-$answer-opens-no-page" ok ok ;;
+    *) check "quick-stop-answer-$answer-opens-no-page" "only the window" "$(cat "$T/window.log" 2>/dev/null)" ;;
+  esac
+done
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/wine.log"\n' "$T" > "$FAKE/wine"
 
 # ---- the .exe drive is taken by a program that still runs ----------------------
@@ -686,6 +848,42 @@ EOT
   check join-for-root-is-refused 6 "$(code env PERSONAL_OS_TEST_UID=0 PERSONAL_OS_JOIN=1 PATH="$PD:$PS:$WITH" "$OA" "$T/app.exe")"
   end_holder
   rm -f "$T/join-ok" "$T/join.log" "$T/wine.log"
+  # ---- a drive that is in use is not finished, not given fonts, and not taken away -------------------------------------------------
+  rm -f "$T/stop-does-nothing" "$T/join-ok"
+  drive_half
+  start_holder tray.exe
+  PERSONAL_OS_FONTS=1 PATH=$PD:$FONTS:$WITH "$OA" --prepare-exe >/dev/null 2>&1; rc=$?
+  check in-use-no-finishing-no-fonts "0 no no" "$rc $(exists "$T/wineboot.log") $(exists "$DRIVE.fonts-1")"
+  end_holder
+  drive_whole
+  echo stays > "$DRIVE/drive_c/stay.txt"
+  start_holder tray.exe updater.exe
+  rm -f "$T/pcdrive.log"
+  out=$(PATH=$PD:$WITH "$OA" --reset-exe 2>&1); rc=$?
+  check reset-in-use-exit 5 "$rc"
+  check reset-in-use-keeps-the-drive "yes" "$(exists "$DRIVE/drive_c/stay.txt")"
+  case $out in *"Running now: tray.exe, updater.exe."*"Run this again with --replace to stop them first."*) check reset-in-use-says ok ok ;; *) check reset-in-use-says "the programs and --replace" "$out" ;; esac
+  check reset-in-use-stops-nothing "" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  # --replace: they are stopped first, then the drive is made new
+  rm -f "$T/wineboot.log"
+  out=$(PATH=$PD:$WITH "$OA" --reset-exe --replace 2>&1); rc=$?
+  check reset-replace-exit 0 "$rc"
+  check reset-replace-stops-the-programs stop "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check reset-replace-makes-it-new "no 1" "$(exists "$DRIVE/drive_c/stay.txt") $(calls "$T/wineboot.log")"
+  end_holder
+  # they cannot be stopped: the drive stays as it is, and it is said
+  drive_whole
+  echo stays > "$DRIVE/drive_c/stay.txt"
+  start_holder tray.exe
+  : > "$T/stop-does-nothing"
+  out=$(PATH=$PD:$WITH "$OA" --reset-exe --replace 2>&1); rc=$?
+  check reset-cannot-stop-exit 5 "$rc"
+  check reset-cannot-stop-keeps-the-drive yes "$(exists "$DRIVE/drive_c/stay.txt")"
+  case $out in *"could not be stopped. Restart the computer and try again."*) check reset-cannot-stop-says ok ok ;; *) check reset-cannot-stop-says "that they could not be stopped" "$out" ;; esac
+  end_holder
+  rm -f "$T/stop-does-nothing" "$T/pcdrive.log" "$T/wine.log"
+  drive_gone
+  mkdir -p "$DRIVE"
   # ---- programs that are started at the same moment line up (the gate) ------------------------------------------------------
   # Programs started at the same moment (several files opened at once, one more while the first is still coming up, the very
   # first start that sets the drive up) each looked at the drive and decided alone: the sandbox of the first takes the drive a
@@ -731,6 +929,7 @@ EOT
 echo "wineboot \$(date +%s.%N)" >> "$T/gate-wineboot.log"
 sleep 1
 : > "\$WINEPREFIX/system.reg"
+: > "\$WINEPREFIX/.update-timestamp"
 EOT
   cat > "$GD/personal-os-pc-drive" <<EOT
 #!/bin/sh
@@ -765,8 +964,9 @@ exit 0
 EOT
   chmod +x "$GW/personal-os-settings"
   gate_clear() {
-    rm -f "$T"/gate-*.log "$T"/gate-*.out "$T"/gate-*.say "$GSOCK" "$GATEFILE" "$DRIVE/system.reg"
+    rm -f "$T"/gate-*.log "$T"/gate-*.out "$T"/gate-*.say "$GSOCK" "$GATEFILE" "$DRIVE/system.reg" "$DRIVE/.update-timestamp" "$DRIVE.ready"
     : > "$DRIVE/system.reg"
+    : > "$DRIVE/.update-timestamp"
   }
   # gate_start NAME [VAR=value ...]: open-app on app.exe in the background; "exit-status end start" go to gate-NAME.out
   gate_start() {
@@ -894,6 +1094,8 @@ EOT
 #!/bin/sh
 case \$1 in
   installed) [ ! -e "$T/menu-list-fails" ] || exit 1; cat "$T/installed.list" ;;
+  remove) echo "remove \$2 (\$#)" >> "$T/menu.log"; echo "A program was taken away."; exit "\$(cat "$T/remove-code" 2>/dev/null || echo 0)" ;;
+  kind) if [ "\$2" = "\$(cat "$T/kind-msi" 2>/dev/null)" ]; then echo msi; else echo other; fi ;;
   *) echo "\$*" >> "$T/menu.log" ;;
 esac
 exit 0
@@ -944,6 +1146,25 @@ EOT
   rm -f "$T/sandbox.log"
   PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip >/dev/null 2>&1
   check uninstall-the-sandbox-is-not-asked-to-serve-others "--wineprefix $DRIVE -- wine uninstaller --remove 7-Zip" "$(cat "$T/sandbox.log" 2>/dev/null)"
+  # a program from an installer package (.msi) is taken away by the installer service itself, without questions (the windows of its
+  # full user interface could wait for an answer that nobody sees); every other program by Wine's uninstaller, as before
+  echo '{3B0E-AA}' > "$T/kind-msi"
+  check uninstall-dry-run-a-package-goes-by-the-installer-service "$JU -- wine msiexec /x '{3B0E-AA}' /qn" "$(PATH=$UPATH "$OA" --dry-run --uninstall '{3B0E-AA}' 2>&1)"
+  check uninstall-dry-run-another-program-still-goes-by-the-uninstaller "$JU -- wine uninstaller --remove '7-Zip'" "$(PATH=$UPATH "$OA" --dry-run --uninstall 7-Zip 2>&1)"
+  rm -f "$T/sandbox.log" "$T/uninstall-wine.log" "$T/menu.log"
+  PATH=$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall '{3B0E-AA}' >/dev/null 2>&1
+  check uninstall-a-package-ends-well 0 "$?"
+  check uninstall-a-package-the-sandbox-gets-the-installer-service "--wineprefix $DRIVE -- wine msiexec /x {3B0E-AA} /qn" "$(cat "$T/sandbox.log" 2>/dev/null)"
+  check uninstall-a-package-the-engine-gets-it-too "msiexec /x {3B0E-AA} /qn" "$(cat "$T/uninstall-wine.log" 2>/dev/null)"
+  check uninstall-a-package-the-menu-is-made-again "update --notify" "$(sed -n 1p "$T/menu.log" 2>/dev/null)"
+  echo 3 > "$T/uninstall-code"
+  out=$(PATH=$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall '{3B0E-AA}' 2>&1); rc=$?
+  check uninstall-a-package-the-number-comes-back 3 "$rc"
+  case $out in
+    *"the uninstaller of {3B0E-AA} ended with the code 3."*) check uninstall-a-package-failure-is-said ok ok ;;
+    *) check uninstall-a-package-failure-is-said "the words" "$out" ;;
+  esac
+  rm -f "$T/uninstall-code" "$T/kind-msi"
   echo 3 > "$T/uninstall-code"
   out=$(PATH=$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip 2>&1); rc=$?
   check uninstall-the-number-of-the-uninstaller-comes-back 3 "$rc"
@@ -973,6 +1194,70 @@ EOT
   check uninstall-replace-then-uninstalls "--wineprefix $DRIVE -- wine uninstaller --remove 7-Zip" "$(cat "$T/sandbox.log" 2>/dev/null)"
   end_holder
   rm -f "$T/sandbox.log" "$T/pcdrive.log" "$T/menu.log" "$T/uninstall-wine.log"
+
+  # ---- taking a PC program away without its uninstaller: --remove-exe-program NAME ---------------------------------------------
+  # For a program whose own uninstaller does not take it away (it hangs, it asks for something that cannot be answered). The work is
+  # done by personal-os-pc-menu on the drive's files; this part makes sure that no PC program runs in the drive meanwhile (--replace
+  # stops them first), starts nothing in the engine or the sandbox, and makes the Start menu again afterwards.
+  rm -f "$T/menu.log" "$T/sandbox.log" "$T/pcdrive.log" "$T/remove-code"
+  out=$(PATH=$UPATH "$OA" --remove-exe-program 7-Zip 2>&1); rc=$?
+  check remove-ends-well 0 "$rc"
+  check remove-says-what-the-menu-program-said "A program was taken away." "$out"
+  check remove-asks-the-menu-program-for-that-name-only "remove 7-Zip (2)" "$(sed -n 1p "$T/menu.log" 2>/dev/null)"
+  check remove-the-menu-is-made-again-afterwards "update --notify" "$(sed -n 2p "$T/menu.log" 2>/dev/null)"
+  check remove-starts-nothing-in-the-sandbox "" "$(cat "$T/sandbox.log" 2>/dev/null)"
+  check remove-a-name-with-a-space-and-braces-goes-as-one-word "remove {3B0E-AA} (2)" \
+    "$(rm -f "$T/menu.log"; PATH=$UPATH "$OA" --remove-exe-program '{3B0E-AA}' >/dev/null 2>&1; sed -n 1p "$T/menu.log")"
+  check remove-a-name-with-a-space-goes-as-one-word "remove Some Program 2 (2)" \
+    "$(rm -f "$T/menu.log"; PATH=$UPATH "$OA" --remove-exe-program 'Some Program 2' >/dev/null 2>&1; sed -n 1p "$T/menu.log")"
+  for _given in 2 4 5 6; do
+    echo "$_given" > "$T/remove-code"
+    rm -f "$T/menu.log"
+    PATH=$UPATH "$OA" --remove-exe-program 7-Zip >/dev/null 2>&1; rc=$?
+    check "remove-passes-on-the-code-$_given" "$_given $(printf 'remove 7-Zip (2)\nupdate --notify')" "$rc $(cat "$T/menu.log" 2>/dev/null)"
+  done
+  rm -f "$T/remove-code"
+  # a dry run says what would be done, and takes nothing away, asks nothing of the drive
+  rm -f "$T/menu.log"
+  check remove-dry-run-says-the-command "personal-os-pc-menu remove '7-Zip'" "$(PATH=$UPATH "$OA" --dry-run --remove-exe-program 7-Zip 2>&1)"
+  check remove-dry-run-takes-nothing-away "" "$(cat "$T/menu.log" 2>/dev/null)"
+  # what is refused before anything is asked of the menu program
+  check remove-a-file-too 2 "$(code env PATH="$UPATH" "$OA" --remove-exe-program 7-Zip "$T/app.exe")"
+  check remove-extra-words-too 2 "$(code env PATH="$UPATH" "$OA" --remove-exe-program 7-Zip /S)"
+  check remove-and-uninstall-together 2 "$(code env PATH="$UPATH" "$OA" --remove-exe-program 7-Zip --uninstall 7-Zip)"
+  check remove-no-name 2 "$(code env PATH="$UPATH" "$OA" --remove-exe-program)"
+  check remove-as-root 6 "$(code env PATH="$UPATH" PERSONAL_OS_TEST_UID=0 "$OA" --remove-exe-program 7-Zip)"
+  check remove-without-a-home 2 "$(code env -u HOME PATH="$UPATH" "$OA" --remove-exe-program 7-Zip)"
+  check remove-without-the-menu-program 3 "$(code env PATH="$UW:$WITH" "$OA" --remove-exe-program 7-Zip)"
+  check remove-refusals-ask-the-menu-program-for-nothing "" "$(cat "$T/menu.log" 2>/dev/null)"
+  # the drive is taken by a program that runs: without --replace the words and nothing removed; with it the program is stopped first
+  start_holder tray.exe
+  rm -f "$T/menu.log" "$T/pcdrive.log"
+  out=$(PATH=$PD:$UPATH "$OA" --remove-exe-program 7-Zip 2>&1); rc=$?
+  check remove-with-a-running-program-is-turned-away 5 "$rc"
+  case $out in
+    *"Another PC program is still running in your .exe drive"*"tray.exe"*"Run this again with --replace to stop them first."*) check remove-says-what-runs ok ok ;;
+    *) check remove-says-what-runs "the busy words" "$out" ;;
+  esac
+  check remove-with-a-running-program-nothing-was-removed-or-stopped "" "$(cat "$T/menu.log" 2>/dev/null)$(cat "$T/pcdrive.log" 2>/dev/null)"
+  out=$(PATH=$PD:$UPATH "$OA" --replace --remove-exe-program 7-Zip 2>&1); rc=$?
+  check remove-replace-ends-well 0 "$rc"
+  check remove-replace-stops-the-running-program "stop" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check remove-replace-then-removes "remove 7-Zip (2)" "$(sed -n 1p "$T/menu.log" 2>/dev/null)"
+  end_holder
+  # they cannot be stopped: nothing is removed
+  start_holder tray.exe
+  : > "$T/stop-does-nothing"
+  rm -f "$T/menu.log" "$T/pcdrive.log"
+  out=$(PATH=$PD:$UPATH "$OA" --replace --remove-exe-program 7-Zip 2>&1); rc=$?
+  check remove-cannot-stop-exit 5 "$rc"
+  case $out in
+    *"could not be stopped. Restart the computer and try again."*) check remove-cannot-stop-says ok ok ;;
+    *) check remove-cannot-stop-says "that they could not be stopped" "$out" ;;
+  esac
+  check remove-cannot-stop-removes-nothing "" "$(cat "$T/menu.log" 2>/dev/null)"
+  end_holder
+  rm -f "$T/stop-does-nothing" "$T/sandbox.log" "$T/pcdrive.log" "$T/menu.log" "$T/uninstall-wine.log"
 
   # a program that is refused at the very moment (another one took the drive after the look): it is not the program's fault
   cat > "$FAKE/wine" <<EOT
@@ -1196,6 +1481,12 @@ case $(shown) in
   *) check win-drive-fails-words "the waiting window, then the failure" "$(shown)" ;;
 esac
 check win-drive-fails-not-run no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+# the window of a drive that cannot be made has the button that finds out why (the other windows that say that a file cannot be
+# opened do not: the check has nothing to say about a missing file)
+case $(shown) in
+  *"ask --title This could not be opened --text the .exe drive could not be set up"*"--ok OK --cancel  --extra Find out why"*) check win-drive-fails-has-find-out-why ok ok ;;
+  *) check win-drive-fails-has-find-out-why "the third button" "$(shown)" ;;
+esac
 # the first time: a waiting window while the drive is made, then the program is started
 reset_win
 check win-first-time-exit 0 "$(win env PATH="$WITHWIN2" "$OA" "$T/app.exe")"

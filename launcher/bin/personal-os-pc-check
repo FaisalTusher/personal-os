@@ -339,7 +339,17 @@ def step_drive(ctx):
         return Step("note", "drive", "The .exe drive is not finished",
                     "Its first set-up was interrupted. Opening a PC program finishes it (about a minute).")
     ctx.drive_ready = True
-    return Step("ok", "drive", "Your .exe drive is ready")
+    # the set-up writes the registry files early and its own mark (.update-timestamp) at the very end; open-app adds its own mark
+    # (a file next to the drive) when it has seen the set-up end well. Without either the set-up was cut short.
+    for mark in (drive + ".ready", os.path.join(drive, ".update-timestamp")):
+        try:
+            os.lstat(mark)
+            return Step("ok", "drive", "Your .exe drive is ready")
+        except OSError:
+            continue
+    return Step("note", "drive", "The .exe drive was not set up to the end",
+                "The computer may have been switched off while it was made. The next PC program finishes it (a minute at most). "
+                "If PC programs still stop at once, Reset .exe drive (Settings, Installed apps) makes a new one.")
 
 
 def step_sandbox(ctx):

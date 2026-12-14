@@ -68,15 +68,17 @@ MODULE = os.environ.get("PERSONAL_OS_MODULE", "personal-os-module")
 LOOK = os.environ.get("PERSONAL_OS_LOOK", "personal-os-look")
 VM = os.environ.get("PERSONAL_OS_VM", "personal-os-vm")
 PC_MENU = os.environ.get("PERSONAL_OS_PC_MENU", "personal-os-pc-menu")                 # lists the PC programs that can be taken away
-OPEN_APP = os.environ.get("PERSONAL_OS_OPEN_APP", "open-app")                          # takes one away (--uninstall)
+OPEN_APP = os.environ.get("PERSONAL_OS_OPEN_APP", "open-app")                          # takes one away (--uninstall, --remove-exe-program)
 PC_DRIVE = os.environ.get("PERSONAL_OS_PC_DRIVE_PROGRAM", "personal-os-pc-drive")      # says what runs in the .exe drive
 PC_CHECK = os.environ.get("PERSONAL_OS_PC_CHECK", "personal-os-pc-check")              # says why PC programs do not start
 CHECK_SECONDS = 300                                                                    # the most that the check is given
 STOP_SECONDS = 90
+RESET_SECONDS = 1200                # the most that making the .exe drive new is given (the set-up alone may take 15 minutes on a slow disk)
 # how a step of the check is shown: the words of its chip, and the style of it
 CHECK_CHIPS = {"ok": ("OK", "chip"), "note": ("Look", "chip-note"), "problem": ("Problem", "chip-bad"), "skip": ("Not tried", "chip-off")}
 PC_KEY = re.compile(r"[A-Za-z0-9{][A-Za-z0-9 ._(){}+,=@#~&-]{0,119}")                  # what a program's name for open-app looks like
 UNINSTALL_SECONDS = 3600            # how long a program's own uninstaller may take
+REMOVE_SECONDS = 900                # how long taking a program away without its uninstaller may take (it stops what runs, then deletes files)
 UPDATE = os.environ.get("PERSONAL_OS_UPDATE", "personal-os-update")
 UPDATE_NOW = os.environ.get("PERSONAL_OS_UPDATE_NOW_PROGRAM", "personal-os-update-now")
 UPDATE_STATE = os.environ.get("PERSONAL_OS_UPDATE_STATE", "/var/lib/personal-os/update")
@@ -294,6 +296,20 @@ def uninstall_question(entry, busy, names):
             text += ("\n\nSomething that a PC program left running in the background is still using the .exe drive. It is "
                      "closed first.")
     return ("Uninstall %s?" % entry["name"], text, "Uninstall")
+
+
+def remove_question(entry, busy, names):
+    """What to ask before a PC program is taken away without its own uninstaller -> (title, text, word on the button)"""
+    text = ("The program is not asked: its folder in the .exe drive, its entry in this list and the shortcuts that start it are "
+            "deleted. Use this when Uninstall does not work. The documents you made with it stay in your own folders.")
+    if busy:
+        if names:
+            text += ("\n\nThese PC programs are still running. They are closed first, and whatever they have not saved is "
+                     "lost: %s." % ", ".join(names))
+        else:
+            text += ("\n\nSomething that a PC program left running in the background is still using the .exe drive. It is "
+                     "closed first.")
+    return ("Remove %s?" % entry["name"], text, "Remove")
 
 
 def after_on_words(info):
@@ -1214,6 +1230,9 @@ class Settings:
         self.check_busy = False
         self.stop_button = None
         self.stop_busy = False
+        self.reset_button = None
+        self.reset_busy = False
+        self.reset_progress = None
         self.settling = False           # a switch is being put where it belongs, not clicked
         self.update_busy = None         # the words of what personal-os-update is doing now, or None
         self.update_progress = None     # the label that shows its last line
@@ -1619,8 +1638,9 @@ class Settings:
     def fill_installed(self, box):
         Gtk = self.Gtk
         self.clear(box)
-        self.heading(box, "Installed apps", "The PC programs you installed on this computer. Uninstalling runs the program's "
-                                            "own uninstaller, and the documents you made with it stay in your own folders.")
+        self.heading(box, "Installed apps", "The PC programs you installed on this computer. Uninstall runs the program's "
+                                            "own uninstaller; Remove takes a program away without it, for one that does not "
+                                            "uninstall. The documents you made with it stay in your own folders.")
         info = layer("exe")
         self.installed_layer_on = not info or info.get("state") == "on"
         self.installed_shown = None
@@ -1651,7 +1671,16 @@ class Settings:
         self.stop_button.connect("clicked", self.on_stop_all)
         self.stop_button.set_sensitive(self.installed_layer_on and not self.stop_busy)
         buttons.pack_start(self.stop_button, False, False, 0)
+        self.reset_button = Gtk.Button(label="Reset .exe drive")
+        self.reset_button.connect("clicked", self.on_reset_drive)
+        self.reset_button.set_sensitive(self.installed_layer_on and not self.reset_busy)
+        buttons.pack_start(self.reset_button, False, False, 0)
         box.pack_start(buttons, False, False, 0)
+        self.reset_progress = self.label("Making a new .exe drive... This takes a minute or two." if self.reset_busy else "", "progress")
+        box.pack_start(self.reset_progress, False, False, 0)
+        self.reset_progress.set_no_show_all(True)
+        if self.reset_busy:
+            self.reset_progress.show()
         self.check_progress = self.label("Looking at what PC programs need... This takes about a minute." if self.check_busy else "",
                                          "progress")
         box.pack_start(self.check_progress, False, False, 0)
@@ -1662,10 +1691,16 @@ class Settings:
         box.pack_start(self.check_box, False, False, 0)
         box.pack_start(self.label("What comes with Personal OS (Files, Settings, the web browser and the rest) is part of the "
                                   "system and stays. A virtual PC is taken away on the page Virtual PCs. Check PC programs says "
-                                  "why a PC program does not start (it runs a few small test programs). From a terminal: "
-                                  "personal-os-pc-menu installed, open-app --uninstall NAME, personal-os-pc-check, and "
-                                  "open-app --stop-exe.", "small"), False, False, 0)
+                                  "why a PC program does not start (it runs a few small test programs). Reset .exe drive makes the "
+                                  "drive of the PC programs new when every one of them stops at once: what was installed in it has "
+                                  "to be installed again, and the documents in your own folders stay. From a terminal: "
+                                  "personal-os-pc-menu installed, open-app --uninstall NAME, open-app --remove-exe-program NAME, "
+                                  "personal-os-pc-check, open-app --stop-exe and open-app --reset-exe.", "small"), False, False, 0)
         self.load_installed()
+        if self.wanted.get("want") == "check" and self.installed_layer_on:
+            # a window that said that a PC program stopped asked for this page, and for the check to start at once
+            self.wanted["want"] = ""
+            self.GLib.idle_add(lambda: (self.on_check(None), False)[1])
 
     def on_check(self, _button):
         if self.check_busy:
@@ -1733,6 +1768,46 @@ class Settings:
 
         self.background(lambda: run([OPEN_APP, "--stop-exe"], timeout=STOP_SECONDS), done)
 
+    def on_reset_drive(self, _button):
+        if self.reset_busy:
+            return
+        self.reset_busy = True
+        self.reset_button.set_sensitive(False)
+        self.background(lambda: run_out([PC_DRIVE, "status"], timeout=20), self.ask_reset_drive)
+
+    def reset_free(self):
+        self.reset_busy = False
+        if self.reset_progress is not None and self.reset_progress.get_parent() is not None:
+            self.reset_progress.hide()
+        if self.reset_button is not None and self.reset_button.get_parent() is not None:
+            self.reset_button.set_sensitive(self.installed_layer_on)
+
+    def ask_reset_drive(self, result):
+        busy, names = drive_state(result[1] if result[0] == 0 else "")
+        text = ("The drive of your PC programs is taken away, with everything that was installed in it, and a new one is made "
+                "(a minute or two). The programs have to be installed again. The documents you made stay in your own folders.")
+        if busy:
+            shown = ", ".join(names[:6]) if names else "a PC program"
+            text += " These run now and are stopped first: %s. Whatever they have not saved is lost." % shown
+        if not self.ask("Make the .exe drive new?", text, ok="Make it new", warning=True):
+            self.reset_free()
+            return
+        if self.reset_progress is not None and self.reset_progress.get_parent() is not None:
+            self.reset_progress.set_text("Making a new .exe drive... This takes a minute or two.")
+            self.reset_progress.show()
+
+        def done(outcome):
+            self.reset_free()
+            status, said = outcome
+            if status == 0:
+                self.tell("The .exe drive is new", "A new drive for PC programs is ready. Open the .exe or .msi file of a program "
+                                                   "to install it again.")
+            else:
+                self.tell("That did not work", said[-900:] or "The program ended with status %d." % status, True)
+            self.load_installed()
+
+        self.background(lambda: run([OPEN_APP, "--reset-exe", "--replace"], timeout=RESET_SECONDS), done)
+
     def load_installed(self):
         self.background(lambda: run_out([PC_MENU, "installed"], timeout=30), self.show_installed)
 
@@ -1761,8 +1836,16 @@ class Settings:
             button = Gtk.Button(label="Uninstall")
             button.connect("clicked", self.on_uninstall, entry)
             button.set_sensitive(self.installed_layer_on and self.installed_busy is None)
-            self.installed_buttons.append(button)
-            self.row(card, entry["name"], installed_words(entry), button)
+            button.set_tooltip_text("Run the program's own uninstaller")
+            remove = Gtk.Button(label="Remove")
+            remove.connect("clicked", self.on_remove, entry)
+            remove.set_sensitive(self.installed_layer_on and self.installed_busy is None)
+            remove.set_tooltip_text("Take the program away without its own uninstaller (for one that does not uninstall)")
+            self.installed_buttons.extend([button, remove])
+            both = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            both.pack_start(button, False, False, 0)
+            both.pack_start(remove, False, False, 0)
+            self.row(card, entry["name"], installed_words(entry), both)
         box.show_all()
 
     def on_uninstall(self, _button, entry):
@@ -1805,11 +1888,65 @@ class Settings:
                 self.tell("%s was uninstalled" % entry["name"], "It is gone from this computer. The documents you made with "
                                                                 "it stay in your own folders.")
             elif status != 0:
-                self.tell("That did not work", said[-900:] or "The program ended with status %d." % status, True)
+                self.offer_removal(entry, "That did not work", said[-900:] or "The program ended with status %d." % status)
             else:
-                self.tell("%s is still installed" % entry["name"], "Its uninstaller ended, but the program is still in the list. "
-                                                                    "If you closed the uninstaller before it was done, nothing "
-                                                                    "was taken away. Press Uninstall to try again.")
+                self.offer_removal(entry, "%s is still installed" % entry["name"],
+                                   "Its uninstaller ended, but the program is still in the list. If you closed the uninstaller "
+                                   "before it was done, nothing was taken away. Press Uninstall to try again.")
+
+        self.background(work, done)
+
+    def offer_removal(self, entry, title, text):
+        """A window that says why the program's own uninstaller did not take it away, and offers the way on: taking it away
+        without the uninstaller"""
+        way = ("\n\nYou can take it away without its uninstaller: its folder in the .exe drive, its entry in this list and its "
+               "shortcuts are deleted. The documents you made with it stay in your own folders.")
+        if self.ask(title, text + way, ok="Remove it anyway", cancel="Keep it", warning=True):
+            self.start_remove(entry, True)
+
+    def on_remove(self, _button, entry):
+        self.start_remove(entry, False)
+
+    def start_remove(self, entry, confirmed):
+        """Takes the program away without its uninstaller. CONFIRMED: the person has said yes already (in the window that
+        offered it); a drive that is taken by running programs is asked about all the same, because they are closed."""
+        if self.installed_busy is not None:
+            return
+        self.installed_busy = entry["key"]          # no second click meanwhile
+        for button in self.installed_buttons:
+            button.set_sensitive(False)
+        self.background(lambda: run_out([PC_DRIVE, "status"], timeout=20), lambda result: self.ask_remove(entry, confirmed, result))
+
+    def ask_remove(self, entry, confirmed, result):
+        busy, names = drive_state(result[1] if result[0] == 0 else "")
+        if busy or not confirmed:
+            title, text, button = remove_question(entry, busy, names)
+            if not self.ask(title, text, ok=button, warning=True):
+                self.installed_free()
+                return
+        progress = self.installed_progress
+        progress.set_text("Removing %s..." % entry["name"])
+        progress.show()
+        command = [OPEN_APP] + (["--replace"] if busy else []) + ["--remove-exe-program", entry["key"]]
+
+        def work():
+            status, said = run(command, timeout=REMOVE_SECONDS)
+            return status, said, run_out([PC_MENU, "installed"], timeout=30)
+
+        def done(outcome):
+            status, said, listed = outcome
+            progress.hide()
+            self.installed_free()
+            self.installed_shown = None
+            self.show_installed(listed)
+            found = installed_list(listed[1]) if listed[0] == 0 else None
+            gone = found is not None and all(item["key"] != entry["key"] for item in found)
+            lines = said.splitlines()
+            if status == 0 and gone:
+                self.tell("%s was removed" % entry["name"], "\n".join(lines[1:])[-900:] or
+                          "It is gone from this computer. The documents you made with it stay in your own folders.")
+            else:
+                self.tell("That did not work", said[-900:] or "The program could not be taken away (status %d)." % status, True)
 
         self.background(work, done)
 

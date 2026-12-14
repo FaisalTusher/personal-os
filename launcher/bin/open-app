@@ -33,6 +33,12 @@
 # a key that "personal-os-pc-menu installed" lists is taken (it checks the letters of every key; nothing else is handed to the
 # uninstaller). Settings, Installed apps, is the window for it.
 #
+# --remove-exe-program NAME takes the same kind of program away without its own uninstaller, for the one that hangs, asks for
+# something that is not there or ends with an error: its folder (only a folder below Program Files and the like), its entry in the list
+# and the shortcuts that start it (personal-os-pc-menu remove does the work, on the drive's files alone). It takes the gate like the
+# opening of programs, does not go on while a PC program runs in the drive (with --replace they are stopped first, as for
+# --reset-exe), and makes the Start menu again afterwards.
+#
 # Status: file-type detection, command selection, the sandbox wrapping and the
 # refusal to run as root are covered by tests/run-tests.sh. The commands handed
 # to Darling and Waydroid have not been run against the real programs yet.
@@ -58,7 +64,9 @@ SANDBOX=0
 NOSANDBOX=0
 REPLACE=0
 STOPEXE=0
+RESETEXE=0
 UNINSTALL=
+REMOVEEXE=
 RUNLOG=
 JOINING=0
 GATED=0
@@ -93,10 +101,21 @@ program or a native one).
 $PROG --uninstall NAME
                  take the PC program NAME away again, with its own uninstaller (NAME is
                  the first word of a line of: personal-os-pc-menu installed)
+$PROG --remove-exe-program NAME
+                 take the PC program NAME away without its own uninstaller (for one
+                 that hangs or ends with an error): its folder, its entry in the list
+                 and its shortcuts. NAME is as for --uninstall. With --replace the PC
+                 programs that run are stopped first.
 $PROG --stop-exe stop the PC programs that are running in your .exe drive
 $PROG --prepare-exe
                  set up your .exe drive now (it is otherwise set up the
                  first time a .exe program is opened; about a minute)
+$PROG --reset-exe
+                 make your .exe drive new: the old one is taken away, with everything
+                 that was installed in it, and a new one is set up (the documents in
+                 your own folders stay). For a .exe drive that does not work: every
+                 PC program stops at once, whatever it is. With --replace the PC
+                 programs that run are stopped first.
 EOF
 }
 
@@ -257,13 +276,20 @@ plan() {
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
       CMDSTR="wine $(quote "$file")$EXTRA" ;;
     msi)
+      # words after the file go to the installer (for example /qn, to install without questions), as they do for a .exe file
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
-      CMDSTR="wine msiexec /i $(quote "$file")" ;;
+      CMDSTR="wine msiexec /i $(quote "$file")$EXTRA" ;;
     uninstall)
       # not a file: the key of a program in the drive's list (--uninstall). Wine's own uninstaller runs the uninstall command that the
-      # program left there (an .msi program is taken away the right way by it too), and waits for it
+      # program left there, and waits for it. A program that came from an installer package (.msi) is taken away by the installer
+      # service itself, without questions: what Wine's uninstaller starts for it (the same service, with the full user interface)
+      # puts up windows of its own, and one that waits for an answer that nobody sees keeps the uninstall waiting for good
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
-      CMDSTR="wine uninstaller --remove $(quote "$file")" ;;
+      if uninstall_is_msi "$file"; then
+        CMDSTR="wine msiexec /x $(quote "$file") /qn"
+      else
+        CMDSTR="wine uninstaller --remove $(quote "$file")"
+      fi ;;
     lnk)
       # the shortcut of an installed PC program (the Start menu entries of the .exe drive lead here): Wine's own
       # "start" reads it and starts what it names. /wait: this program then lasts as long as the PC program
@@ -271,8 +297,9 @@ plan() {
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
       CMDSTR="wine start /wait /unix $(quote "$file")" ;;
     bat)
+      # words after the file are the batch file's own (%1, %2, ...)
       LAYER=wine; LAYERNAME=".exe layer"; REQCMD=wine; SANDBOX=1
-      CMDSTR="wine cmd /c $(quote "$file")" ;;
+      CMDSTR="wine cmd /c $(quote "$file")$EXTRA" ;;
     macho)
       LAYER=darling; LAYERNAME=".app layer"; REQCMD=darling
       CMDSTR="darling $(quote "$file")" ;;
@@ -304,6 +331,13 @@ plan() {
       return 4 ;;
   esac
   return 0
+}
+
+# uninstall_is_msi NAME -> true when the program NAME was installed from an installer package (.msi), as personal-os-pc-menu tells
+# from the drive's own list. False when that cannot be told: the program is then taken away the way every other one is.
+uninstall_is_msi() {
+  command -v personal-os-pc-menu >/dev/null 2>&1 || return 1
+  [ "$(personal-os-pc-menu kind "$1" 2>/dev/null)" = msi ]
 }
 
 # uninstall_ok NAME -> true when NAME is the key of a program that "personal-os-pc-menu installed" lists, the only names that are
@@ -356,9 +390,22 @@ stop() {
   [ $# -lt 2 ] || say "$2"
   gate_leave
   if [ "$_code" -ne 0 ] && [ -n "$LASTSAY" ] && [ "$DRY" -eq 0 ] && has_window; then
-    personal-os-settings ask --title "This could not be opened" --text "$LASTSAY" --ok OK --cancel "" >/dev/null 2>&1 || true
+    if [ "${WHYBUTTON:-0}" = 1 ]; then
+      # a third button that opens the check of PC programs, for a failure that the check can say more about
+      _st_answer=0
+      personal-os-settings ask --title "This could not be opened" --text "$LASTSAY" --ok OK --cancel "" --extra "Find out why" >/dev/null 2>&1 || _st_answer=$?
+      [ "$_st_answer" -ne 4 ] || find_out_why
+    else
+      personal-os-settings ask --title "This could not be opened" --text "$LASTSAY" --ok OK --cancel "" >/dev/null 2>&1 || true
+    fi
   fi
   exit "$_code"
+}
+
+# find_out_why -> the page of Settings that says why PC programs do not start, with its check started at once (the button "Find out why"
+# of the windows that say that a PC program could not be opened or stopped); it goes on by itself when this program has ended
+find_out_why() {
+  personal-os-settings installed --want check >/dev/null 2>&1 &
 }
 
 # busy_start TITLE TEXT SECONDS / busy_stop: a small window that says that something takes a while, while
@@ -588,20 +635,88 @@ busy_choice() {
   return 1
 }
 
+# drive_complete DRIVE -> true when DRIVE was set up to the end. The set-up writes the registry files early and the file
+# ".update-timestamp" as the very last thing, so a set-up that was stopped half way (the power was switched off while the
+# computer hung, the disk was full, the program was killed) leaves a drive that looks as if it was there and in which every
+# program stops at once. DRIVE.ready, next to the drive (where no PC program reaches it), is ours: it says that this program
+# saw the set-up end well, and that the checks below need not be made again.
+drive_complete() {
+  [ -f "$1/system.reg" ] || return 1
+  [ -e "$1.ready" ] || [ -f "$1/.update-timestamp" ]
+}
+
+# The fonts that PC programs ask for by name and that this system does not have are put on a font that is here and that is
+# as wide as the usual ones (Liberation Sans is the twin of Arial). Without that the engine takes whatever font it finds
+# first, mostly a wider one, and the lines of a window that was made for a narrower font break (the window of an office
+# program's download said "288MB / 360MB" in two lines, one on top of the other). Once for each drive, when nothing runs in it,
+# with the engine's own "reg add" (nothing is put into the drive). PERSONAL_OS_FONTS=0 switches it off.
+apply_fonts() {
+  [ "${PERSONAL_OS_FONTS:-1}" = 1 ] || return 0
+  _af_drive=$(wine_drive)
+  [ ! -e "$_af_drive.fonts-1" ] || return 0
+  drive_busy && return 0
+  # shellcheck disable=SC2016
+  WINEDEBUG=-all timeout --foreground -k 10 "${PERSONAL_OS_FONTS_SECONDS:-180}" "$SBX" --wineprefix "$_af_drive" -- sh -c '
+    for _name in "Segoe UI" "Segoe UI Semibold" "Segoe UI Light" "Microsoft YaHei" "Microsoft YaHei UI"; do
+      wine reg add "HKCU\\Software\\Wine\\Fonts\\Replacements" /v "$_name" /t REG_SZ /d "Liberation Sans" /f || exit 1
+    done' >/dev/null 2>&1
+  # once, whatever came of it: a drive that cannot take it is not tried again at every start
+  : > "$_af_drive.fonts-1" 2>/dev/null || true
+  return 0
+}
+
+# prepare_exe -> makes sure that the .exe drive is there and was set up to the end: makes it when it is not there, finishes
+# the set-up of one that was stopped half way (Wine's own "wineboot --init" does that for a drive that is there), and says why
+# when it cannot. A drive that was there and cannot be put right is not a reason to refuse: it is tried as it is.
 prepare_exe() {
   _drive=$(wine_drive)
-  if [ -f "$_drive/system.reg" ]; then return 0; fi
-  say "setting up your .exe drive (once, about a minute): $_drive"
-  busy_start "Setting up PC programs" "Your own drive for .exe programs is being made. This happens once and takes about a minute or two; the program opens by itself afterwards." 900
+  _pe_new=1
+  [ ! -f "$_drive/system.reg" ] || _pe_new=0
+  if drive_complete "$_drive"; then
+    [ -e "$_drive.ready" ] || : > "$_drive.ready" 2>/dev/null || true
+    apply_fonts
+    return 0
+  fi
+  # a program runs in it: it is no drive that has to be made, and the set-up of a drive that is in use is not touched
+  if [ "$_pe_new" -eq 0 ] && drive_busy; then return 0; fi
+  if [ "$_pe_new" -eq 1 ]; then
+    # a drive that is made new has none of what an earlier one was marked with
+    rm -f -- "$_drive.ready" "$_drive.fonts-1" 2>/dev/null || true
+    say "setting up your .exe drive (once, about a minute): $_drive"
+    busy_start "Setting up PC programs" "Your own drive for .exe programs is being made. This happens once and takes about a minute or two (longer on a computer with a slow disk); the program opens by itself afterwards. Do not switch the computer off meanwhile." 900
+    _pe_seconds=${PERSONAL_OS_PREPARE_SECONDS:-900}
+  else
+    say "your .exe drive was not set up to the end; finishing it (a minute at most): $_drive"
+    busy_start "Checking PC programs" "Your drive for .exe programs was not set up to the end (the computer may have been switched off meanwhile). It is being finished now; the program opens by itself afterwards. Do not switch the computer off meanwhile." 600
+    _pe_seconds=${PERSONAL_OS_HEAL_SECONDS:-300}
+  fi
+  _pe_log=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/open-app-prepare.XXXXXX" 2>/dev/null) || _pe_log=/dev/null
   WINEDLLOVERRIDES='mscoree=d;mshtml=d' WINEDEBUG=${WINEDEBUG:--all} \
-    "$SBX" --wineprefix "$_drive" -- wineboot --init
+    timeout --foreground -k 15 "$_pe_seconds" "$SBX" --wineprefix "$_drive" -- wineboot --init 2>"$_pe_log"
   _rc=$?
   busy_stop
-  if [ ! -f "$_drive/system.reg" ]; then
-    say "the .exe drive could not be set up (wineboot ended with status $_rc)."
-    return 1
+  _pe_words=$(file_detail "$_pe_log")
+  [ "$_pe_log" = /dev/null ] || rm -f "$_pe_log"
+  if [ -f "$_drive/system.reg" ] && { [ "$_rc" -eq 0 ] || [ -f "$_drive/.update-timestamp" ]; }; then
+    : > "$_drive.ready" 2>/dev/null || true
+    apply_fonts
+    return 0
   fi
-  return 0
+  if [ "$_rc" -eq 124 ] || [ "$_rc" -eq 137 ]; then
+    if [ "$_pe_seconds" -lt 120 ]; then _pe_after="$_pe_seconds second(s)"; else _pe_after="$(( _pe_seconds / 60 )) minutes"; fi
+    _pe_why="it was not done after $_pe_after, so it was stopped"
+    _pe_more=" A slow or a full disk is the usual reason (Settings, Apps and memory)."
+  else
+    _pe_why="wineboot ended with status $_rc"
+    _pe_more=${_pe_words:+ What the system said: $_pe_words}
+  fi
+  if [ "$_pe_new" -eq 0 ]; then
+    # the drive was there before: whatever is in it is tried as it is
+    say "your .exe drive could not be finished ($_pe_why).$_pe_more It is tried as it is. If PC programs stop at once, Settings, Installed apps, Reset .exe drive makes a new one."
+    return 0
+  fi
+  say "the .exe drive could not be set up ($_pe_why).$_pe_more"
+  return 1
 }
 
 # .NET programs need Wine Mono (the .NET runtime) in the person's .exe
@@ -727,8 +842,14 @@ run_detail() {
   [ -n "$RUNLOG" ] || return 0
   _rd_n=0
   while [ ! -s "$RUNLOG" ] && [ "$_rd_n" -lt 3 ]; do sleep 0.1; _rd_n=$((_rd_n + 1)); done
-  [ -s "$RUNLOG" ] || return 0
-  grep -v -E '^(fixme|warn|trace)(:|$)' "$RUNLOG" 2>/dev/null | tr -d '\r' | tr -c 'A-Za-z0-9 ._:()/,=+\n-' '?' \
+  file_detail "$RUNLOG"
+}
+
+# file_detail FILE -> the last lines of what the program said in FILE, in plain signs and in the words of this system (the notes
+# that are only for the people who make the engine are left out); nothing when there is nothing
+file_detail() {
+  [ -s "$1" ] || return 0
+  grep -v -E '^(fixme|warn|trace)(:|$)' "$1" 2>/dev/null | tr -d '\r' | tr -c 'A-Za-z0-9 ._:()/,=+\n-' '?' \
     | sed -e 's/[Ww][Ii][Nn][Ee]/engine/g' -e 's/[Ww]indows/PC/g' -e 's/^[?]*//' -e '/^[ ?]*$/d' \
     | tail -n 3 | cut -c1-140 | tr '\n' '|' | sed -e 's/|$//' -e 's/|/ | /g'
 }
@@ -773,7 +894,9 @@ quick_stop() {
         fi
       fi
     else
-      personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" >/dev/null 2>&1 || true
+      _qs_answer=0
+      personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" --extra "Find out why" >/dev/null 2>&1 || _qs_answer=$?
+      [ "$_qs_answer" -ne 4 ] || find_out_why
     fi
   fi
 }
@@ -1073,6 +1196,7 @@ PREPARE=0
 while [ $# -gt 0 ]; do
   case $1 in
     --prepare-exe) PREPARE=1 ;;
+    --reset-exe)  RESETEXE=1 ;;
     --stop-exe)   STOPEXE=1 ;;
     --replace)    REPLACE=1 ;;
     --dry-run)    DRY=1 ;;
@@ -1088,6 +1212,10 @@ while [ $# -gt 0 ]; do
     --uninstall)
       if [ $# -lt 2 ]; then say "--uninstall needs the name of a program (see: personal-os-pc-menu installed)"; exit 2; fi
       UNINSTALL=$2
+      shift ;;
+    --remove-exe-program)
+      if [ $# -lt 2 ]; then say "--remove-exe-program needs the name of a program (see: personal-os-pc-menu installed)"; exit 2; fi
+      REMOVEEXE=$2
       shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift; FILE=${1-}; [ $# -eq 0 ] || shift
@@ -1117,6 +1245,96 @@ if [ "$STOPEXE" -eq 1 ]; then
   exit 5
 fi
 
+if [ "$RESETEXE" -eq 1 ]; then
+  # A .exe drive that does not work (every PC program stops at once) is taken away and made again, the way it was made the first
+  # time. What was installed in it has to be installed again; what the programs saved in the person's own folders is not touched
+  # (a program only sees the folders that it was given). Only the person's own drive, as the folder it is and never through a link,
+  # and only when no PC program runs in it (--replace stops them first).
+  if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+    say "refusing to work on a .exe drive for root. Log in as a normal user and try again."
+    exit 6
+  fi
+  if ! command -v wine >/dev/null 2>&1 || switched_off wine; then
+    say "PC programs are not on. Turn them on in Settings, under Apps (or: sudo personal-os-module on exe)."
+    exit 3
+  fi
+  if ! command -v "$SBX" >/dev/null 2>&1; then
+    say "the sandbox ($SBX) is not installed, so the .exe drive was not made new."
+    exit 3
+  fi
+  if [ -z "${HOME:-}" ]; then say "HOME is not set, so there is no .exe drive."; exit 2; fi
+  _rx=$(wine_drive)
+  case $_rx in
+    */personal-os/wine/default) ;;
+    *) say "refusing to take away $_rx: it is not the usual place of the .exe drive."; exit 2 ;;
+  esac
+  gate_enter
+  if drive_busy; then
+    if [ "$REPLACE" -eq 1 ]; then
+      stop_drive || { gate_leave; say "$(busy_words) They could not be stopped. Restart the computer and try again."; exit 5; }
+    else
+      gate_leave
+      say "$(busy_words) Run this again with --replace to stop them first."
+      exit 5
+    fi
+  fi
+  if [ -L "$_rx" ]; then
+    rm -f -- "$_rx"
+  elif [ -d "$_rx" ]; then
+    # what a program made in the drive can have no rights for writing; the person's own rights are enough to give them back
+    chmod -R u+rwX -- "$_rx" 2>/dev/null || true
+    rm -rf -- "${_rx:?}"
+    if [ -e "$_rx" ]; then
+      gate_leave
+      say "the old .exe drive could not be taken away completely ($_rx)."
+      exit 5
+    fi
+  fi
+  rm -f -- "$_rx.ready" "$_rx.fonts-1" 2>/dev/null || true
+  if ! prepare_exe; then gate_leave; exit 5; fi
+  gate_leave
+  pc_menu_update
+  echo "Your .exe drive is new. What was installed in it is gone and has to be installed again; your documents stay where they are."
+  exit 0
+fi
+
+if [ -n "$REMOVEEXE" ]; then
+  # A program whose own uninstaller does not take it away is taken away without it (see the top of this file). The work is
+  # done by personal-os-pc-menu, on the drive's files; this part makes sure that nothing runs in the drive meanwhile.
+  if [ -n "$FILE" ] || [ -n "$EXTRA" ] || [ -n "$UNINSTALL" ]; then
+    say "--remove-exe-program takes the name of a program and nothing else"
+    exit 2
+  fi
+  if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
+    say "refusing to work on a .exe drive for root. Log in as a normal user and try again."
+    exit 6
+  fi
+  if [ -z "${HOME:-}" ]; then say "HOME is not set, so there is no .exe drive."; exit 2; fi
+  if ! command -v personal-os-pc-menu >/dev/null 2>&1; then
+    say "the program that lists the PC programs (personal-os-pc-menu) is not installed, so nothing was taken away."
+    exit 3
+  fi
+  if [ "$DRY" -eq 1 ]; then
+    echo "personal-os-pc-menu remove $(quote "$REMOVEEXE")"       # a dry run says what would be done, and takes nothing away
+    exit 0
+  fi
+  gate_enter
+  if drive_busy; then
+    if [ "$REPLACE" -eq 1 ]; then
+      stop_drive || { gate_leave; say "$(busy_words) They could not be stopped. Restart the computer and try again."; exit 5; }
+    else
+      gate_leave
+      say "$(busy_words) Run this again with --replace to stop them first."
+      exit 5
+    fi
+  fi
+  personal-os-pc-menu remove "$REMOVEEXE"
+  _code=$?
+  gate_leave
+  pc_menu_update
+  exit "$_code"
+fi
+
 if [ "$PREPARE" -eq 1 ]; then
   if [ "${PERSONAL_OS_TEST_UID:-$(id -u)}" = 0 ]; then
     say "refusing to set up a .exe drive for root. Log in as a normal user and try again."
@@ -1133,7 +1351,13 @@ if [ "$PREPARE" -eq 1 ]; then
   if [ -z "${HOME:-}" ]; then say "HOME is not set, so there is no place for the .exe drive."; exit 2; fi
   gate_enter
   prepare_exe || exit 5
-  echo "Your .exe drive is ready."
+  if drive_complete "$(wine_drive)"; then
+    echo "Your .exe drive is ready."
+  elif drive_busy; then
+    echo "Your .exe drive is in use by a PC program that runs now."
+  else
+    echo "Your .exe drive is there, but it could not be finished (see above)."
+  fi
   exit 0
 fi
 
@@ -1279,7 +1503,7 @@ if [ "$LAYER" = wine ]; then
   export WINEDLLOVERRIDES
   if [ "$NOSANDBOX" -eq 0 ]; then
     gate_enter
-    prepare_exe || stop 5
+    prepare_exe || { WHYBUTTON=1; stop 5; }
     # The drive is taken by a program that is still running. This one is started next to it, in the same sandbox, when the
     # sandbox can take it (personal-os-pc-drive join); when it cannot, say what runs and ask (busy_choice).
     if drive_busy; then

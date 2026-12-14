@@ -1,3 +1,32 @@
+- Fixed: PC programs (.exe files) that stopped at once because the .exe drive
+  was not set up to the end. When the computer was switched off, or the set-up
+  was stopped, while the drive was made for the first time (it happened on a
+  laptop that hung and was switched off with the power button), the drive was
+  left half-made, and every PC program after that stopped with no reason said.
+  Now the drive is looked at before a program starts: one that was not
+  finished is finished first (a minute at most; a window says so and asks you
+  not to switch the computer off), and a set-up that does not end is stopped
+  after 15 minutes and says why (a slow or a full disk is the usual reason)
+  instead of waiting for ever.
+- New: Settings -> Installed apps has a "Reset .exe drive" button. It makes
+  the drive of the PC programs new, for the case that nothing else helps. It
+  asks first, names the PC programs that run (they are stopped) and says what
+  goes (the programs that were installed in the drive, and their settings) and
+  what stays (your documents, in your own folders). From a terminal:
+  open-app --reset-exe.
+- New: when a PC program does not start, the window has a third button, "Find
+  out why". It opens Settings -> Installed apps and runs "Check PC programs"
+  by itself, which says in plain words what is wrong and what to do. "Check PC
+  programs" also says now when the .exe drive was not set up to the end.
+- Fixed: an installer package (.msi) or a batch file (.bat) that is opened
+  with words after its name (for example /qn, to install without questions)
+  did not get the words. Now they get them, as an .exe file already did.
+- Changed: the windows of PC programs that ask for fonts this system does not
+  have (the usual ones of the other makers' systems) now get a font of about
+  the same width that is there. It is done once for each .exe drive. It is
+  meant to stop text from running over its line in such windows, as the size
+  of a download did in the downloader of an office suite. If you do not want
+  it, start open-app with PERSONAL_OS_FONTS=0.
 - Changed: the start is quieter and shows only the name and the picture.
   On a USB stick started on a UEFI computer, the screen no longer turns into
   a black rectangle after you choose "Personal OS": the picture stays until
