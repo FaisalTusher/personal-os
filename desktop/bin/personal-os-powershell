@@ -629,6 +629,8 @@ def render_group(items):
         return "".join(to_text(item) + "\n" for item in items)
     if first.kind in FILE_KINDS and first.view is None:
         return files_table(items)
+    if first.kind == "TestConnectionCommandStatus":
+        return ping_table(items)
     if first.layout == "list" or (first.view is None and len(first.names()) > 4 and first.layout != "table"):
         return list_text(items)
     return generic_table(items)
@@ -2064,10 +2066,20 @@ class Interpreter:
         self.exit_code = None
         self.paren = 0
         self.error_sink = None
+        self.history = []                       # what was typed at the prompt (Get-History); the numbers go on after Clear-History
+        self.history_last = 0
         self.color_on = bool(shell.inherit and sys.stdout.isatty())
         for name, value in (("erroractionpreference", "Continue"), ("progresspreference", "Continue"), ("verbosepreference", "SilentlyContinue"),
                             ("warningpreference", "Continue"), ("confirmpreference", "High"), ("ofs", " ")):
             self.globals.vars[name] = value
+
+    def add_history(self, text, started, ended):
+        """notes a command that was typed at the prompt (for Get-History and Invoke-History); the newest 4096 are kept"""
+        self.history_last += 1
+        self.history.append(Obj("HistoryInfo", [("Id", self.history_last), ("CommandLine", text),
+                                                ("ExecutionStatus", "Completed" if self.ok else "Failed"), ("StartExecutionTime", started),
+                                                ("EndExecutionTime", ended), ("Duration", ended - started)], view=HISTORY_VIEW, text=text))
+        del self.history[:-4096]
 
     # ---- output ---------------------------------------------------------------------------------------------------------------------
     def write(self, text):
@@ -3680,6 +3692,9 @@ class Interpreter:
 
     def run_file(self, real, words, input, emit, console):
         """starts a file the way its kind says (a PC program through open-app, another file with the program that opens it)"""
+        if real.lower().endswith(".ps1"):
+            raise PSError("Script files (.ps1) cannot be run by this prompt yet. Open the file in a text editor (Start-Process file.ps1) to read it; "
+                          "the commands in it can be typed here.", "NotSupported", command=os.path.basename(real))
         io = {"out": self.sh.out, "err": cmd.Capture(), "in": None}
         status = cmd.open_file(self.sh, real, words, io)
         self.exit_status = status
@@ -4583,6 +4598,64 @@ def select_string(c):
         c.put(hits > 0)
 
 
+HISTORY_VIEW = [("Id", "Id", "r"), ("Duration", lambda item: "%.3f" % item.get("Duration").total_seconds(), "r"), ("CommandLine", "CommandLine", "l")]
+PING_VIEW = [("Ping", "Ping", "r"), ("Source", "Source", "l"), ("Address", "Address", "l"), ("Latency(ms)", "Latency", "r"),
+             ("BufferSize(B)", "BufferSize", "r"), ("Status", "Status", "l")]
+
+
+def ping_obj(number, source, destination, address, milliseconds, size, status):
+    return Obj("TestConnectionCommandStatus",
+               [("Ping", number), ("Source", source), ("Destination", destination), ("Address", address), ("DisplayAddress", address),
+                ("Latency", None if milliseconds is None else int(round(milliseconds))), ("BufferSize", size), ("Status", status)],
+               view=PING_VIEW, text="TestConnectionCommandStatus")
+
+
+def ping_table(items):
+    """-> the text of what Test-Connection found: a heading for each computer that was tried, then the table of its pings"""
+    out = []
+    index = 0
+    while index < len(items):
+        target = items[index].get("Destination")
+        end = index
+        while end < len(items) and items[end].get("Destination") == target:
+            end += 1
+        out.append("\n   Destination: %s\n" % target + generic_table(items[index:end], PING_VIEW))
+        index = end
+    return "".join(out)
+
+
+@cmdlet("Test-Connection", "", "TargetName|ComputerName|CN|IPAddress|Destination Count TimeoutSeconds Delay BufferSize Quiet|q:s IPv4:s IPv6:s Repeat:s "
+        "Traceroute:s", "TargetName", summary="Sends pings to another computer (with the ping of this system) and tells what came back.")
+def test_connection(c):
+    a, sh = c.args, c.sh
+    targets = a.texts("TargetName")
+    if not targets:
+        raise PSError("Cannot process command because of one or more missing mandatory parameters: TargetName.", "MissingMandatoryParameter")
+    if a.flag("Repeat") or a.flag("Traceroute"):
+        raise PSError("-Repeat and -Traceroute are not supported here (type ping -t for a ping that goes on).", "NotSupported")
+    count = a.integer("Count") if a.has("Count") else 4
+    if count < 1:
+        raise PSError("Cannot validate argument on parameter 'Count'. The %d argument is less than the minimum allowed range of 1. Supply an "
+                      "argument that is greater than or equal to 1 and then try the command again." % count, "InvalidArgument")
+    timeout = max(1, a.integer("TimeoutSeconds")) if a.has("TimeoutSeconds") else 2
+    size = a.integer("BufferSize") if a.has("BufferSize") else 32
+    for target in targets:
+        c.interp.flush_output()
+        address, replies, problem = cmd.ping_probe(sh, target, count, timeout)
+        if problem is not None:
+            reason = {"name": "Cannot resolve the target name.", "missing": "The ping program of this system is not available.",
+                      "failed": "General failure."}[problem]
+            c.error(PSError("Testing connection to computer '%s' failed: %s" % (target, reason), "TestConnectionException", target=target))
+            if a.flag("Quiet"):
+                c.put(False)
+            continue
+        if a.flag("Quiet"):
+            c.put(any(reply[0] == "Success" for reply in replies))
+            continue
+        for number, (status, source, milliseconds, _) in enumerate(replies, 1):
+            c.put(ping_obj(number, sh.variable("COMPUTERNAME"), target, source, milliseconds, size, status))
+
+
 def process_obj(pid, rss, name):
     return Obj("Process", {"Id": pid, "ProcessName": name, "Name": name, "WS": rss * 1024, "WorkingSet": rss * 1024, "PM": rss * 1024, "CPU": None,
                            "Handles": None, "SI": 1},
@@ -4654,6 +4727,32 @@ def stop_process(c):
             c.error(PSError('Cannot stop process "%s (%d)" because of the following error: Access is denied' % (name, pid), "CloseError", target=pid))
 
 
+def start_window(c, window, words, wait):
+    """Start-Process cmd, powershell or pwsh: a new window of that prompt of this system that begins in the folder of this one (or in
+    -WorkingDirectory); -Wait goes on when that window is closed, and -NoNewWindow runs the prompt in this window. The words that follow are
+    given to the new prompt as they were typed (it reads its drives itself) -> 0 when it was started, 1 when it was not"""
+    sh, a = c.sh, c.args
+    env = cmd.folder_env(sh)
+    if a.has("WorkingDirectory"):
+        place = a.text("WorkingDirectory")
+        if not place:
+            raise PSError("Cannot validate argument on parameter 'WorkingDirectory'. The argument is null or empty. Provide an argument that is not null or "
+                          "empty, and then try the command again.", "InvalidArgument")
+        try:
+            letter, parts, real = sh.drives.resolve(c.interp.tilde(place))
+        except PathNotFound:
+            letter, parts, real = None, None, ""
+        if real == "" or (real is not None and not os.path.isdir(real)):
+            raise PSError("This command cannot be run due to the error: The directory name is invalid.", "InvalidOperation", target=place)
+        env = {cmd.START_FOLDER: sh.drives.show(letter, parts)}
+    if not (wait or a.flag("NoNewWindow")):
+        return 0 if cmd.start_detached(sh, [window, "--window"] + words, extra_env=env) else 1
+    path = shutil.which(cmd.program_of(sh, window), path=sh.env.get("PATH")) or window
+    c.interp.flush_output()
+    cmd.run_native(sh, path, words if a.flag("NoNewWindow") else ["--window"] + words, {"out": sh.out, "err": sh.err, "in": None}, extra_env=env)
+    return 0                        # what the other prompt ended with is its own business: -Wait only goes on when it is closed
+
+
 @cmdlet("Start-Process", "start saps", "FilePath ArgumentList WorkingDirectory Wait:s PassThru:s Verb NoNewWindow:s", "FilePath ArgumentList",
         summary="Starts a program, opens a file, a folder or a web page.")
 def start_process(c):
@@ -4664,10 +4763,10 @@ def start_process(c):
     if not target:
         raise PSError("Cannot bind argument to parameter 'FilePath' because it is %s." % ("an empty string" if target == "" else "null"), "InvalidArgument")
     given = a.get("ArgumentList")
-    words = []
+    typed = []
     for value in flatten_list(unroll(given)):
-        words.extend(sh.tokens(to_text(value)) if isinstance(value, str) else [to_text(value)])
-    words = [cmd.native_argument(sh, word) for word in words]
+        typed.extend(sh.tokens(to_text(value)) if isinstance(value, str) else [to_text(value)])
+    words = [cmd.native_argument(sh, word) for word in typed]
     if not c.should_process("Start-Process", " ".join([target] + words)):
         return
     wait = a.flag("Wait")
@@ -4690,8 +4789,11 @@ def start_process(c):
             else:
                 status = cmd.open_file(sh, entry.real, words, io)
         else:
-            path = cmd.find_program(sh, target)
-            if path:
+            window = cmd.WINDOW_PROGRAMS.get(re.sub(r"\.(exe|com)$", "", target, flags=re.I).lower())
+            path = None if window else cmd.find_program(sh, target)
+            if window:
+                status = start_window(c, window, typed, wait)
+            elif path:
                 if wait:
                     interp.flush_output()
                     status = cmd.run_native(sh, path, words, {"out": sh.out, "err": sh.err, "in": None})
@@ -4706,6 +4808,31 @@ def start_process(c):
     if status != 0 or text:
         raise PSError(text or "The program could not be started.", "InvalidOperation", target=target)
     interp.exit_status = 0
+
+
+@cmdlet("Invoke-Item", "ii", "Path LiteralPath", "Path", summary="Opens a file with the program that opens it, or a folder in the file manager.")
+def invoke_item(c):
+    sh, drives = c.sh, c.sh.drives
+    found = path_args(c)
+    if not found:
+        raise PSError("Cannot process command because of one or more missing mandatory parameters: Path.", "MissingMandatoryParameter")
+    for text, literal in found:
+        try:
+            entries = expand_paths(c.interp, text, literal)
+        except PSError as error:
+            c.error(error)
+            continue
+        for entry in entries:
+            if not c.should_process("Invoke Item", entry.shown(drives)):
+                continue
+            io = {"out": sh.out, "err": cmd.Capture(), "in": None}
+            if entry.is_dir:
+                status = 0 if cmd.start_detached(sh, ["pcmanfm", entry.real or drives.home]) else 1
+            else:
+                status = cmd.open_file(sh, entry.real, [], io)
+            message = io["err"].text().strip()
+            if status != 0 or message:
+                c.error(PSError(message or "The item could not be opened.", "InvalidOperation", target=entry.shown(drives)))
 
 
 @cmdlet("Get-Date", "", "Date Format UFormat Year Month Day Hour Minute Second DisplayHint", "Date", summary="Gets the date and the time.")
@@ -4886,6 +5013,30 @@ def out_host(c):
 @cmdlet("Out-Null", "", "InputObject", summary="Throws away what comes in.")
 def out_null(c):
     return
+
+
+@cmdlet("Tee-Object", "tee", "FilePath|Path LiteralPath Append:s Variable InputObject", "FilePath",
+        summary="Passes what comes in on, and also saves it to a file or to a variable.")
+def tee_object(c):
+    a = c.args
+    items = flatten_list(unroll(a.get("InputObject"))) if a.has("InputObject") else c.items()
+    if not (a.has("FilePath") or a.has("LiteralPath") or a.has("Variable")):
+        raise PSError("Cannot process command because of one or more missing mandatory parameters: FilePath.", "MissingMandatoryParameter")
+    if a.has("Variable"):
+        name = (a.text("Variable") or "").lstrip("$")
+        if not name:
+            raise PSError("Cannot bind argument to parameter 'Variable' because it is an empty string.", "InvalidArgument")
+        c.interp.set_var(name, None if not items else items[0] if len(items) == 1 else list(items))
+    if a.has("FilePath") or a.has("LiteralPath"):
+        place = a.text("LiteralPath") if a.has("LiteralPath") else a.text("FilePath")
+        real = c.interp.writable_path(place or "")
+        try:
+            with open(real, "a" if a.flag("Append") else "w", encoding="utf-8") as handle:
+                handle.write(render(items))
+        except OSError:
+            raise PSError("Could not write to '%s'." % c.interp.full_path(place), "WriteError")
+    for item in items:
+        c.put(item)
 
 
 @cmdlet("Out-String", "", "InputObject Stream:s Width NoNewline:s", summary="Turns what comes in into text, as the screen would show it.")
@@ -5225,6 +5376,65 @@ def invoke_expression(c):
         statements = parse_text(text)
     except ParseError as error:
         raise PSError(error.message, "ParserError")
+    c.interp.run_statements(statements, c.emit_raw)
+
+
+@cmdlet("Get-History", "h history ghy", "Id Count", "Id Count", summary="Gets the commands that were typed at this prompt.")
+def get_history(c):
+    a = c.args
+    ids = [to_int(value) for value in flatten_list(unroll(a.get("Id")))]
+    chosen = [entry for entry in c.interp.history if entry.get("Id") in ids] if ids else list(c.interp.history)
+    if a.has("Count"):
+        number = a.integer("Count")
+        chosen = chosen[-number:] if number > 0 else []
+    for entry in chosen:
+        c.put(entry)
+
+
+@cmdlet("Clear-History", "clhy", "Id Count CommandLine Newest:s", "Id Count", summary="Forgets commands of the history (all of them when nothing is said).")
+def clear_history(c):
+    a, entries = c.args, c.interp.history
+    ids = [to_int(value) for value in flatten_list(unroll(a.get("Id")))]
+    patterns = a.texts("CommandLine")
+    number = max(0, a.integer("Count")) if a.has("Count") else None
+    if patterns:
+        drop = [entry for entry in entries if any(wild(entry.get("CommandLine"), pattern) for pattern in patterns)]
+    elif ids and number is not None:
+        drop = [entry for entry in entries if entry.get("Id") >= ids[0]][:number]
+    elif ids:
+        drop = [entry for entry in entries if entry.get("Id") in ids]
+    elif number is not None:
+        drop = (entries[-number:] if a.flag("Newest") else entries[:number]) if number else []
+    else:
+        drop = list(entries)
+    if drop and c.should_process("Clear-History", "%d commands" % len(drop)):
+        entries[:] = [entry for entry in entries if not any(entry is gone for gone in drop)]
+
+
+@cmdlet("Invoke-History", "r ihy", "Id", "Id", summary="Runs a command of the history again (the last one, one by its number, or the last that begins "
+        "with a text).")
+def invoke_history(c):
+    entries = c.interp.history
+    if not c.args.has("Id"):
+        if not entries:
+            raise PSError("Cannot find a history entry: nothing was typed at this prompt yet.", "InvalidOperation")
+        chosen = entries[-1]
+    else:
+        wanted = to_text(c.args.get("Id")).strip()
+        if re.fullmatch(r"-?\d+", wanted):
+            hit = [entry for entry in entries if entry.get("Id") == int(wanted)]
+        else:
+            hit = [entry for entry in entries if entry.get("CommandLine").lower().startswith(wanted.lower())][-1:]
+        if not hit:
+            raise PSError("Cannot find a history entry that matches the identifier '%s'." % wanted, "InvalidOperation")
+        chosen = hit[0]
+    line = chosen.get("CommandLine")
+    try:
+        statements = parse_text(line)
+    except ParseError as error:
+        raise PSError(error.message, "ParserError")
+    c.interp.flush_output()
+    c.interp.write(line + "\n")
     c.interp.run_statements(statements, c.emit_raw)
 
 
@@ -5680,7 +5890,9 @@ def main(argv):
             sys.stdout.write(interrupted_text())
             continue
         if text.strip():
+            started = datetime.datetime.now()
             interp.execute(text, console=True)
+            interp.add_history(text, started, datetime.datetime.now())
         sys.stdout.flush()
     if interp.exit_code is not None:
         return interp.exit_code

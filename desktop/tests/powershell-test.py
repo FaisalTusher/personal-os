@@ -14,6 +14,7 @@ numbers that no system can have: nothing real is ever named or ended). A window 
 with a made-up terminal program.
 """
 import atexit
+import datetime
 import importlib.machinery
 import importlib.util
 import json
@@ -81,9 +82,12 @@ for _folder, _names, _files in os.walk(TMP):
 LINES = """#!/bin/sh
 echo "$(basename "$0") $*" >> "%s"
 """ % CALLS
-for _name in ("systemctl", "loginctl", "xdg-open", "pcmanfm", "open-app", "personal-os-tasks", "personal-os-settings", "nano", "foot",
-              "personal-os-cmd"):
+for _name in ("systemctl", "loginctl", "xdg-open", "pcmanfm", "open-app", "personal-os-tasks", "personal-os-settings", "nano", "foot"):
     put(os.path.join(BIN, _name), LINES, 0o755)
+FOLDERS = os.path.join(TMP, "folders")
+for _name in ("personal-os-cmd", "personal-os-powershell"):          # the windows of this system: they also write the folder that they are told to begin in
+    put(os.path.join(BIN, _name), "#!/bin/sh\nprintf '%%s %%s\\n' \"$(basename \"$0\")\" \"$*\" >> \"%s\"\n"
+        "printf '%%s: %%s\\n' \"$(basename \"$0\")\" \"$PERSONAL_OS_START_FOLDER\" >> \"%s\"\nexit \"${WINDOW_EXIT:-0}\"\n" % (CALLS, FOLDERS), 0o755)
 put(os.path.join(BIN, "ip"), """#!/bin/sh
 if [ "$2" = addr ]; then cat "%s/ip-addr.json"; else cat "%s/ip-route.json"; fi
 """ % (TMP, TMP), 0o755)
@@ -1471,10 +1475,26 @@ says("find-text-context-is-not-here", "Select-String line Documents\\report.txt 
 # ---------------------------------------------------------------------------------------------------------------------------------------
 SP = SLEEPER.pid
 INIT, BROWSER = FAKE_INIT, FAKE_BROWSER
+
+
+def process_tables(sp, init=INIT, browser=BROWSER):
+    """-> the text of Get-Process, of Get-Process sleep and of Get-Process | Select-Object Name, Id for the three made-up programs: the column of
+    the numbers is as wide as the widest number, and the number of the test's own sleep has as many digits as the system gave it"""
+    width = max(2, len(str(init)), len(str(sp)), len(str(browser)))
+    one = max(2, len(str(sp)))
+    everything = table(" WS(K) " + "Id".rjust(width) + " ProcessName", " ----- " + "--".rjust(width) + " -----------",
+                       " 9,000 " + str(init).rjust(width) + " systemd", "   800 " + str(sp).rjust(width) + " sleep",
+                       "12,345 " + str(browser).rjust(width) + " browser")
+    alone = table("WS(K) " + "Id".rjust(one) + " ProcessName", "----- " + "--".rjust(one) + " -----------", "  800 " + str(sp).rjust(one) + " sleep")
+    names = table("Name".ljust(7) + " " + "Id".rjust(width), "----".ljust(7) + " " + "--".rjust(width), "systemd".ljust(7) + " " + str(init).rjust(width),
+                  "sleep".ljust(7) + " " + str(sp).rjust(width), "browser".ljust(7) + " " + str(browser).rjust(width))
+    return everything, alone, names
+
+
+PROCESS_TABLE, PROCESS_ALONE, PROCESS_NAMES = process_tables(SP)
 cases("process", [
-    ("table", "Get-Process", table(" WS(K)      Id ProcessName", " -----      -- -----------", " 9,000 %d systemd" % INIT, "   800   %d sleep" % SP,
-                                   "12,345 %d browser" % BROWSER)),
-    ("one-by-name", "Get-Process sleep", table("WS(K)    Id ProcessName", "-----    -- -----------", "  800 %d sleep" % SP)),
+    ("table", "Get-Process", PROCESS_TABLE),
+    ("one-by-name", "Get-Process sleep", PROCESS_ALONE),
     ("count", "(Get-Process).Count", "3\n"),
     ("alias-gps", "gps sleep | ForEach-Object Name", "sleep\n"),
     ("alias-ps", "ps sleep | ForEach-Object Name", "sleep\n"),
@@ -1491,7 +1511,7 @@ cases("process", [
     ("memory-in-bytes", "(Get-Process browser).WS", "%d\n" % (12345 * 1024)),
     ("working-set", "(Get-Process browser).WorkingSet", "%d\n" % (12345 * 1024)),
     ("process-name", "(Get-Process browser).ProcessName", "browser\n"),
-    ("select", "Get-Process | Select-Object Name, Id", table("Name         Id", "----         --", "systemd %d" % INIT, "sleep     %d" % SP, "browser %d" % BROWSER)),
+    ("select", "Get-Process | Select-Object Name, Id", PROCESS_NAMES),
     ("format-list", "Get-Process browser | Format-List Name, Id", "\nName : browser\nId   : %d\n\n" % BROWSER),
     ("text-of-one", "(Get-Process browser).ToString()", "System.Diagnostics.Process (browser)\n"),
     ("type-of-one", "(Get-Process browser).GetType().Name", "Process\n"),
@@ -2628,9 +2648,10 @@ check("source-can-be-run", True, os.access(PROGRAM, os.X_OK))
 check("source-is-ascii", True, all(ord(character) < 128 for character in SOURCE))
 check("source-is-large", True, SOURCE.count("\n") > 4000)
 # nothing is run through a shell, nothing is made up and run as code, no other program is built from text
-for _text in ("shell=True", "os.system", "subprocess", "popen", "Popen", "__import__", "ctypes", "pickle", "marshal", "os.spawn", "os.fork", "pty.",
+for _text in ("shell=True", "os.system", "subprocess", "popen", "Popen", "__import__", "ctypes", "pickle", "marshal", "os.spawn", "os.fork",
               "socket", "urllib", "http.client", "ftplib", "smtplib", "telnetlib", "pkexec", "sudo", "setuid", "chmod", "rm -rf"):
     lacks("source-has-no-%s" % _text.strip(".").replace(" ", "-"), SOURCE, _text)
+check("source-has-no-pty", None, re.search(r"(?<![A-Za-z])pty\.", SOURCE))          # the module; the word "empty." is not it
 for _name in ("eval", "exec", "compile"):
     check("source-has-no-bare-%s" % _name, None, re.search(r"(?<![A-Za-z_.])%s\(" % _name, SOURCE))
 check("source-starts-a-program-only-through-the-prompt-code", 1, SOURCE.count("os.exec"))
@@ -2744,6 +2765,452 @@ says("env-the-prompt-stays-where-it-was-after-cd-env", "cd Env:; (Get-Location).
 check("env-the-six-made-up-ones-have-values", [], [name for name in ("USERNAME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME", "OS")
                                                    if not run("(Get-Item Env:%s).Value" % name)[0].strip()])
 check("env-is-not-a-drive-of-the-list-of-drives", False, any("Env" in line.split()[:1] for line in run("Get-PSDrive")[0].splitlines()))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# found with a real window: Start-Process of cmd, powershell and pwsh; Invoke-Item (ii), Test-Connection, the history, Tee-Object, script files
+# ---------------------------------------------------------------------------------------------------------------------------------------
+def wait_folders(count, seconds=5.0):
+    """-> the lines that the made-up windows wrote about the folder they were told to begin in, once there are at least this many"""
+    until = time.time() + seconds
+    while len(folder_lines()) < count and time.time() < until:
+        time.sleep(0.02)
+    return folder_lines()
+
+
+def folder_lines():
+    try:
+        with open(FOLDERS, encoding="utf-8") as handle:
+            return handle.read().splitlines()
+    except OSError:
+        return []
+
+
+def forget_folders():
+    try:
+        os.remove(FOLDERS)
+    except OSError:
+        pass
+
+
+def window(name, line, program, words="", folder=None, out="", err=""):
+    """a new window of a program of this system is started by the line: the call, and the folder that it is told to begin in"""
+    forget_folders()
+    expected = program + " --window" + words
+    start(name, line, [expected], out=out, err=err)
+    if folder is not None:
+        check(name + "-folder", [program + ": " + folder], wait_folders(1))
+
+
+HOMEFOLDER = "C:\\Users\\tester"
+window("window-powershell", "Start-Process powershell", "personal-os-powershell", folder=HOMEFOLDER)
+window("window-powershell-capital-letters", "Start-Process PowerShell", "personal-os-powershell", folder=HOMEFOLDER)
+window("window-powershell-exe", "Start-Process powershell.exe", "personal-os-powershell", folder=HOMEFOLDER)
+window("window-powershell-exe-in-capitals", "Start-Process POWERSHELL.EXE", "personal-os-powershell", folder=HOMEFOLDER)
+window("window-pwsh", "Start-Process pwsh", "personal-os-powershell", folder=HOMEFOLDER)
+window("window-pwsh-exe", "Start-Process pwsh.exe", "personal-os-powershell", folder=HOMEFOLDER)
+window("window-cmd", "Start-Process cmd", "personal-os-cmd", folder=HOMEFOLDER)
+window("window-cmd-exe", "Start-Process cmd.exe", "personal-os-cmd", folder=HOMEFOLDER)
+window("window-cmd-in-capitals", "Start-Process CMD", "personal-os-cmd", folder=HOMEFOLDER)
+window("window-with-the-short-name-start", "start powershell", "personal-os-powershell", folder=HOMEFOLDER)
+window("window-with-the-short-name-saps", "saps cmd", "personal-os-cmd", folder=HOMEFOLDER)
+window("window-in-quotes", "Start-Process 'powershell'", "personal-os-powershell", folder=HOMEFOLDER)
+window("window-with-the-parameter-name", "Start-Process -FilePath cmd", "personal-os-cmd", folder=HOMEFOLDER)
+window("window-with-words", "Start-Process powershell -ArgumentList '-NoExit', '-Command', 'Get-Date'", "personal-os-powershell",
+       " -NoExit -Command Get-Date", folder=HOMEFOLDER)
+window("window-with-words-in-one-text", "Start-Process cmd -ArgumentList '/k dir'", "personal-os-cmd", " /k dir", folder=HOMEFOLDER)
+window("window-words-keep-the-drives-of-the-prompt", "Start-Process cmd -ArgumentList '/k cd C:\\Users\\tester\\Documents'", "personal-os-cmd",
+       " /k cd C:\\Users\\tester\\Documents", folder=HOMEFOLDER)
+window("window-words-for-powershell-keep-the-drives-of-the-prompt",
+       "Start-Process powershell -ArgumentList '-Command', 'Get-ChildItem C:\\Users\\tester\\Documents'", "personal-os-powershell",
+       " -Command Get-ChildItem C:\\Users\\tester\\Documents", folder=HOMEFOLDER)
+window("window-begins-in-the-folder-of-this-prompt", "cd Documents; Start-Process powershell", "personal-os-powershell",
+       folder=HOMEFOLDER + "\\Documents")
+window("window-cmd-begins-in-the-folder-of-this-prompt", "cd Downloads; Start-Process cmd", "personal-os-cmd", folder=HOMEFOLDER + "\\Downloads")
+window("window-begins-in-the-folder-on-another-drive", "cd D:\\; start powershell", "personal-os-powershell", folder="D:\\")
+window("window-begins-in-a-made-up-folder", "cd C:\\Users; start cmd", "personal-os-cmd", folder="C:\\Users")
+window("window-working-directory", "Start-Process cmd -WorkingDirectory Downloads", "personal-os-cmd", folder=HOMEFOLDER + "\\Downloads")
+window("window-working-directory-in-full", "Start-Process powershell -WorkingDirectory C:\\Users\\tester\\Documents", "personal-os-powershell",
+       folder=HOMEFOLDER + "\\Documents")
+window("window-working-directory-on-the-stick", "Start-Process powershell -WorkingDirectory D:\\", "personal-os-powershell", folder="D:\\")
+window("window-working-directory-with-the-home-sign", "Start-Process cmd -WorkingDirectory ~\\Documents", "personal-os-cmd", folder=HOMEFOLDER + "\\Documents")
+window("window-working-directory-wins-over-the-folder-of-the-prompt", "cd Documents; Start-Process cmd -WorkingDirectory ..\\Downloads", "personal-os-cmd",
+       folder=HOMEFOLDER + "\\Downloads")
+window("window-working-directory-is-found-from-the-folder-of-the-prompt", "cd Documents; Start-Process cmd -WorkingDirectory ..", "personal-os-cmd",
+       folder=HOMEFOLDER)
+window("window-working-directory-the-root-of-the-made-up-drive", "Start-Process cmd -WorkingDirectory C:\\Users\\tester\\..\\..\\..\\..", "personal-os-cmd", folder="C:\\")
+for _name, _line, _message in (
+        ("missing", "Start-Process cmd -WorkingDirectory Nothing", "This command cannot be run due to the error: The directory name is invalid."),
+        ("a-file", "Start-Process cmd -WorkingDirectory Documents\\report.txt", "This command cannot be run due to the error: The directory name is invalid."),
+        ("no-drive", "Start-Process cmd -WorkingDirectory Q:\\", "This command cannot be run due to the error: The directory name is invalid."),
+        ("empty", "Start-Process cmd -WorkingDirectory ''", "Cannot validate argument on parameter 'WorkingDirectory'. The argument is null or empty. Provide an "
+                                                           "argument that is not null or empty, and then try the command again."),
+        ("null", "Start-Process cmd -WorkingDirectory $null", "Cannot validate argument on parameter 'WorkingDirectory'. The argument is null or empty. Provide an "
+                                                             "argument that is not null or empty, and then try the command again.")):
+    forget_calls()
+    says("window-working-directory-%s" % _name, _line, out="", err="Start-Process: %s\n" % _message, ok=False)
+    time.sleep(0.15)
+    check("window-working-directory-%s-starts-nothing" % _name, [], calls())
+start("window-what-if", "Start-Process powershell -WhatIf", [], out='What if: Performing the operation "Start-Process" on target "powershell".\n')
+start("window-what-if-with-words", "Start-Process cmd -ArgumentList '/k dir' -WhatIf", [],
+      out='What if: Performing the operation "Start-Process" on target "cmd /k dir".\n')
+window("window-wait", "Start-Process cmd -Wait", "personal-os-cmd", folder=HOMEFOLDER)
+check("window-wait-works", True, run("Start-Process cmd -Wait")[2])
+_w = new_interp()
+_w.sh.env["WINDOW_EXIT"] = "3"
+says("window-wait-what-the-window-ended-with-is-not-an-error", "Start-Process cmd -Wait", out="", err="", ok=True, interp=_w)
+says("window-no-new-window-what-it-ended-with-is-not-an-error", "Start-Process powershell -NoNewWindow", out="", err="", ok=True, interp=_w)
+says("window-without-waiting-is-not-told-what-it-ends-with", "Start-Process powershell", out="", err="", ok=True, interp=_w)
+time.sleep(0.2)
+window("window-wait-with-words", "Start-Process powershell -Wait -ArgumentList '-Command', '1'", "personal-os-powershell", " -Command 1", folder=HOMEFOLDER)
+forget_folders()
+start("window-no-new-window", "Start-Process powershell -NoNewWindow -ArgumentList '-Command', '1'", ["personal-os-powershell -Command 1"])
+check("window-no-new-window-folder", ["personal-os-powershell: " + HOMEFOLDER], wait_folders(1))
+forget_folders()
+start("window-no-new-window-in-a-folder", "cd Documents; Start-Process cmd -NoNewWindow", ["personal-os-cmd"])
+check("window-no-new-window-in-a-folder-folder", ["personal-os-cmd: " + HOMEFOLDER + "\\Documents"], wait_folders(1))
+# a file or a folder of that name in the folder of the prompt wins (as in the Command Prompt)
+put(os.path.join(USB2, "powershell"), "not a program\n")
+start("window-a-file-of-that-name-wins", "cd E:\\; Start-Process powershell", ["xdg-open " + os.path.join(USB2, "powershell")])
+os.remove(os.path.join(USB2, "powershell"))
+os.makedirs(os.path.join(USB2, "cmd"), exist_ok=True)
+start("window-a-folder-of-that-name-wins", "cd E:\\; Start-Process cmd", ["pcmanfm " + os.path.join(USB2, "cmd")])
+os.rmdir(os.path.join(USB2, "cmd"))
+start("window-no-file-then-the-window-again", "cd E:\\; Start-Process cmd", ["personal-os-cmd --window"])
+# the programs that were named in another way are not windows
+start("window-a-name-with-a-path-is-not-a-window", "Start-Process .\\cmd", [], out="", err=None)
+start("window-other-programs-are-as-before", "Start-Process nano", ["nano"])
+
+# ---- Invoke-Item (ii)
+DOCS = os.path.join(HOME, "Documents")
+start("invoke-item-a-folder", "Invoke-Item Documents", ["pcmanfm " + DOCS])
+start("invoke-item-short-name", "ii Documents", ["pcmanfm " + DOCS])
+start("invoke-item-a-text-file", "ii Documents\\report.txt", ["xdg-open " + os.path.join(DOCS, "report.txt")])
+start("invoke-item-a-pdf", "ii Downloads\\paper.pdf", ["xdg-open " + os.path.join(DOWNLOADS, "paper.pdf")])
+start("invoke-item-a-pc-program", "ii Downloads\\setup.exe", ["open-app " + os.path.join(DOWNLOADS, "setup.exe")])
+start("invoke-item-a-pc-installer", "Invoke-Item Downloads\\installer.msi", ["open-app " + os.path.join(DOWNLOADS, "installer.msi")])
+start("invoke-item-the-current-folder", "cd Documents; ii .", ["pcmanfm " + DOCS])
+start("invoke-item-the-current-folder-by-its-name", "cd Documents; ii", [], err="Invoke-Item: Cannot process command because of one or more "
+      "missing mandatory parameters: Path.\n", out="")
+start("invoke-item-a-made-up-folder-opens-the-home-folder", "cd C:\\Users; ii .", ["pcmanfm " + HOME])
+start("invoke-item-the-whole-path", "ii C:\\Users\\tester\\Documents\\report.txt", ["xdg-open " + os.path.join(DOCS, "report.txt")])
+start("invoke-item-on-the-stick", "ii D:\\stick.txt", ["xdg-open " + os.path.join(USB1, "stick.txt")])
+start("invoke-item-literal-path", "ii -LiteralPath 'My Files'", ["pcmanfm " + os.path.join(HOME, "My Files")])
+start("invoke-item-by-the-parameter-name", "ii -Path Documents", ["pcmanfm " + DOCS])
+start("invoke-item-from-the-pipeline", "Get-Item Documents\\report.txt | Invoke-Item", ["xdg-open " + os.path.join(DOCS, "report.txt")])
+start("invoke-item-a-folder-from-the-pipeline", "Get-Item Documents | ii", ["pcmanfm " + DOCS])
+start("invoke-item-a-path-of-text-from-the-pipeline", "'Documents\\report.txt' | ii", ["xdg-open " + os.path.join(DOCS, "report.txt")])
+start("invoke-item-what-if", "ii Documents -WhatIf", [], out='What if: Performing the operation "Invoke Item" on target "C:\\Users\\tester\\Documents".\n')
+start("invoke-item-missing", "ii nothere", [], out="", err="Invoke-Item: Cannot find path 'C:\\Users\\tester\\nothere' because it does not exist.\n")
+says("invoke-item-missing-is-not-ok", "ii nothere", ok=False)
+start("invoke-item-nothing", "Invoke-Item", [], out="", err="Invoke-Item: Cannot process command because of one or more missing mandatory parameters: Path.\n")
+start("invoke-item-two-names-one-missing", "ii nothere, Documents", ["pcmanfm " + DOCS], out="",
+      err="Invoke-Item: Cannot find path 'C:\\Users\\tester\\nothere' because it does not exist.\n")
+
+# ---- Test-Connection
+put(os.path.join(BIN, "ping"), """#!/bin/sh
+echo "ping $*" >> "%s"
+n=$4
+upto() { m=$1; [ "$n" -lt "$m" ] && m=$n; echo "$m"; }
+case "$*" in
+  *three.example*)
+    echo "PING three.example (10.0.0.3) 56(84) bytes of data."
+    i=1; last=$(upto 3)
+    while [ "$i" -le "$last" ]; do
+      case $i in 1) t=12.4;; 2) t=11.6;; *) t=0.91;; esac
+      echo "64 bytes from 10.0.0.3: icmp_seq=$i ttl=64 time=$t ms"
+      i=$((i + 1))
+    done
+    ;;
+  *lost.example*)
+    echo "PING lost.example (10.0.0.9) 56(84) bytes of data."
+    i=1; last=$(upto 2)
+    while [ "$i" -le "$last" ]; do echo "no answer yet for icmp_seq=$i"; i=$((i + 1)); done
+    ;;
+  *down.example*)
+    echo "PING down.example (10.0.0.8) 56(84) bytes of data."
+    echo "From 10.0.0.1 icmp_seq=1 Destination Host Unreachable"
+    ;;
+  *mixed.example*)
+    echo "PING mixed.example (10.0.0.7) 56(84) bytes of data."
+    echo "64 bytes from 10.0.0.7: icmp_seq=1 ttl=64 time=5.0 ms"
+    [ "$n" -ge 2 ] && echo "no answer yet for icmp_seq=2"
+    ;;
+  *nohost.example*)
+    echo "ping: nohost.example: Name or service not known" >&2
+    exit 2
+    ;;
+  *broken.example*)
+    echo "ping: socket: Operation not permitted" >&2
+    exit 2
+    ;;
+  *)
+    echo "PING good.example (93.184.216.34) 56(84) bytes of data."
+    echo "64 bytes from 93.184.216.34: icmp_seq=1 ttl=56 time=12.4 ms"
+    ;;
+esac
+""" % CALLS, 0o755)
+HOSTNAME = INTERP.sh.variable("COMPUTERNAME")
+forget_calls()
+_got = run("Test-Connection three.example -Count 3")
+check("tc-no-errors", "", _got[1])
+_lines = _got[0].split("\n")
+check("tc-the-heading", ["", "   Destination: three.example", ""], _lines[:3])
+check("tc-the-header-line", ["Ping", "Source", "Address", "Latency(ms)", "BufferSize(B)", "Status"], _lines[3].split())
+check("tc-the-header-rule", True, set(_lines[4].replace(" ", "")) == {"-"})
+check("tc-the-rows", [["1", HOSTNAME, "10.0.0.3", "12", "32", "Success"], ["2", HOSTNAME, "10.0.0.3", "12", "32", "Success"],
+                      ["3", HOSTNAME, "10.0.0.3", "1", "32", "Success"]], [line.split() for line in _lines[5:8]])
+check("tc-ends-with-a-blank-line", ["", ""], _lines[8:])
+check("tc-the-call", ["ping -n -O -c 3 -W 2 three.example"], program_calls("ping -n -O -c 3 -W 2 three.example"))
+says("tc-count", "(Test-Connection three.example -Count 3).Count", out="3\n", err="")
+says("tc-default-count-is-four", "(Test-Connection three.example).Count", out="3\n")
+forget_calls()
+says("tc-default-count-in-the-call", "Test-Connection three.example | Out-Null", out="", err="")
+check("tc-default-count-in-the-call-is-four", ["ping -n -O -c 4 -W 2 three.example"], program_calls("ping -n -O -c 4 -W 2 three.example"))
+says("tc-latencies", "(Test-Connection three.example -Count 3 | ForEach-Object { $_.Latency }) -join ','", out="12,12,1\n")
+says("tc-pings", "(Test-Connection three.example -Count 3 | ForEach-Object { $_.Ping }) -join ','", out="1,2,3\n")
+says("tc-status", "(Test-Connection three.example -Count 3 | ForEach-Object { $_.Status }) -join ','", out="Success,Success,Success\n")
+says("tc-address", "(Test-Connection three.example -Count 1).Address", out="10.0.0.3\n")
+says("tc-destination", "(Test-Connection three.example -Count 1).Destination", out="three.example\n")
+says("tc-source", "(Test-Connection three.example -Count 1).Source -eq $env:COMPUTERNAME", out="True\n")
+says("tc-buffer-size", "(Test-Connection three.example -Count 1).BufferSize", out="32\n")
+says("tc-buffer-size-given", "(Test-Connection three.example -Count 1 -BufferSize 64).BufferSize", out="64\n")
+says("tc-the-kind", "(Test-Connection three.example -Count 1).GetType().Name", out="TestConnectionCommandStatus\n")
+says("tc-computer-name-is-the-same-as-target-name", "(Test-Connection -ComputerName three.example -Count 1).Destination", out="three.example\n")
+says("tc-cn", "(Test-Connection -CN three.example -Count 1).Destination", out="three.example\n")
+says("tc-target-name-by-name", "(Test-Connection -TargetName three.example -Count 1).Destination", out="three.example\n")
+says("tc-ip-address-name", "(Test-Connection -IPAddress three.example -Count 1).Destination", out="three.example\n")
+says("tc-the-count-can-be-cut-short", "(Test-Connection three.example -Cou 2).Count", out="2\n")
+forget_calls()
+says("tc-timeout", "Test-Connection three.example -Count 1 -TimeoutSeconds 7 | Out-Null", out="", err="")
+check("tc-timeout-in-the-call", ["ping -n -O -c 1 -W 7 three.example"], program_calls("ping -n -O -c 1 -W 7 three.example"))
+forget_calls()
+says("tc-ipv4-is-accepted", "Test-Connection three.example -Count 1 -IPv4 | Out-Null", out="", err="")
+check("tc-ipv4-is-accepted-and-pings", ["ping -n -O -c 1 -W 2 three.example"], program_calls("ping -n -O -c 1 -W 2 three.example"))
+says("tc-quiet-good", "Test-Connection three.example -Count 3 -Quiet", out="True\n", err="")
+says("tc-quiet-short-name", "Test-Connection three.example -Count 3 -q", out="True\n", err="")
+says("tc-quiet-lost", "Test-Connection lost.example -Count 2 -Quiet", out="False\n", err="")
+says("tc-quiet-down", "Test-Connection down.example -Count 1 -Quiet", out="False\n", err="")
+says("tc-quiet-mixed", "Test-Connection mixed.example -Count 2 -Quiet", out="True\n", err="")
+says("tc-quiet-in-an-if", "if (Test-Connection three.example -Count 1 -Quiet) { 'up' } else { 'down' }", out="up\n")
+says("tc-quiet-in-an-if-down", "if (Test-Connection lost.example -Count 1 -Quiet) { 'up' } else { 'down' }", out="down\n")
+says("tc-lost-statuses", "(Test-Connection lost.example -Count 2 | ForEach-Object { $_.Status }) -join ','", out="TimedOut,TimedOut\n")
+says("tc-lost-has-no-latency", "(Test-Connection lost.example -Count 1).Latency -eq $null", out="True\n")
+says("tc-lost-address-is-the-one-that-was-named", "(Test-Connection lost.example -Count 1).Address", out="10.0.0.9\n")
+says("tc-down-status", "(Test-Connection down.example -Count 1).Status", out="DestinationHostUnreachable\n")
+says("tc-down-address-is-the-one-that-answered", "(Test-Connection down.example -Count 1).Address", out="10.0.0.1\n")
+says("tc-mixed-statuses", "(Test-Connection mixed.example -Count 2 | ForEach-Object { $_.Status }) -join ','", out="Success,TimedOut\n")
+_lost = run("Test-Connection lost.example -Count 1")[0].split("\n")
+check("tc-lost-table-row", ["1", HOSTNAME, "10.0.0.9", "32", "TimedOut"], _lost[5].split())
+says("tc-unknown-name", "Test-Connection nohost.example -Count 1", out="",
+     err="Test-Connection: Testing connection to computer 'nohost.example' failed: Cannot resolve the target name.\n", ok=False)
+says("tc-unknown-name-quiet", "Test-Connection nohost.example -Count 1 -Quiet", out="False\n",
+     err="Test-Connection: Testing connection to computer 'nohost.example' failed: Cannot resolve the target name.\n", ok=False)
+says("tc-a-name-that-cannot-be-one", "Test-Connection 'a b'", out="", err="Test-Connection: Testing connection to computer 'a b' failed: Cannot resolve the target name.\n", ok=False)
+says("tc-a-name-that-is-an-option", "Test-Connection '-c'", out="", err="Test-Connection: Testing connection to computer '-c' failed: Cannot resolve the target name.\n", ok=False)
+says("tc-general-failure", "Test-Connection broken.example -Count 1", out="", err="Test-Connection: Testing connection to computer 'broken.example' failed: General failure.\n", ok=False)
+_nope = new_interp()
+_nope.sh.env["PATH"] = os.path.join(TMP, "no-such-folder")
+says("tc-no-ping-program", "Test-Connection three.example -Count 1", out="",
+     err="Test-Connection: Testing connection to computer 'three.example' failed: The ping program of this system is not available.\n", ok=False, interp=_nope)
+says("tc-the-fault-is-not-final", "Test-Connection nohost.example, three.example -Count 1 | ForEach-Object { $_.Destination }", out="three.example\n",
+     err="Test-Connection: Testing connection to computer 'nohost.example' failed: Cannot resolve the target name.\n")
+_two = run("Test-Connection three.example, lost.example -Count 1")[0]
+contains("tc-two-computers-the-first-heading", _two, "\n   Destination: three.example\n\nPing")
+contains("tc-two-computers-the-second-heading", _two, "\n   Destination: lost.example\n\nPing")
+says("tc-two-computers-in-order", "(Test-Connection three.example, lost.example -Count 1 | ForEach-Object { $_.Destination }) -join ','", out="three.example,lost.example\n")
+says("tc-quiet-for-two", "Test-Connection three.example, lost.example -Count 1 -Quiet", out="True\nFalse\n")
+says("tc-nothing", "Test-Connection", out="", err="Test-Connection: Cannot process command because of one or more missing mandatory parameters: TargetName.\n", ok=False)
+says("tc-count-zero", "Test-Connection three.example -Count 0", out="",
+     err="Test-Connection: Cannot validate argument on parameter 'Count'. The 0 argument is less than the minimum allowed range of 1. Supply an argument "
+         "that is greater than or equal to 1 and then try the command again.\n", ok=False)
+says("tc-traceroute-is-said-not-to-work", "Test-Connection three.example -Traceroute", out="",
+     err="Test-Connection: -Repeat and -Traceroute are not supported here (type ping -t for a ping that goes on).\n", ok=False)
+says("tc-repeat-is-said-not-to-work", "Test-Connection three.example -Repeat", out="",
+     err="Test-Connection: -Repeat and -Traceroute are not supported here (type ping -t for a ping that goes on).\n", ok=False)
+says("tc-select-object", "Test-Connection three.example -Count 3 | Select-Object -First 1 -ExpandProperty Latency", out="12\n")
+says("tc-measure", "(Test-Connection three.example -Count 3 | Measure-Object -Property Latency -Sum).Sum", out="25\n")
+says("tc-format-table-by-name", "Test-Connection three.example -Count 1 | Format-Table Ping, Address, Status",
+     out=table("Ping Address  Status", "---- -------  ------", "   1 10.0.0.3 Success").replace("Ping Address  Status", "Ping Address  Status"))
+says("tc-format-list", "Test-Connection three.example -Count 1 | Format-List Address, Latency", out=L("", "Address : 10.0.0.3", "Latency : 12", ""))
+says("tc-where-object", "(Test-Connection mixed.example -Count 2 | Where-Object { $_.Status -eq 'Success' }).Count", out="1\n")
+says("tc-short-case", "test-connection three.example -count 1 -quiet", out="True\n")
+
+# ---- the history of the prompt
+T0 = datetime.datetime(2024, 3, 5, 14, 7, 0)
+HIS = new_interp()
+HIS.ok = True
+HIS.add_history("Get-Process", T0, T0 + datetime.timedelta(milliseconds=45))
+HIS.ok = False
+HIS.add_history("1 + 1", T0, T0 + datetime.timedelta(seconds=2, milliseconds=500))
+HIS.ok = True
+HIS.add_history("Get-ChildItem C:\\Users", T0 + datetime.timedelta(seconds=5), T0 + datetime.timedelta(seconds=5, milliseconds=2))
+_listing = run("Get-History", interp=HIS)[0].split("\n")
+check("history-the-header", ["Id", "Duration", "CommandLine"], _listing[1].split())
+check("history-the-rule", True, set(_listing[2].replace(" ", "")) == {"-"})
+check("history-the-rows", [["1", "0.045", "Get-Process"], ["2", "2.500", "1", "+", "1"], ["3", "0.002", "Get-ChildItem", "C:\\Users"]],
+      [line.split() for line in _listing[3:6]])
+check("history-the-rows-end-with-a-blank-line", ["", ""], _listing[6:])
+check("history-the-columns-line-up", 1, len({line.index("Get-Process") if "Get-Process" in line else None for line in _listing[3:4]}))
+says("history-short-name-h", "(h).Count", out="3\n", interp=HIS)
+says("history-short-name-history", "(history).Count", out="3\n", interp=HIS)
+says("history-short-name-ghy", "(ghy).Count", out="3\n", interp=HIS)
+says("history-count", "(Get-History).Count", out="3\n", interp=HIS)
+says("history-the-last-two", "(Get-History -Count 2 | ForEach-Object { $_.Id }) -join ','", out="2,3\n", interp=HIS)
+says("history-count-by-place", "(Get-History -Id 1 | ForEach-Object { $_.CommandLine })", out="Get-Process\n", interp=HIS)
+says("history-by-number-list", "(Get-History 1, 3 | ForEach-Object { $_.Id }) -join ','", out="1,3\n", interp=HIS)
+says("history-by-number-that-is-not-there", "(Get-History -Id 9).Count", out="0\n", err="", interp=HIS)
+says("history-count-zero", "(Get-History -Count 0).Count", out="0\n", interp=HIS)
+says("history-count-more-than-there-is", "(Get-History -Count 99).Count", out="3\n", interp=HIS)
+says("history-command-line", "(Get-History -Id 2).CommandLine", out="1 + 1\n", interp=HIS)
+says("history-status-completed", "(Get-History -Id 1).ExecutionStatus", out="Completed\n", interp=HIS)
+says("history-status-failed", "(Get-History -Id 2).ExecutionStatus", out="Failed\n", interp=HIS)
+says("history-start-time", "(Get-History -Id 3).StartExecutionTime.Second", out="5\n", interp=HIS)
+says("history-end-time", "(Get-History -Id 2).EndExecutionTime.Second", out="2\n", interp=HIS)
+says("history-duration", "(Get-History -Id 2).Duration.TotalSeconds", out="2.5\n", interp=HIS)
+says("history-the-kind", "(Get-History -Id 1).GetType().Name", out="HistoryInfo\n", interp=HIS)
+says("history-where-object", "(Get-History | Where-Object { $_.CommandLine -like 'Get-*' }).Count", out="2\n", interp=HIS)
+says("history-select-object", "Get-History | Select-Object -ExpandProperty CommandLine -Last 1", out="Get-ChildItem C:\\Users\n", interp=HIS)
+says("history-format-list", "Get-History -Id 1 | Format-List Id, CommandLine, ExecutionStatus", out=L("", "Id              : 1", "CommandLine     : Get-Process",
+                                                                                                          "ExecutionStatus : Completed", ""), interp=HIS)
+says("history-empty-is-nothing", "Get-History", out="", err="", interp=new_interp())
+says("history-empty-count", "(Get-History).Count", out="0\n", interp=new_interp())
+says("history-the-list-is-not-changed-by-listing", "Get-History | Out-Null; (Get-History).Count", out="3\n", interp=HIS)
+# Clear-History
+_c = new_interp()
+for _n, _text in enumerate(("one", "two", "three", "four", "five", "six")):
+    _c.ok = True
+    _c.add_history(_text, T0, T0)
+says("clear-history-count-before", "(Get-History).Count", out="6\n", interp=_c)
+says("clear-history-by-number", "Clear-History -Id 2; (Get-History | ForEach-Object { $_.Id }) -join ','", out="1,3,4,5,6\n", err="", interp=_c)
+says("clear-history-by-two-numbers", "Clear-History -Id 1, 6; (Get-History | ForEach-Object { $_.Id }) -join ','", out="3,4,5\n", interp=_c)
+says("clear-history-by-the-command-line", "Clear-History -CommandLine 'f*'; (Get-History | ForEach-Object { $_.CommandLine }) -join ','", out="three\n", interp=_c)
+_c = new_interp()
+for _text in ("one", "two", "three", "four", "five", "six"):
+    _c.ok = True
+    _c.add_history(_text, T0, T0)
+says("clear-history-oldest", "Clear-History -Count 2; (Get-History | ForEach-Object { $_.CommandLine }) -join ','", out="three,four,five,six\n", interp=_c)
+says("clear-history-newest", "Clear-History -Count 1 -Newest; (Get-History | ForEach-Object { $_.CommandLine }) -join ','", out="three,four,five\n", interp=_c)
+says("clear-history-from-a-number", "Clear-History -Id 4 -Count 1; (Get-History | ForEach-Object { $_.CommandLine }) -join ','", out="three,five\n", interp=_c)
+says("clear-history-by-place", "Clear-History 3; (Get-History | ForEach-Object { $_.CommandLine }) -join ','", out="five\n", interp=_c)
+says("clear-history-a-number-that-is-not-there", "Clear-History -Id 99; (Get-History).Count", out="1\n", err="", interp=_c)
+says("clear-history-short-name", "clhy; (Get-History).Count", out="0\n", err="", interp=_c)
+_c.add_history("after", T0, T0)
+says("clear-history-the-numbers-go-on", "(Get-History).Id", out="7\n", interp=_c)
+_c = new_interp()
+for _text in ("one", "two"):
+    _c.ok = True
+    _c.add_history(_text, T0, T0)
+says("clear-history-what-if", "Clear-History -WhatIf; (Get-History).Count", out='What if: Performing the operation "Clear-History" on target "2 commands".\n2\n', interp=_c)
+says("clear-history-all", "Clear-History; (Get-History).Count", out="0\n", interp=_c)
+says("clear-history-count-zero-clears-nothing", "Clear-History -Count 0; (Get-History).Count", out="0\n", interp=_c)
+# Invoke-History
+_r = new_interp()
+for _text in ("1 + 1", "'second'", "Write-Output third"):
+    _r.ok = True
+    _r.add_history(_text, T0, T0)
+says("invoke-history-the-last", "Invoke-History", out="Write-Output third\nthird\n", err="", interp=_r)
+says("invoke-history-short-name", "r", out="Write-Output third\nthird\n", interp=_r)
+says("invoke-history-short-name-ihy", "ihy", out="Write-Output third\nthird\n", interp=_r)
+says("invoke-history-by-number", "r 1", out="1 + 1\n2\n", interp=_r)
+says("invoke-history-by-the-parameter-name", "Invoke-History -Id 2", out="'second'\nsecond\n", interp=_r)
+says("invoke-history-by-the-start-of-the-text", "r Write", out="Write-Output third\nthird\n", interp=_r)
+says("invoke-history-by-the-start-of-the-text-in-small-letters", "r write", out="Write-Output third\nthird\n", interp=_r)
+says("invoke-history-by-a-quoted-number", "r '1'", out="1 + 1\n2\n", interp=_r)
+says("invoke-history-by-the-start-of-the-text-picks-the-last", 'r "\'"', out="\'second\'\nsecond\n", interp=_r)
+says("invoke-history-a-number-that-is-not-there", "r 9", out="", err="Invoke-History: Cannot find a history entry that matches the identifier '9'.\n", ok=False, interp=_r)
+says("invoke-history-a-text-that-is-not-there", "r nothing", out="", err="Invoke-History: Cannot find a history entry that matches the identifier 'nothing'.\n", ok=False, interp=_r)
+says("invoke-history-with-nothing-typed-yet", "Invoke-History", out="", err="Invoke-History: Cannot find a history entry: nothing was typed at this prompt yet.\n",
+     ok=False, interp=new_interp())
+says("invoke-history-the-result-goes-on-in-a-pipeline", "(r 1) -join ','", out="1 + 1\n2\n", interp=_r)
+_r.add_history("$x = 5; $x * 2", T0, T0)
+says("invoke-history-a-line-with-several-commands", "r 4", out="$x = 5; $x * 2\n10\n", interp=_r)
+says("invoke-history-a-variable-it-sets-stays", "r 4; $x", out="$x = 5; $x * 2\n10\n5\n", interp=_r)
+# a session at the prompt: the lines that are typed are the history
+hist = Terminal()
+check("history-session-first-prompt", True, hist.wait_for(PROMPT))
+for _text, _wanted in (("1 + 1", "2"), ("'two words'", "two words")):
+    hist.forget()
+    hist.write(_text + "\n")
+    check("history-session-%s" % _text.replace(" ", "-"), True, hist.wait_for(_wanted) and hist.wait_for(PROMPT))
+hist.forget()
+hist.write("Get-History\n")
+check("history-session-listing", True, hist.wait_for("'two words'") and hist.wait_for(PROMPT))
+_screen = [line.rstrip() for line in screen_lines(hist.seen)]
+_rows = [line.split() for line in _screen if re.match(r"^\s*\d+\s+\d+\.\d{3}\s", line)]
+check("history-session-the-rows", [["1", "1", "+", "1"], ["2", "'two", "words'"]], [[row[0]] + row[2:] for row in _rows])
+hist.forget()
+hist.write("h\n")
+check("history-session-the-listing-has-the-first-listing-too", True, hist.wait_for("Get-History") and hist.wait_for(PROMPT))
+hist.forget()
+hist.write("r 1\n")
+check("history-session-run-again", True, hist.wait_for("1 + 1") and hist.wait_for("2") and hist.wait_for(PROMPT))
+hist.forget()
+hist.write("exit\n")
+check("history-session-ends", 0, hist.finish())
+
+# ---- Tee-Object
+for _file in ("tee-a.txt", "tee-b.txt", "tee-c.txt", "tee-d.txt"):
+    try:
+        os.remove(os.path.join(HOME, "work", _file))
+    except OSError:
+        pass
+TW = new_interp()
+run("cd work", interp=TW)
+says("tee-writes-a-file-and-passes-on", "'a', 'b' | Tee-Object -FilePath tee-a.txt", out="a\nb\n", err="", interp=TW)
+check("tee-the-file", "a\nb\n", open(os.path.join(HOME, "work", "tee-a.txt"), encoding="utf-8").read())
+says("tee-the-file-by-the-cmdlet", "Get-Content tee-a.txt", out="a\nb\n", interp=TW)
+says("tee-writes-again-over", "'c' | Tee-Object -FilePath tee-a.txt | Out-Null; Get-Content tee-a.txt", out="c\n", interp=TW)
+says("tee-appends", "'d' | Tee-Object -FilePath tee-a.txt -Append | Out-Null; Get-Content tee-a.txt", out="c\nd\n", interp=TW)
+says("tee-by-place", "'p' | Tee-Object tee-b.txt | Out-Null; Get-Content tee-b.txt", out="p\n", interp=TW)
+says("tee-short-name", "'q' | tee tee-b.txt | Out-Null; Get-Content tee-b.txt", out="q\n", interp=TW)
+says("tee-by-the-path-name", "'r' | Tee-Object -Path tee-b.txt | Out-Null; Get-Content tee-b.txt", out="r\n", interp=TW)
+says("tee-by-the-literal-path", "'s' | Tee-Object -LiteralPath tee-b.txt | Out-Null; Get-Content tee-b.txt", out="s\n", interp=TW)
+says("tee-by-the-whole-path", "'t' | Tee-Object -FilePath C:\\Users\\tester\\work\\tee-b.txt | Out-Null; Get-Content tee-b.txt", out="t\n", interp=TW)
+says("tee-a-table-is-saved-as-the-screen-shows-it", "Get-ChildItem ..\\Documents | Tee-Object -FilePath tee-c.txt | Out-Null; (Get-Content tee-c.txt)[1]",
+     out="    Directory: C:\\Users\\tester\\Documents\n", interp=TW)
+contains("tee-a-table-is-saved-as-text", run("Get-Content tee-c.txt", interp=TW)[0], "Directory: C:\\Users\\tester\\Documents")
+contains("tee-a-table-is-saved-with-the-names", run("Get-Content tee-c.txt", interp=TW)[0], "report.txt")
+says("tee-the-objects-go-on", "Get-ChildItem ..\\Documents | Tee-Object -FilePath tee-c.txt | ForEach-Object { $_.Name } | Select-Object -First 1", out="big.dat\n", interp=TW)
+says("tee-a-variable", "1, 2, 3 | Tee-Object -Variable teev | Out-Null; $teev.Count", out="3\n", interp=TW)
+says("tee-a-variable-the-things", "1, 2, 3 | Tee-Object -Variable teev | Out-Null; $teev -join '+'", out="1+2+3\n", interp=TW)
+says("tee-a-variable-with-one-thing", "5 | Tee-Object -Variable teew | Out-Null; $teew + 1", out="6\n", interp=TW)
+says("tee-a-variable-passes-on", "1, 2 | Tee-Object -Variable teex", out="1\n2\n", interp=TW)
+says("tee-a-variable-with-nothing", "@() | Tee-Object -Variable teey | Out-Null; $teey -eq $null", out="True\n", interp=TW)
+says("tee-a-variable-with-a-dollar", "7 | Tee-Object -Variable '$teez' | Out-Null; $teez", out="7\n", interp=TW)
+says("tee-the-input-object", "Tee-Object -InputObject 'abc' -Variable teeo | Out-Null; $teeo", out="abc\n", interp=TW)
+says("tee-the-input-object-passes-on", "Tee-Object -InputObject 'abc' -Variable teeo", out="abc\n", interp=TW)
+says("tee-in-the-middle", "1..3 | Tee-Object -Variable teem | ForEach-Object { $_ * 2 }", out="2\n4\n6\n", interp=TW)
+says("tee-both-a-file-and-a-variable", "'both' | Tee-Object -FilePath tee-d.txt -Variable teeb | Out-Null; $teeb + (Get-Content tee-d.txt)", out="bothboth\n", interp=TW)
+says("tee-nothing", "'x' | Tee-Object", out="", err="Tee-Object: Cannot process command because of one or more missing mandatory parameters: FilePath.\n", ok=False, interp=TW)
+says("tee-an-empty-variable-name", "'x' | Tee-Object -Variable ''", out="", err="Tee-Object: Cannot bind argument to parameter 'Variable' because it is an empty string.\n",
+     ok=False, interp=TW)
+says("tee-a-folder-that-is-not-there", "'x' | Tee-Object -FilePath nodir\\x.txt", out="", ok=False, interp=TW)
+contains("tee-a-folder-that-is-not-there-says-so", run("'x' | Tee-Object -FilePath nodir\\x.txt", interp=TW)[1], "Could not find a part of the path")
+says("tee-in-a-made-up-folder", "'x' | Tee-Object -FilePath C:\\x.txt", out="", ok=False, interp=TW)
+contains("tee-in-a-made-up-folder-is-denied", run("'x' | Tee-Object -FilePath C:\\x.txt", interp=TW)[1], "Access to the path 'C:\\x.txt' is denied.")
+says("tee-over-a-folder", "'x' | Tee-Object -FilePath ..\\Documents", out="", ok=False, interp=TW)
+check("tee-over-a-folder-is-denied", True, "is denied" in run("'x' | Tee-Object -FilePath ..\\Documents", interp=TW)[1])
+for _file in ("tee-a.txt", "tee-b.txt", "tee-c.txt", "tee-d.txt"):
+    try:
+        os.remove(os.path.join(HOME, "work", _file))
+    except OSError:
+        pass
+
+# ---- script files (.ps1) are not run by this prompt: it says so, and does not hand them to an editor as if they had run
+put(os.path.join(HOME, "work", "tee-script.ps1"), "Write-Host hi\n")
+forget_calls()
+says("script-is-said-not-to-run", "cd work; .\\tee-script.ps1", out="", err="tee-script.ps1: Script files (.ps1) cannot be run by this prompt yet. Open the file in a text "
+     "editor (Start-Process file.ps1) to read it; the commands in it can be typed here.\n", ok=False)
+says("script-by-the-call-sign", "& .\\work\\tee-script.ps1", out="", ok=False)
+contains("script-by-the-call-sign-says-so", run("& .\\work\\tee-script.ps1")[1], "Script files (.ps1) cannot be run by this prompt yet.")
+says("script-by-the-whole-path", "C:\\Users\\tester\\work\\tee-script.ps1", out="", ok=False)
+contains("script-in-capitals", run("cd work; .\\TEE-SCRIPT.PS1")[1], "Script files (.ps1) cannot be run by this prompt yet.")
+time.sleep(0.3)
+check("script-starts-nothing", [], calls())
+start("script-can-be-opened-to-read-it", "Start-Process work\\tee-script.ps1", ["xdg-open " + os.path.join(HOME, "work", "tee-script.ps1")])
+start("script-can-be-opened-to-read-it-with-ii", "ii work\\tee-script.ps1", ["xdg-open " + os.path.join(HOME, "work", "tee-script.ps1")])
+os.remove(os.path.join(HOME, "work", "tee-script.ps1"))
 
 print("powershell-test: %d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

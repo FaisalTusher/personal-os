@@ -1447,7 +1447,7 @@ if [ -n "$ps_bad" ]; then
   FAIL=$((FAIL + 1))
   printf 'FAIL powershell-window\n%s\n' "$ps_bad"
 fi
-check powershell-ran-all-its-checks yes "$([ "$(printf '%s\n' "$ps_out" | grep -c '^ok ')" -ge 4400 ] && echo yes || echo no)"
+check powershell-ran-all-its-checks yes "$([ "$(printf '%s\n' "$ps_out" | grep -c '^ok ')" -ge 4950 ] && echo yes || echo no)"
 check powershell-program-is-executable yes "$([ -x "$BIN/personal-os-powershell" ] && echo yes || echo no)"
 check powershell-program-is-only-ascii "" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' "$BIN/personal-os-powershell" | head -n 3)"
 check powershell-program-runs-as-the-user "" "$(grep -n -E 'pkexec|sudo|setuid|seteuid|shell=True|os\.system|eval\(|exec\(|subprocess|popen' "$BIN/personal-os-powershell" | head -n 3)"

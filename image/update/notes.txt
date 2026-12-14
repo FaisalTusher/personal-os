@@ -12,7 +12,10 @@
   and so on are your USB sticks and disks), every command of the Command
   Prompt (ipconfig, ping, tasklist, ...) can be typed in it, and the name of
   a PC program (.exe, .msi, .bat) opens it. powershell -Command TEXT runs TEXT
-  and ends. Terminal stays as it was.
+  and ends. Start-Process powershell (or cmd) opens one more window in the
+  same folder, Invoke-Item (ii) opens a file or a folder, Test-Connection
+  pings, and Get-History (h) and Tee-Object work too. Script files (.ps1)
+  are not run yet. Terminal stays as it was.
 - Changed: a Command Prompt or PowerShell that you start from the other one
   (cmd, powershell) begins in the folder you are in, and "start cmd" and
   "start powershell" open a new window there. The Command Prompt also takes
