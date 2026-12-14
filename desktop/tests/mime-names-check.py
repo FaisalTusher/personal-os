@@ -1,30 +1,28 @@
 #!/usr/bin/python3
-"""Investigation only (scratch branch): what do Debian 13's own packages say about the text login on the first console?"""
+"""Investigation only (scratch branch): where does the live system's console autologin come from?"""
 import os
 import subprocess
 
 os.environ["DEBIAN_FRONTEND"] = "noninteractive"
 
 
-def sh(cmd, limit=5000):
+def sh(cmd, limit=6000):
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     print("$ " + cmd)
     print((r.stdout or "")[-limit:])
     if r.stderr:
-        print("(stderr) " + r.stderr[-800:])
+        print("(stderr) " + r.stderr[-600:])
     print("", flush=True)
 
 
-sh("apt-get -o Acquire::Retries=5 install -y --no-install-recommends login util-linux systemd libpam-modules libpam-runtime live-config live-config-systemd greetd 2>&1 | tail -4")
-sh("dpkg -l login util-linux systemd libpam-modules live-config live-config-systemd greetd 2>&1 | grep '^ii' | cut -c1-110")
-sh("echo ---- pam login; cat /etc/pam.d/login", 6000)
-sh("echo ---- getty@.service; grep -v '^#' /usr/lib/systemd/system/getty@.service | grep -v '^$'", 4000)
-sh("echo ---- live-config components; ls /lib/live/config/ 2>&1 | head -90", 4000)
-sh("echo ---- tty autologin in live-config; grep -rln 'agetty\\|getty@' /lib/live/config/ 2>&1; grep -rn 'NOTTYAUTOLOGIN\\|nottyautologin' /lib/live /usr/lib/live /usr/share/doc/live-config 2>&1 | head -12", 3000)
-sh("echo ---- the systemd component; for f in $(grep -rl 'agetty' /lib/live/config/); do echo \"== $f\"; sed -n '1,200p' $f; done", 7000)
-sh("echo ---- who prints uname; grep -rn 'uname' /etc/pam.d /etc/profile /etc/profile.d /etc/bash.bashrc /etc/update-motd.d 2>&1 | head; ls -la /etc/motd /run/motd.dynamic /etc/hushlogins /etc/issue /etc/issue.net 2>&1; echo '-- motd:'; cat /etc/motd 2>&1 | head -12", 3000)
-sh("echo ---- who makes motd.dynamic; grep -rn 'motd' /usr/lib/tmpfiles.d /usr/lib/systemd/system /etc/init.d /usr/lib/systemd/system-generators 2>&1 | head -12; dpkg -S /etc/motd 2>&1 | head -3", 3000)
-sh("echo ---- agetty; agetty --version; agetty --help | grep -i 'skip-login\\|noissue\\|nonewline\\|nohints\\|noclear\\|autologin\\|login-program\\|nohostname'", 3000)
-sh("echo ---- greetd unit; cat /usr/lib/systemd/system/greetd.service; echo '-- config:'; cat /etc/greetd/config.toml | grep -v '^#'", 3000)
-sh("echo ---- pam_motd and silence; grep -n 'PAM_SILENT' -r /usr/share/doc/libpam-modules 2>&1 | head -3; ls /usr/share/doc/libpam-modules | head", 1500)
-sh("echo ---- login.defs hush; grep -n -i 'hush' /etc/login.defs 2>&1 | head; ls -la /usr/bin/login /sbin/agetty /usr/sbin/agetty 2>&1", 1500)
+sh("apt-get -o Acquire::Retries=5 install -y --no-install-recommends login util-linux systemd libpam-modules live-boot live-boot-initramfs-tools live-config live-config-systemd initramfs-tools 2>&1 | tail -3")
+sh("echo ---- files of live-config-systemd; dpkg -L live-config-systemd | head -40")
+sh("echo ---- files of live-config; dpkg -L live-config | head -60")
+sh("echo ---- files of live-boot; dpkg -L live-boot | head -60")
+sh("echo ---- who owns the uname script; dpkg -S /etc/update-motd.d/10-uname; ls -la /etc/update-motd.d/; cat /etc/update-motd.d/10-uname")
+sh("echo ---- autologin anywhere; grep -rIl -i 'autologin' /lib /usr/lib /etc /usr/share/live /usr/sbin /usr/bin 2>/dev/null | head -30", 4000)
+sh("echo ---- where agetty is configured with --autologin; grep -rIn 'agetty' /lib/live /usr/lib/live /usr/lib/systemd/system /usr/lib/systemd/system-generators /usr/share/initramfs-tools /etc 2>/dev/null | head -30", 5000)
+sh("echo ---- live-config.service; cat /usr/lib/systemd/system/live-config.service; ls /usr/lib/systemd/system/getty@.service.d /etc/systemd/system/getty@.service.d 2>&1 | head")
+sh("echo ---- the user component; sed -n '1,140p' /lib/live/config/0030-user-setup", 7000)
+sh("echo ---- the login component; sed -n '1,80p' /lib/live/config/1130-login", 4000)
+sh("echo ---- boot parameters that live-config understands; grep -rhoE 'live-config\\.[a-z-]+|no[a-z]*autologin[a-z]*' /lib/live /usr/lib/live /usr/share/doc/live-config* /usr/share/man 2>/dev/null | sort -u | head -80", 4000)
