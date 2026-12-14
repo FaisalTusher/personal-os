@@ -2253,10 +2253,13 @@ echo "password action for writing sticks: $(pkaction --action-id org.personal-os
 
 # The Command Prompt on the real image (it is a Python program that takes the commands of the prompt of other systems): it starts as the
 # person and says the name and version of the system, lists the person's folder with a drive letter and backslashes, takes two commands
-# put together with &, and its entry of the Start menu, its way of finding it by "cmd" and its picture are there.
+# put together with &, and its entry of the Start menu, its way of finding it by "cmd" and its picture are there. (The listing's line
+# starts with a space, as that of the prompt of other systems does: the space is taken off, so that the line of the report is the same
+# whatever the program puts before it. The security suite runs these lines against the real program and gives what they print to the
+# judge, so a line that the real program prints differently from what the judge reads is found there, not in the cloud.)
 CMD_LINES = r"""echo "--- the Command Prompt"
 echo "the Command Prompt says: $(asuser personal-os-cmd /c ver 2>&1 | grep -v '^$' | head -n 1 | cut -c 1-60)"
-echo "the Command Prompt lists the person's folder: $(asuser personal-os-cmd /c dir 2>&1 | grep 'Directory of' | head -n 1 | cut -c 1-60)"
+echo "the Command Prompt lists the person's folder: $(asuser personal-os-cmd /c dir 2>&1 | grep 'Directory of' | head -n 1 | sed 's/^ *//' | cut -c 1-60)"
 echo "the Command Prompt puts commands together: $(asuser personal-os-cmd /c 'echo one & echo two' 2>&1 | tr '\n' ',' | sed 's/,$//' | cut -c 1-40)"
 echo "the Command Prompt entry: $(grep -c '^Exec=personal-os-cmd --window$' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null) window command; the picture: $([ -s /usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png ] && echo there || echo missing); found by cmd: $(grep -c '^Keywords=cmd;' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null)"
 """

@@ -3360,6 +3360,42 @@ False True True" "$got"
     fi
   done
 
+  # The Command Prompt's lines of the boot test, run against the real program (the paths of the image replaced by those of this tree, and
+  # the person's folder and the system's description made up), and what they print given to the judge. A line that the real program prints
+  # in another form than the judge reads is found here and not in the cloud: the listing's line starts with a space, which the sample of
+  # the cases above did not have, and the boot test of the cloud failed an image that was good.
+  got=$(python3 -I - "$BT" "$REPO" "$T" <<'EOF' 2>&1
+import importlib.util, os, subprocess, sys
+sys.dont_write_bytecode = True
+os.environ.pop("GITHUB_ACTIONS", None)
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
+repo, tmp = sys.argv[2], sys.argv[3]
+home = os.path.join(tmp, "cmd-scene", "user")
+os.makedirs(os.path.join(home, "Documents"), exist_ok=True)
+release = os.path.join(tmp, "cmd-scene", "os-release")
+with open(release, "w", encoding="utf-8") as handle:
+    handle.write('NAME="Personal OS"\nVERSION_ID="0.4.5"\n')
+scene = bt.CMD_LINES
+scene = scene.replace("/usr/share/applications/personal-os-cmd.desktop", os.path.join(repo, "desktop/data/personal-os-cmd.desktop"))
+scene = scene.replace("/usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png",
+                      os.path.join(repo, "image/config/includes.chroot/usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png"))
+script = 'asuser() { env HOME="$FAKE_HOME" PERSONAL_OS_CMD_OS_RELEASE="$FAKE_RELEASE" PERSONAL_OS_CMD_MEDIA="" "$@"; }\n' + scene
+env = {"PATH": os.path.join(repo, "desktop/bin") + ":/usr/local/bin:/usr/bin:/bin", "FAKE_HOME": home, "FAKE_RELEASE": release, "LANG": "C.UTF-8"}
+done = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, timeout=120)
+print("exit %d | stderr:%s" % (done.returncode, (" " + done.stderr.strip()[:200]) if done.stderr.strip() else ""))
+for line in done.stdout.splitlines():
+    print(line)
+print("judge:", bt.judge_cmd(done.stdout))
+EOF
+)
+  check "boot-test-command-prompt-lines-run-for-real" "exit 0 | stderr:
+--- the Command Prompt
+the Command Prompt says: Personal OS [Version 0.4.5]
+the Command Prompt lists the person's folder: Directory of C:\\Users\\user
+the Command Prompt puts commands together: one,two
+the Command Prompt entry: 1 window command; the picture: there; found by cmd: 1
+judge: []" "$got"
+
   # The install test: reading the screen's words, and working through the
   # installer's pages, tried against a made-up installer.
   got=$(python3 -I - "$BT" <<'EOF' 2>&1
