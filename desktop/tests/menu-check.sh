@@ -24,7 +24,8 @@
 #   trace              only said: what the launcher saw of the keyboard (its own record of the conversation with the window manager) when the
 #                      empty desktop was clicked
 #   desktop-click      with windows open, a click on the empty desktop closes it, however it was opened
-#   window-click       a click on another window closes it, however it was opened, and that window gets the keyboard (not the one that had it before)
+#   window-click       a click on another window closes it, and that window gets the keyboard (not the one that had it before); a click on the window
+#                      that had the keyboard before the Start menu opened closes it too, however it was opened
 #   button             a click on the round button of the taskbar opens it (and what is typed then finds a program), a second click closes it
 #   power-list         the list of "Power off" (the same launcher, with a list of its own) closes for a click on the desktop too
 #   taskbar-click      only said (a click on an empty part of the taskbar closes it or not): no complaint either way
@@ -471,9 +472,12 @@ if wanted window-click; then
   else
     bad click-on-a-window-closes-the-menu "the Start menu did not open"
   fi
+  # the window that has the keyboard (B, after the click above) is clicked: it has the keyboard back from the Start menu only if the window manager
+  # moves it, and it does not for a window that was the active one before the Start menu opened; only the mouse settings of the desktop close it
   if [ "$windows" -eq 2 ]; then
-    click_closes click-on-a-window-closes-the-menu-from-the-round-button orb 320 140 "another window"
-    click_closes click-on-a-window-closes-a-menu-that-a-program-started program 320 140 "another window"
+    click_closes click-on-the-window-that-had-the-keyboard-closes-the-menu key 320 140 "the window that had the keyboard before"
+    click_closes click-on-the-window-that-had-the-keyboard-closes-the-menu-from-the-round-button orb 320 140 "the window that had the keyboard before"
+    click_closes click-on-the-window-that-had-the-keyboard-closes-a-menu-that-a-program-started program 320 140 "the window that had the keyboard before"
   fi
 fi
 

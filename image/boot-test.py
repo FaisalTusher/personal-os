@@ -3264,7 +3264,7 @@ def judge_menu(report):
              "the program that closes it does not end well when no Start menu is open, or it started one"),
             (r"^the Start menu settings of the person: the launcher reads them, exit status 0; 1 on-demand line$",
              "the real launcher does not accept the settings of the person, or they do not let the keyboard go to another window"),
-            (r"^the desktop's keys and mouse use the Start menu program: 2 close lines, 2 key lines; the round button: 1$",
+            (r"^the desktop's keys and mouse use the Start menu program: 5 close lines, 2 key lines; the round button: 1$",
              "the keys or the mouse of the desktop, or the round button of the taskbar, do not use the program of the Start menu")):
         if not re.search(pattern, report, re.M):
             problems.append("Start menu: " + what)

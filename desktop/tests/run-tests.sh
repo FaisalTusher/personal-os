@@ -1455,6 +1455,10 @@ check start-menu-key-alt-f3-opens-and-closes-it 1 "$(tr -d '\n' < "$RCXML" | gre
 check start-menu-no-key-starts-the-launcher-by-itself 0 "$(grep -c '<command>fuzzel</command>' "$RCXML")"
 check start-menu-left-click-on-the-desktop-closes-it 1 "$(tr -d '\n' < "$RCXML" | grep -Eoc '<context name="Root">[[:space:]]*<mousebind button="Left" action="Press">[[:space:]]*<action name="Execute"><command>personal-os-menu --close</command></action>')"
 check start-menu-middle-click-on-the-desktop-closes-it 1 "$(tr -d '\n' < "$RCXML" | grep -Eoc '<mousebind button="Middle" action="Press">[[:space:]]*<action name="Execute"><command>personal-os-menu --close</command></action>')"
+check start-menu-click-on-a-window-closes-it 3 "$(sed -n '/<context name="Client">/,/<\/context>/p' "$RCXML" | grep -c '<mousebind button="\(Left\|Middle\|Right\)" action="Click">')"
+check start-menu-click-on-a-window-runs-the-program 3 "$(sed -n '/<context name="Client">/,/<\/context>/p' "$RCXML" | grep -c '<command>personal-os-menu --close</command>')"
+# (a binding for the press of a button on a window would take the place of the window manager's own: it focuses and raises the window)
+check start-menu-bindings-of-a-window-leave-the-presses-to-the-window-manager 0 "$(sed -n '/<context name="Client">/,/<\/context>/p' "$RCXML" | grep -c 'action="Press"')"
 check start-menu-right-click-on-the-desktop-still-brings-the-menu-of-the-desktop 0 "$(sed -n '/<context name="Root">/,/<\/context>/p' "$RCXML" | grep -c 'button="Right"')"
 LAUNCHER_INI=$REPO/desktop/data/look/fuzzel.ini.in
 check_has start-menu-lets-the-keyboard-go "$(cat "$LAUNCHER_INI")" '^keyboard-focus=on-demand$'
@@ -1476,13 +1480,15 @@ def back(old, new, count):
 back("The bindings below take those away", "The empty lines below take those away", 1)
 back("""does. A right click still brings the desktop's menu and a window's own menu.
          A left or a middle click on the empty desktop closes the Start menu when it is open
-         (a click on a window, or on a button of the taskbar, takes the keyboard from the Start
-         menu, which then ends by itself; the empty desktop takes it from nobody). -->""",
+         (the empty desktop takes the keyboard from nobody, so the Start menu would stay). -->""",
      "does. A right click still brings the desktop's menu and a window's own menu. -->", 1)
 text, n = re.subn(r'<mousebind button="(Left|Middle)" action="Press">\n\s*<action name="Execute"><command>personal-os-menu --close</command></action>\n\s*</mousebind>',
                   r'<mousebind button="\1" action="Press" />', text)
 if n != 2:
     sys.exit("not 2 mouse bindings: %d" % n)
+text, n = re.subn(r'    <!-- The same for a click on a window:.*?-->\n    <context name="Client">.*?</context>\n', "", text, flags=re.S)
+if n != 1:
+    sys.exit("not 1 block for the windows: %d" % n)
 back("    <!-- The Start menu: the logo key and D opens it, and closes it when it is open (so does the round button) -->\n", "", 1)
 back("<command>personal-os-menu</command>", "<command>fuzzel</command>", 2)
 sys.stdout.write(text)

@@ -55,13 +55,27 @@
          action empties the built-in one), so such a click only does what a click always
          does. A right click still brings the desktop's menu and a window's own menu.
          A left or a middle click on the empty desktop closes the Start menu when it is open
-         (a click on a window, or on a button of the taskbar, takes the keyboard from the Start
-         menu, which then ends by itself; the empty desktop takes it from nobody). -->
+         (the empty desktop takes the keyboard from nobody, so the Start menu would stay). -->
     <context name="Root">
       <mousebind button="Left" action="Press">
         <action name="Execute"><command>personal-os-menu --close</command></action>
       </mousebind>
       <mousebind button="Middle" action="Press">
+        <action name="Execute"><command>personal-os-menu --close</command></action>
+      </mousebind>
+    </context>
+    <!-- The same for a click on a window: a window that already had the keyboard before the Start
+         menu opened does not take it from the Start menu again, so the Start menu would stay.
+         (A click on a window is passed to the program as well. A click on a button of the
+         taskbar takes the keyboard from the Start menu, which then ends by itself.) -->
+    <context name="Client">
+      <mousebind button="Left" action="Click">
+        <action name="Execute"><command>personal-os-menu --close</command></action>
+      </mousebind>
+      <mousebind button="Middle" action="Click">
+        <action name="Execute"><command>personal-os-menu --close</command></action>
+      </mousebind>
+      <mousebind button="Right" action="Click">
         <action name="Execute"><command>personal-os-menu --close</command></action>
       </mousebind>
     </context>

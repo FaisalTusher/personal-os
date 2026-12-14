@@ -3151,7 +3151,7 @@ the Command Prompt puts commands together: one,two
 the Command Prompt entry: 1 window command; the picture: there; found by cmd: 1
 the Start menu program with no Start menu open: exit status 0; menus open afterwards: 0
 the Start menu settings of the person: the launcher reads them, exit status 0; 1 on-demand line
-the desktop's keys and mouse use the Start menu program: 2 close lines, 2 key lines; the round button: 1
+the desktop's keys and mouse use the Start menu program: 5 close lines, 2 key lines; the round button: 1
 running calamares: 1
 login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
@@ -3225,6 +3225,7 @@ for what, report, uefi, with_chrome, finished in (
         ("the launcher refuses the settings", good.replace("the launcher reads them, exit status 0", "the launcher reads them, exit status 1"), True, False, True),
         ("the settings keep the keyboard", good.replace("1 on-demand line", "0 on-demand line"), True, False, True),
         ("the keys do not use the Start menu program", good.replace("2 key lines", "0 key lines"), True, False, True),
+        ("the mouse does not close the Start menu for a window", good.replace("5 close lines", "2 close lines"), True, False, True),
         ("the round button does not use the Start menu program", good.replace("the round button: 1", "the round button: 0"), True, False, True),
         ("the file manager says another word for a program", good.replace("words for kinds of files: PC program /", "words for kinds of files: Windows or DOS program /"), True, False, True),
         ("a kind of file still names another system", good.replace("name another system: 0 of 971", "name another system: 3 of 971 (application/x-ms-ne-executable, message/x-gnu-rmail)"), True, False, True),
@@ -3323,6 +3324,7 @@ the Start menu program does not run: Start menu: the program that closes it does
 the launcher refuses the settings: Start menu: the real launcher does not accept the settings of the person, or they do not let the keyboard go to another window
 the settings keep the keyboard: Start menu: the real launcher does not accept the settings of the person, or they do not let the keyboard go to another window
 the keys do not use the Start menu program: Start menu: the keys or the mouse of the desktop, or the round button of the taskbar, do not use the program of the Start menu
+the mouse does not close the Start menu for a window: Start menu: the keys or the mouse of the desktop, or the round button of the taskbar, do not use the program of the Start menu
 the round button does not use the Start menu program: Start menu: the keys or the mouse of the desktop, or the round button of the taskbar, do not use the program of the Start menu
 the file manager says another word for a program: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
 a kind of file still names another system: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
