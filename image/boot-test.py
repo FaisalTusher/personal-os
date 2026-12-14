@@ -151,6 +151,8 @@ echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: 
 dmesg 2>/dev/null | grep -i -E 'simple-framebuffer|simpledrm|efifb|bochs|fbcon|fb0:' | head -n 8 | cut -c 1-170 | sed 's/^/kernel: /'
 echo "start-up files on the stick: $(stat -c '%n %s' /run/live/medium/live/* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
 echo "login manager: $(systemctl is-active greetd 2>&1); text login on the first console: $(systemctl is-active getty@tty1 2>&1)"
+echo "text login rules: $(systemctl cat getty@tty1 2>/dev/null | grep -E '^(ExecStart|Type)=' | tr '\n' ' ' | cut -c 1-420)"
+echo "text login is silent: the program is there $(test -x /usr/local/bin/personal-os-tty1-login && echo yes || echo no); logins are hushed $(test -e /etc/hushlogins && echo yes || echo no) (file of $(stat -c %s /etc/hushlogins 2>/dev/null) bytes); lines that print the kernel's name at a login: $(cat /etc/update-motd.d/* 2>/dev/null | grep -c uname); message of the day: $(stat -c %s /etc/motd 2>/dev/null) bytes"
 lsinitramfs /run/live/medium/live/initrd.img >/tmp/initrd.list 2>/dev/null
 echo "start-up files hold: our picture $(grep -c 'themes/personal-os/watermark.png' /tmp/initrd.list), drivers that should stay out $(grep -c -E 'drivers/gpu/drm/(amd|xe)/|/kvmgt\.ko|firmware/(xe|nvidia)/' /tmp/initrd.list); graphics drivers in all $(grep -c 'drivers/gpu/drm/.*\.ko' /tmp/initrd.list), early ones for Intel, Radeon and Nvidia $(grep -c -E 'drivers/gpu/drm/(i915|radeon|nouveau)/.*\.ko' /tmp/initrd.list)"
 echo "start-up picture: $(systemctl is-active plymouth-start 2>&1); it stays until the next screen draws: $(systemctl cat plymouth-quit 2>/dev/null | grep -c 'retain-splash')"
@@ -999,6 +1001,46 @@ if asuser timeout 180 wget -q -O "$PKG" https://www.7-zip.org/a/7z2409-x64.msi &
   asuser env WINEDEBUG=-all timeout 300 personal-os-sandbox --wineprefix "$D" --ro "$PKG" -- wine msiexec /x "$PKG" /qn >/dev/null 2>&1
   echo "the package taken away again: exit status $?; the program: $([ -f "$D/drive_c/Program Files/7-Zip/7z.exe" ] && echo STILL THERE || echo gone)"
   calm
+  # 0.4.3: the package taken away the way the list of Settings does it: through the launcher by the key of its entry (the installer
+  # service of the engine, without questions: the way that Wine's own uninstaller starts the same service, with its windows, did
+  # not end in two minutes on GitHub's computers), and the quick way ("Remove": neither the engine nor the installer is asked).
+  # The package has to install again after that: a record of the installer service that was left would make it believe that the
+  # package is there already.
+  pkg_key() { asuser personal-os-pc-menu installed 2>/dev/null | awk -F'|' '$1 ~ /^[{]/ && index($2, "7-Zip") { print $1; exit }'; }
+  pkg_state() { [ -f "$D/drive_c/Program Files/7-Zip/7z.exe" ] && echo installed || echo MISSING; }
+  pkg_folder() { [ -d "$D/drive_c/Program Files/7-Zip" ] && echo "STILL THERE" || echo gone; }
+  pkg_listed() { asuser personal-os-pc-menu installed 2>/dev/null | grep -c -F "${PKEY:-none}|"; }
+  # (the entry that the installer of 7-Zip for .exe files left in the list names the same folder, which the quick way keeps then)
+  inwin wine reg delete 'HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\7-Zip' /f /reg:64 >/dev/null 2>&1
+  calm
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi-again.log 2>&1
+  calm
+  PKEY=$(pkg_key)
+  echo "the package installed again: its key: ${PKEY:-none}; the program: $(pkg_state); kind: $(asuser personal-os-pc-menu kind "${PKEY:-none}" 2>&1 | head -n 1)"
+  t0=$(date +%s)
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 500 open-app --uninstall "${PKEY:-none}" >/tmp/msi-un.log 2>&1
+  rc=$?
+  calm
+  echo "the package taken away through the launcher: exit status $rc after $(($(date +%s) - t0)) seconds; its folder: $(pkg_folder); in the list: $(pkg_listed) time(s); says: $(tail -n 2 /tmp/msi-un.log | cut -c 1-120 | tr '\n' ';')"
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi-third.log 2>&1
+  calm
+  PKEY=$(pkg_key)
+  SQ=none
+  [ -n "$PKEY" ] && SQ=$(python3 -I -c 'import sys; d = sys.argv[1].strip("{}").replace("-", ""); print("".join([d[7 - a] for a in range(8)] + [d[11 - a] for a in range(4)] + [d[15 - a] for a in range(4)] + [d[16 + 2 * a + 1 - s] for a in range(8) for s in range(2)]).upper())' "$PKEY")
+  # shellcheck disable=SC2016  # $1 is for the shell that is started here
+  asuser sh -c 'echo test > "$1"' sh "$D/drive_c/Program Files/7-Zip/made-by-the-test.txt"
+  t0=$(date +%s)
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 200 open-app --remove-exe-program "${PKEY:-none}" >/tmp/msi-rm.log 2>&1
+  rc=$?
+  calm
+  echo "the package taken away the quick way: exit status $rc after $(($(date +%s) - t0)) seconds; its folder: $(pkg_folder); in the list: $(pkg_listed) time(s); the installer's record: $(grep -a -c -i "$SQ" "$D/system.reg" 2>/dev/null) line(s); says: $(tr '\n' '|' </tmp/msi-rm.log | cut -c 1-300)"
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi-last.log 2>&1
+  calm
+  PKEY=$(pkg_key)
+  echo "the package installed once more after the quick way: its key: ${PKEY:-none}; the program: $(pkg_state)"
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 500 open-app --uninstall "${PKEY:-none}" >/dev/null 2>&1
+  calm
+  echo "the package taken away at the end: its folder: $(pkg_folder)"
 else
   echo "7-Zip package: could not be downloaded, so this part was not tried"
 fi
@@ -3973,6 +4015,24 @@ def judge_apps(report, finished):
         if not m or m.group(1) != "0" or m.group(3) != "installed" or int(m.group(2)) > 500:
             problems.append("an installer package (.msi) was not installed without questions through the launcher (%s; %s)"
                             % (package or "no line", line_of("7-Zip package:") or "no word about the package"))
+        # 0.4.3: taken away through the launcher by its key (the installer service, without questions), taken away the quick way
+        # ("Remove"), and installed again after that (the record of the installer service has to be gone with it)
+        again = line_of("the package installed again:")
+        if not re.fullmatch(r"the package installed again: its key: \{[0-9A-Fa-f-]+\}; the program: installed; kind: msi", again):
+            problems.append("an installer package (.msi) was not installed again for taking it away, or the launcher did not know it as a package (%s)"
+                            % (again or "no line"))
+        through = line_of("the package taken away through the launcher:")
+        m = re.match(r"the package taken away through the launcher: exit status (\d+) after (\d+) seconds; its folder: (.+?); in the list: (\d+) time\(s\);", through)
+        if not m or m.group(1) != "0" or m.group(3) != "gone" or m.group(4) != "0" or int(m.group(2)) > 450:
+            problems.append("an installer package (.msi) was not taken away by the launcher by its key in the list (%s)" % (through or "no line"))
+        quick = line_of("the package taken away the quick way:")
+        m = re.match(r"the package taken away the quick way: exit status (\d+) after (\d+) seconds; its folder: (.+?); in the list: (\d+) time\(s\); "
+                     r"the installer's record: (\d+) line\(s\);", quick)
+        if not m or m.group(1) != "0" or m.group(3) != "gone" or m.group(4) != "0" or m.group(5) != "0" or int(m.group(2)) > 200:
+            problems.append("an installer package (.msi) was not taken away completely the quick way (%s)" % (quick or "no line"))
+        more = line_of("the package installed once more after the quick way:")
+        if not re.fullmatch(r"the package installed once more after the quick way: its key: \{[0-9A-Fa-f-]+\}; the program: installed", more):
+            problems.append("an installer package (.msi) was not installed again after the quick way took it away (%s)" % (more or "no line"))
     reset = line_of("the drive made new:")
     m = re.match(r"the drive made new: exit status (\d+) after (\d+) seconds; the old file: (.+?); the new drive: (\w+); "
                  r"marks: ours (\w+), fonts (\w+); says: ", reset)

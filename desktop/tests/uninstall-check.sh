@@ -8,7 +8,7 @@
 # does the same on a throw-away Debian 13 with the real Wine of the layer, in a few minutes, and says what it finds at each
 # step, so that a failure can be looked into at once.
 #
-# Five things are tried, each on the same drive:
+# Six things are tried, each on the same drive:
 #   plain         the uninstaller of the test takes its entry out of the registry with "reg delete", as it stands. Said, not
 #                 judged: the test registers its entry with the 32-bit "cmd" that "wine cmd" starts (the 32-bit view of the
 #                 registry, Wow6432Node), while Wine's uninstaller starts the uninstall command with its own 64-bit "cmd", so a
@@ -20,6 +20,9 @@
 #                 now and then (every 30 seconds) and when it ends, so the list shows the program for a while. Said, not judged.
 #   7-Zip         a real program: its installer is run quietly, its uninstall command is made quiet too (nobody is here to press
 #                 the button), and "open-app --uninstall 7-Zip" has to take it away. Judged (when the installer can be fetched).
+#   7-Zip, quick  the same program installed again from its installer program and taken away the quick way, "open-app
+#                 --remove-exe-program 7-Zip" (the folder with a file of the test in it, the entry and the shortcuts go, Wine's
+#                 uninstaller is not asked); installed once more afterwards. Judged (when the installer can be fetched).
 #   .msi          the package of 7-Zip (an installer package, the other kind of installer that people double-click), from its makers:
 #                 installed without questions through the launcher; what the installer service of Wine wrote about it in the registry
 #                 files is printed (the code of the package, the lists of its files); taken away with "open-app --uninstall KEY" (the
@@ -37,7 +40,8 @@
 #
 # Usage (inside the container):  sh desktop/tests/uninstall-check.sh [--out DIR]
 # Prints "RESULT NAME: ..." for each way and exits 1 when the program was still in the list after "both-views" or after 7-Zip's own
-# uninstaller, or when a package was not taken away by the launcher (both ways) or not installed again afterwards.
+# uninstaller, or when 7-Zip was not taken away the quick way or not installed again afterwards, or when a package was not taken away by
+# the launcher (both ways) or not installed again afterwards.
 set -u
 
 OUT=/tmp/uninstall-check
@@ -235,6 +239,58 @@ if curl -fsSL --retry 3 --max-time 120 -o "$Z" https://www.7-zip.org/a/7z2409-x6
   echo "RESULT 7-Zip with the unquoted command: the list holds the program afterwards $SEVEN_LEFT time(s)"
 else
   echo "RESULT 7-Zip: the installer could not be fetched, so this was not tried"
+fi
+
+echo "--- a real program from an installer program (.exe), taken away the quick way (Remove): 7-Zip"
+# its_shortcuts: the shortcuts of 7-Zip that the installer put into the Start menu and onto the desktop (their names), or none
+its_shortcuts() {
+  _s=$(find "$D/drive_c" -iname '*.lnk' 2>/dev/null | grep -i '7-zip' | sed 's|.*/||' | sort | tr '\n' ';')
+  echo "${_s:-none}"
+}
+# its_entries: how many sections of the registry file are the entry of 7-Zip's own installer program
+its_entries() { grep -a -c -F 'CurrentVersion\\Uninstall\\7-Zip]' "$D/system.reg" 2>/dev/null || true; }
+if [ -s "$Z" ]; then
+  rm -rf "${D:?}/drive_c/Program Files/7-Zip"
+  tw 300 "wine $Z /S" >"$OUT/7zip-install-remove.txt" 2>&1
+  wait_server
+  echo "installed: the folder: $(its_folder); the list: $(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep '^7-Zip|' | cut -c 1-100); its entry in the registry file: $(its_entries) section(s); its shortcuts: $(its_shortcuts)"
+  echo "its entry: $(grep -a -A 16 -F 'CurrentVersion\\Uninstall\\7-Zip]' "$D/system.reg" | grep -a -e 'InstallLocation' -e 'DisplayIcon' -e 'UninstallString' -e 'WindowsInstaller' | cut -c 1-150 | tr '\n' ';')"
+  echo "what the program says it is: kind $(tw 60 "personal-os-pc-menu kind '7-Zip'" 2>&1 | head -n 1)"
+  if [ ! -f "$D/drive_c/Program Files/7-Zip/7z.exe" ]; then
+    echo "RESULT exe-remove: 7-Zip was not installed from its installer program, so the quick way was not tried"
+    ALL_OK=no
+  else
+    echo "the folder holds a file of the test, which the installer did not bring: it has to go with the folder"
+    echo test > "$D/drive_c/Program Files/7-Zip/made-by-the-test.txt"
+    chown tester "$D/drive_c/Program Files/7-Zip/made-by-the-test.txt"
+    t0=$(date +%s)
+    tw 120 "open-app --no-sandbox --force --remove-exe-program 7-Zip" >"$OUT/7zip-remove.txt" 2>&1
+    rc=$?
+    echo "open-app --remove-exe-program: exit status $rc after $(($(date +%s) - t0)) s; says: $(tr '\n' '|' < "$OUT/7zip-remove.txt" | cut -c 1-400)"
+    wait_server
+    LEFT_IN_LIST=$(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep -c '^7-Zip|')
+    echo "afterwards: the folder: $(its_folder); the list holds it $LEFT_IN_LIST time(s); its entry in the registry file: $(its_entries) section(s); its shortcuts: $(its_shortcuts)"
+    echo "what the registry file still says about 7-Zip (the program's own settings, written by the program itself; not taken away): $(grep -a -c -i '7-zip' "$D/system.reg" 2>/dev/null || true) line(s)"
+    if [ "$rc" = 0 ] && [ ! -d "$D/drive_c/Program Files/7-Zip" ] && [ "$LEFT_IN_LIST" = 0 ] && [ "$(its_entries)" = 0 ]; then
+      echo "RESULT exe-remove: 7-Zip was taken away the quick way (the folder and the entry are gone, the list does not hold it)"
+    else
+      echo "RESULT exe-remove: 7-Zip was NOT taken away completely (exit status $rc)"
+      ALL_OK=no
+    fi
+    tw 120 "open-app --no-sandbox --force --remove-exe-program 7-Zip" >"$OUT/7zip-remove-again.txt" 2>&1
+    echo "asked a second time (nothing is there to take away; said, not judged): exit status $?; says: $(tr '\n' '|' < "$OUT/7zip-remove-again.txt" | cut -c 1-200)"
+    tw 300 "wine $Z /S" >"$OUT/7zip-install-after-remove.txt" 2>&1
+    wait_server
+    if [ -f "$D/drive_c/Program Files/7-Zip/7z.exe" ]; then
+      echo "RESULT exe-reinstall: 7-Zip was installed again after the quick way took it away"
+    else
+      echo "RESULT exe-reinstall: 7-Zip was NOT installed again after the quick way took it away"
+      ALL_OK=no
+    fi
+    echo "the program that was installed again says: $(tw 60 "wine 'C:\\Program Files\\7-Zip\\7z.exe'" 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1 | cut -c 1-100)"
+  fi
+else
+  echo "RESULT exe-remove: the installer program could not be fetched, so this was not tried"
 fi
 
 echo "--- an installer package (.msi): the package of 7-Zip, from its makers"

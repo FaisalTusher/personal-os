@@ -184,6 +184,121 @@ rm -f "$T/bin/agreety"; session
 check session-nothing-works 1 "$RC"
 check_has session-nothing-works-says "$OUT" 'neither the login screen nor the text login could start'
 
+# ---- 2b. the text login of the first console: silent in the live session, the usual one everywhere else -----
+
+TL=$BIN/personal-os-tty1-login
+mkdir -p "$T/tl"
+cat > "$T/tl/agetty" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '%s|' "\$a"; done > "$T/tl/args"
+exit 0
+EOF
+chmod +x "$T/tl/agetty"
+cat > "$T/tl/passwd" <<'EOF'
+root:x:0:0:root:/root:/bin/bash
+toor:x:0:0:second administrator:/root:/bin/bash
+nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+user:x:1000:1000:Live user:/home/user:/bin/bash
+alice:x:1001:1001::/home/alice:/bin/bash
+low:x:999:999::/home/low:/bin/bash
+edge:x:59999:59999::/home/edge:/bin/bash
+high:x:60000:60000::/home/high:/bin/bash
+bad:x:abc:1000::/home/bad:/bin/bash
+Alice:x:1002:1002::/home/Alice:/bin/bash
+a-b_c9:x:1003:1003::/home/a-b_c9:/bin/bash
+EOF
+tl() { # CMDLINE [VAR=value] -> $GOT (the words that agetty was started with, each followed by "|"), $RC
+  rm -f "$T/tl/args"
+  printf '%s\n' "$1" > "$T/tl/cmdline"
+  env ${2:+"$2"} PERSONAL_OS_AGETTY="$T/tl/agetty" PERSONAL_OS_CMDLINE="$T/tl/cmdline" PERSONAL_OS_PASSWD="$T/tl/passwd" \
+    sh "$TL" tty1 linux > "$T/tl/out" 2>&1
+  RC=$?
+  GOT=$(cat "$T/tl/args" 2>/dev/null)
+}
+QUIET='--skip-login|--noissue|--nohints|--nonewline|--noclear|--autologin'
+USUAL='-o|-- \u|--noreset|--noclear|tty1|linux|'
+LIVE='BOOT_IMAGE=/live/vmlinuz boot=live components hostname=personal-os username=user quiet splash loglevel=3 vt.global_cursor_default=0 systemd.show_status=0'
+tl "$LIVE"
+check tty1-live-session-logs-in-quietly "0 $QUIET|user|tty1|linux|" "$RC $GOT"
+tl 'boot=live components quiet splash'
+check tty1-live-session-without-a-name-uses-user "0 $QUIET|user|tty1|linux|" "$RC $GOT"
+tl 'boot=live components username=alice quiet'
+check tty1-live-session-name-from-the-command-line "0 $QUIET|alice|tty1|linux|" "$RC $GOT"
+tl 'boot=live live-config.username=alice quiet'
+check tty1-live-session-name-from-the-long-word "0 $QUIET|alice|tty1|linux|" "$RC $GOT"
+tl 'boot=live username=a-b_c9'
+check tty1-live-session-name-with-dash-and-digits "0 $QUIET|a-b_c9|tty1|linux|" "$RC $GOT"
+tl 'boot=live username=edge'
+check tty1-live-session-highest-account-number "0 $QUIET|edge|tty1|linux|" "$RC $GOT"
+tl 'boot=live username=user' USER=root
+check tty1-the-environment-does-not-choose-the-account "0 $QUIET|user|tty1|linux|" "$RC $GOT"
+# every other start is the usual login, which asks for a password
+tl 'BOOT_IMAGE=/boot/vmlinuz-6.12 root=UUID=1234 ro quiet splash loglevel=3'
+check tty1-installed-system-asks-for-a-password "0 $USUAL" "$RC $GOT"
+tl 'root=boot=live ro'
+check tty1-the-word-must-stand-alone-1 "0 $USUAL" "$RC $GOT"
+tl 'boot=livefoo username=user'
+check tty1-the-word-must-stand-alone-2 "0 $USUAL" "$RC $GOT"
+tl 'xboot=live username=user'
+check tty1-the-word-must-stand-alone-3 "0 $USUAL" "$RC $GOT"
+tl 'boot=live noautologin'
+check tty1-live-session-noautologin-asks "0 $USUAL" "$RC $GOT"
+tl 'boot=live live-config.noautologin'
+check tty1-live-session-long-noautologin-asks "0 $USUAL" "$RC $GOT"
+tl 'username=user quiet'
+check tty1-a-name-alone-is-not-a-live-session "0 $USUAL" "$RC $GOT"
+tl ''
+check tty1-empty-command-line "0 $USUAL" "$RC $GOT"
+rm -f "$T/tl/cmdline"
+env PERSONAL_OS_AGETTY="$T/tl/agetty" PERSONAL_OS_CMDLINE="$T/tl/no-such-file" PERSONAL_OS_PASSWD="$T/tl/passwd" sh "$TL" tty1 linux > "$T/tl/out" 2>&1
+check tty1-no-command-line-file "0 $USUAL" "$? $(cat "$T/tl/args")"
+# which accounts may be logged in by themselves: a person's, never the administrator or a system account
+for who in root toor nobody low high ghost bad Alice -user 1user 'a;b' 'a b' 'a$(id)' 'a`id`' "a'b" 'a*' ../root ''; do
+  tl "boot=live username=$who"
+  check "tty1-live-session-refuses-$(printf '%s' "$who" | tr -c 'A-Za-z0-9' '_')" "0 $USUAL" "$RC $GOT"
+done
+long=abcdefghijklmnopqrstuvwxyzabcdefg
+printf '%s:x:1004:1004::/home/x:/bin/bash\n' "$long" >> "$T/tl/passwd"
+tl "boot=live username=$long"
+check tty1-live-session-refuses-a-name-of-33-letters "0 $USUAL" "$RC $GOT"
+# the words after the terminal's name are passed on as they come, in both forms
+rm -f "$T/tl/args"; printf 'boot=live username=user\n' > "$T/tl/cmdline"
+env PERSONAL_OS_AGETTY="$T/tl/agetty" PERSONAL_OS_CMDLINE="$T/tl/cmdline" PERSONAL_OS_PASSWD="$T/tl/passwd" sh "$TL" tty2 xterm-256color extra > /dev/null 2>&1
+check tty1-live-session-passes-the-rest-on "$QUIET|user|tty2|xterm-256color|extra|" "$(cat "$T/tl/args")"
+rm -f "$T/tl/args"; printf 'ro quiet\n' > "$T/tl/cmdline"
+env PERSONAL_OS_AGETTY="$T/tl/agetty" PERSONAL_OS_CMDLINE="$T/tl/cmdline" PERSONAL_OS_PASSWD="$T/tl/passwd" sh "$TL" tty2 xterm-256color > /dev/null 2>&1
+check tty1-usual-login-passes-the-rest-on "-o|-- \\u|--noreset|--noclear|tty2|xterm-256color|" "$(cat "$T/tl/args")"
+# a stand-in for the login program that is not there, and one that cannot run
+env PERSONAL_OS_AGETTY="$T/tl/no-such-agetty" PERSONAL_OS_CMDLINE="$T/tl/cmdline" PERSONAL_OS_PASSWD="$T/tl/passwd" sh "$TL" tty1 linux > "$T/tl/out" 2>&1
+check tty1-no-login-program-status 127 "$?"
+check_has tty1-no-login-program-says "$(cat "$T/tl/out")" 'the text login program \(agetty\) is not there'
+# the program of this machine, when it is there: it takes the options that the program of the live session is given
+if [ -x /sbin/agetty ] || [ -x /usr/sbin/agetty ]; then
+  real=/sbin/agetty; [ -x "$real" ] || real=/usr/sbin/agetty
+  check tty1-this-machines-login-program-knows-the-quiet-words 5 "$("$real" --help 2>&1 | grep -c -E -e '--skip-login|--noissue|--nonewline|--nohints|--autologin')"
+fi
+# the rule that starts it: the name sorts after the live session's own autologin and after the rule that frees the console
+DR=$INC/usr/lib/systemd/system/getty@tty1.service.d
+check tty1-rule-name-sorts-last zz-personal-os-quiet.conf "$({ echo live-config_autologin.conf; find "$DR" -type f -printf '%f\n'; } | LC_ALL=C sort | tail -n 1)"
+check tty1-rule-is-the-only-new-file "personal-os-login.conf zz-personal-os-quiet.conf" "$(find "$DR" -type f -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+check tty1-rule-lines "[Service]
+ExecStart=
+ExecStart=-/usr/local/bin/personal-os-tty1-login %I \${TERM}" "$(grep -v '^#' "$DR/zz-personal-os-quiet.conf")"
+check tty1-rule-is-not-in-etc "" "$(find "$INC/etc/systemd" -name 'zz-personal-os-quiet.conf' | head -n 1)"
+# silent logins: an empty list of accounts to hush means all of them
+check tty1-hushlogins-exists-and-is-empty "yes 0" "$([ -f "$INC/etc/hushlogins" ] && echo yes) $(wc -c < "$INC/etc/hushlogins" | tr -d ' ')"
+check tty1-no-message-of-the-day-in-the-image 0 "$(wc -c < "$INC/etc/motd" | tr -d ' ')"
+Q=$REPO/image/config/hooks/live/5610-personal-os-quiet-login.hook.chroot
+check tty1-hook-is-there-and-runs yes "$([ -x "$Q" ] && echo yes)"
+check_has tty1-hook-names-the-hush-file "$(cat "$Q")" "HUSHLOGIN_FILE /etc/hushlogins"
+check_has tty1-hook-removes-the-kernel-name-line "$(cat "$Q")" 'rm -f /etc/update-motd.d/10-uname'
+check_has tty1-hook-stops-when-the-program-is-missing "$(cat "$Q")" 'personal-os-tty1-login /sbin/agetty'
+check tty1-program-runs yes "$([ -x "$TL" ] && echo yes)"
+check tty1-program-syntax "" "$(sh -n "$TL" 2>&1 | head -n 2)"
+check tty1-program-never-reads-a-name-from-the-environment 0 "$(grep -c -E '\$\{?(USER|LOGNAME|LIVE_USER)\b' "$TL")"
+# the text login is not started by the image when the login screen is the only way in... but it stays for the live session
+check_has tty1-login-rule-still-frees-the-console "$(cat "$DR/personal-os-login.conf")" '^ConditionKernelCommandLine=\|boot=live$'
+
 # ---- 3. the login screen and greetd's protocol -------------------------------
 
 got=$(python3 - "$BIN/personal-os-greeter" "$T" <<'EOF'
@@ -619,7 +734,8 @@ check stage-nosplash-no-cursor-or-status-words 0 "$(grep -c 'vt\.global_cursor_d
 check stage-nosplash-keeps-login yes "$([ -s "$T/nosplash/config/package-lists/login.list.chroot" ] && echo yes || echo no)"
 S=nologin; stage S=nologin WITH_LOGIN_SCREEN=0
 check stage-nologin-exit 0 "$?"
-check stage-nologin-leaves-out "" "$(find "$T/nologin/config" "$T/nologin/pkgroot" -name 'login.list.chroot' -o -name '*greet*' -o -name '*personal-os-login*' -o -path '*getty@*' | head -n 3)"
+check stage-nologin-leaves-out "" "$(find "$T/nologin/config" "$T/nologin/pkgroot" -name 'login.list.chroot' -o -name '*greet*' -o -name '*personal-os-login*' -o -name 'personal-os-login.conf' | head -n 3)"
+check stage-nologin-keeps-quiet-text-login yes "$([ -s "$T/nologin/pkgroot/usr/lib/systemd/system/getty@tty1.service.d/zz-personal-os-quiet.conf" ] && echo yes || echo no)"
 check stage-nologin-keeps-desktop-start yes "$([ -x "$T/nologin/pkgroot/usr/local/bin/personal-os-desktop" ] && echo yes || echo no)"
 S=bad; stage S=bad WITH_SPLASH=yes
 check stage-bad-switch-stops 1 "$?"
@@ -2443,13 +2559,13 @@ check start-order-leaves-no-temporary-file 0 "$(find "$T/order" -name '.fuzzel.*
 
 # ---- 9. everything is well-formed ------------------------------------------------
 
-for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
+for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-tty1-login" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$REPO"/image/config/hooks/live/5610-*.hook.chroot; do
   check "syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)"
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-run" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" \
+  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-tty1-login" "$BIN/personal-os-run" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" \
     "$BIN/personal-os-idle" "$BIN/personal-os-shot" "$HERE/wine-hook-check.sh" \
-    "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
+    "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$REPO"/image/config/hooks/live/5610-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
 for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$BIN/personal-os-network" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/network-test.py" "$HERE/network-gui-test.py" "$HERE/fake-nmcli.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
