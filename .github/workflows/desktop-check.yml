@@ -400,6 +400,10 @@ jobs:
               echo "=== the same, with the old setting of the keyboard (exclusive), only to compare ==="
               sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-exclusive \
                 --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" || true
+              echo "=== the desktop before 0.4.5 (the old keyboard setting, and the mouse does nothing for the empty desktop), only to compare ==="
+              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-before \
+                --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" \
+                --rc-filter "s/personal-os-menu --close/true/g" || true
               chmod -R a+rX /work/out
               exit $status
             ' 2>&1 | tee out/menu.txt

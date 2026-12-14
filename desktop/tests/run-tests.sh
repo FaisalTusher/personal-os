@@ -1462,6 +1462,13 @@ check_has start-menu-ends-when-the-keyboard-goes "$(cat "$LAUNCHER_INI")" '^exit
 check start-menu-round-button-opens-and-closes-it 1 "$(grep -c '^    "on-click": "personal-os-menu",\{0,1\}$' "$T/made/.config/waybar/config")"
 check start-menu-hook-checks-the-program yes "$(grep -q 'personal-os-menu --close' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check start-menu-keys-are-in-the-list-of-shipped-files 0 "$(python3 -B "$REPO/image/update/skel-stock.py" --check >/dev/null 2>&1; echo $?)"
+# the cloud's try of all of it (menu-check.sh, Debian 13's window manager, taskbar and launcher): the script is shell, the recipe runs it for the
+# settings of this tree, and twice more to compare (the old keyboard setting, and the desktop before this version)
+check menu-check-script-is-valid-shell ok "$(sh -n "$HERE/menu-check.sh" 2>&1 && echo ok)"
+check menu-check-is-run-by-the-cloud-recipe 1 "$(grep -cF 'sh desktop/tests/menu-check.sh --install-share --out /work/out/menu || status=$?' "$REPO/.github/workflows/desktop-check.yml")"
+check menu-check-is-run-for-comparison-without-changing-the-result 2 "$(grep -c '^                --ini-filter "s/^keyboard-focus=.\*/keyboard-focus=exclusive/".*\(|| true\|\\\)$' "$REPO/.github/workflows/desktop-check.yml")"
+check menu-check-tries-the-desktop-before-this-version 1 "$(grep -cF -- '--rc-filter "s/personal-os-menu --close/true/g" || true' "$REPO/.github/workflows/desktop-check.yml")"
+check menu-check-looks-at-the-keyboard-the-clicks-and-the-keys 6 "$(grep -c '^if wanted \(keyboard\|key-opens\|key-closes\|desktop-click\|window-click\|button\)' "$HERE/menu-check.sh")"
 # the cloud's look at the Start menu (layout-check.sh, with the real launcher) asks layout-probe.py whether the entry "Power off" is the
 # first of the list; the decision is tried here with made-up pictures (it needs PIL)
 if "$PY" -c 'import PIL' >/dev/null 2>&1; then

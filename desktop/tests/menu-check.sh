@@ -2,7 +2,7 @@
 # menu-check.sh - does the Start menu close when it should? With Debian 13's own window manager (labwc), taskbar (waybar) and launcher
 # (fuzzel), worked with a pointer and a keyboard that the window manager gets from a program (wlrctl), the way a person works them.
 #
-#   sh desktop/tests/menu-check.sh [--install-share] [--out DIR] [--only NAME] [--ini-filter SED-SCRIPT]
+#   sh desktop/tests/menu-check.sh [--install-share] [--out DIR] [--only NAME] [--ini-filter SED-SCRIPT] [--rc-filter SED-SCRIPT]
 #
 # What the other checks never did: use the Start menu. A person has said that a click outside the Start menu did not close it, so that it could only be
 # closed with the Escape key. The Start menu is the launcher (fuzzel), which took the keyboard for itself while it was open, so a click on another
@@ -25,8 +25,10 @@
 # It prints "ok NAME", "FAIL NAME: ..." or "info NAME: ..." for each, keeps a picture of the screen at the steps in --out, and exits 1 when anything failed.
 #
 # Needs: labwc waybar grim dbus-run-session wlrctl foot fuzzel pgrep pkill ps python3 (--install-share: the pictures and the look files of this tree are
-# put into /usr/share, for a throw-away machine only). --ini-filter is for trying this on a launcher that is older than the one of Debian 13: the sed script
-# is run over the launcher's settings after the look program made them (the check of the settings then tells what the old launcher says).
+# put into /usr/share, for a throw-away machine only). --ini-filter and --rc-filter run a sed script over the launcher's settings and over the
+# desktop's keys and mouse (rc.xml) after they are made, to look at how a Start menu that is set up in another way behaves: the cloud recipe
+# tries the old keyboard setting ("exclusive") and the desktop before version 0.4.5 (the mouse does nothing for the empty desktop), to
+# compare, and it is also how to try this on a launcher that is older than the one of Debian 13.
 # Changes nothing else outside the --out folder and its own temporary folder; stops only the programs it started.
 set -u
 
@@ -37,12 +39,14 @@ OUT=
 INSTALL=0
 ONLY=
 FILTER=
+RCFILTER=
 while [ $# -gt 0 ]; do
   case $1 in
     --out) OUT=$2; shift ;;
     --install-share) INSTALL=1 ;;
     --only) ONLY=$2; shift ;;
     --ini-filter) FILTER=$2; shift ;;
+    --rc-filter) RCFILTER=$2; shift ;;
     *) echo "menu-check.sh: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -103,6 +107,10 @@ if [ ! -s "$INI" ]; then echo "menu-check.sh: the look program made no settings 
 if [ -n "$FILTER" ]; then
   sed -i -e "$FILTER" "$INI"
   info launcher-settings "changed with --ini-filter"
+fi
+if [ -n "$RCFILTER" ]; then
+  sed -i -e "$RCFILTER" "$H/.config/labwc/rc.xml"
+  info desktop-keys-and-mouse "changed with --rc-filter"
 fi
 echo "launcher settings (the lines that matter here): $(grep -E '^(layer|keyboard-focus|exit-on-keyboard-focus-loss|anchor)=' "$INI" | tr '\n' ' ')"
 
@@ -253,13 +261,18 @@ if wanted keyboard; then
     bad two-windows-for-the-check "the two windows of the check did not come up ($windows of 2)"
   else
     # does what is typed reach the window? (the same way as the rest uses to send keys; before anything is open)
-    prime
-    wlrctl keyboard type "aaa
-" >/dev/null 2>&1
-    sleep 1
     KEYS_OK=0
-    if grep -q '^aaa$' "$TYPED_A" 2>/dev/null; then KEYS_OK=1; ok keys-reach-a-window-without-the-menu
-    else info keys-reach-a-window-without-the-menu "no: what was typed did not arrive in the window that has the keyboard (A: $(tr '\n' '|' < "$TYPED_A" | cut -c 1-30)); the scenes that need it say so"; fi
+    for _try in 1 2 3; do
+      prime
+      wlrctl keyboard type "aaa
+" >/dev/null 2>&1
+      sleep 1
+      if grep -q '^aaa$' "$TYPED_A" 2>/dev/null; then KEYS_OK=1; break; fi
+    done
+    if [ "$KEYS_OK" -eq 1 ]; then
+      ok keys-reach-a-window-without-the-menu
+      [ "$_try" -gt 1 ] && info keys-sent-again "they arrived at try $_try (the first keys that a program sends can be lost)"
+    else info keys-reach-a-window-without-the-menu "no: what was typed did not arrive in the window that has the keyboard in 3 tries (A: $(tr '\n' '|' < "$TYPED_A" | cut -c 1-30)); the scenes that need it say so"; fi
     rm -f "$LAUNCHED" "$FIRST"
     if open_menu; then
       prime

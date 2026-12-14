@@ -1,3 +1,16 @@
+- Changed: the Start menu closes when you click outside it, so you do not
+  have to press Escape any more. A click on the empty desktop, on another
+  window, on a button of the taskbar or on an empty part of the taskbar closes
+  it, and the window you clicked gets the keyboard. The round button of the
+  taskbar, Win + D and Alt + F3 open the Start menu and close it again when it
+  is open. Typing still finds a program at once, and the list of Power off
+  closes the same way. It was tried with the same window manager, taskbar and
+  launcher as in the image, not on a real computer; a click on the clock or on
+  a small icon at the right end of the taskbar was not tried. The desktop's
+  key file (~/.config/labwc/rc.xml) is changed for this. One that you did not
+  change is replaced by itself; one that you changed stays, and the new one is
+  put next to it, with ".personal-os-new" at the end. A launcher command that
+  you set yourself in Settings, Look, is kept.
 - New: Command Prompt. Open it from the Start menu (typing cmd finds it). It
   is a black window with a prompt like C:\Users\NAME> that takes the commands
   people know from other systems: dir, cd, copy, move, del, ren, md, rd, type,
