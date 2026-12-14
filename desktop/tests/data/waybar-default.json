@@ -26,7 +26,7 @@
   "custom/orb": {
     "format": " ",
     "tooltip-format": "All programs",
-    "on-click": "fuzzel"
+    "on-click": "personal-os-menu"
   },
   "custom/files": {
     "format": " ",

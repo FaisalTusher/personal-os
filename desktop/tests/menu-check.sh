@@ -17,9 +17,11 @@
 #                      behind it); said, not complained about: what is typed finds a made-up program, Enter starts it (a computer that
 #                      sends keys through a program can lose them); the Start menu ends when a program was started
 #   key-closes         the logo key and D a second time closes it
-#   desktop-click      a click on the empty desktop closes it
+#   bare-desktop       with no window open, a click on the empty desktop closes the Start menu and the list of "Power off" (no window can take the
+#                      keyboard from them then; this is what a person sees just after signing in); a click on an empty part of the taskbar is said
+#   desktop-click      with windows open, a click on the empty desktop closes it
 #   window-click       a click on another window closes it, and that window gets the keyboard (not the one that had it before)
-#   button             a click on the round button of the taskbar opens it, a second click closes it
+#   button             a click on the round button of the taskbar opens it (and what is typed then finds a program), a second click closes it
 #   power-list         the list of "Power off" (the same launcher, with a list of its own) closes for a click on the desktop too
 #   taskbar-click      only said (a click on an empty part of the taskbar closes it or not): no complaint either way
 # It prints "ok NAME", "FAIL NAME: ..." or "info NAME: ..." for each, keeps a picture of the screen at the steps in --out, and exits 1 when anything failed.
@@ -242,6 +244,39 @@ if wanted key-opens; then
   else bad logo-key-and-d-opens-the-menu "no launcher after the logo key and D (the keys of the desktop, ~/.config/labwc/rc.xml, run personal-os-menu)"; snap key-opens-failed; fi
 fi
 
+# Nothing is open on the desktop (a person who has just signed in): a click on the empty desktop goes to no window, so no window can take the
+# keyboard from the Start menu, and only the mouse settings of the desktop can close it. (With windows open, the window manager gives the keyboard
+# to one of them for such a click, and the Start menu ends by itself: that is what the scenes further down see.)
+if wanted bare-desktop; then
+  windows=$(wlrctl toplevel list 2>/dev/null | grep -c .)
+  if [ "$windows" -ne 0 ]; then
+    info click-on-the-bare-desktop "not tried: $windows window(s) are open"
+  else
+    if open_menu; then
+      click_at 1100 150
+      if wait_gone 6; then ok click-on-the-bare-desktop-closes-the-menu; else bad click-on-the-bare-desktop-closes-the-menu "the Start menu stayed open after a click on the empty desktop, with no window open"; snap bare-desktop-click-failed; fi
+    else
+      bad click-on-the-bare-desktop-closes-the-menu "the Start menu did not open"
+    fi
+    if open_menu; then
+      click_at 700 "$ORB_Y"
+      if wait_gone 4; then info click-on-an-empty-part-of-the-taskbar-with-no-window "the Start menu closed"; else info click-on-an-empty-part-of-the-taskbar-with-no-window "the Start menu stayed open"; fi
+      close_menu
+    fi
+    close_menu
+    personal-os-power > "$OUT/power-list-bare.log" 2>&1 &
+    PIDS="$PIDS $!"
+    if wait_alive 12; then
+      sleep 1
+      click_at 1100 150
+      if wait_gone 6; then ok click-on-the-bare-desktop-closes-the-power-list; else bad click-on-the-bare-desktop-closes-the-power-list "the list of Power off stayed open after a click on the empty desktop, with no window open"; fi
+    else
+      bad click-on-the-bare-desktop-closes-the-power-list "the list of Power off did not open ($(head -n 2 "$OUT/power-list-bare.log" | tr '\n' ' ' | cut -c 1-160))"
+    fi
+    close_menu
+  fi
+fi
+
 # a window with the keyboard, then the Start menu opens over it: what is typed must go to the Start menu, not to the window behind it
 if wanted keyboard; then
   TYPED_A=$SCRATCH/typed-a
@@ -364,9 +399,29 @@ if wanted button; then
   if wait_alive 12; then ok round-button-opens-the-menu; snap button-open
   else bad round-button-opens-the-menu "no Start menu after a click on the round button of the taskbar (at $ORB_X,$ORB_Y)"; snap button-open-failed; fi
   if alive; then
+    # a person who clicked the round button types the name of a program: it must reach the Start menu the same way as after the keys
     sleep 1
+    rm -f "$LAUNCHED" "$FIRST"
+    prime
+    wlrctl keyboard type "zzqx" >/dev/null 2>&1
+    sleep 1.5
+    prime
+    wlrctl keyboard type "
+" >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 40 ] && [ ! -e "$LAUNCHED" ] && [ ! -e "$FIRST" ]; do sleep 0.2; i=$((i + 1)); done
+    if [ -e "$LAUNCHED" ]; then ok typed-name-after-the-round-button-finds-the-program
+    elif [ -e "$FIRST" ]; then info typed-name-after-the-round-button-finds-the-program "Enter reached the Start menu but the name that was typed did not (the keys that a program sends can be lost)"
+    else info typed-name-after-the-round-button-finds-the-program "no key reached the Start menu (the keys that a program sends can be lost)"; fi
+    close_menu
     click_at "$ORB_X" "$ORB_Y"
-    if wait_gone 6; then ok round-button-closes-an-open-menu; else bad round-button-closes-an-open-menu "the Start menu stayed open after a second click on the round button"; snap button-close-failed; fi
+    if wait_alive 12; then
+      sleep 1
+      click_at "$ORB_X" "$ORB_Y"
+      if wait_gone 6; then ok round-button-closes-an-open-menu; else bad round-button-closes-an-open-menu "the Start menu stayed open after a second click on the round button"; snap button-close-failed; fi
+    else
+      bad round-button-closes-an-open-menu "the Start menu did not open for the second try"
+    fi
   fi
 fi
 
