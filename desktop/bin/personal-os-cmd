@@ -1,0 +1,2171 @@
+#!/usr/bin/python3
+"""personal-os-cmd - the Command Prompt of Personal OS.
+
+A prompt that works the way the command prompt of other systems does: the same commands (dir, cd, copy, type, ipconfig, ping, ...),
+backslash paths (C:\\Users\\NAME\\Documents), drive letters, names that do not care about capital letters, %NAME% for variables, and &, &&,
+||, | and > to put commands together. It is made of this one program; nothing of another system is in it, and Terminal stays as it was.
+
+The drives: C: is a small drive of its own, whose only folder is Users; C:\\Users\\NAME is your home folder. D:, E:, ... are the USB sticks and
+disks that are mounted (the folders /media/NAME and /run/media/NAME). The prompt cannot go anywhere else: a path that leaves them is "not found".
+Typing the name of a program opens it: a PC program (.exe, .msi, .bat) through open-app (the same way as from the file manager, in the
+sandbox), any other file with the program that opens it, and a program of this system by its name.
+
+  personal-os-cmd                  the prompt, in the window (terminal) it is started from
+  personal-os-cmd --window         the prompt in a window of its own (what the entry of the Start menu runs)
+  personal-os-cmd /c COMMAND       runs COMMAND and ends (with its exit status)
+  personal-os-cmd /k COMMAND       runs COMMAND and goes on with the prompt
+
+Exit status: that of the last command, or the number after exit.
+"""
+import datetime
+import fnmatch
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+try:
+    import readline
+except ImportError:  # no line editing then; everything else works
+    readline = None
+
+NAME = "Personal OS"
+PC_EXTENSIONS = (".exe", ".bat", ".cmd", ".msi")
+# the colours of the window of the prompt: black, with light grey writing, and the sixteen colours that the colour command and the
+# programs of the prompt use (given to the terminal program as it is started; the font and the size come from the person's own look)
+WINDOW_COLORS = (("background", "0c0c0c"), ("foreground", "cccccc"), ("regular0", "0c0c0c"), ("regular1", "c50f1f"), ("regular2", "13a10e"),
+                 ("regular3", "c19c00"), ("regular4", "0037da"), ("regular5", "881798"), ("regular6", "3a96dd"), ("regular7", "cccccc"),
+                 ("bright0", "767676"), ("bright1", "e74856"), ("bright2", "16c60c"), ("bright3", "f9f1a5"), ("bright4", "3b78ff"),
+                 ("bright5", "b4009e"), ("bright6", "61d6d6"), ("bright7", "f2f2f2"))
+COMMANDS = {}
+HELP = {}
+INTERNAL_NAMES = []
+
+
+def read_version(path):
+    """-> the version of the system ("0.4.4") from its own description (digits and dots only), or "0.0" when it cannot be read"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if line.startswith("VERSION_ID="):
+                    value = line.split("=", 1)[1].strip().strip('"')
+                    if re.fullmatch(r"[0-9][0-9.]*", value):
+                        return value
+    except OSError:
+        pass
+    return "0.0"
+
+
+def human(number):
+    return "{:,}".format(number)
+
+
+def volume_serial(text):
+    """-> a number like 4F2A-9C11 that stays the same for the same text (the one that the listing of a folder shows)"""
+    value = 0
+    for char in text:
+        value = (value * 131 + ord(char)) % 0xFFFFFFFF
+    return "%04X-%04X" % (value >> 16, value & 0xFFFF)
+
+
+class PathNotFound(Exception):
+    pass
+
+
+class Drives:
+    """The drives and the paths of the prompt. A path is written the way the other system writes it and is turned into a path of this one
+    only after it was cut into its parts: a part that is two dots takes one part away and can not leave the drive."""
+
+    def __init__(self, home, user, media):
+        self.home = home
+        self.user = user
+        self.media = media          # a list of folders: the drives D:, E:, ... in that order
+        self.cwds = {"C": ["Users", user]}
+        self.current = "C"
+
+    def letters(self):
+        return ["C"] + [chr(ord("D") + i) for i in range(min(len(self.media), 23))]
+
+    def root_of(self, letter):
+        """-> the folder that a drive letter stands for (None for C:, which is made up), or raises PathNotFound"""
+        if letter == "C":
+            return None
+        index = ord(letter) - ord("D")
+        if 0 <= index < min(len(self.media), 23):
+            return self.media[index]
+        raise PathNotFound(letter + ":")
+
+    @staticmethod
+    def split(text):
+        """-> (letter or None, absolute, parts)"""
+        letter = None
+        match = re.match(r"^([A-Za-z]):(.*)$", text, re.S)
+        if match:
+            letter, text = match.group(1).upper(), match.group(2)
+        text = text.replace("/", "\\")
+        return letter, text.startswith("\\"), [part for part in text.split("\\") if part != ""]
+
+    def normalize(self, text):
+        """-> (letter, parts) of the path in the text; the folder it is read from is put in front when the path is not whole"""
+        letter, absolute, parts = self.split(text)
+        if letter is None:
+            letter = self.current
+        if letter not in self.letters():
+            raise PathNotFound(letter + ":")
+        base = [] if absolute else list(self.cwds.get(letter, []))
+        for part in parts:
+            if part == ".":
+                continue
+            if part == "..":
+                if base:
+                    base.pop()
+                continue
+            base.append(part)
+        return letter, base
+
+    @staticmethod
+    def find_entry(folder, name):
+        """-> the name that a folder really has for name, or None (the exact name first, then the same name in other capital letters)"""
+        try:
+            if os.path.lexists(os.path.join(folder, name)):
+                return name
+            lowered = name.lower()
+            found = [entry for entry in os.listdir(folder) if entry.lower() == lowered]
+        except OSError:
+            return None
+        return sorted(found)[0] if found else None
+
+    def lookup(self, letter, parts, must_exist=True):
+        """-> (the real path of a path of the prompt, the parts with the names as the folders have them). The real path is None for
+        the two made-up folders C:\\ and C:\\Users. A last part that is not there yet is kept as it is written when must_exist is False."""
+        if letter == "C":
+            if not parts:
+                return None, []
+            if parts[0].lower() != "users":
+                raise PathNotFound("\\".join(parts))
+            if len(parts) == 1:
+                return None, ["Users"]
+            if parts[1].lower() != self.user.lower():
+                raise PathNotFound("\\".join(parts))
+            current, rest, names = self.home, parts[2:], ["Users", self.user]
+        else:
+            current, rest, names = self.root_of(letter), parts, []
+        for index, part in enumerate(rest):
+            found = self.find_entry(current, part)
+            if found is None:
+                if not must_exist and index == len(rest) - 1 and os.path.isdir(current):
+                    return os.path.join(current, part), names + [part]
+                raise PathNotFound(part)
+            current = os.path.join(current, found)
+            names.append(found)
+        return current, names
+
+    def resolve(self, text, must_exist=True):
+        """-> (letter, parts as the folders have them, real path or None)"""
+        letter, parts = self.normalize(text)
+        real, names = self.lookup(letter, parts, must_exist)
+        return letter, names, real
+
+    @staticmethod
+    def show(letter, parts):
+        """-> the path the way the prompt writes it: C:\\Users\\NAME"""
+        return letter + ":\\" + "\\".join(parts)
+
+    def cwd_show(self):
+        return self.show(self.current, self.cwds[self.current])
+
+    def cwd_real(self):
+        """-> the real folder of the current folder (a made-up folder gives the home folder: nothing can start from there)"""
+        try:
+            real, _ = self.lookup(self.current, self.cwds[self.current])
+        except PathNotFound:
+            real = None
+        return real or self.home
+
+    def entries(self, letter, parts):
+        """-> [(name, is_folder, size, modified)] of a folder (the made-up folders show what they hold)"""
+        if letter == "C" and not parts:
+            return [("Users", True, 0, self.home_time())]
+        if letter == "C" and len(parts) == 1:
+            return [(self.user, True, 0, self.home_time())]
+        folder, _ = self.lookup(letter, parts)
+        result = []
+        try:
+            names = sorted(os.listdir(folder), key=str.lower)
+        except OSError:
+            raise PathNotFound("\\".join(parts))
+        for name in names:
+            full = os.path.join(folder, name)
+            try:
+                info = os.stat(full)
+            except OSError:
+                continue
+            result.append((name, os.path.isdir(full), info.st_size, info.st_mtime))
+        return result
+
+    def home_time(self):
+        try:
+            return os.stat(self.home).st_mtime
+        except OSError:
+            return 0
+
+    def serial(self, letter):
+        try:
+            return volume_serial(letter + (self.media[ord(letter) - ord("D")] if letter != "C" else self.home))
+        except IndexError:
+            return volume_serial(letter)
+
+    def completions(self, text):
+        """-> the names that the Tab key can finish the text with: the names that begin like the last part of the text"""
+        text = text.replace("/", "\\")
+        folder, separator, start = text.rpartition("\\")
+        prefix = folder + separator
+        try:
+            if separator and not folder:
+                letter, parts = self.current, []
+            elif re.fullmatch(r"[A-Za-z]:", folder + ("" if separator else "")) and separator:
+                letter, parts = folder[0].upper(), []
+            else:
+                letter, parts, _ = self.resolve(folder if separator else ".")
+            result = []
+            for name, is_folder, _, _ in self.entries(letter, parts):
+                if name.lower().startswith(start.lower()) and (start.startswith(".") or not name.startswith(".")):
+                    result.append(prefix + name + ("\\" if is_folder else ""))
+            return result
+        except (PathNotFound, OSError):
+            return []
+
+
+def find_media(user, given):
+    """-> the folders of the mounted USB sticks and disks. More of them (or only them) can be given in PERSONAL_OS_CMD_MEDIA, a list that
+    ':' divides (for tests)."""
+    if given is not None:
+        return [part for part in given.split(":") if part]
+    found = []
+    for base in ("/media/" + user, "/run/media/" + user):
+        try:
+            names = sorted(os.listdir(base), key=str.lower)
+        except OSError:
+            continue
+        for name in names:
+            full = os.path.join(base, name)
+            if os.path.ismount(full):
+                found.append(full)
+    return found
+
+
+def ansi_color(digit, background):
+    """-> the ANSI number of one of the sixteen colors (0 to F) of the other system (blue and red are the other way round in a terminal)"""
+    value = int(digit, 16)
+    base = (value & 1) * 4 + ((value >> 1) & 1) * 2 + ((value >> 2) & 1)
+    bright = value >= 8
+    return (100 if bright else 40) + base if background else (90 if bright else 30) + base
+
+
+class Capture:
+    """a place that the output of a command goes to when it is put in a file or given to the next command"""
+
+    def __init__(self):
+        self.parts = []
+
+    def write(self, text):
+        self.parts.append(text)
+
+    def flush(self):
+        pass
+
+    def text(self):
+        return "".join(self.parts)
+
+
+def command(*names, summary="", usage=""):
+    def register(function):
+        for name in names:
+            COMMANDS[name] = function
+            INTERNAL_NAMES.append(name)
+        HELP[names[0]] = (summary, usage, names)
+        return function
+    return register
+
+
+class Shell:
+    def __init__(self, home, user, media, env, out, err, version, ask=None, programs=None):
+        self.drives = Drives(home, user, media)
+        self.env = env
+        self.out = out
+        self.err = err
+        self.version = version
+        self.ask = ask or (lambda text: input(text))
+        self.programs = programs or {}      # the names of the programs that are started (for tests: stand-ins)
+        self.errorlevel = 0
+        self.prompt = "$P$G"
+        self.echo = True
+        self.stack = []
+        self.exit_code = None
+        self.hostname = socket.gethostname()
+        self.started = datetime.datetime.now()
+        self.inherit = out is sys.stdout      # a program that is started may use the terminal itself only when this is the terminal
+
+    # ---- small helpers ----------------------------------------------------------------------------------------------------
+    @staticmethod
+    def date_text(moment):
+        return moment.strftime("%d-%m-%Y")
+
+    @staticmethod
+    def time_text(moment):
+        return moment.strftime("%I:%M %p")
+
+    def prompt_text(self):
+        if not self.echo:
+            return ""
+        now = datetime.datetime.now()
+        table = {
+            "P": self.drives.cwd_show(), "G": ">", "L": "<", "B": "|", "Q": "=", "S": " ", "$": "$", "_": "\n", "E": "\033",
+            "N": self.drives.current + ":", "D": now.strftime("%a ") + self.date_text(now),
+            "T": now.strftime("%H:%M:%S.") + "%02d" % (now.microsecond // 10000), "V": "%s [Version %s]" % (NAME, self.version),
+            "H": "\b", "A": "&", "C": "(", "F": ")",
+        }
+        result = []
+        index = 0
+        text = self.prompt
+        while index < len(text):
+            if text[index] == "$" and index + 1 < len(text):
+                code = text[index + 1].upper()
+                result.append(table.get(code, "$" + text[index + 1]))
+                index += 2
+            else:
+                result.append(text[index])
+                index += 1
+        return "".join(result)
+
+    def variable(self, name):
+        """-> the value of a variable (the names do not care about capital letters), or None"""
+        upper = name.upper()
+        now = datetime.datetime.now()
+        special = {
+            "CD": self.drives.cwd_show(), "DATE": now.strftime("%a ") + self.date_text(now),
+            "TIME": now.strftime("%H:%M:%S.") + "%02d" % (now.microsecond // 10000), "ERRORLEVEL": str(self.errorlevel),
+            "RANDOM": str(int.from_bytes(os.urandom(2), "big") % 32768), "USERNAME": self.drives.user,
+            "USERPROFILE": "C:\\Users\\" + self.drives.user, "HOMEDRIVE": "C:", "HOMEPATH": "\\Users\\" + self.drives.user,
+            "COMPUTERNAME": self.hostname.upper(), "OS": "Personal_OS",
+        }
+        if upper in special:
+            return special[upper]
+        for key, found in self.env.items():
+            if key.upper() == upper:
+                return found
+        return None
+
+    def expand(self, line):
+        """-> the line with %NAME% put in place of the variables that are known (what is not known is left as it is)"""
+        def replace(match):
+            found = self.variable(match.group(1))
+            return match.group(0) if found is None else found
+        return re.sub(r"%([^%\s]+)%", replace, line)
+
+    # ---- cutting a line into commands ---------------------------------------------------------------------------------------
+    @staticmethod
+    def split_operators(line):
+        """-> [(operator before, text)] for the line cut at &, && and || (not inside quotes; ^ makes the next sign a plain one)"""
+        pieces = []
+        current = []
+        operator = ""
+        quoted = False
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if char == '"':
+                quoted = not quoted
+                current.append(char)
+            elif not quoted and char == "^" and index + 1 < len(line):
+                current.append("\x00" + line[index + 1])
+                index += 1
+            elif not quoted and line.startswith("&&", index):
+                pieces.append((operator, "".join(current)))
+                current, operator = [], "&&"
+                index += 1
+            elif not quoted and line.startswith("||", index):
+                pieces.append((operator, "".join(current)))
+                current, operator = [], "||"
+                index += 1
+            elif not quoted and char == "&" and not (current and current[-1] == ">"):
+                pieces.append((operator, "".join(current)))
+                current, operator = [], "&"
+            else:
+                current.append(char)
+            index += 1
+        pieces.append((operator, "".join(current)))
+        return pieces
+
+    @staticmethod
+    def unescape(text):
+        return re.sub("\x00(.)", r"\1", text)
+
+    @staticmethod
+    def split_pipes(text):
+        stages = []
+        current = []
+        quoted = False
+        index = 0
+        while index < len(text):
+            char = text[index]
+            if char == "\x00" and index + 1 < len(text):
+                current.append(char + text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                quoted = not quoted
+            if char == "|" and not quoted:
+                stages.append("".join(current))
+                current = []
+            else:
+                current.append(char)
+            index += 1
+        stages.append("".join(current))
+        return stages
+
+    @staticmethod
+    def tokens(text):
+        """-> the words of a text; a word in double quotes is one word (the quotes are taken off)"""
+        result = []
+        current = []
+        quoted = False
+        started = False
+        for char in text:
+            if char == '"':
+                quoted = not quoted
+                started = True
+            elif char in " \t" and not quoted:
+                if started:
+                    result.append("".join(current))
+                    current, started = [], False
+            else:
+                current.append(char)
+                started = True
+        if started:
+            result.append("".join(current))
+        return result
+
+    @staticmethod
+    def redirections(text):
+        """-> (the text without the words of redirection, {"out": (file, append) or None, "in": file or None, "err": ..., "err_to_out"})"""
+        found = {"out": None, "in": None, "err": None, "err_to_out": False, "out_to_err": False}
+        result = []
+        quoted = False
+        index = 0
+        while index < len(text):
+            char = text[index]
+            if char == "\x00" and index + 1 < len(text):
+                result.append(text[index:index + 2])
+                index += 2
+                continue
+            if char == '"':
+                quoted = not quoted
+                result.append(char)
+                index += 1
+                continue
+            is_err = char == "2" and text.startswith("2>", index) and (index == 0 or text[index - 1] in " \t")
+            is_out = char == "1" and text.startswith("1>", index) and (index == 0 or text[index - 1] in " \t")
+            if not quoted and (char in "<>" or is_err or is_out):
+                target = "err" if is_err else ("in" if char == "<" else "out")
+                if is_err or is_out:
+                    index += 1
+                if target == "err" and text.startswith(">&1", index):
+                    found["err_to_out"] = True
+                    index += 3
+                    continue
+                if target == "out" and text.startswith(">&2", index):
+                    found["out_to_err"] = True
+                    index += 3
+                    continue
+                append = target != "in" and text.startswith(">>", index)
+                index += 2 if append else 1
+                while index < len(text) and text[index] in " \t":
+                    index += 1
+                word = []
+                inner = False
+                while index < len(text) and (inner or text[index] not in " \t<>"):
+                    if text[index] == '"':
+                        inner = not inner
+                    else:
+                        word.append(text[index])
+                    index += 1
+                name = "".join(word)
+                found[target] = name if target == "in" else (name, append)
+                continue
+            result.append(char)
+            index += 1
+        return "".join(result), found
+
+    @staticmethod
+    def split_name(text):
+        """-> (the name of the command, the rest) the way the other system cuts them: cd.. is cd and .., dir/w is dir and /w"""
+        if text[0] == '"':
+            end = text.find('"', 1)
+            end = len(text) if end < 0 else end
+            return text[1:end], text[end + 1:]
+        match = re.match(r"^[A-Za-z]:(?=\s|$)", text)
+        if match:
+            return match.group(0), text[match.end():]
+        match = re.match(r"^([A-Za-z]+)(?=[/\\.]|\s|$)", text)
+        if match and match.group(1).lower() in INTERNAL_NAMES:
+            return match.group(1), text[match.end():]
+        match = re.match(r"^\S+", text)
+        return match.group(0), text[match.end():]
+
+    # ---- running a line ----------------------------------------------------------------------------------------------------------
+    def execute(self, line):
+        """-> the exit status of the last command of the line (the commands are put together the way & && || | say)"""
+        line = line.strip()
+        if not line or line.startswith("::") or re.match(r"^rem(\s|$)", line, re.I):
+            return self.errorlevel
+        line = self.expand(line.lstrip("@"))
+        status = self.errorlevel
+        for operator, text in self.split_operators(line):
+            if operator == "&&" and status != 0:
+                continue
+            if operator == "||" and status == 0:
+                continue
+            status = self.run_pipeline(text)
+            self.errorlevel = status
+            if self.exit_code is not None:
+                break
+        return status
+
+    def run_pipeline(self, text):
+        stages = self.split_pipes(text)
+        data = None
+        status = 0
+        for number, stage in enumerate(stages):
+            last = number == len(stages) - 1
+            body, redirect = self.redirections(stage)
+            handles = []
+            try:
+                io = {"out": self.out, "err": self.err, "in": data}
+                if redirect["in"]:
+                    try:
+                        _, _, real = self.drives.resolve(redirect["in"])
+                        with open(real, encoding="utf-8", errors="replace") as handle:
+                            io["in"] = handle.read()
+                    except (PathNotFound, OSError, TypeError):
+                        self.err.write("The system cannot find the file specified.\n")
+                        return 1
+                capture = None
+                if redirect["out"] or not last:
+                    capture = Capture()
+                    io["out"] = capture
+                if redirect["err"]:
+                    errfile = self.open_target(redirect["err"], handles)
+                    if errfile is None:
+                        return 1
+                    io["err"] = errfile
+                elif redirect["err_to_out"]:
+                    io["err"] = io["out"]
+                if redirect["out_to_err"]:
+                    io["out"] = io["err"]
+                status = self.run_command(self.unescape(body).strip(), io)
+                if redirect["out"] and capture is not None:
+                    target = self.open_target(redirect["out"], handles)
+                    if target is None:
+                        return 1
+                    target.write(capture.text())
+                    data = None
+                else:
+                    data = capture.text() if capture is not None else None
+            finally:
+                for handle in handles:
+                    handle.close()
+        return status
+
+    def open_target(self, target, handles):
+        name, append = target
+        try:
+            _, _, real = self.drives.resolve(name, must_exist=False)
+            if real is None or os.path.isdir(real):
+                raise PathNotFound(name)
+            handle = open(real, "a" if append else "w", encoding="utf-8")
+        except (PathNotFound, OSError):
+            self.err.write("The system cannot find the path specified.\n")
+            return None
+        handles.append(handle)
+        return handle
+
+    def run_command(self, text, io):
+        if not text:
+            return 0
+        name, rest = self.split_name(text)
+        lower = name.lower()
+        for suffix in (".exe", ".com"):
+            if lower.endswith(suffix) and lower[:-len(suffix)] in INTERNAL_NAMES:
+                lower = lower[:-len(suffix)]
+        if re.fullmatch(r"[a-z]:", lower):
+            return self.change_drive(lower[0].upper(), io)
+        handler = COMMANDS.get(lower)
+        if handler is None:
+            return self.run_program(name, rest.strip(), io)
+        if lower == "echo" and rest.startswith("."):
+            io["out"].write(rest[1:] + "\n")   # "echo." is an empty line; "echo.off" says off, it does not switch anything
+            return 0
+        arguments = rest.strip()
+        if arguments == "/?" and lower in HELP:
+            summary, usage, names = HELP[lower]
+            io["out"].write(summary + "\n\n" + usage + "\n")
+            return 0
+        try:
+            return handler(self, arguments, io) or 0
+        except KeyboardInterrupt:
+            io["out"].write("^C\n")
+            return 1
+
+    def change_drive(self, letter, io):
+        if letter not in self.drives.letters():
+            io["err"].write("The system cannot find the drive specified.\n")
+            return 1
+        self.drives.current = letter
+        self.drives.cwds.setdefault(letter, [])
+        return 0
+
+    # ---- paths with * and ? --------------------------------------------------------------------------------------------------
+    def wild(self, text):
+        """-> (letter, parts of the folder, pattern or None) of a text like C:\\Users\\NAME\\*.txt (the folder must be there)"""
+        letter, parts = self.drives.normalize(text)
+        pattern = None
+        if parts and re.search(r"[*?]", parts[-1]):
+            pattern = parts[-1]
+            parts = parts[:-1]
+        real, names = self.drives.lookup(letter, parts)
+        return letter, names, pattern
+
+    @staticmethod
+    def matches(name, pattern):
+        pattern = "*" if pattern == "*.*" else pattern
+        return fnmatch.fnmatchcase(name.lower(), pattern.lower())
+
+    def files_of(self, text):
+        """-> [(real path, name, is_folder, size, modified)] for what a path with * and ? names; raises PathNotFound when nothing is there"""
+        letter, parts, pattern = self.wild(text)
+        found = []
+        if pattern is None:
+            real, names = self.drives.lookup(letter, parts)
+            if real is None:
+                raise PathNotFound(text)
+            info = os.stat(real)
+            return [(real, names[-1] if names else "", os.path.isdir(real), info.st_size, info.st_mtime)]
+        folder, _ = self.drives.lookup(letter, parts)
+        for name, is_folder, size, modified in self.drives.entries(letter, parts):
+            if self.matches(name, pattern) and (pattern.startswith(".") or not name.startswith(".")):
+                found.append((os.path.join(folder, name) if folder else name, name, is_folder, size, modified))
+        return found
+
+
+# ------------------------------------------------------------------------------------------------------------------------------
+# the commands that are made in this program
+# ------------------------------------------------------------------------------------------------------------------------------
+def not_found_path(io):
+    io["err"].write("The system cannot find the path specified.\n")
+    return 1
+
+
+def not_found_file(io):
+    io["err"].write("The system cannot find the file specified.\n")
+    return 1
+
+
+@command("help", summary="Gives help about the commands.", usage="HELP [command]")
+def cmd_help(sh, args, io):
+    if args:
+        key = args.split()[0].lower()
+        for name, (summary, usage, names) in HELP.items():
+            if key in names:
+                io["out"].write(summary + "\n\n" + usage + "\n")
+                return 0
+        io["err"].write("This command is not supported by the help utility.  Try \"%s /?\".\n" % key)
+        return 1
+    io["out"].write("For more information on a specific command, type HELP command-name\n")
+    for name in sorted(HELP):
+        io["out"].write("%-15s%s\n" % (name.upper(), HELP[name][0]))
+    io["out"].write("\nTo start a program, type its name. To open a file, type its name. Terminal is in the Start menu.\n")
+    return 0
+
+
+@command("ver", summary="Displays the version of the system.", usage="VER")
+def cmd_ver(sh, args, io):
+    io["out"].write("\n%s [Version %s]\n" % (NAME, sh.version))
+
+
+@command("cls", summary="Clears the screen.", usage="CLS")
+def cmd_cls(sh, args, io):
+    io["out"].write("\033[H\033[2J\033[3J")
+
+
+@command("echo", summary="Displays messages, or turns command-echoing on or off.", usage="ECHO [ON | OFF]\nECHO [message]")
+def cmd_echo(sh, args, io):
+    if args == "":
+        io["out"].write("ECHO is %s.\n" % ("on" if sh.echo else "off"))
+    elif args.lower() == "off":
+        sh.echo = False
+    elif args.lower() == "on":
+        sh.echo = True
+    else:
+        io["out"].write(args + "\n")
+
+
+@command("exit", summary="Quits the prompt.", usage="EXIT [/B] [exitCode]")
+def cmd_exit(sh, args, io):
+    words = [word for word in args.split() if word.lower() != "/b"]
+    try:
+        sh.exit_code = int(words[0]) if words else sh.errorlevel
+    except ValueError:
+        sh.exit_code = 0
+    return sh.exit_code
+
+
+@command("title", summary="Sets the title of the window.", usage="TITLE [string]")
+def cmd_title(sh, args, io):
+    clean = re.sub(r"[\x00-\x1f\x7f]", "", args)
+    io["out"].write("\033]0;%s\007" % (clean or "Command Prompt"))
+
+
+@command("color", summary="Sets the colors of the screen.", usage="COLOR [attr]\n\n  attr  Two hex digits: the first for the background, the second for the text.\n"
+                                                                   "        0 Black 1 Blue 2 Green 3 Aqua 4 Red 5 Purple 6 Yellow 7 White\n"
+                                                                   "        8 Gray 9 Light Blue A Light Green B Light Aqua C Light Red D Light Purple E Light Yellow F Bright White")
+def cmd_color(sh, args, io):
+    if not args:
+        io["out"].write("\033[0m\033[H\033[2J")
+        return 0
+    if not re.fullmatch(r"[0-9A-Fa-f]{1,2}", args):
+        io["err"].write("Invalid color specification\n")
+        return 1
+    background, text = ("0", args) if len(args) == 1 else (args[0], args[1])
+    if background.lower() == text.lower():
+        return 1
+    io["out"].write("\033[%d;%dm\033[H\033[2J" % (ansi_color(background, True), ansi_color(text, False)))
+    return 0
+
+
+@command("prompt", summary="Changes the prompt.", usage="PROMPT [text]\n\n  $P Current folder   $G >   $L <   $N Current drive   $D Date   $T Time   $V Version\n"
+                                                         "  $_ New line   $S Space   $$ A dollar sign   $E Escape code")
+def cmd_prompt(sh, args, io):
+    sh.prompt = args or "$P$G"
+
+
+@command("set", summary="Displays, sets, or removes variables.", usage="SET [variable=[string]]\nSET prefix")
+def cmd_set(sh, args, io):
+    if not args:
+        for key in sorted(sh.env, key=str.upper):
+            io["out"].write("%s=%s\n" % (key, sh.env[key]))
+        return 0
+    if "=" in args:
+        key, _, value = args.partition("=")
+        key = key.strip()
+        if not key or key[0] == "=":
+            io["err"].write("The syntax of the command is incorrect.\n")
+            return 1
+        spelled = [k for k in sh.env if k.upper() == key.upper()]
+        for old in spelled[1:] if value else spelled:
+            del sh.env[old]
+        if value:
+            sh.env[spelled[0] if spelled else key] = value
+        return 0
+    found = [key for key in sorted(sh.env, key=str.upper) if key.upper().startswith(args.upper())]
+    if not found:
+        io["err"].write("Environment variable %s not defined\n" % args)
+        return 1
+    for key in found:
+        io["out"].write("%s=%s\n" % (key, sh.env[key]))
+    return 0
+
+
+@command("path", summary="Displays the search path.", usage="PATH")
+def cmd_path(sh, args, io):
+    io["out"].write("PATH=%s\n" % sh.env.get("PATH", ""))
+
+
+@command("hostname", summary="Prints the name of this computer.", usage="HOSTNAME")
+def cmd_hostname(sh, args, io):
+    io["out"].write(sh.hostname + "\n")
+
+
+@command("whoami", summary="Displays who is logged on.", usage="WHOAMI")
+def cmd_whoami(sh, args, io):
+    io["out"].write("%s\\%s\n" % (sh.hostname.lower(), sh.drives.user))
+
+
+@command("chcp", summary="Displays the number of the active code page.", usage="CHCP")
+def cmd_chcp(sh, args, io):
+    io["out"].write("Active code page: 65001\n")
+
+
+@command("pause", summary="Waits for a key.", usage="PAUSE")
+def cmd_pause(sh, args, io):
+    sh.ask("Press any key to continue . . . ")
+
+
+@command("vol", summary="Displays a volume label and serial number.", usage="VOL [drive:]")
+def cmd_vol(sh, args, io):
+    letter = args[0].upper() if re.match(r"^[A-Za-z]:", args) else sh.drives.current
+    if letter not in sh.drives.letters():
+        io["err"].write("The system cannot find the path specified.\n")
+        return 1
+    io["out"].write(" Volume in drive %s has no label.\n Volume Serial Number is %s\n" % (letter, sh.drives.serial(letter)))
+
+
+@command("date", summary="Displays the date.", usage="DATE /T")
+def cmd_date(sh, args, io):
+    now = datetime.datetime.now()
+    if args.lower() == "/t":
+        io["out"].write(now.strftime("%a ") + sh.date_text(now) + "\n")
+        return 0
+    io["out"].write("The current date is: " + now.strftime("%a ") + sh.date_text(now) + "\n")
+    io["err"].write("A required privilege is not held by the client.\n")
+    return 1
+
+
+@command("time", summary="Displays the time.", usage="TIME /T")
+def cmd_time(sh, args, io):
+    now = datetime.datetime.now()
+    if args.lower() == "/t":
+        io["out"].write(sh.time_text(now) + "\n")
+        return 0
+    io["out"].write("The current time is: " + now.strftime("%H:%M:%S.") + "%02d" % (now.microsecond // 10000) + "\n")
+    io["err"].write("A required privilege is not held by the client.\n")
+    return 1
+
+
+@command("cd", "chdir", summary="Displays the name of or changes the current folder.", usage="CD [/D] [drive:][path]\nCD ..")
+def cmd_cd(sh, args, io):
+    drives = sh.drives
+    if not args:
+        io["out"].write(drives.cwd_show() + "\n")
+        return 0
+    switch = re.match(r"^/d\s+(.*)$", args, re.I | re.S)
+    if switch:
+        args = switch.group(1)
+    path = args.strip().strip('"')
+    try:
+        letter, parts, real = drives.resolve(path)
+    except PathNotFound:
+        return not_found_path(io)
+    if real is not None and not os.path.isdir(real):
+        io["err"].write("The directory name is invalid.\n")
+        return 1
+    drives.cwds[letter] = parts
+    if switch:
+        drives.current = letter
+    return 0
+
+
+@command("pushd", summary="Saves the current folder and changes to another.", usage="PUSHD [path]")
+def cmd_pushd(sh, args, io):
+    if not args:
+        for item in reversed(sh.stack):
+            io["out"].write(item + "\n")
+        return 0
+    old = sh.drives.cwd_show()
+    status = cmd_cd(sh, "/d " + args, io)
+    if status == 0:
+        sh.stack.append(old)
+    return status
+
+
+@command("popd", summary="Changes to the folder that PUSHD saved.", usage="POPD")
+def cmd_popd(sh, args, io):
+    if not sh.stack:
+        return 0
+    return cmd_cd(sh, "/d " + sh.stack.pop(), io)
+
+
+
+
+def stamp_of(sh, modified):
+    moment = datetime.datetime.fromtimestamp(modified or 0)
+    return sh.date_text(moment) + "  " + sh.time_text(moment)
+
+
+def parse_dir_words(sh, args, io):
+    """-> (options, paths), or None when a switch is not known (it is said)"""
+    options = {"all": False, "only": "", "bare": False, "order": "n", "recursive": False, "wide": False}
+    paths = []
+    for word in re.findall(r'"[^"]*"|\S+', args):
+        if not word.startswith("/"):
+            paths.append(word.strip('"'))
+            continue
+        match = re.match(r"^/([a-z]):?(-?[a-z]*)$", word.lower())
+        if not match or match.group(1) not in "absow":
+            io["err"].write('Invalid switch - "%s".\n' % word[1:])
+            return None
+        letter, value = match.groups()
+        if letter == "a":
+            options["all"] = True
+            options["only"] = value if value in ("d", "-d") else ""
+        elif letter == "b":
+            options["bare"] = True
+        elif letter == "s":
+            options["recursive"] = True
+        elif letter == "w":
+            options["wide"] = True
+        elif letter == "o":
+            options["order"] = value or "n"
+    return options, paths
+
+
+def order_entries(chosen, order):
+    descending = order.startswith("-")
+    key = order.lstrip("-") or "n"
+    keys = {
+        "n": lambda item: item[0].lower(),
+        "s": lambda item: (item[2], item[0].lower()),
+        "d": lambda item: (item[3], item[0].lower()),
+        "e": lambda item: (os.path.splitext(item[0])[1].lower(), item[0].lower()),
+        "g": lambda item: (not item[1], item[0].lower()),
+    }
+    return sorted(chosen, key=keys.get(key, keys["n"]), reverse=descending)
+
+
+def list_folder(sh, io, letter, parts, pattern, options, totals):
+    """prints the listing of one folder and adds what it shows to totals; -> the number of lines that were shown"""
+    chosen = []
+    for entry in sh.drives.entries(letter, parts):
+        name, is_folder = entry[0], entry[1]
+        if pattern is not None and not Shell.matches(name, pattern):
+            continue
+        if name.startswith(".") and not options["all"] and not (pattern or "").startswith("."):
+            continue
+        if (options["only"] == "d" and not is_folder) or (options["only"] == "-d" and is_folder):
+            continue
+        chosen.append(entry)
+    chosen = order_entries(chosen, options["order"])
+    real, _ = sh.drives.lookup(letter, parts)
+    base_time = os.stat(real).st_mtime if real else os.stat(sh.drives.home).st_mtime
+    dots = []
+    if parts and pattern is None and not options["bare"] and not options["only"] == "-d":
+        dots = [(".", True, 0, base_time), ("..", True, 0, base_time)]
+    shown = dots + chosen
+    if not shown:
+        return None
+    here = sh.drives.show(letter, parts) if parts else letter + ":\\"
+    if not options["bare"]:
+        io["out"].write(" Directory of %s\n\n" % here)
+    cells = []
+    for name, is_folder, size, modified in shown:
+        if options["bare"]:
+            io["out"].write((here.rstrip("\\") + "\\" + name if options["recursive"] else name) + "\n")
+        elif options["wide"]:
+            cells.append("[%s]" % name if is_folder else name)
+        elif is_folder:
+            io["out"].write("%s    <DIR>          %s\n" % (stamp_of(sh, modified), name))
+        else:
+            io["out"].write("%s %17s %s\n" % (stamp_of(sh, modified), human(size), name))
+        if is_folder:
+            totals["folders"] += 1
+        else:
+            totals["files"] += 1
+            totals["bytes"] += size
+    if cells:
+        width = max(len(cell) for cell in cells) + 2
+        per_line = max(1, 80 // width)
+        for start in range(0, len(cells), per_line):
+            io["out"].write("".join(cell.ljust(width) for cell in cells[start:start + per_line]).rstrip() + "\n")
+    return len(shown)
+
+
+@command("dir", summary="Displays a list of files and subfolders in a folder.",
+         usage="DIR [drive:][path][filename] [/A[:attributes]] [/B] [/O[:sortorder]] [/S] [/W]\n\n"
+               "  /A:D  folders   /A:-D  files   /A  also the names that begin with a dot\n"
+               "  /B    bare format   /S  the files in the folder and in all of its folders   /W  wide list\n"
+               "  /O:N by name  /O:S by size  /O:D by date  /O:E by extension  /O:G folders first  (a - turns the order round)")
+def cmd_dir(sh, args, io):
+    parsed = parse_dir_words(sh, args, io)
+    if parsed is None:
+        return 1
+    options, paths = parsed
+    target = paths[0] if paths else "."
+    drives = sh.drives
+    try:
+        letter, parts = drives.normalize(target)
+    except PathNotFound:
+        io["err"].write("The system cannot find the drive specified.\n")
+        return 1
+    pattern = None
+    if parts and re.search(r"[*?]", parts[-1]):
+        pattern, parts = parts[-1], parts[:-1]
+    if not options["bare"]:
+        io["out"].write(" Volume in drive %s has no label.\n Volume Serial Number is %s\n\n" % (letter, drives.serial(letter)))
+    try:
+        real, names = drives.lookup(letter, parts)
+    except PathNotFound:
+        # the last part may be a file name that is not there; the folder before it is the one the header names
+        folder_parts = parts[:-1] if parts else []
+        try:
+            drives.lookup(letter, folder_parts)
+        except PathNotFound:
+            folder_parts = []
+        io["out"].write(" Directory of %s\n\n" % (drives.show(letter, folder_parts) if folder_parts else letter + ":\\"))
+        io["err"].write("File Not Found\n")
+        return 1
+    if real is not None and os.path.isfile(real):
+        pattern, names = names[-1], names[:-1]
+        parts = names
+    folders = [parts]
+    totals = {"files": 0, "folders": 0, "bytes": 0}
+    shown = 0
+    index = 0
+    while index < len(folders):
+        current = folders[index]
+        index += 1
+        before = dict(totals)
+        lines = list_folder(sh, io, letter, current, pattern, options, totals)
+        if lines is not None:
+            shown += lines
+            if options["recursive"] and not options["bare"]:
+                io["out"].write("%16d File(s) %14s bytes\n\n" % (totals["files"] - before["files"], human(totals["bytes"] - before["bytes"])))
+        if options["recursive"]:
+            subfolders = [entry[0] for entry in drives.entries(letter, current) if entry[1] and not entry[0].startswith(".")]
+            folders[index:index] = [current + [name] for name in subfolders]
+    if pattern is not None and shown == 0:
+        io["out"].write(" Directory of %s\n\n" % (drives.show(letter, parts) if parts else letter + ":\\"))
+        io["err"].write("File Not Found\n")
+        return 1
+    if shown == 0 and not options["bare"]:
+        io["out"].write(" Directory of %s\n\n" % (drives.show(letter, parts) if parts else letter + ":\\"))
+    if not options["bare"]:
+        try:
+            free = shutil.disk_usage(real or drives.home).free
+        except OSError:
+            free = 0
+        if options["recursive"]:
+            io["out"].write("     Total Files Listed:\n")
+        io["out"].write("%16d File(s) %14s bytes\n" % (totals["files"], human(totals["bytes"])))
+        io["out"].write("%16d Dir(s) %15s bytes free\n" % (totals["folders"], human(free)))
+    return 0
+
+
+def read_text(path):
+    with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+        return handle.read()
+
+
+@command("type", summary="Displays the contents of a text file.", usage="TYPE [drive:][path]filename")
+def cmd_type(sh, args, io):
+    words = sh.tokens(args)
+    if not words:
+        if io["in"] is not None:
+            io["out"].write(io["in"])
+            return 0
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    status = 0
+    many = len(words) > 1
+    for word in words:
+        try:
+            files = sh.files_of(word)
+        except (PathNotFound, OSError):
+            io["err"].write("The system cannot find the file specified.\n")
+            status = 1
+            continue
+        if not files:
+            io["err"].write("The system cannot find the file specified.\n")
+            status = 1
+        for real, name, is_folder, _, _ in files:
+            if is_folder:
+                io["err"].write("Access is denied.\n")
+                status = 1
+                continue
+            if many or len(files) > 1:
+                io["out"].write("\n%s\n\n\n" % name)
+            try:
+                io["out"].write(read_text(real))
+            except OSError:
+                io["err"].write("Access is denied.\n")
+                status = 1
+    return status
+
+
+def refuse_made_up(sh, text):
+    """-> True when the path names a place that can not be changed (the made-up folders, the root of a drive, the home folder itself)"""
+    try:
+        letter, parts = sh.drives.normalize(text)
+    except PathNotFound:
+        return False
+    if letter == "C":
+        return len(parts) <= 2
+    return not parts
+
+
+def destination(sh, text):
+    """-> (real folder or None, real path that a copy takes, is_folder) for where a file goes; raises PathNotFound"""
+    letter, parts = sh.drives.normalize(text)
+    if refuse_made_up(sh, text) and letter == "C":
+        raise PermissionError(text)
+    try:
+        real, _ = sh.drives.lookup(letter, parts)
+        if real is not None and os.path.isdir(real):
+            return real, real, True
+        return None, real, False
+    except PathNotFound:
+        real, _ = sh.drives.lookup(letter, parts, must_exist=False)
+        return None, real, False
+
+
+def ask_overwrite(sh, name, state):
+    """-> True when a file that is there can be written over; state["all"] remembers the answer All"""
+    if state["all"]:
+        return True
+    answer = sh.ask("Overwrite %s? (Yes/No/All): " % name).strip().lower()
+    if answer in ("a", "all"):
+        state["all"] = True
+        return True
+    return answer in ("y", "yes")
+
+
+@command("copy", summary="Copies one or more files to another place.", usage="COPY [/Y | /-Y] source destination")
+def cmd_copy(sh, args, io):
+    words = sh.tokens(args)
+    switches = [word.lower() for word in words if word.startswith("/")]
+    words = [word for word in words if not word.startswith("/")]
+    if not words or len(words) > 2 or "+" in "".join(words):
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    state = {"all": "/y" in switches}
+    try:
+        sources = [entry for entry in sh.files_of(words[0]) if not entry[2]]
+    except (PathNotFound, OSError):
+        sources = []
+    if not sources:
+        io["err"].write("The system cannot find the file specified.\n")
+        io["out"].write("        0 file(s) copied.\n")
+        return 1
+    try:
+        folder, target, is_folder = destination(sh, words[1] if len(words) > 1 else ".")
+    except (PathNotFound, PermissionError):
+        io["err"].write("Access is denied.\n")
+        io["out"].write("        0 file(s) copied.\n")
+        return 1
+    if len(sources) > 1 and not is_folder:
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    count = 0
+    for real, name, _, _, _ in sources:
+        to = os.path.join(target, name) if is_folder else target
+        if os.path.exists(to) and os.path.samefile(real, to):
+            io["err"].write("The file cannot be copied onto itself.\n")
+            io["out"].write("        0 file(s) copied.\n")
+            return 1
+        if os.path.exists(to) and not ask_overwrite(sh, os.path.basename(to), state):
+            continue
+        try:
+            shutil.copyfile(real, to)
+            shutil.copystat(real, to)
+            count += 1
+        except OSError:
+            io["err"].write("Access is denied.\n")
+    io["out"].write("%9d file(s) copied.\n" % count)
+    return 0 if count else 1
+
+
+@command("move", summary="Moves files and renames files and folders.", usage="MOVE [/Y | /-Y] source destination")
+def cmd_move(sh, args, io):
+    words = sh.tokens(args)
+    switches = [word.lower() for word in words if word.startswith("/")]
+    words = [word for word in words if not word.startswith("/")]
+    if len(words) != 2:
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    state = {"all": "/y" in switches}
+    try:
+        sources = sh.files_of(words[0])
+    except (PathNotFound, OSError):
+        sources = []
+    if not sources:
+        io["err"].write("The system cannot find the file specified.\n")
+        return 1
+    for text in (words[0],):
+        if refuse_made_up(sh, text):
+            io["err"].write("Access is denied.\n")
+            return 1
+    try:
+        folder, target, is_folder = destination(sh, words[1])
+    except (PathNotFound, PermissionError):
+        io["err"].write("Access is denied.\n")
+        return 1
+    if len(sources) > 1 and not is_folder:
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    files = folders = 0
+    for real, name, source_is_folder, _, _ in sources:
+        to = os.path.join(target, name) if is_folder else target
+        if os.path.exists(to):
+            if source_is_folder or os.path.isdir(to) or not ask_overwrite(sh, os.path.basename(to), state):
+                io["err"].write("Access is denied.\n" if os.path.isdir(to) else "")
+                continue
+        try:
+            shutil.move(real, to)
+        except (OSError, shutil.Error):
+            io["err"].write("Access is denied.\n")
+            continue
+        if source_is_folder:
+            folders += 1
+        else:
+            files += 1
+    if files:
+        io["out"].write("%9d file(s) moved.\n" % files)
+    if folders:
+        io["out"].write("%9d dir(s) moved.\n" % folders)
+    return 0 if files or folders else 1
+
+
+@command("ren", "rename", summary="Renames a file or a folder.", usage="REN [drive:][path]filename1 filename2")
+def cmd_ren(sh, args, io):
+    words = sh.tokens(args)
+    if len(words) != 2 or "\\" in words[1] or "/" in words[1] or ":" in words[1]:
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    try:
+        sources = sh.files_of(words[0])
+    except (PathNotFound, OSError):
+        sources = []
+    if not sources:
+        io["err"].write("The system cannot find the file specified.\n")
+        return 1
+    if refuse_made_up(sh, words[0]):
+        io["err"].write("Access is denied.\n")
+        return 1
+    status = 0
+    for real, name, _, _, _ in sources:
+        new = words[1]
+        if "*" in new:
+            stem, ext = os.path.splitext(name)
+            new = new.replace("*.*", name).replace("*", stem if "." in new else name)
+        to = os.path.join(os.path.dirname(real), new)
+        if os.path.exists(to) and to.lower() != real.lower():
+            io["err"].write("A duplicate file name exists, or the file cannot be found.\n")
+            status = 1
+            continue
+        try:
+            os.rename(real, to)
+        except OSError:
+            io["err"].write("Access is denied.\n")
+            status = 1
+    return status
+
+
+@command("del", "erase", summary="Deletes one or more files.", usage="DEL [/F] [/Q] names\n\n  names  a file, a list of files with * and ?, or a folder (all the files in it)\n"
+                                                                    "  /Q     do not ask when * or a folder is given   /F  also read-only files")
+def cmd_del(sh, args, io):
+    words = sh.tokens(args)
+    switches = [word.lower() for word in words if word.startswith("/")]
+    words = [word for word in words if not word.startswith("/")]
+    if not words:
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    status = 0
+    for word in words:
+        if refuse_made_up(sh, word) and not re.search(r"[*?]", word):
+            io["err"].write("Access is denied.\n")
+            status = 1
+            continue
+        try:
+            found = sh.files_of(word)
+        except (PathNotFound, OSError):
+            found = []
+        if not found:
+            letter, parts = sh.drives.normalize(word)
+            io["err"].write("Could Not Find %s\n" % sh.drives.show(letter, parts))
+            status = 1
+            continue
+        if len(found) == 1 and found[0][2]:
+            # a folder: the files in it
+            folder = found[0][0]
+            ask = "/q" not in switches and sh.ask("%s\\*, Are you sure (Y/N)? " % sh.drives.show(*sh.drives.normalize(word))).strip().lower() in ("y", "yes")
+            if "/q" not in switches and not ask:
+                continue
+            found = [(os.path.join(folder, name), name, False, 0, 0) for name in os.listdir(folder) if os.path.isfile(os.path.join(folder, name))]
+        elif re.search(r"\*", word) and "/q" not in switches:
+            if sh.ask("%s, Are you sure (Y/N)? " % sh.drives.show(*sh.drives.normalize(word))).strip().lower() not in ("y", "yes"):
+                continue
+        for real, name, is_folder, _, _ in found:
+            if is_folder:
+                continue
+            if (not os.access(real, os.W_OK) or not os.lstat(real).st_mode & 0o222) and "/f" not in switches:
+                io["err"].write("Access is denied.\n")
+                status = 1
+                continue
+            try:
+                os.remove(real)
+            except OSError:
+                io["err"].write("Access is denied.\n")
+                status = 1
+    return status
+
+
+def make_folders(sh, text):
+    """makes a folder and the folders before it that are not there; -> the name that was made, or raises PermissionError/FileExistsError"""
+    letter, parts = sh.drives.normalize(text)
+    if letter == "C" and len(parts) <= 2:
+        if len(parts) == 2 and parts[1].lower() == sh.drives.user.lower():
+            raise FileExistsError(text)
+        raise PermissionError(text)
+    if letter != "C" and not parts:
+        raise FileExistsError(text)
+    existing = []
+    for index in range(len(parts)):
+        try:
+            sh.drives.lookup(letter, parts[:index + 1])
+            existing.append(parts[index])
+        except PathNotFound:
+            break
+    base, names = sh.drives.lookup(letter, parts[:len(existing)])
+    if len(existing) == len(parts):
+        raise FileExistsError(text)
+    current = base
+    for part in parts[len(existing):]:
+        current = os.path.join(current, part)
+        os.mkdir(current)
+
+
+@command("md", "mkdir", summary="Creates a folder.", usage="MD [drive:]path")
+def cmd_md(sh, args, io):
+    words = sh.tokens(args)
+    if not words:
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    status = 0
+    for word in words:
+        try:
+            make_folders(sh, word)
+        except FileExistsError:
+            io["err"].write("A subdirectory or file %s already exists.\n" % word)
+            status = 1
+        except (PermissionError, PathNotFound, OSError):
+            io["err"].write("Access is denied.\n")
+            status = 1
+    return status
+
+
+@command("rd", "rmdir", summary="Removes a folder.", usage="RD [/S] [/Q] [drive:]path\n\n  /S  also all the files and folders in it   /Q  do not ask")
+def cmd_rd(sh, args, io):
+    words = sh.tokens(args)
+    switches = [word.lower() for word in words if word.startswith("/")]
+    words = [word for word in words if not word.startswith("/")]
+    if not words:
+        io["err"].write("The syntax of the command is incorrect.\n")
+        return 1
+    status = 0
+    for word in words:
+        try:
+            _, _, real = sh.drives.resolve(word)
+        except PathNotFound:
+            io["err"].write("The system cannot find the file specified.\n")
+            status = 1
+            continue
+        if real is None or refuse_made_up(sh, word):
+            io["err"].write("Access is denied.\n")
+            status = 1
+            continue
+        if not os.path.isdir(real):
+            io["err"].write("The directory name is invalid.\n")
+            status = 1
+            continue
+        if "/s" in switches:
+            if "/q" not in switches and sh.ask("%s, Are you sure (Y/N)? " % sh.drives.show(*sh.drives.normalize(word))).strip().lower() not in ("y", "yes"):
+                continue
+            try:
+                shutil.rmtree(real)
+            except OSError:
+                io["err"].write("Access is denied.\n")
+                status = 1
+            continue
+        try:
+            os.rmdir(real)
+        except OSError:
+            io["err"].write("The directory is not empty.\n")
+            status = 1
+    return status
+
+
+@command("xcopy", summary="Copies files and folders with what is in them.", usage="XCOPY source destination [/S] [/E] [/Y] [/I]")
+def cmd_xcopy(sh, args, io):
+    words = sh.tokens(args)
+    words = [word for word in words if not word.startswith("/")]
+    if len(words) != 2:
+        io["err"].write("Invalid number of parameters\n")
+        return 4
+    try:
+        letter, parts, real = sh.drives.resolve(words[0])
+        folder, target, is_folder = destination(sh, words[1])
+    except (PathNotFound, PermissionError):
+        io["err"].write("File not found - %s\n" % words[0])
+        return 4
+    if real is None or target is None:
+        io["err"].write("Access is denied.\n")
+        return 4
+    count = 0
+    if os.path.isdir(real):
+        base = target if not is_folder else os.path.join(target, os.path.basename(real))
+        for root, _, files in os.walk(real):
+            where = os.path.join(base, os.path.relpath(root, real))
+            os.makedirs(where, exist_ok=True)
+            for name in files:
+                shutil.copy2(os.path.join(root, name), os.path.join(where, name))
+                count += 1
+    else:
+        shutil.copy2(real, os.path.join(target, os.path.basename(real)) if is_folder else target)
+        count = 1
+    io["out"].write("%d File(s) copied\n" % count)
+    return 0
+
+
+def tree_lines(sh, folder, prefix, with_files, out):
+    try:
+        names = sorted(os.listdir(folder), key=str.lower)
+    except OSError:
+        return
+    names = [name for name in names if not name.startswith(".") and (with_files or os.path.isdir(os.path.join(folder, name)))]
+    for index, name in enumerate(names):
+        last = index == len(names) - 1
+        full = os.path.join(folder, name)
+        out.write(prefix + ("└───" if last else "├───") + name + "\n")
+        if os.path.isdir(full):
+            tree_lines(sh, full, prefix + ("    " if last else "│   "), with_files, out)
+
+
+@command("tree", summary="Graphically displays the folder structure of a drive or path.", usage="TREE [drive:][path] [/F]")
+def cmd_tree(sh, args, io):
+    words = sh.tokens(args)
+    with_files = any(word.lower() == "/f" for word in words)
+    words = [word for word in words if not word.startswith("/")]
+    try:
+        letter, parts, real = sh.drives.resolve(words[0] if words else ".")
+    except PathNotFound:
+        io["err"].write("Invalid path - %s\n" % (words[0] if words else ""))
+        return 1
+    if real is None:
+        real = sh.drives.home
+    io["out"].write("Folder PATH listing\nVolume serial number is %s\n%s\n" % (sh.drives.serial(letter), sh.drives.show(letter, parts)))
+    tree_lines(sh, real, "", with_files, io["out"])
+    io["out"].write("\n")
+    return 0
+
+
+def lines_of(sh, words, io, io_in):
+    """-> [(name or None, text)] of the files in the words, or the text that came in; None when a file is not there (it is said)"""
+    if not words:
+        return [(None, io_in or "")]
+    result = []
+    for word in words:
+        try:
+            files = sh.files_of(word)
+        except (PathNotFound, OSError):
+            files = []
+        files = [entry for entry in files if not entry[2]]
+        if not files:
+            io["err"].write("File not found - %s\n" % word)
+            return None
+        for real, name, _, _, _ in files:
+            result.append((name, read_text(real)))
+    return result
+
+
+@command("more", summary="Displays the output one screen at a time (here: all of it).", usage="MORE [file]")
+def cmd_more(sh, args, io):
+    sources = lines_of(sh, sh.tokens(args), io, io["in"])
+    if sources is None:
+        return 1
+    for _, text in sources:
+        io["out"].write(text)
+    return 0
+
+
+@command("sort", summary="Sorts the lines of a file or of what comes in.", usage="SORT [/R] [file]")
+def cmd_sort(sh, args, io):
+    words = sh.tokens(args)
+    reverse = any(word.lower() == "/r" for word in words)
+    sources = lines_of(sh, [word for word in words if not word.startswith("/")], io, io["in"])
+    if sources is None:
+        return 1
+    lines = [line for _, text in sources for line in text.splitlines()]
+    for line in sorted(lines, key=str.lower, reverse=reverse):
+        io["out"].write(line + "\n")
+    return 0
+
+
+@command("find", summary="Searches for a text string in files or in what comes in.", usage='FIND [/V] [/C] [/N] [/I] "string" [file ...]')
+def cmd_find(sh, args, io):
+    flags = {word.lower() for word in re.findall(r"/[a-zA-Z]", args)}
+    rest = re.sub(r"(^|\s)/[a-zA-Z](?=\s|$)", " ", args).strip()
+    match = re.match(r'^"([^"]*)"\s*(.*)$', rest)
+    if not match:
+        io["err"].write("FIND: Parameter format not correct\n")
+        return 2
+    needle, files = match.group(1), sh.tokens(match.group(2))
+    sources = lines_of(sh, files, io, io["in"])
+    if sources is None:
+        return 2
+    found_any = False
+    for name, text in sources:
+        hits = []
+        for number, line in enumerate(text.splitlines(), 1):
+            has = (needle.lower() in line.lower()) if "/i" in flags else (needle in line)
+            if has != ("/v" in flags):
+                hits.append((number, line))
+        if name:
+            io["out"].write("\n---------- %s\n" % name.upper())
+        if "/c" in flags:
+            io["out"].write("%s: %d\n" % (name.upper(), len(hits)) if name else "%d\n" % len(hits))
+        else:
+            for number, line in hits:
+                io["out"].write(("[%d]" % number if "/n" in flags else "") + line + "\n")
+        found_any = found_any or bool(hits)
+    return 0 if found_any else 1
+
+
+@command("findstr", summary="Searches for strings in files or in what comes in.", usage='FINDSTR [/I] [/N] [/V] [/R] [/C:"string"] strings [file ...]')
+def cmd_findstr(sh, args, io):
+    words = re.findall(r'/c:"[^"]*"|"[^"]*"|\S+', args)
+    flags = set()
+    patterns = []
+    rest = []
+    for word in words:
+        low = word.lower()
+        if low.startswith("/c:"):
+            patterns.append(word[3:].strip('"'))
+        elif word.startswith("/"):
+            flags.add(low)
+        else:
+            rest.append(word.strip('"'))
+    if not patterns:
+        if not rest:
+            io["err"].write("FINDSTR: Bad command line\n")
+            return 2
+        patterns = rest[0].split() if "/r" not in flags else [rest[0]]
+        rest = rest[1:]
+    sources = lines_of(sh, rest, io, io["in"])
+    if sources is None:
+        return 2
+    try:
+        compiled = [re.compile(p if "/r" in flags else re.escape(p), re.I if "/i" in flags else 0) for p in patterns]
+    except re.error:
+        io["err"].write("FINDSTR: Bad command line\n")
+        return 2
+    found_any = False
+    for name, text in sources:
+        for number, line in enumerate(text.splitlines(), 1):
+            has = any(pattern.search(line) for pattern in compiled)
+            if has != ("/v" in flags):
+                found_any = True
+                prefix = (name + ":" if name and len(sources) > 1 else "") + ("%d:" % number if "/n" in flags else "")
+                io["out"].write(prefix + line + "\n")
+    return 0 if found_any else 1
+
+
+# ---- the system: programs, the network, the computer ---------------------------------------------------------------------------
+def program_of(sh, name):
+    return sh.programs.get(name, name)
+
+
+def run_capture(sh, argv, timeout=10):
+    """-> the text that a program of this system prints, or None when it is not there or does not end"""
+    try:
+        done = subprocess.run([program_of(sh, argv[0])] + argv[1:], capture_output=True, text=True, timeout=timeout, env=sh.env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout
+
+
+def ps_rows(sh):
+    """-> [(pid, rss in K, name)] of the programs that run"""
+    text = run_capture(sh, ["ps", "-eo", "pid=,rss=,comm="]) or ""
+    rows = []
+    for line in text.splitlines():
+        match = re.match(r"^\s*(\d+)\s+(\d+)\s+(.*\S)\s*$", line)
+        if match:
+            rows.append((int(match.group(1)), int(match.group(2)), match.group(3)))
+    return rows
+
+
+@command("tasklist", summary="Displays the programs that run.", usage="TASKLIST")
+def cmd_tasklist(sh, args, io):
+    rows = ps_rows(sh)
+    if not rows:
+        io["err"].write("ERROR: The list of programs could not be read.\n")
+        return 1
+    io["out"].write("\n%-25s %8s %-16s %11s %12s\n" % ("Image Name", "PID", "Session Name", "Session#", "Mem Usage"))
+    io["out"].write("%s %s %s %s %s\n" % ("=" * 25, "=" * 8, "=" * 16, "=" * 11, "=" * 12))
+    for pid, rss, name in rows:
+        io["out"].write("%-25s %8d %-16s %11d %12s\n" % (name[:25], pid, "Console", 1, human(rss) + " K"))
+    return 0
+
+
+@command("taskkill", summary="Ends programs that run.", usage="TASKKILL [/F] {/PID processid | /IM imagename}")
+def cmd_taskkill(sh, args, io):
+    words = sh.tokens(args)
+    lowered = [word.lower() for word in words]
+    force = "/f" in lowered
+    targets = []
+    for index, word in enumerate(lowered):
+        if word in ("/pid", "/im") and index + 1 < len(words):
+            targets.append((word, words[index + 1]))
+    if not targets:
+        io["err"].write("ERROR: Invalid syntax. Type \"TASKKILL /?\" for usage.\n")
+        return 1
+    status = 0
+    rows = ps_rows(sh)
+    for kind, value in targets:
+        if kind == "/pid":
+            if not value.isdigit():
+                io["err"].write("ERROR: Invalid argument/option - '%s'.\n" % value)
+                status = 1
+                continue
+            chosen = [(pid, name) for pid, _, name in rows if pid == int(value)] or [(int(value), "")]
+        else:
+            wanted = value.lower()[:-4] if value.lower().endswith(".exe") else value.lower()
+            chosen = [(pid, name) for pid, _, name in rows if name.lower() == wanted or name.lower() == value.lower()]
+        if not chosen or (kind == "/im" and not chosen):
+            io["err"].write('ERROR: The process "%s" not found.\n' % value)
+            status = 1
+            continue
+        for pid, name in chosen:
+            try:
+                os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+                io["out"].write('SUCCESS: The process "%s" with PID %d has been terminated.\n' % (name or value, pid))
+            except ProcessLookupError:
+                io["err"].write('ERROR: The process "%s" not found.\n' % value)
+                status = 1
+            except PermissionError:
+                io["err"].write('ERROR: The process with PID %d could not be terminated.\nReason: Access is denied.\n' % pid)
+                status = 1
+    return status
+
+
+def netmask(prefix):
+    bits = (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF
+    return ".".join(str((bits >> shift) & 255) for shift in (24, 16, 8, 0))
+
+
+def dns_servers():
+    found = []
+    try:
+        with open("/etc/resolv.conf", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) == 2 and parts[0] == "nameserver":
+                    found.append(parts[1])
+    except OSError:
+        pass
+    return found
+
+
+@command("ipconfig", summary="Displays the network settings.", usage="IPCONFIG [/ALL]")
+def cmd_ipconfig(sh, args, io):
+    text = run_capture(sh, ["ip", "-j", "addr"])
+    routes = run_capture(sh, ["ip", "-j", "route", "show", "default"])
+    try:
+        cards = json.loads(text or "[]")
+        gateways = {route.get("dev"): route.get("gateway") for route in json.loads(routes or "[]")}
+    except ValueError:
+        cards, gateways = [], {}
+    everything = args.strip().lower() == "/all"
+    io["out"].write("\n%s IP Configuration\n\n" % NAME)
+    if everything:
+        io["out"].write("   Host Name . . . . . . . . . . . . : %s\n\n" % sh.hostname)
+    shown = 0
+    for card in cards:
+        name = card.get("ifname", "")
+        if name == "lo":
+            continue
+        addresses = card.get("addr_info", [])
+        up = "UP" in card.get("flags", []) and "NO-CARRIER" not in card.get("flags", [])
+        kind = "Wireless LAN adapter" if name.startswith(("wl", "wlan")) else "Ethernet adapter"
+        io["out"].write("%s %s:\n\n" % (kind, name))
+        shown += 1
+        if not up and not addresses:
+            io["out"].write("   Media State . . . . . . . . . . . : Media disconnected\n\n")
+            continue
+        io["out"].write("   Connection-specific DNS Suffix  . :\n")
+        if everything:
+            io["out"].write("   Physical Address. . . . . . . . . : %s\n" % card.get("address", "").upper().replace(":", "-"))
+            io["out"].write("   DHCP Enabled. . . . . . . . . . . : %s\n" % ("Yes" if any(a.get("dynamic") for a in addresses) else "No"))
+        for address in addresses:
+            if address.get("family") == "inet6":
+                io["out"].write("   %s . . . . . . : %s%%%s\n" % ("Link-local IPv6 Address" if address.get("local", "").startswith("fe80") else "IPv6 Address", address.get("local"), name))
+        for address in addresses:
+            if address.get("family") == "inet":
+                io["out"].write("   IPv4 Address. . . . . . . . . . . : %s\n" % address.get("local"))
+                io["out"].write("   Subnet Mask . . . . . . . . . . . : %s\n" % netmask(int(address.get("prefixlen", 24))))
+        if name in gateways and gateways[name]:
+            io["out"].write("   Default Gateway . . . . . . . . . : %s\n" % gateways[name])
+        else:
+            io["out"].write("   Default Gateway . . . . . . . . . :\n")
+        if everything:
+            for index, server in enumerate(dns_servers()):
+                io["out"].write("   %s: %s\n" % ("DNS Servers . . . . . . . . . . . " if index == 0 else "                                       ", server))
+        io["out"].write("\n")
+    if text is None or (not cards and not shown):
+        io["err"].write("An internal error occurred: the list of network cards could not be read.\n")
+        return 1
+    return 0
+
+
+def ping_stats(sent, times, io, host):
+    received = len(times)
+    io["out"].write("\nPing statistics for %s:\n" % host)
+    lost = sent - received
+    io["out"].write("    Packets: Sent = %d, Received = %d, Lost = %d (%d%% loss),\n" % (sent, received, lost, round(100 * lost / sent) if sent else 0))
+    if times:
+        io["out"].write("Approximate round trip times in milli-seconds:\n")
+        io["out"].write("    Minimum = %dms, Maximum = %dms, Average = %dms\n" % (round(min(times)), round(max(times)), round(sum(times) / len(times))))
+
+
+@command("ping", summary="Tests the connection to another computer.", usage="PING [-n count] [-t] [-w timeout] name_or_address")
+def cmd_ping(sh, args, io):
+    words = sh.tokens(args)
+    count, forever, timeout, host = 4, False, 2, None
+    index = 0
+    while index < len(words):
+        word = words[index].lower()
+        if word in ("-n", "/n") and index + 1 < len(words) and words[index + 1].isdigit():
+            count = max(1, int(words[index + 1]))
+            index += 1
+        elif word in ("-w", "/w") and index + 1 < len(words) and words[index + 1].isdigit():
+            timeout = max(1, round(int(words[index + 1]) / 1000))
+            index += 1
+        elif word in ("-t", "/t"):
+            forever = True
+        elif word.startswith(("-", "/")) and len(word) > 1 and word[1] in "lfiv":
+            index += 1 if word[1] in "li" else 0
+        elif not word.startswith(("-", "/")):
+            host = words[index]
+        index += 1
+    if host is None:
+        io["err"].write("Usage: ping [-t] [-n count] [-w timeout] target_name\n")
+        return 1
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,253}", host) or host.startswith("-"):
+        io["err"].write("Ping request could not find host %s. Please check the name and try again.\n" % host)
+        return 1
+    argv = [program_of(sh, "ping"), "-n", "-O", "-c", str(10 ** 6 if forever else count), "-W", str(timeout), host]
+    try:
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=sh.env)
+    except OSError:
+        io["err"].write("'ping' is not recognized as an internal or external command,\noperable program or batch file.\n")
+        return 1
+    address = host
+    times = []
+    sent = 0
+    started = False
+    try:
+        for line in process.stdout:
+            line = line.strip()
+            match = re.match(r"^PING \S+ \(([^)]+)\)", line)
+            if match:
+                address = match.group(1)
+                target = host if address == host else "%s [%s]" % (host, address)
+                io["out"].write("\nPinging %s with 32 bytes of data:\n" % target)
+                started = True
+                continue
+            match = re.search(r"bytes from ([^:]+):.*ttl=(\d+).*time=([\d.]+) ms", line)
+            if match:
+                sent += 1
+                value = float(match.group(3))
+                times.append(value)
+                io["out"].write("Reply from %s: bytes=32 time%s TTL=%s\n" % (match.group(1), "<1ms" if value < 1 else "=%dms" % round(value), match.group(2)))
+                continue
+            if "no answer yet" in line:
+                sent += 1
+                io["out"].write("Request timed out.\n")
+                continue
+            match = re.match(r"^From (\S+).*(Destination Host Unreachable|Destination Net Unreachable)", line)
+            if match:
+                sent += 1
+                io["out"].write("Reply from %s: Destination host unreachable.\n" % match.group(1))
+        process.wait()
+    except KeyboardInterrupt:
+        process.terminate()
+        process.wait()
+        io["out"].write("^C\n")
+    errors = process.stderr.read() if process.stderr else ""
+    if not started:
+        io["err"].write("Ping request could not find host %s. Please check the name and try again.\n" % host if re.search(r"(Name or service|resolution|Unknown host)", errors) or not errors
+                        else "General failure.\n")
+        return 1
+    if sent:
+        ping_stats(sent, times, io, address)
+    return 0 if times else 1
+
+
+@command("systeminfo", summary="Displays information about this computer.", usage="SYSTEMINFO")
+def cmd_systeminfo(sh, args, io):
+    memory = {}
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            for line in handle:
+                key, _, value = line.partition(":")
+                memory[key] = int(value.split()[0]) // 1024 if value.split() else 0
+    except (OSError, ValueError):
+        pass
+    cpu = ""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("model name"):
+                    cpu = line.partition(":")[2].strip()
+                    break
+    except OSError:
+        pass
+    boot = ""
+    try:
+        with open("/proc/uptime", encoding="utf-8") as handle:
+            boot = datetime.datetime.fromtimestamp(time.time() - float(handle.read().split()[0]))
+            boot = sh.date_text(boot) + ", " + boot.strftime("%I:%M:%S %p")
+    except (OSError, ValueError, IndexError):
+        pass
+    rows = [
+        ("Host Name", sh.hostname), ("OS Name", NAME), ("OS Version", sh.version), ("System Boot Time", boot),
+        ("System Type", "x64-based PC" if os.uname().machine in ("x86_64", "amd64") else os.uname().machine),
+        ("Processor(s)", cpu), ("Total Physical Memory", human(memory.get("MemTotal", 0)) + " MB"),
+        ("Available Physical Memory", human(memory.get("MemAvailable", 0)) + " MB"), ("User Name", sh.drives.user),
+    ]
+    for key, value in rows:
+        io["out"].write("%-27s%s\n" % (key + ":", value))
+    return 0
+
+
+def delay_file():
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(base, "personal-os-cmd-%d.shutdown" % os.getuid())
+
+
+@command("shutdown", summary="Turns off, restarts or logs off this computer.", usage="SHUTDOWN [/S | /R | /L | /A] [/T seconds]\n\n  /S  shut down   /R  restart   /L  log off   /A  stop a shut down that waits   /T  wait for that many seconds (30 when not given)")
+def cmd_shutdown(sh, args, io):
+    words = [word.lower() for word in sh.tokens(args)]
+    if "/a" in words or "-a" in words:
+        try:
+            with open(delay_file(), encoding="utf-8") as handle:
+                pid = int(handle.read().strip())
+            os.killpg(pid, signal.SIGTERM)
+            os.remove(delay_file())
+            io["out"].write("The shut down that was waiting was stopped.\n")
+            return 0
+        except (OSError, ValueError):
+            io["err"].write("Unable to abort the system shutdown because no shutdown was in progress.(1116)\n")
+            return 1
+    action = None
+    for word in words:
+        action = {"/s": "poweroff", "-s": "poweroff", "/r": "reboot", "-r": "reboot", "/l": "logout", "-l": "logout"}.get(word, action)
+    if action is None:
+        io["err"].write("No valid option was given. Type SHUTDOWN /? for the options.\n")
+        return 1
+    seconds = 30
+    for index, word in enumerate(words):
+        if word in ("/t", "-t") and index + 1 < len(words) and words[index + 1].isdigit():
+            seconds = min(int(words[index + 1]), 315360000)
+    if action == "logout":
+        argv = [program_of(sh, "loginctl"), "terminate-session", os.environ.get("XDG_SESSION_ID", "self")]
+        seconds = 0
+    else:
+        argv = [program_of(sh, "systemctl"), action]
+    try:
+        if seconds <= 0:
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True, env=sh.env)
+        else:
+            process = subprocess.Popen(["sh", "-c", 'sleep "$1" && shift && exec "$@"', "sh", str(seconds)] + argv, stdin=subprocess.DEVNULL,
+                                       start_new_session=True, env=sh.env)
+            with open(delay_file(), "w", encoding="utf-8") as handle:
+                handle.write(str(process.pid))
+            io["out"].write("This computer will %s in %d seconds. Type SHUTDOWN /A to stop it.\n" % ("restart" if action == "reboot" else "shut down", seconds))
+    except OSError:
+        io["err"].write("Access is denied.\n")
+        return 1
+    return 0
+
+
+# ---- starting programs ---------------------------------------------------------------------------------------------------------
+def start_detached(sh, argv, cwd=None):
+    try:
+        subprocess.Popen([program_of(sh, argv[0])] + argv[1:], cwd=cwd or sh.drives.cwd_real(), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=sh.env)
+        return True
+    except OSError:
+        return False
+
+
+def native_argument(sh, word):
+    """-> a word of a command line, the paths in it written the way this system writes them (C:\\Users\\NAME\\x is the home folder's x)"""
+    if re.match(r"^[A-Za-z]:[\\/]", word):
+        try:
+            _, _, real = sh.drives.resolve(word, must_exist=False)
+            return real or word
+        except PathNotFound:
+            return word
+    if "\\" in word and not word.startswith("-") and not word.startswith("/"):
+        return word.replace("\\", "/")
+    return word
+
+
+def open_file(sh, real, words, io, wait_for_console=False):
+    """starts a file the way its kind says; -> the exit status (0 when it was started)"""
+    low = real.lower()
+    if low.endswith(PC_EXTENSIONS):
+        if start_detached(sh, ["open-app", real] + words, os.path.dirname(real)):
+            return 0
+        io["err"].write("The PC program could not be started.\n")
+        return 1
+    if start_detached(sh, ["xdg-open", real], os.path.dirname(real)):
+        return 0
+    io["err"].write("This file could not be opened.\n")
+    return 1
+
+
+def find_in_folder(sh, name):
+    """-> the real path of a file that a name in the current folder stands for (with .exe, .bat, .cmd or .msi put behind it when it has none)"""
+    letter, parts = sh.drives.normalize(name)
+    candidates = [parts]
+    if "." not in parts[-1] if parts else False:
+        candidates = [parts[:-1] + [parts[-1] + ext] for ext in PC_EXTENSIONS if ext != ".msi"]
+    for candidate in candidates:
+        try:
+            real, _ = sh.drives.lookup(letter, candidate)
+        except PathNotFound:
+            continue
+        if real and os.path.isfile(real):
+            return real
+    return None
+
+
+def run_program(self, name, rest, io):
+    """a name that is not made in this program: a file in the folder, a path, or a program of this system"""
+    words = [native_argument(self, word) for word in self.tokens(rest)]
+    looks_like_path = bool(re.search(r"[\\/]", name)) or bool(re.match(r"^[A-Za-z]:", name))
+    try:
+        real = find_in_folder(self, name)
+    except PathNotFound:
+        real = None
+    if real:
+        return open_file(self, real, self.tokens(rest), io)
+    if not looks_like_path:
+        path = shutil.which(program_of(self, name), path=self.env.get("PATH"))
+        if path:
+            return run_native(self, path, words, io)
+    io["err"].write("'%s' is not recognized as an internal or external command,\noperable program or batch file.\n" % name)
+    return 1
+
+
+def run_native(sh, path, words, io):
+    cwd = sh.drives.cwd_real()
+    try:
+        if sh.inherit and io["out"] is sh.out and io["err"] is sh.err and io["in"] is None:
+            sh.out.flush()
+            return subprocess.call([path] + words, cwd=cwd, env=sh.env)
+        done = subprocess.run([path] + words, cwd=cwd, env=sh.env, input=io["in"] if io["in"] is not None else None,
+                              stdin=None if io["in"] is not None else subprocess.DEVNULL, capture_output=True, text=True)
+        io["out"].write(done.stdout)
+        io["err"].write(done.stderr)
+        return done.returncode
+    except KeyboardInterrupt:
+        return 130
+    except OSError:
+        io["err"].write("Access is denied.\n")
+        return 1
+
+
+Shell.run_program = run_program
+
+
+@command("start", summary="Starts a program, opens a file or a web page in its own window.", usage='START ["title"] [program | file | folder | address] [arguments]')
+def cmd_start(sh, args, io):
+    words = sh.tokens(args)
+    raw = re.findall(r'"[^"]*"|\S+', args)
+    if raw and raw[0].startswith('"') and len(raw) > 1:
+        words = words[1:]
+    if not words:
+        return 0 if start_detached(sh, ["personal-os-cmd", "--window"]) else 1
+    target = words[0]
+    if re.match(r"^[a-z]+://", target, re.I):
+        return 0 if start_detached(sh, ["xdg-open", target]) else 1
+    try:
+        letter, parts, real = sh.drives.resolve(target)
+    except PathNotFound:
+        real = None
+    if real is None and target != ".":
+        found = find_in_folder(sh, target)
+        real = found
+    if real is not None:
+        if os.path.isdir(real):
+            return 0 if start_detached(sh, ["pcmanfm", real]) else 1
+        return open_file(sh, real, [native_argument(sh, word) for word in words[1:]], io)
+    path = shutil.which(program_of(sh, target), path=sh.env.get("PATH"))
+    if path:
+        return 0 if start_detached(sh, [path] + [native_argument(sh, word) for word in words[1:]]) else 1
+    io["err"].write("The system cannot find the file %s.\n" % target)
+    return 1
+
+
+@command("explorer", summary="Opens the file manager.", usage="EXPLORER [folder]")
+def cmd_explorer(sh, args, io):
+    target = sh.tokens(args)
+    try:
+        _, _, real = sh.drives.resolve(target[0] if target else ".")
+    except PathNotFound:
+        real = None
+    return 0 if start_detached(sh, ["pcmanfm", real or sh.drives.home]) else 1
+
+
+@command("notepad", summary="Edits a text file (in this window).", usage="NOTEPAD [file]")
+def cmd_notepad(sh, args, io):
+    words = sh.tokens(args)
+    argv = []
+    if words:
+        try:
+            _, _, real = sh.drives.resolve(words[0], must_exist=False)
+        except PathNotFound:
+            real = None
+        if real is None:
+            io["err"].write("The system cannot find the path specified.\n")
+            return 1
+        argv = [real]
+    return run_native(sh, shutil.which(program_of(sh, "nano"), path=sh.env.get("PATH")) or "nano", argv, io)
+
+
+@command("taskmgr", summary="Opens Apps and memory.", usage="TASKMGR")
+def cmd_taskmgr(sh, args, io):
+    return 0 if start_detached(sh, ["personal-os-tasks"]) else 1
+
+
+@command("control", "settings", summary="Opens Settings.", usage="CONTROL")
+def cmd_control(sh, args, io):
+    return 0 if start_detached(sh, ["personal-os-settings"]) else 1
+
+
+@command("where", summary="Shows where a program is.", usage="WHERE name")
+def cmd_where(sh, args, io):
+    words = sh.tokens(args)
+    if not words:
+        io["err"].write("ERROR: Invalid syntax. Type \"WHERE /?\" for usage.\n")
+        return 2
+    status = 0
+    for word in words:
+        real = find_in_folder(sh, word)
+        if real:
+            letter, parts = sh.drives.normalize(word)
+            io["out"].write(sh.drives.show(letter, parts[:-1] + [os.path.basename(real)]) + "\n")
+            continue
+        path = shutil.which(program_of(sh, word), path=sh.env.get("PATH"))
+        if path:
+            io["out"].write(path + "\n")
+        else:
+            io["err"].write("INFO: Could not find files for the given pattern(s).\n")
+            status = 1
+    return status
+
+
+@command("cmd", summary="Starts a new prompt.", usage="CMD [/C command | /K command]")
+def cmd_cmd(sh, args, io):
+    return run_native(sh, sys.executable, [os.path.realpath(__file__)] + sh.tokens(args), io)
+
+
+# ------------------------------------------------------------------------------------------------------------------------------
+# the program
+# ------------------------------------------------------------------------------------------------------------------------------
+def make_shell(out, err, env=None, ask=None, programs=None):
+    env = dict(os.environ if env is None else env)
+    home = env.get("HOME") or os.path.expanduser("~")
+    user = env.get("USER") or env.get("LOGNAME") or os.path.basename(home.rstrip("/")) or "user"
+    if not re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", user):
+        user = "user"
+    media = find_media(user, env.get("PERSONAL_OS_CMD_MEDIA"))
+    version = read_version(env.get("PERSONAL_OS_CMD_OS_RELEASE", "/etc/os-release"))
+    return Shell(home, user, media, env, out, err, version, ask=ask, programs=programs)
+
+
+def banner(shell):
+    return "%s [Version %s]\nDeveloped by Faisal Tusher. Type HELP for the commands.\n\n" % (NAME, shell.version)
+
+
+def install_completer(shell):
+    if readline is None:
+        return
+    state = {"options": []}
+
+    def complete(text, number):
+        if number == 0:
+            line = readline.get_line_buffer()
+            beginning = readline.get_begidx()
+            if line[:beginning].strip() == "" and "\\" not in text and "/" not in text and ":" not in text:
+                names = sorted(set(INTERNAL_NAMES))
+                state["options"] = [name for name in names if name.startswith(text.lower())] + shell.drives.completions(text)
+            else:
+                state["options"] = shell.drives.completions(text)
+        return state["options"][number] if number < len(state["options"]) else None
+    readline.set_completer(complete)
+    readline.set_completer_delims(' \t\n"<>|&')
+    readline.parse_and_bind("tab: complete")
+
+
+def window_command(terminal, rest, script):
+    """-> the words that start the prompt in a window of its own: the terminal program, the name and size of the window, the colours,
+    then this program again (rest is what was given after --window)"""
+    words = [terminal, "--app-id=personal-os-cmd", "--title=Command Prompt", "--window-size-chars=120x30"]
+    for name, value in WINDOW_COLORS:
+        words += ["-o", "colors.%s=%s" % (name, value)]
+    return words + [sys.executable, script] + list(rest)
+
+
+def open_window(rest, execute=os.execv):
+    """puts a window in the place of this program (the terminal program runs the prompt in it); -> 1 when there is no terminal program"""
+    terminal = shutil.which("foot")
+    if terminal is None:
+        sys.stderr.write("personal-os-cmd: there is no terminal program to open a window with\n")
+        return 1
+    words = window_command(terminal, rest, os.path.realpath(__file__))
+    execute(terminal, words)
+    return 1
+
+
+def main(argv):
+    rest = argv[1:]
+    if rest and rest[0] == "--window":
+        return open_window(rest[1:])
+    shell = make_shell(sys.stdout, sys.stderr)
+    one_shot = None
+    keep_going = False
+    if rest and rest[0].lower() in ("/c", "/k", "-c", "-k"):
+        one_shot = " ".join(rest[1:])
+        keep_going = rest[0].lower().endswith("k")
+    elif rest and rest[0] in ("/?", "-h", "--help"):
+        sys.stdout.write("Starts a new instance of the Command Prompt.\n\nCMD [/C command | /K command]\n\n  /C  run the command and end\n  /K  run the command and go on\n")
+        return 0
+    if one_shot is not None:
+        shell.execute(one_shot)
+        status = shell.errorlevel if shell.exit_code is None else shell.exit_code
+        sys.stdout.flush()
+        if not keep_going or shell.exit_code is not None:
+            return status
+    else:
+        sys.stdout.write("\033]0;Command Prompt\007")
+        sys.stdout.write(banner(shell))
+    install_completer(shell)
+    signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+    first = one_shot is None
+    while shell.exit_code is None:
+        if not first and shell.echo and sys.stdin.isatty():
+            sys.stdout.write("\n")      # the other system's prompt leaves a line empty before each prompt
+        first = False
+        try:
+            line = input(shell.prompt_text())
+        except EOFError:
+            sys.stdout.write("\n")
+            break
+        except KeyboardInterrupt:
+            sys.stdout.write("^C\n")
+            continue
+        shell.execute(line)
+        sys.stdout.flush()
+    return shell.exit_code if shell.exit_code is not None else shell.errorlevel
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

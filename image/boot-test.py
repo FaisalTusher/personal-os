@@ -127,7 +127,7 @@ grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
 @UPDATE_STATIC@echo "--- browser"
 echo "chromium: $(asuser chromium --version 2>&1 | head -n 1)"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
-@WEB_LINES@@USB_LINES@echo "--- app sandbox"
+@WEB_LINES@@USB_LINES@@CMD_LINES@@MENU_LINES@echo "--- app sandbox"
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e /home/user/.config ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "--- may the administrator open a window? (what the installer needs)"
 echo "before: $(DISPLAY="${X:-:0}" xhost 2>&1 | head -n 1)"
@@ -460,10 +460,13 @@ echo PERSONAL-OS-APPS-BEGIN
 abegan=$(date +%s)
 D="/home/$U/.local/share/personal-os/wine/default"
 shot() { echo "PERSONAL-OS-PICTURE $1"; sleep 8; }
-# calm: wait until no .exe program is left in the drive (one sandbox at a time may use it)
+# calm: wait until nothing keeps the .exe drive any longer (one sandbox at a time may use it). The drive's lock is what the launcher looks
+# at, so this looks at it too (personal-os-pc-drive status): the sandbox of a program ends a few seconds after the program, and a step
+# that came before that was turned away with "Another PC program is still running" (a package that was installed right after another
+# one was closed). Waiting for a Wine process by its name was a pause of one second where that name is not the one that is there.
 calm() {
   i=0
-  while [ "$i" -lt 90 ] && pgrep -x wineserver >/dev/null; do sleep 1; i=$((i + 1)); done
+  while [ "$i" -lt 90 ] && [ "$(asuser personal-os-pc-drive status 2>/dev/null | head -n 1)" = busy ]; do sleep 1; i=$((i + 1)); done
   sleep 1
 }
 # inwin COMMAND...: a .exe program inside the sandbox, the way open-app starts one
@@ -991,6 +994,7 @@ if asuser timeout 180 wget -q -O "$PKG" https://www.7-zip.org/a/7z2409-x64.msi &
   shot apps-3b-package
   pkill -x msiexec.exe
   calm
+  echo "the drive before the package is installed without questions: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
   t0=$(date +%s)
   asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi.log 2>&1
   echo "the package installed without questions: exit status $? after $(($(date +%s) - t0)) seconds; the program: $([ -f "$D/drive_c/Program Files/7-Zip/7z.exe" ] && echo installed || echo MISSING); says: $(tail -n 2 /tmp/msi.log | cut -c 1-160 | tr '\n' ';')"
@@ -2247,6 +2251,25 @@ fi
 echo "password action for writing sticks: $(pkaction --action-id org.personal-os.usb-write 2>&1 | head -n 1); the window's program: $(command -v personal-os-usb)"
 """
 
+# The Command Prompt on the real image (it is a Python program that takes the commands of the prompt of other systems): it starts as the
+# person and says the name and version of the system, lists the person's folder with a drive letter and backslashes, takes two commands
+# put together with &, and its entry of the Start menu, its way of finding it by "cmd" and its picture are there.
+CMD_LINES = r"""echo "--- the Command Prompt"
+echo "the Command Prompt says: $(asuser personal-os-cmd /c ver 2>&1 | grep -v '^$' | head -n 1 | cut -c 1-60)"
+echo "the Command Prompt lists the person's folder: $(asuser personal-os-cmd /c dir 2>&1 | grep 'Directory of' | head -n 1 | cut -c 1-60)"
+echo "the Command Prompt puts commands together: $(asuser personal-os-cmd /c 'echo one & echo two' 2>&1 | tr '\n' ',' | sed 's/,$//' | cut -c 1-40)"
+echo "the Command Prompt entry: $(grep -c '^Exec=personal-os-cmd --window$' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null) window command; the picture: $([ -s /usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png ] && echo there || echo missing); found by cmd: $(grep -c '^Keywords=cmd;' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null)"
+"""
+
+# The Start menu on the real image: the program that opens it and closes it is there and, when no Start menu is open, ends well and
+# starts nothing; the real launcher reads the person's file of settings (made by the look program) without a complaint, and that file
+# lets the keyboard go to another window; the desktop's own keys and mouse, and the round button of the taskbar, use the program.
+MENU_LINES = r"""echo "--- the Start menu"
+echo "the Start menu program with no Start menu open: exit status $(asuser personal-os-menu --close >/dev/null 2>&1; echo $?); menus open afterwards: $(pgrep -c -x fuzzel)"
+echo "the Start menu settings of the person: the launcher reads them, exit status $(asuser fuzzel --check-config >/dev/null 2>&1; echo $?); $(grep -c '^keyboard-focus=on-demand$' /home/user/.config/fuzzel/fuzzel.ini 2>/dev/null) on-demand line"
+echo "the desktop's keys and mouse use the Start menu program: $(grep -c '<command>personal-os-menu --close</command>' /home/user/.config/labwc/rc.xml 2>/dev/null) close lines, $(grep -c '<command>personal-os-menu</command>' /home/user/.config/labwc/rc.xml 2>/dev/null) key lines; the round button: $(grep -c '"on-click": "personal-os-menu"' /home/user/.config/waybar/config 2>/dev/null)"
+"""
+
 UPDATE_STATIC = r"""echo "--- Personal OS updates"
 echo "update timer: $(systemctl is-enabled personal-os-update.timer 2>&1) $(systemctl is-active personal-os-update.timer 2>&1)"
 echo "update notice unit: $(systemctl --global is-enabled personal-os-update-notify.path 2>&1)"
@@ -2413,7 +2436,8 @@ KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "
 
 def guest_script(with_chrome):
     return (GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no").replace("@UPDATE_STATIC@", UPDATE_STATIC)
-            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES))
+            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES).replace("@CMD_LINES@", CMD_LINES)
+            .replace("@MENU_LINES@", MENU_LINES))
 
 
 def build_probe(out):
@@ -3213,7 +3237,38 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("not seen: add-chrome: exit status 0")
         if not page_shown("chrome"):
             problems.append("Google Chrome did not show a test page")
-    return problems + judge_browser(report) + judge_usb(report) + judge_updates(report)
+    return problems + judge_browser(report) + judge_usb(report) + judge_cmd(report) + judge_menu(report) + judge_updates(report)
+
+
+def judge_cmd(report):
+    """-> what is wrong with the Command Prompt on the real image: it starts and says which system it is, it lists the person's folder, it
+    takes two commands put together with &, and its entry of the Start menu and its picture are there"""
+    problems = []
+    for pattern, what in (
+            (r"^the Command Prompt says: Personal OS \[Version [0-9]+(\.[0-9]+)+\]$", "it does not start or does not say which system it is"),
+            (r"^the Command Prompt lists the person's folder: Directory of C:\\Users\\user$", "it does not list the person's own folder"),
+            (r"^the Command Prompt puts commands together: one,two$", "it does not run two commands that are put together with &"),
+            (r"^the Command Prompt entry: 1 window command; the picture: there; found by cmd: 1$",
+             "the entry of the Start menu, its way of being found by cmd or its picture is missing")):
+        if not re.search(pattern, report, re.M):
+            problems.append("Command Prompt: " + what)
+    return problems
+
+
+def judge_menu(report):
+    """-> what is wrong with the Start menu on the real image: its program (opens, closes, and with no menu open ends well and starts
+    nothing), the settings that the real launcher reads and that let the keyboard go, and the keys, the mouse and the round button"""
+    problems = []
+    for pattern, what in (
+            (r"^the Start menu program with no Start menu open: exit status 0; menus open afterwards: 0$",
+             "the program that closes it does not end well when no Start menu is open, or it started one"),
+            (r"^the Start menu settings of the person: the launcher reads them, exit status 0; 1 on-demand line$",
+             "the real launcher does not accept the settings of the person, or they do not let the keyboard go to another window"),
+            (r"^the desktop's keys and mouse use the Start menu program: 2 close lines, 2 key lines; the round button: 1$",
+             "the keys or the mouse of the desktop, or the round button of the taskbar, do not use the program of the Start menu")):
+        if not re.search(pattern, report, re.M):
+            problems.append("Start menu: " + what)
+    return problems
 
 
 def judge_usb(report):

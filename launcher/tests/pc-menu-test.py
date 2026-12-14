@@ -1777,6 +1777,354 @@ check("msi-remove-an-ordinary-program-leaves-a-record-of-another-product", regis
 result = subprocess.run([sys.executable, PROGRAM, "--help"], capture_output=True, text=True)
 check("help-names-remove", True, "personal-os-pc-menu remove NAME" in result.stdout)
 
+# ---- programs that made no shortcut -------------------------------------------------------------------------------------------------------------------
+# A program of the list of installed programs that no shortcut gave an entry to gets one that starts the file that its own entry names
+# for its icon (or the one program in its folder). That entry is as hostile as a shortcut is: a program writes whatever it likes in it.
+import json
+
+ICON = "C:\\\\Program Files\\\\Tool\\\\tool.exe"                  # as the registry files write it: every backslash twice
+
+
+def tool(name, icon=None, location=None, more=()):
+    """the values of an installed program whose uninstall command is the installer service's, so that the program is in the list whatever
+    files the drive has"""
+    values = [("DisplayName", name), ("UninstallString", "msiexec /x something")]
+    if icon is not None:
+        values.append(("DisplayIcon", icon))
+    if location is not None:
+        values.append(("InstallLocation", location))
+    return values + list(more)
+
+
+def row(name, *names):
+    """what `list` prints for a program entry: id, name, file from the drive, the program"""
+    relative = "/".join(("drive_c",) + names)
+    return [pcmenu.short_id(relative), name, relative, "C:\\" + "\\".join(names)]
+
+
+def menu(place, *programs, user=None):
+    """-> what `list` prints, split into its four parts, for a drive whose computer's list holds PROGRAMS"""
+    drive_files(place, system=registry(*programs), user=user)
+    return [line.split("|") for line in place.run("list").stdout.splitlines()]
+
+
+def tool_place(*files):
+    place = Place()
+    for relative in files:
+        place.exe(relative)
+    return place
+
+
+TOOL_ROW = row("Tool 1.0", "Program Files", "Tool", "tool.exe")
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-a-program-with-an-icon-gets-an-entry", [TOOL_ROW], menu(place, program("Tool", tool("Tool 1.0", icon=ICON))))
+for label, icon in (("quoted", '\\"C:\\\\Program Files\\\\Tool\\\\tool.exe\\"'),
+                    ("quoted-with-a-number", '\\"C:\\\\Program Files\\\\Tool\\\\tool.exe\\",0'),
+                    ("with-a-number", "C:\\\\Program Files\\\\Tool\\\\tool.exe,0"),
+                    ("with-a-number-below-zero", "C:\\\\Program Files\\\\Tool\\\\tool.exe,-101"),
+                    ("in-other-letters-and-with-slashes", "c:/PROGRAM FILES/tool/TOOL.EXE"),
+                    ("with-spaces-around", "  C:\\\\Program Files\\\\Tool\\\\tool.exe  ")):
+    place = tool_place("Program Files/Tool/tool.exe")
+    check("nolnk-icon-%s" % label, [TOOL_ROW], menu(place, program("Tool", tool("Tool 1.0", icon=icon))))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-the-name-is-cleaned", [row("Tool 1.0 Beta", "Program Files", "Tool", "tool.exe")],
+      menu(place, program("Tool", tool("Tool  \\x0007 1.0\\tBeta", icon=ICON))))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-the-32-bit-view-and-the-persons-own-list", [TOOL_ROW],
+      menu(place, program("Tool", tool("Tool 1.0", icon=ICON), base=WOW)))
+place = tool_place("Program Files/Tool/tool.exe")
+drive_files(place, user=registry(program("Tool", tool("Tool 1.0", icon=ICON))))
+check("nolnk-the-persons-own-list-alone", [TOOL_ROW], [line.split("|") for line in place.run("list").stdout.splitlines()])
+place = tool_place("Program Files/Tool/tool.exe")
+drive_files(place, system=registry(program("Tool", tool("Tool 1.0", icon=ICON))), user=registry(program("Tool", tool("Tool 1.0", icon=ICON))))
+check("nolnk-a-key-in-both-files-is-one-entry", [TOOL_ROW], [line.split("|") for line in place.run("list").stdout.splitlines()])
+place = Place()
+os.makedirs(os.path.join(place.c, "Users/user/AppData/Local/Programs/Mine"))
+place.exe("Users/user/AppData/Local/Programs/Mine/mine.exe")
+check("nolnk-a-program-of-the-persons-own-folder", [row("Mine", "Users", "user", "AppData", "Local", "Programs", "Mine", "mine.exe")],
+      menu(place, program("Mine", tool("Mine", icon="C:\\\\users\\\\user\\\\AppData\\\\Local\\\\Programs\\\\Mine\\\\mine.exe,0"))))
+place = tool_place("Games/Fun/fun.exe")
+check("nolnk-a-program-in-a-folder-of-its-own-choice", [row("Fun", "Games", "Fun", "fun.exe")],
+      menu(place, program("Fun", tool("Fun", icon="C:\\\\Games\\\\Fun\\\\fun.exe"))))
+
+# the update: the entry file, the list, and what the entry does
+place = tool_place("Program Files/Tool/tool.exe")
+drive_files(place, system=registry(program("Tool", tool("Tool 1.0", icon=ICON))))
+result = place.run("update")
+check("nolnk-update-says-what-it-did", (0, "1 PC program(s) in the Start menu, 1 entry made or changed\n"), (result.returncode, result.stdout))
+identifier = TOOL_ROW[0]
+check("nolnk-the-entry-file-is-named-by-the-number", ["personal-os-pc-%s.desktop" % identifier], list(place.entries()))
+check("nolnk-the-entry-reads-like-the-entry-of-a-shortcut", pcmenu.entry_text(identifier, "Tool 1.0"),
+      place.entries()["personal-os-pc-%s.desktop" % identifier])
+index = os.path.join(place.data, "personal-os", "wine", "menu.index")
+with open(index) as handle:
+    check("nolnk-the-list-keeps-what-the-entry-starts", {"version": 1, "entries": {identifier: {
+        "name": "Tool 1.0", "rel": "drive_c/Program Files/Tool/tool.exe", "kind": "program"}}}, json.load(handle))
+check("nolnk-the-list-is-private", 0o600, stat.S_IMODE(os.stat(index).st_mode))
+forget("open-app.log")
+result = place.run("run", identifier)
+check("nolnk-the-entry-opens-the-program-itself", ("-- %s/drive_c/Program Files/Tool/tool.exe\n" % place.drive, 0), (log("open-app.log"), result.returncode))
+exec_line = [line for line in place.entries()["personal-os-pc-%s.desktop" % identifier].split("\n") if line.startswith("Exec=")][0][5:]
+forget("open-app.log")
+result = subprocess.run(["sh", "-c", exec_line], env=place.env(), capture_output=True, text=True, timeout=30)
+check("nolnk-the-entry-line-as-the-menu-runs-it", ("-- %s/drive_c/Program Files/Tool/tool.exe\n" % place.drive, 0), (log("open-app.log"), result.returncode))
+result = place.run("update")
+check("nolnk-a-second-update-changes-nothing", "1 PC program(s) in the Start menu, 0 entries made or changed\n", result.stdout)
+result = place.run("list")
+check("nolnk-list-changes-nothing", 1, len(place.entries()))
+forget("notify.log")
+place2 = tool_place("Program Files/Tool/tool.exe")
+drive_files(place2, system=registry(program("Tool", tool("Tool 1.0", icon=ICON))))
+place2.run("update", "--notify", PERSONAL_OS_NO_NOTICE="0")
+check("nolnk-the-notice-names-the-program", "--app-name=open-app --icon=personal-os-pc-program PC program added Tool 1.0 is in the Start menu now.\n", log("notify.log"))
+# the program goes, and so does the entry; the entry in the list of programs goes, and so does the entry
+os.unlink(os.path.join(place.c, "Program Files/Tool/tool.exe"))
+result = place.run("update")
+check("nolnk-a-program-that-is-gone-has-no-entry", ("0 PC program(s) in the Start menu, 0 entries made or changed\n", []), (result.stdout, list(place.entries())))
+forget("open-app.log")
+result = place.run("run", identifier)
+check("nolnk-the-entry-of-a-program-that-is-gone-is-refused", (4, "", True), (result.returncode, log("open-app.log"), "is not there any more" in result.stderr))
+place.exe("Program Files/Tool/tool.exe")
+place.run("update")
+check("nolnk-the-entry-is-made-again-with-the-program", 1, len(place.entries()))
+drive_files(place, system=registry())
+place.run("update")
+check("nolnk-a-program-that-left-the-list-has-no-entry", [], list(place.entries()))
+
+# what the list says is looked at again when the entry is used
+place = tool_place("Program Files/Tool/tool.exe")
+drive_files(place, system=registry(program("Tool", tool("Tool 1.0", icon=ICON))))
+place.run("update")
+index = os.path.join(place.data, "personal-os", "wine", "menu.index")
+tool_dir = os.path.join(place.c, "Program Files/Tool")
+with open(os.path.join(tool_dir, "data.exe"), "w") as handle:
+    handle.write("this is text, not a program")
+os.symlink(os.path.join(tool_dir, "tool.exe"), os.path.join(tool_dir, "link.exe"))
+os.symlink(tool_dir, os.path.join(place.c, "Program Files/Linked"))
+os.makedirs(os.path.join(tool_dir, "Folder.exe"))
+place.exe("Program Files/Tool/library.dll")               # it starts with "MZ" too, and is no program of an entry
+place.write(PROGRAMS + "/x/Some.lnk", lnk("C:\\Program Files\\Tool\\tool.exe"))
+for label, rel, which in (
+        ("a-shortcut-file", "drive_c/%s/x/Some.lnk" % PROGRAMS, "program"),
+        ("a-file-that-is-text", "drive_c/Program Files/Tool/data.exe", "program"),
+        ("a-link-to-a-program", "drive_c/Program Files/Tool/link.exe", "program"),
+        ("a-folder-that-is-a-link", "drive_c/Program Files/Linked/tool.exe", "program"),
+        ("a-folder-named-as-a-program", "drive_c/Program Files/Tool/Folder.exe", "program"),
+        ("a-file-that-is-no-program-by-its-name", "drive_c/Program Files/Tool/library.dll", "program"),
+        ("a-way-out-of-the-drive", "drive_c/Program Files/../../tool.exe", "program"),
+        ("a-program-listed-as-a-shortcut", "drive_c/Program Files/Tool/tool.exe", "shortcut"),
+        ("a-program-listed-as-another-kind", "drive_c/Program Files/Tool/tool.exe", "other"),
+        ("a-program-listed-with-a-number-for-a-kind", "drive_c/Program Files/Tool/tool.exe", 5)):
+    with open(index, "w") as handle:
+        handle.write(json.dumps({"version": 1, "entries": {identifier: {"name": "x", "rel": rel, "kind": which}}}))
+    forget("open-app.log")
+    result = place.run("run", identifier)
+    check("nolnk-run-refuses-%s" % label, (4, ""), (result.returncode, log("open-app.log")))
+with open(index, "w") as handle:
+    handle.write(json.dumps({"version": 1, "entries": {identifier: {"name": "x", "rel": "drive_c/Program Files/Tool/tool.exe", "kind": "program"}}}))
+forget("open-app.log")
+result = place.run("run", identifier)
+check("nolnk-run-works-with-a-program-that-is-one", ("-- %s/drive_c/Program Files/Tool/tool.exe\n" % place.drive, 0), (log("open-app.log"), result.returncode))
+with open(index, "w") as handle:
+    handle.write(json.dumps({"version": 1, "entries": {identifier: {"name": "x", "rel": "drive_c/Program Files/Tool/tool.exe"}}}))
+forget("open-app.log")
+result = place.run("run", identifier)
+check("nolnk-a-list-without-kinds-means-shortcuts", (4, ""), (result.returncode, log("open-app.log")))
+
+# one entry for a program: not when a shortcut gave it one
+SHORT = PROGRAMS + "/Tool/Tool 1.0.lnk"
+place = tool_place("Program Files/Tool/tool.exe", "Program Files/Elsewhere/e.exe")
+place.write(SHORT, lnk("C:\\Program Files\\Elsewhere\\e.exe"))
+rows = menu(place, program("Tool", tool("TOOL 1.0", icon=ICON)))
+check("nolnk-a-shortcut-with-the-same-name-keeps-the-only-entry", [["Tool 1.0", "drive_c/" + SHORT]], [[found[1], found[2]] for found in rows])
+place = tool_place("Program Files/Tool/tool.exe")
+place.write(PROGRAMS + "/Tool/Start Tool.lnk", lnk("C:\\Program Files\\Tool\\tool.exe"))
+rows = menu(place, program("Tool", tool("Tool 1.0", icon=ICON)))
+check("nolnk-a-shortcut-that-starts-the-same-program-keeps-the-only-entry", ["Start Tool"], [found[1] for found in rows])
+place = tool_place("Program Files/Tool/tool.exe", "Program Files/Tool/other.exe")
+place.write(PROGRAMS + "/Tool/Other.lnk", lnk("C:\\Program Files\\Tool\\other.exe"))
+rows = menu(place, program("Tool", tool("Tool 1.0", icon=ICON)))
+check("nolnk-a-shortcut-that-starts-another-file-of-the-folder-keeps-the-only-entry", ["Other"], [found[1] for found in rows])
+place = tool_place("Program Files/Tool/tool.exe", "Program Files/Tool/bin/b.exe")
+place.write(PROGRAMS + "/Tool/Bin.lnk", lnk("C:\\Program Files\\Tool\\bin\\b.exe"))
+rows = menu(place, program("Tool", tool("Tool 1.0", icon=ICON)))
+check("nolnk-a-shortcut-that-starts-a-file-below-the-folder-keeps-the-only-entry", ["Bin"], [found[1] for found in rows])
+place = tool_place("Program Files/Tool/bin/tool.exe", "Program Files/Tool/b.exe")
+place.write(PROGRAMS + "/Tool/B.lnk", lnk("C:\\Program Files\\Tool\\b.exe"))
+rows = menu(place, program("Tool", tool("Tool 1.0", icon="C:\\\\Program Files\\\\Tool\\\\bin\\\\tool.exe")))
+check("nolnk-the-program-folder-is-the-one-below-Program-Files", ["B"], [found[1] for found in rows])
+place = tool_place("Program Files/Tool/tool.exe", "Program Files/Elsewhere/e.exe")
+place.write(PROGRAMS + "/E/Elsewhere.lnk", lnk("C:\\Program Files\\Elsewhere\\e.exe"))
+rows = menu(place, program("Tool", tool("Tool 1.0", icon=ICON)))
+check("nolnk-a-shortcut-of-another-folder-leaves-the-program-its-entry", ["Elsewhere", "Tool 1.0"], [found[1] for found in rows])
+place = tool_place("Program Files/Tool/tool.exe", "Program Files/lone.exe")
+place.write(PROGRAMS + "/Lone.lnk", lnk("C:\\Program Files\\lone.exe"))
+rows = menu(place, program("Tool", tool("Tool 1.0", icon=ICON)))
+check("nolnk-a-shortcut-to-a-file-right-in-Program-Files-does-not-hide-a-program", ["Lone", "Tool 1.0"], [found[1] for found in rows])
+place = tool_place("Program Files/Tool/tool.exe")
+rows = menu(place, program("A", tool("A tool", icon=ICON)), program("B", tool("B tool", icon=ICON)))
+check("nolnk-two-entries-of-the-list-that-name-one-file-are-one-entry", ["A tool"], [found[1] for found in rows])
+place = tool_place("Program Files/Tool/tool.exe", "Program Files/Tool/more.exe")
+rows = menu(place, program("A", tool("A tool", icon=ICON)), program("B", tool("B tool", icon="C:\\\\Program Files\\\\Tool\\\\more.exe")))
+check("nolnk-two-programs-of-one-folder-are-one-entry", ["A tool"], [found[1] for found in rows])
+place = tool_place("Program Files/Tool/tool.exe", "Program Files/Two/two.exe")
+rows = menu(place, program("B", tool("Beta", icon="C:\\\\Program Files\\\\Two\\\\two.exe")), program("A", tool("alpha", icon=ICON)))
+check("nolnk-two-programs-of-two-folders-are-two-entries-in-the-order-of-their-names", ["alpha", "Beta"], [found[1] for found in rows])
+
+# what is not a program that gets an entry
+NOT_BY_ITS_ICON = (
+    ("an-icon-file", "C:\\\\Program Files\\\\Tool\\\\tool.ico", ()),
+    ("a-file-of-the-system", "C:\\\\Windows\\\\system32\\\\tool.exe", ("Windows/system32/tool.exe",)),
+    ("a-file-of-the-installer-service", "C:\\\\Windows\\\\Installer\\\\{AAAAAAAA-0000-0000-0000-000000000000}\\\\ARPPRODUCTICON.exe", ("Windows/Installer/{AAAAAAAA-0000-0000-0000-000000000000}/ARPPRODUCTICON.exe",)),
+    ("an-uninstaller", "C:\\\\Program Files\\\\Tool\\\\unins000.exe", ("Program Files/Tool/unins000.exe",)),
+    ("an-uninstaller-by-another-name", "C:\\\\Program Files\\\\Tool\\\\Uninstall.exe", ("Program Files/Tool/Uninstall.exe",)),
+    ("a-set-up-program", "C:\\\\Program Files\\\\Tool\\\\Setup.exe", ("Program Files/Tool/Setup.exe",)),
+    ("an-installer-of-a-runtime", "C:\\\\Program Files\\\\Tool\\\\vc_redist.x64.exe", ("Program Files/Tool/vc_redist.x64.exe",)),
+    ("an-updater", "C:\\\\Program Files\\\\Tool\\\\Update.exe", ("Program Files/Tool/Update.exe",)),
+    ("a-crash-reporter", "C:\\\\Program Files\\\\Tool\\\\CrashHandler.exe", ("Program Files/Tool/CrashHandler.exe",)),
+    ("a-file-in-the-cache-of-installers", "C:\\\\ProgramData\\\\Package Cache\\\\{BBBBBBBB-0000-0000-0000-000000000000}\\\\tool.exe", ("ProgramData/Package Cache/{BBBBBBBB-0000-0000-0000-000000000000}/tool.exe",)),
+    ("a-file-in-a-folder-of-an-installer", "C:\\\\Program Files\\\\Tool\\\\Installer\\\\tool.exe", ("Program Files/Tool/Installer/tool.exe",)),
+    ("a-variable", "%ProgramFiles%\\\\Tool\\\\tool.exe", ("Program Files/Tool/tool.exe",)),
+    ("another-drive", "D:\\\\Program Files\\\\Tool\\\\tool.exe", ("Program Files/Tool/tool.exe",)),
+    ("a-short-name", "C:\\\\PROGRA~1\\\\Tool\\\\tool.exe", ("Program Files/Tool/tool.exe",)),
+    ("a-way-back", "C:\\\\Program Files\\\\Tool\\\\..\\\\Tool\\\\tool.exe", ("Program Files/Tool/tool.exe",)),
+    ("a-file-that-is-not-there", "C:\\\\Program Files\\\\Tool\\\\nothing.exe", ()),
+    ("a-file-right-in-the-C-drive", "C:\\\\tool.exe", ("tool.exe",)),
+    ("no-icon-but-a-word", "tool", ()),
+    ("nothing", "", ()),
+)
+for label, icon, files in NOT_BY_ITS_ICON:
+    place = tool_place(*files)
+    check("nolnk-no-entry-for-%s" % label, [], menu(place, program("Tool", tool("Tool 1.0", icon=icon))))
+place = Place()
+os.makedirs(os.path.join(place.c, "Program Files/Tool/tool.exe"))
+check("nolnk-no-entry-for-a-folder-named-as-a-program", [], menu(place, program("Tool", tool("Tool 1.0", icon=ICON))))
+place = Place()
+place.write("Program Files/Tool/tool.exe", b"this is text, not a program")
+check("nolnk-no-entry-for-a-file-that-is-no-program", [], menu(place, program("Tool", tool("Tool 1.0", icon=ICON))))
+place = Place()
+place.exe("Program Files/Real/tool.exe")
+os.makedirs(os.path.join(place.c, "Program Files/Tool"))
+os.symlink(os.path.join(place.c, "Program Files/Real/tool.exe"), os.path.join(place.c, "Program Files/Tool/tool.exe"))
+check("nolnk-no-entry-for-a-link-to-a-program", [], menu(place, program("Tool", tool("Tool 1.0", icon=ICON))))
+place = Place()
+place.exe("Program Files/Real/tool.exe")
+os.symlink(os.path.join(place.c, "Program Files/Real"), os.path.join(place.c, "Program Files/Tool"))
+check("nolnk-no-entry-for-a-program-in-a-folder-that-is-a-link", [], menu(place, program("Tool", tool("Tool 1.0", icon=ICON))))
+place = Place()
+os.makedirs(os.path.join(place.c, "Program Files/Tool"))
+os.mkfifo(os.path.join(place.c, "Program Files/Tool/tool.exe"))
+check("nolnk-no-entry-for-a-pipe", [], menu(place, program("Tool", tool("Tool 1.0", icon=ICON))))
+
+# ... and what is not a program that is shown to the person
+for label, name in (("a-runtime", "Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.38.33135"), ("a-dotnet-runtime", "Microsoft .NET Runtime - 8.0.1 (x64)"),
+                    ("a-framework", "Some Framework 4"), ("a-driver", "NVIDIA Graphics Driver 551.23"), ("an-update", "Some Update 1.0"),
+                    ("a-hotfix", "Hotfix for Some Tool"), ("an-sdk", "Some Tool SDK"), ("a-codec-pack", "Some Codecs"),
+                    ("a-web-view", "Microsoft Edge WebView2 Runtime"), ("an-uninstall-link", "Uninstall Tool 1.0")):
+    place = tool_place("Program Files/Tool/tool.exe")
+    check("nolnk-no-entry-for-%s" % label, [], menu(place, program("Tool", tool(name, icon=ICON))))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-an-updater-program-is-a-program", ["Updater Pro"], [found[1] for found in menu(place, program("Tool", tool("Updater Pro", icon=ICON)))])
+for label, more in (("a-part-of-the-system", [("SystemComponent", 1)]), ("a-program-that-cannot-be-removed", [("NoRemove", 1)]),
+                    ("an-update-of-another-program", [("ParentKeyName", "Other")]), ("a-hotfix-by-its-type", [("ReleaseType", "Hotfix")])):
+    place = tool_place("Program Files/Tool/tool.exe")
+    check("nolnk-no-entry-for-%s" % label, [], menu(place, program("Tool", tool("Tool 1.0", icon=ICON, more=more))))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-no-entry-for-a-program-without-an-uninstall-command", [],
+      menu(place, program("Tool", [("DisplayName", "Tool 1.0"), ("DisplayIcon", ICON)])))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-no-entry-for-a-part-of-the-engine", [], menu(place, program("Mono", tool("Wine Mono Windows Support", icon=ICON))))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-no-entry-for-a-name-that-is-blank", [], menu(place, program("Tool", tool("   ", icon=ICON))))
+
+# a program whose entry names no file but its folder: the one program in it
+place = tool_place("Program Files/Tool/tool.exe", "Program Files/Tool/unins000.exe", "Program Files/Tool/Setup.exe")
+place.write("Program Files/Tool/readme.txt", b"hello")
+check("nolnk-the-only-program-of-the-folder", [TOOL_ROW], menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Program Files\\\\Tool\\\\"))))
+for label, icon in (("an-icon-file", "C:\\\\Program Files\\\\Tool\\\\tool.ico"), ("an-uninstaller", "C:\\\\Program Files\\\\Tool\\\\unins000.exe"),
+                    ("a-file-that-is-not-there", "C:\\\\Program Files\\\\Tool\\\\nothing.exe")):
+    place = tool_place("Program Files/Tool/tool.exe", "Program Files/Tool/unins000.exe")
+    check("nolnk-the-folder-is-looked-at-when-the-icon-is-%s" % label, [TOOL_ROW],
+          menu(place, program("Tool", tool("Tool 1.0", icon=icon, location="C:\\\\Program Files\\\\Tool"))))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-the-folder-in-other-letters-and-in-quotes", [TOOL_ROW], menu(place, program("Tool", tool("Tool 1.0", location='\\"c:/program files/TOOL\\"'))))
+place = tool_place("Program Files/Tool/alpha.exe", "Program Files/Tool/beta.exe")
+check("nolnk-two-programs-of-the-folder-and-no-name-that-fits-are-none", [], menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Program Files\\\\Tool"))))
+place = tool_place("Program Files/Tool/alpha.exe", "Program Files/Tool/beta.exe")
+check("nolnk-two-programs-of-the-folder-the-one-with-the-name-of-the-program", [row("Alpha Suite", "Program Files", "Tool", "alpha.exe")],
+      menu(place, program("Tool", tool("Alpha Suite", location="C:\\\\Program Files\\\\Tool"))))
+place = tool_place("Program Files/Tool/alpha.exe", "Program Files/Tool/alphaedit.exe")
+check("nolnk-two-programs-of-the-folder-that-both-fit-are-none", [], menu(place, program("Tool", tool("Alpha", location="C:\\\\Program Files\\\\Tool"))))
+place = tool_place("Program Files/Tool/ab.exe", "Program Files/Tool/cd.exe")
+check("nolnk-a-name-of-two-letters-is-no-name-to-go-by", [], menu(place, program("Tool", tool("ab cd", location="C:\\\\Program Files\\\\Tool"))))
+place = tool_place("Program Files/Tool/alpha.exe", "Program Files/Tool/beta.exe")
+check("nolnk-a-name-of-no-letters-is-no-name-to-go-by", [], menu(place, program("Tool", tool("\\u30c4\\u30fc", location="C:\\\\Program Files\\\\Tool"))))
+place = tool_place("Program Files/Tool/bin/tool.exe")
+check("nolnk-only-the-folder-itself-is-looked-at", [], menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Program Files\\\\Tool"))))
+place = tool_place("Program Files/Tool/unins000.exe")
+check("nolnk-a-folder-with-only-an-uninstaller-is-none", [], menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Program Files\\\\Tool"))))
+place = tool_place("Tools/Tool/tool.exe")
+check("nolnk-a-folder-outside-the-places-for-programs-is-not-looked-at", [], menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Tools\\\\Tool"))))
+place = tool_place("Program Files/tool.exe")
+check("nolnk-the-place-for-programs-itself-is-not-looked-at", [], menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Program Files"))))
+place = tool_place("Windows/tool.exe")
+check("nolnk-the-folder-of-the-system-is-not-looked-at", [], menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Windows"))))
+place = Place()
+place.exe("Program Files/Real/tool.exe")
+os.symlink(os.path.join(place.c, "Program Files/Real"), os.path.join(place.c, "Program Files/Tool"))
+check("nolnk-a-folder-that-is-a-link-is-not-looked-at", [], menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Program Files\\\\Tool"))))
+place = Place()
+os.makedirs(os.path.join(place.c, "Program Files/Tool"))
+for number in range(MAX_LOOK := pcmenu.MAX_FOLDER_LOOK + 100):
+    place.exe("Program Files/Tool/file%04d.dat" % number)
+place.exe("Program Files/Tool/tool.exe")
+result_rows = menu(place, program("Tool", tool("Tool 1.0", location="C:\\\\Program Files\\\\Tool")))
+check("nolnk-a-folder-with-very-many-files-is-no-trouble", True, len(result_rows) <= 1)
+place = Place()
+os.makedirs(os.path.join(place.c, "Users/user/AppData/Local/Kingsoft"))
+place.exe("Users/user/AppData/Local/Kingsoft/Office/office6/wps.exe")
+place.exe("Users/user/AppData/Local/Kingsoft/Office/office6/unins000.exe")
+check("nolnk-a-program-of-the-persons-own-folder-by-its-icon-in-a-deeper-folder",
+      [row("Office", "Users", "user", "AppData", "Local", "Kingsoft", "Office", "office6", "wps.exe")],
+      menu(place, program("Office", tool("Office", icon="C:\\\\Users\\\\user\\\\AppData\\\\Local\\\\Kingsoft\\\\Office\\\\office6\\\\wps.exe,0"))))
+
+# limits and hostile text
+place = Place()
+programs = []
+for number in range(130):
+    place.exe("Program Files/P%03d/p%03d.exe" % (number, number))
+    programs.append(program("P%03d" % number, tool("Program %03d" % number, icon="C:\\\\Program Files\\\\P%03d\\\\p%03d.exe" % (number, number))))
+rows = menu(place, *programs)
+check("nolnk-no-more-entries-than-the-limit", (pcmenu.MAX_FALLBACK, "Program 000", "Program %03d" % (pcmenu.MAX_FALLBACK - 1)), (len(rows), rows[0][1], rows[-1][1]))
+result = place.run("update")
+check("nolnk-the-limit-in-an-update", (0, "%d PC program(s) in the Start menu, %d entries made or changed\n" % (pcmenu.MAX_FALLBACK, pcmenu.MAX_FALLBACK)), (result.returncode, result.stdout))
+place = tool_place("Program Files/Tool/tool.exe")
+long_icon = "C:\\\\Program Files\\\\Tool\\\\" + "a" * (pcmenu.MAX_REGISTRY_LINE + 10) + ".exe"
+drive_files(place, system=registry(program("Tool", tool("Tool 1.0", icon=long_icon))))
+result = place.run("list")
+check("nolnk-a-line-that-is-too-long-is-not-read", (0, ""), (result.returncode, result.stdout))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-a-sign-that-is-nothing-in-a-path-is-no-path", [], menu(place, program("Tool", tool("Tool 1.0", icon="C:\\\\Program Files\\\\Tool\\\\tool.exe\\x0000.exe"))))
+place = tool_place("Program Files/Tool/tool.exe")
+check("nolnk-the-administrator-may-look", (0, [TOOL_ROW]),
+      (lambda: (drive_files(place, system=registry(program("Tool", tool("Tool 1.0", icon=ICON)))),
+                (place.run("list", PERSONAL_OS_TEST_UID="0").returncode, [line.split("|") for line in place.run("list", PERSONAL_OS_TEST_UID="0").stdout.splitlines()]))[1])())
+place = tool_place("Program Files/Tool/tool.exe")
+drive_files(place, system=registry(program("Tool", tool("Tool 1.0", icon=ICON))))
+result = place.run("update", PERSONAL_OS_TEST_UID="0")
+check("nolnk-the-administrator-makes-no-entry", (6, False), (result.returncode, os.path.exists(place.apps)))
+place = Place()
+drive_files(place, system=b"\x00\x01 not a registry file at all \xff\xfe" * 100)
+result = place.run("list")
+check("nolnk-a-file-that-is-no-registry-is-no-trouble", (0, ""), (result.returncode, result.stdout))
+place = Place()
+result = place.run("list")
+check("nolnk-no-registry-files-no-entries", (0, ""), (result.returncode, result.stdout))
+place = Place()
+os.symlink("/etc/passwd", os.path.join(place.drive, "system.reg"))
+result = place.run("list")
+check("nolnk-a-registry-file-that-is-a-link-is-not-read", (0, ""), (result.returncode, result.stdout))
+
 # ---- how it is called ------------------------------------------------------------------------------------------------------------------------------
 result = subprocess.run([sys.executable, PROGRAM], capture_output=True, text=True)
 check("no-words-says-how-and-exits-2", (2, True), (result.returncode, "Usage: personal-os-pc-menu update" in result.stderr))

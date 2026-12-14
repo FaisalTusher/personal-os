@@ -25,6 +25,10 @@ export PERSONAL_OS_JOIN
 # the fonts that are put on a drive after it is made run a program of the sandbox more: off here, the tests of it switch it on
 PERSONAL_OS_FONTS=0
 export PERSONAL_OS_FONTS
+# a program that comes while the sandbox of the last one is on its way out waits for the end of it (up to ten seconds): off here, so
+# that a drive that is held on purpose is turned away from at once, and the tests of the waiting switch it on
+PERSONAL_OS_SETTLE=0
+export PERSONAL_OS_SETTLE
 # the tests read the programs of this tree: no compiled copy may be made next to them (a folder of such copies in launcher/bin would
 # stop the image build, which copies everything in that folder)
 PYTHONDONTWRITEBYTECODE=1
@@ -728,6 +732,106 @@ EOT
   PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
   check drive-free-again-starts-the-program yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
 
+  # ---- a drive that is on its way out: the sandbox of a program that has just ended ----------------------------------------------
+  # The drive is taken for as long as the sandbox of the last program has not ended, which is a few seconds after the last program
+  # has. Nothing that a person started runs in it then (personal-os-pc-drive status names no program), and a program that came in that
+  # moment was turned away with "Another PC program is still running": the boot test saw it for a package that was installed right
+  # after another one was closed. Now the next program waits for the end of the moment (PERSONAL_OS_SETTLE steps of a fifth of a
+  # second), and only when nothing that a person started runs.
+  start_short_holder() { # SECONDS: the drive is taken, no program that a person started runs in it, and it lets go by itself
+    rm -f "$T/ready" "$T/holder.names"
+    sh -c 'exec 9>>"$1"; flock -n 9 || exit 1; : > "$2"; exec sleep "$3"' sh "$LOCK" "$T/ready" "$1" >/dev/null 2>&1 &
+    HOLDER=$!
+    echo "$HOLDER" > "$T/holder.pid"
+    n=0; while [ ! -e "$T/ready" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+  }
+  start_short_holder 2
+  rm -f "$T/wine.log" "$T/pcdrive.log"
+  t0=$(date +%s)
+  out=$(PERSONAL_OS_SETTLE=50 PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  t1=$(date +%s)
+  check settle-waits-and-goes-on-exit 0 "$rc"
+  check settle-waits-and-goes-on-says-nothing "" "$out"
+  check settle-waits-and-goes-on-starts-the-program yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  check settle-waited-for-the-end-of-the-sandbox no "$(kill -0 "$HOLDER" 2>/dev/null && echo yes || echo no)"
+  check settle-did-not-wait-long yes "$([ $((t1 - t0)) -le 8 ] && echo yes || echo no)"
+  check settle-stops-nothing "" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  wait "$HOLDER" 2>/dev/null; rm -f "$T/holder.pid"
+  # a number that is not a number is the usual ten seconds, not an error
+  start_short_holder 1
+  rm -f "$T/wine.log"
+  out=$(PERSONAL_OS_SETTLE=abc PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  check settle-a-word-for-the-number-is-the-usual-time "0 yes" "$rc $([ -e "$T/wine.log" ] && echo yes || echo no)"
+  check settle-a-word-for-the-number-says-nothing "" "$out"
+  wait "$HOLDER" 2>/dev/null; rm -f "$T/holder.pid"
+  # a PC program that a person started runs: turned away at once, with its name, as before
+  start_holder tray.exe
+  rm -f "$T/wine.log"
+  t0=$(date +%s)
+  out=$(PERSONAL_OS_SETTLE=50 PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  t1=$(date +%s)
+  check settle-with-a-program-running-exit 5 "$rc"
+  check settle-with-a-program-running-is-at-once yes "$([ $((t1 - t0)) -le 3 ] && echo yes || echo no)"
+  case $out in *"Running now: tray.exe."*) check settle-with-a-program-running-names-it ok ok ;; *) check settle-with-a-program-running-names-it "the name" "$out" ;; esac
+  check settle-with-a-program-running-starts-nothing no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  end_holder
+  # nothing says what runs, and the drive stays taken: it waits the time it was given and then says so, as before
+  start_holder
+  rm -f "$T/wine.log"
+  t0=$(date +%s)
+  out=$(PERSONAL_OS_SETTLE=5 PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+  t1=$(date +%s)
+  check settle-gives-up-exit 5 "$rc"
+  check settle-gives-up-after-the-time-it-was-given yes "$([ $((t1 - t0)) -le 5 ] && echo yes || echo no)"
+  case $out in *"Another PC program is still running in your .exe drive"*"left running in the background"*) check settle-gives-up-says ok ok ;; *) check settle-gives-up-says "the words" "$out" ;; esac
+  check settle-gives-up-starts-nothing no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  check settle-gives-up-leaves-the-sandbox yes "$(kill -0 "$HOLDER" 2>/dev/null && echo yes || echo no)"
+  # switched off: at once
+  t0=$(date +%s)
+  PERSONAL_OS_SETTLE=0 PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+  t1=$(date +%s)
+  check settle-off-exit 5 "$rc"
+  check settle-off-is-at-once yes "$([ $((t1 - t0)) -le 3 ] && echo yes || echo no)"
+  # where nothing can say what runs (the program for that is not there) it does not wait for a guess
+  t0=$(date +%s)
+  PERSONAL_OS_SETTLE=50 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1; rc=$?
+  t1=$(date +%s)
+  check settle-without-the-program-that-says-what-runs-exit 5 "$rc"
+  check settle-without-the-program-that-says-what-runs-is-at-once yes "$([ $((t1 - t0)) -le 3 ] && echo yes || echo no)"
+  # --replace stops what is there and does not wait for anything
+  rm -f "$T/wine.log" "$T/pcdrive.log"
+  t0=$(date +%s)
+  PERSONAL_OS_SETTLE=50 PATH=$PD:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --replace "$T/app.exe" >/dev/null 2>&1; rc=$?
+  t1=$(date +%s)
+  check settle-replace-exit 0 "$rc"
+  check settle-replace-stops-it stop "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check settle-replace-does-not-wait yes "$([ $((t1 - t0)) -le 4 ] && echo yes || echo no)"
+  check settle-replace-starts-the-program yes "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  end_holder
+  # the drive made new waits for the end of the sandbox in the same way, and takes it away only afterwards
+  drive_whole
+  start_short_holder 2
+  t0=$(date +%s)
+  out=$(PERSONAL_OS_SETTLE=50 PATH=$PD:$WITH "$OA" --reset-exe 2>&1); rc=$?
+  t1=$(date +%s)
+  check settle-reset-exit 0 "$rc"
+  case $out in *"Your .exe drive is new."*) check settle-reset-says-it-is-new ok ok ;; *) check settle-reset-says-it-is-new "the words" "$out" ;; esac
+  check settle-reset-waited-for-the-end-of-the-sandbox no "$(kill -0 "$HOLDER" 2>/dev/null && echo yes || echo no)"
+  check settle-reset-made-a-new-drive "1 yes" "$(calls "$T/wineboot.log") $(exists "$DRIVE/system.reg")"
+  check settle-reset-did-not-wait-long yes "$([ $((t1 - t0)) -le 8 ] && echo yes || echo no)"
+  wait "$HOLDER" 2>/dev/null; rm -f "$T/holder.pid"
+  # ... and with a program that runs, it is turned away at once, the drive stays
+  drive_whole
+  start_holder tray.exe
+  t0=$(date +%s)
+  out=$(PERSONAL_OS_SETTLE=50 PATH=$PD:$WITH "$OA" --reset-exe 2>&1); rc=$?
+  t1=$(date +%s)
+  check settle-reset-with-a-program-running-exit 5 "$rc"
+  check settle-reset-with-a-program-running-is-at-once yes "$([ $((t1 - t0)) -le 3 ] && echo yes || echo no)"
+  check settle-reset-with-a-program-running-leaves-the-drive yes "$(exists "$DRIVE/system.reg")"
+  end_holder
+  drive_gone
+
   # ---- a program is started next to the one that runs --------------------------------------------------------------------
   # The sandbox of a PC program has a small helper inside (personal-os-pc-serve) that takes the next program from outside, and
   # "personal-os-pc-drive join" hands it over. Where that works nothing is asked and nothing is stopped; where it does not (the
@@ -1257,6 +1361,19 @@ EOT
   esac
   check remove-cannot-stop-removes-nothing "" "$(cat "$T/menu.log" 2>/dev/null)"
   end_holder
+  # the sandbox of a program that has just ended is on its way out (no program that a person started runs in it): the program is taken
+  # away when it has ended, not turned away
+  start_short_holder 2
+  rm -f "$T/menu.log" "$T/pcdrive.log"
+  t0=$(date +%s)
+  out=$(PERSONAL_OS_SETTLE=50 PATH=$PD:$UPATH "$OA" --remove-exe-program 7-Zip 2>&1); rc=$?
+  t1=$(date +%s)
+  check remove-waits-for-the-end-of-the-sandbox-exit 0 "$rc"
+  check remove-waits-and-then-removes "remove 7-Zip (2)" "$(sed -n 1p "$T/menu.log" 2>/dev/null)"
+  check remove-waited-for-the-end-of-the-sandbox no "$(kill -0 "$HOLDER" 2>/dev/null && echo yes || echo no)"
+  check remove-waited-and-stopped-nothing "" "$(cat "$T/pcdrive.log" 2>/dev/null)"
+  check remove-did-not-wait-long yes "$([ $((t1 - t0)) -le 8 ] && echo yes || echo no)"
+  wait "$HOLDER" 2>/dev/null; rm -f "$T/holder.pid"
   rm -f "$T/stop-does-nothing" "$T/sandbox.log" "$T/pcdrive.log" "$T/menu.log" "$T/uninstall-wine.log"
 
   # a program that is refused at the very moment (another one took the drive after the look): it is not the program's fault
@@ -2152,7 +2269,7 @@ if command -v python3 >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
     printf 'FAIL pc-menu\n%s\n' "$menu_bad"
   fi
-  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 245 ] && echo yes || echo no)"
+  check pc-menu-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 650 ] && echo yes || echo no)"
 else
   echo "the Start menu program was not tried: python3 is not installed"
 fi

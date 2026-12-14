@@ -3145,6 +3145,13 @@ the stick holds the image: yes
 the stick's boot sector: 55aa
 refusal of a disk that is no stick: personal-os-usb-write: /dev/vda is not the name of a whole USB stick or SD card (such as /dev/sdb or /dev/mmcblk0)
 password action for writing sticks: org.personal-os.usb-write; the window's program: /usr/local/bin/personal-os-usb
+the Command Prompt says: Personal OS [Version 0.4.4]
+the Command Prompt lists the person's folder: Directory of C:\\Users\\user
+the Command Prompt puts commands together: one,two
+the Command Prompt entry: 1 window command; the picture: there; found by cmd: 1
+the Start menu program with no Start menu open: exit status 0; menus open afterwards: 0
+the Start menu settings of the person: the launcher reads them, exit status 0; 1 on-demand line
+the desktop's keys and mouse use the Start menu program: 2 close lines, 2 key lines; the round button: 1
 running calamares: 1
 login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
@@ -3208,6 +3215,17 @@ for what, report, uefi, with_chrome, finished in (
         ("a disk that is no stick is not refused", good.replace("refusal of a disk that is no stick: personal-os-usb-write: /dev/vda is not the name of a whole USB stick or SD card (such as /dev/sdb or /dev/mmcblk0)", "refusal of a disk that is no stick: DONE"), True, False, True),
         ("no password action for sticks", good.replace("password action for writing sticks: org.personal-os.usb-write", "password action for writing sticks: "), True, False, True),
         ("no window program for sticks", good.replace("the window's program: /usr/local/bin/personal-os-usb", "the window's program: "), True, False, True),
+        ("the prompt does not start", good.replace("the Command Prompt says: Personal OS [Version 0.4.4]", "the Command Prompt says: "), True, False, True),
+        ("the prompt does not list the person's folder", good.replace("lists the person's folder: Directory of", "lists the person's folder: File Not Found"), True, False, True),
+        ("the prompt does not put commands together", good.replace("together: one,two", "together: one"), True, False, True),
+        ("the prompt has no entry or picture", good.replace("entry: 1 window command; the picture: there", "entry: 0 window command; the picture: missing"), True, False, True),
+        ("the prompt cannot be found by its short name", good.replace("found by cmd: 1", "found by cmd: 0"), True, False, True),
+        ("the Start menu program starts a menu", good.replace("menus open afterwards: 0", "menus open afterwards: 1"), True, False, True),
+        ("the Start menu program does not run", good.replace("no Start menu open: exit status 0", "no Start menu open: exit status 127"), True, False, True),
+        ("the launcher refuses the settings", good.replace("the launcher reads them, exit status 0", "the launcher reads them, exit status 1"), True, False, True),
+        ("the settings keep the keyboard", good.replace("1 on-demand line", "0 on-demand line"), True, False, True),
+        ("the keys do not use the Start menu program", good.replace("2 key lines", "0 key lines"), True, False, True),
+        ("the round button does not use the Start menu program", good.replace("the round button: 1", "the round button: 0"), True, False, True),
         ("the file manager says another word for a program", good.replace("words for kinds of files: PC program /", "words for kinds of files: Windows or DOS program /"), True, False, True),
         ("a kind of file still names another system", good.replace("name another system: 0 of 971", "name another system: 3 of 971 (application/x-ms-ne-executable, message/x-gnu-rmail)"), True, False, True),
         ("no picture of the screen", good.replace("exit status 0; 89504e470d0a1a0a;", "exit status 1; ;"), True, False, True),
@@ -3295,6 +3313,17 @@ the boot sector is missing: USB stick maker: the boot sector of the test image i
 a disk that is no stick is not refused: USB stick maker: a disk that is no stick was not refused
 no password action for sticks: USB stick maker: the password action or the window's program of the stick maker is missing
 no window program for sticks: USB stick maker: the password action or the window's program of the stick maker is missing
+the prompt does not start: Command Prompt: it does not start or does not say which system it is
+the prompt does not list the person's folder: Command Prompt: it does not list the person's own folder
+the prompt does not put commands together: Command Prompt: it does not run two commands that are put together with &
+the prompt has no entry or picture: Command Prompt: the entry of the Start menu, its way of being found by cmd or its picture is missing
+the prompt cannot be found by its short name: Command Prompt: the entry of the Start menu, its way of being found by cmd or its picture is missing
+the Start menu program starts a menu: Start menu: the program that closes it does not end well when no Start menu is open, or it started one
+the Start menu program does not run: Start menu: the program that closes it does not end well when no Start menu is open, or it started one
+the launcher refuses the settings: Start menu: the real launcher does not accept the settings of the person, or they do not let the keyboard go to another window
+the settings keep the keyboard: Start menu: the real launcher does not accept the settings of the person, or they do not let the keyboard go to another window
+the keys do not use the Start menu program: Start menu: the keys or the mouse of the desktop, or the round button of the taskbar, do not use the program of the Start menu
+the round button does not use the Start menu program: Start menu: the keys or the mouse of the desktop, or the round button of the taskbar, do not use the program of the Start menu
 the file manager says another word for a program: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
 a kind of file still names another system: web browser: the file manager's words for kinds of files are not Personal OS's, or a kind still names another system
 no picture of the screen: the program for a picture of the screen made no picture
