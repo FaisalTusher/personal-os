@@ -1,8 +1,9 @@
 [Desktop Entry]
 Type=Application
-# The name begins with a space on purpose: the Start menu lists its entries by name, and the space keeps this one at the top of the
-# list, where it can be seen without scrolling. (A space in front of a name is not shown as anything but a little room.)
-Name= Power off
+# The Start menu lists the programs that were opened most often first, and the rest by name. To keep this entry at the top of the
+# list, where it can be seen without scrolling, personal-os-start-order gives it a high count in the launcher's own file of counts
+# (~/.cache/fuzzel) at every start of the desktop. Nothing is put in front of the name.
+Name=Power off
 GenericName=Shut down, restart, log out, lock
 Comment=Lock the screen, log out, restart or shut down
 Exec=personal-os-power

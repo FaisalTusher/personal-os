@@ -14,8 +14,9 @@ for f in personal-os-desktop personal-os-settings personal-os-look personal-os-m
          personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
-# the short list that "Power off" in the Start menu opens
+# the short list that "Power off" in the Start menu opens, and the program that keeps that entry at the top of the Start menu
 [ -x /usr/local/bin/personal-os-power ] || stop "/usr/local/bin/personal-os-power is missing or cannot run."
+[ -x /usr/local/bin/personal-os-start-order ] || stop "/usr/local/bin/personal-os-start-order is missing or cannot run."
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
          /etc/personal-os/apps.conf /usr/lib/personal-os/patient-desktop.so \
          /usr/share/applications/personal-os-settings.desktop /usr/share/applications/personal-os-wallpaper.desktop \
@@ -53,6 +54,12 @@ python3 /usr/local/bin/personal-os-pc-check --help >/dev/null || stop "the progr
 for size in 48x48 64x64 128x128; do
   [ -s "/usr/share/icons/hicolor/$size/apps/personal-os-pc-program.png" ] || stop "the picture personal-os-pc-program.png ($size) is not in the image."
 done
+# The program that keeps "Power off" at the top of the Start menu runs, and writes its line where the launcher looks
+sh /usr/local/bin/personal-os-start-order --help >/dev/null || stop "the program that keeps Power off at the top of the Start menu does not run."
+_order=$(mktemp -d)
+XDG_CACHE_HOME=$_order /usr/local/bin/personal-os-start-order || stop "the program that keeps Power off at the top of the Start menu failed."
+grep -q '^personal-os-power.desktop|[0-9][0-9]*$' "$_order/fuzzel" || stop "the program that keeps Power off at the top of the Start menu wrote no line for it."
+rm -rf "${_order:?}"
 # ... and the Bluetooth service is where that program looks for it (it says "not-installed" when none of its places has the
 # service: then Settings would say that Bluetooth is missing on every computer, whatever it has). There is no radio while the
 # image is made, so "no-adapter" is the answer that is right here.

@@ -859,7 +859,8 @@ check usb-hook-checks-the-programs yes "$(grep -q 'personal-os-usb personal-os-u
 POWERENTRY=$REPO/desktop/data/personal-os-power.desktop
 POWERHOOK=$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot
 check_has power-entry-exec "$(cat "$POWERENTRY")" '^Exec=personal-os-power$'
-check_has power-entry-name-keeps-its-first-space "$(cat "$POWERENTRY")" '^Name= Power off$'
+check_has power-entry-name-is-plain "$(cat "$POWERENTRY")" '^Name=Power off$'
+check power-entry-name-has-nothing-in-front 0 "$(grep -Ec '^Name\[?[^=]*=[[:space:]\\]' "$POWERENTRY")"
 check_has power-entry-says-what-is-in-it "$(cat "$POWERENTRY")" '^GenericName=Shut down, restart, log out, lock$'
 check_has power-entry-icon-is-ours "$(cat "$POWERENTRY")" '^Icon=personal-os-power$'
 check_has power-entry-is-no-terminal-program "$(cat "$POWERENTRY")" '^Terminal=false$'
@@ -1270,13 +1271,20 @@ if "$PY" -c 'import PIL' >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
     printf 'FAIL layout-probe\n%s\n' "$probe_bad"
   fi
-  check layout-probe-ran-all-its-checks yes "$([ "$(printf '%s\n' "$probe_out" | grep -c '^ok ')" -ge 20 ] && echo yes || echo no)"
+  check layout-probe-ran-all-its-checks yes "$([ "$(printf '%s\n' "$probe_out" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
 else
   echo "skipped: the layout probe's test needs PIL"
 fi
 check layout-check-puts-the-real-power-entry-in-a-list 1 "$(grep -c 'cp "$REPO/desktop/data/personal-os-power.desktop" "$_apps_first/applications/' "$HERE/layout-check.sh")"
 check layout-check-asks-for-the-first-entry 1 "$(grep -c '"$OUT/$_v-launcher-first.png" "$_ini"' "$HERE/layout-check.sh")"
 check layout-probe-names-the-first-entry-check 1 "$(grep -c '"power-off-is-the-first-entry"' "$HERE/layout-probe.py")"
+# the first row is looked at for three persons: one who opened nothing and one who opened programs, with the real program that keeps the
+# entry at the top (it is run in the check, on a file of counts of their own), and, as the control, one for whom it was not run
+check layout-check-runs-the-order-program-for-two-persons 1 "$(grep -c 'sh "$REPO/desktop/bin/personal-os-start-order"' "$HERE/layout-check.sh")"
+check layout-check-asks-for-the-list-after-use-and-the-control 1 "$(grep -c '"$OUT/$_v-launcher-used.png" "$OUT/$_v-launcher-bare.png"' "$HERE/layout-check.sh")"
+check layout-check-gives-each-person-a-file-of-counts-of-their-own 1 "$(grep -c 'XDG_CACHE_HOME="$SCRATCH/launcher-cache-$_case" fuzzel' "$HERE/layout-check.sh")"
+check layout-probe-names-the-control-check 1 "$(grep -c '"power-off-is-not-first-without-the-program"' "$HERE/layout-probe.py")"
+check layout-probe-names-the-check-after-use 1 "$(grep -c 'first_entry(before, used, ini, "-after-use")' "$HERE/layout-probe.py")"
 check layout-job-has-the-icon-theme-base 1 "$(grep -c 'librsvg2-common hicolor-icon-theme$' "$REPO/.github/workflows/desktop-check.yml")"
 check clockface-is-shipped-by-the-image-build yes "$(grep -q 'desktop/bin' "$REPO/image/build.sh" && echo yes || echo no)"
 # the desktop starts with it, before the programs that read what it makes
@@ -2273,13 +2281,115 @@ if command -v update-mime-database >/dev/null 2>&1 && "$PY" -c 'import gi' >/dev
 fi
 check cursors-generator-is-in-the-repo yes "$([ -f "$REPO/desktop/tools/make-cursors.py" ] && echo yes || echo no)"
 
+# ---- 8i. "Power off" stays at the top of the Start menu: personal-os-start-order ---------------------------------
+# (the launcher lists the programs that were opened most often first, and the rest by name; the program writes a high count for the
+# entry into the launcher's own file of counts, ~/.cache/fuzzel, one line per program: the name of its entry file, a bar, the count.
+# What the real launcher then shows is looked at in the cloud, by layout-check.sh with the launcher of the image)
+ORDER=$BIN/personal-os-start-order
+check start-order-program-is-executable yes "$([ -x "$ORDER" ] && echo yes || echo no)"
+check start-order-program-is-only-ascii "" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' "$ORDER" | head -n 2)"
+check start-order-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$ORDER")"
+check start-order-uses-no-network-and-no-administrator 0 "$(grep -Ec '(^|[^A-Za-z])(curl|wget|sudo|pkexec|ssh|nc|eval)([^A-Za-z]|$)' "$ORDER")"
+check start-order-hook-checks-the-program yes "$(grep -q 'personal-os-start-order' "$POWERHOOK" &&
+  grep -q 'personal-os-start-order --help' "$POWERHOOK" && echo yes || echo no)"
+check start-order-look-asks-for-it-at-the-start-of-a-session 1 "$(grep -c 'quiet(\["personal-os-start-order"\], wait=False)' "$L")"
+order() { # HOME-FOLDER [NAME=value ...]: the program, in an environment of its own
+  _h=$1; shift
+  env -i HOME="$_h" PATH=/usr/bin:/bin "$@" sh "$ORDER"
+}
+orderfile() { # HOME-FOLDER: the launcher's file of counts of that home folder
+  printf '%s/.cache/fuzzel' "$1"
+}
+# a home folder with no cache folder: the folder and the file are made, for the person alone
+mkdir -p "$T/order/new"
+order "$T/order/new" >"$T/order/new.log" 2>&1
+check start-order-new-exit 0 "$?"
+check start-order-new-says-nothing "" "$(cat "$T/order/new.log")"
+check start-order-new-file "personal-os-power.desktop|100000" "$(cat "$(orderfile "$T/order/new")")"
+check start-order-new-file-is-the-persons-alone "-rw-------" "$(stat -c %A "$(orderfile "$T/order/new")")"
+check start-order-new-folder-is-the-persons-alone "drwx------" "$(stat -c %A "$T/order/new/.cache")"
+# done twice: nothing changes (the same file, not written again)
+_inode=$(stat -c %i "$(orderfile "$T/order/new")")
+order "$T/order/new"
+check start-order-again-exit 0 "$?"
+check start-order-again-leaves-the-file "$_inode personal-os-power.desktop|100000" "$(stat -c %i "$(orderfile "$T/order/new")") $(cat "$(orderfile "$T/order/new")")"
+# a file of a person who opened programs: the other lines stay as they are (also one that is not a line of the launcher), ours is first
+mkdir -p "$T/order/used/.cache"
+printf 'org.example.one.desktop|7\nnot a line of the launcher\norg.example.two.desktop|3\n' > "$(orderfile "$T/order/used")"
+order "$T/order/used"
+check start-order-used-exit 0 "$?"
+check start-order-used-file "personal-os-power.desktop|100000|org.example.one.desktop|7|not a line of the launcher|org.example.two.desktop|3" "$(tr '\n' '|' < "$(orderfile "$T/order/used")" | sed 's/|$//')"
+# a lower count (the entry was opened, or an older file) is raised; the line is one line, also where there were two
+mkdir -p "$T/order/low/.cache"
+printf 'org.example.one.desktop|7\npersonal-os-power.desktop|2\npersonal-os-power.desktop|9\n' > "$(orderfile "$T/order/low")"
+order "$T/order/low"
+check start-order-low-file "personal-os-power.desktop|100000|org.example.one.desktop|7" "$(tr '\n' '|' < "$(orderfile "$T/order/low")" | sed 's/|$//')"
+# a count that is higher already (the entry was opened a lot) is left alone, the whole file
+mkdir -p "$T/order/high/.cache"
+printf 'org.example.one.desktop|7\npersonal-os-power.desktop|100050\n' > "$(orderfile "$T/order/high")"
+_sum=$(cksum < "$(orderfile "$T/order/high")")
+order "$T/order/high"
+check start-order-high-file-is-left-alone "$_sum" "$(cksum < "$(orderfile "$T/order/high")")"
+# a count with more digits than that, and one with letters
+mkdir -p "$T/order/long/.cache" "$T/order/letters/.cache"
+printf 'personal-os-power.desktop|12345678901234567890\n' > "$(orderfile "$T/order/long")"
+_sum=$(cksum < "$(orderfile "$T/order/long")")
+order "$T/order/long"
+check start-order-long-count-is-left-alone "$_sum" "$(cksum < "$(orderfile "$T/order/long")")"
+printf 'personal-os-power.desktop|abc\n' > "$(orderfile "$T/order/letters")"
+order "$T/order/letters"
+check start-order-count-with-letters-is-made-again "personal-os-power.desktop|100000" "$(cat "$(orderfile "$T/order/letters")")"
+# an empty file
+mkdir -p "$T/order/empty/.cache"
+: > "$(orderfile "$T/order/empty")"
+order "$T/order/empty"
+check start-order-empty-file "personal-os-power.desktop|100000" "$(cat "$(orderfile "$T/order/empty")")"
+# a file that is a link is the person's business; so is a folder where the file would be
+mkdir -p "$T/order/link/.cache" "$T/order/dir/.cache/fuzzel"
+echo "the person's own" > "$T/order/link-target"
+ln -s "$T/order/link-target" "$(orderfile "$T/order/link")"
+order "$T/order/link"
+check start-order-link-exit 0 "$?"
+check start-order-link-target-is-not-written "the person's own" "$(cat "$T/order/link-target")"
+check start-order-link-is-still-a-link link "$([ -L "$(orderfile "$T/order/link")" ] && echo link || echo other)"
+order "$T/order/dir"
+check start-order-folder-in-the-way-exit 0 "$?"
+check start-order-folder-in-the-way-stays-a-folder dir "$([ -d "$(orderfile "$T/order/dir")" ] && echo dir || echo other)"
+# the cache folder that the person names (an absolute path) is used, one that is not written as a full path is not
+mkdir -p "$T/order/xdg-home"
+order "$T/order/xdg-home" XDG_CACHE_HOME="$T/order/xdg"
+check start-order-named-folder-is-used "personal-os-power.desktop|100000" "$(cat "$T/order/xdg/fuzzel" 2>/dev/null)"
+check start-order-named-folder-leaves-the-home-alone no "$([ -e "$T/order/xdg-home/.cache" ] && echo yes || echo no)"
+mkdir -p "$T/order/rel-home"
+order "$T/order/rel-home" XDG_CACHE_HOME=relative/folder
+check start-order-relative-folder-is-not-used "personal-os-power.desktop|100000" "$(cat "$T/order/rel-home/.cache/fuzzel" 2>/dev/null)"
+# no home folder at all: nothing is done, nothing is said
+mkdir -p "$T/order/nohome"
+(cd "$T/order/nohome" && env -i PATH=/usr/bin:/bin sh "$ORDER" >"$T/order/nohome.log" 2>&1; echo $? >"$T/order/nohome.rc")
+check start-order-no-home-exit 0 "$(cat "$T/order/nohome.rc")"
+check start-order-no-home-says-nothing "" "$(cat "$T/order/nohome.log")"
+check start-order-no-home-writes-nothing 0 "$(find "$T/order/nohome" -type f | grep -vc 'nohome\.')"
+# a cache folder that cannot be made (a file is in its place): said in a line, exit status 1
+echo file > "$T/order/afile"
+order "$T/order/new" XDG_CACHE_HOME="$T/order/afile/cache" >"$T/order/blocked.log" 2>&1
+check start-order-blocked-exit 1 "$?"
+check_has start-order-blocked-says-so "$(cat "$T/order/blocked.log")" 'could not be made'
+# words
+sh "$ORDER" --help >"$T/order/help.log" 2>&1
+check start-order-help-exit 0 "$?"
+check_has start-order-help-says-what-it-does "$(cat "$T/order/help.log")" 'Power off'
+sh "$ORDER" bogus >"$T/order/bogus.log" 2>&1
+check start-order-unknown-word-exit 2 "$?"
+# no half-made file is left behind anywhere
+check start-order-leaves-no-temporary-file 0 "$(find "$T/order" -name '.fuzzel.*' | wc -l | tr -d ' ')"
+
 # ---- 9. everything is well-formed ------------------------------------------------
 
-for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-clockface" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
+for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot; do
   check "syntax-${f##*/}" "" "$(sh -n "$f" 2>&1 | head -n 2)"
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-run" "$BIN/personal-os-clockface" "$H" \
+  check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-run" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" \
     "$BIN/personal-os-idle" "$BIN/personal-os-shot" "$HERE/wine-hook-check.sh" \
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi

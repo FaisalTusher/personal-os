@@ -214,31 +214,52 @@ def power_tile_pixels(picture, box, rows):
     return inside, (min(p[0] for p in found), min(p[1] for p in found), max(p[0] for p in found), max(p[1] for p in found))
 
 
-def first_entry(before, first, ini):
-    """-> [(name, good, text)]: is the picture of "Power off" (a red tile) in the first row of the list that the launcher shows
-    in the picture FIRST (the list: 14 programs whose names come before "Power off" in a list sorted by name, and the entry
-    itself, which is first only because its name begins with a space), as against the empty desktop BEFORE; INI is the file
-    that the launcher took (where its rows are)"""
-    box = where_it_differs(before, first)
-    if box is None:
-        return [("first-list-is-seen", False, "no window appeared")]
+def first_row(box, ini):
+    """-> (the first row of entries of a launcher window in the box, as rows counted from the window's top: from, to, how high an
+    entry is); INI is the file that the launcher took (where its rows are)"""
     # the first row of entries: under the border, the space above, the row of what you type and the space between
     border = ini_value(ini, "border", "width", 1)
     pad_y = ini_value(ini, "main", "vertical-pad", 10)
     line = ini_value(ini, "main", "line-height", 22)
     inner = ini_value(ini, "main", "inner-pad", 6)
     top = border + pad_y + line + inner
-    inside, where = power_tile_pixels(first, box, (top - 2, top + line + 2))
+    return top, top + line, line
+
+
+def first_entry(before, first, ini, suffix=""):
+    """-> [(name, good, text)]: is the picture of "Power off" (a red tile) in the first row of the list that the launcher shows
+    in the picture FIRST (the list: 14 programs whose names come before "Power off" in a list sorted by name, and the entry
+    itself, which is first only because the program that keeps it there gave it a high count), as against the empty desktop
+    BEFORE; INI is the file that the launcher took (where its rows are); SUFFIX is put at the end of the names of the checks"""
+    box = where_it_differs(before, first)
+    if box is None:
+        return [("first-list-is-seen" + suffix, False, "no window appeared")]
+    top, bottom, line = first_row(box, ini)
+    inside, where = power_tile_pixels(first, box, (top - 2, bottom + 2))
     one_row = where is not None and where[3] - where[1] < line + 4
-    return [("power-off-is-the-first-entry", inside >= 60,
+    return [("power-off-is-the-first-entry" + suffix, inside >= 60,
              "%d pixels of the red picture of Power off in the first row (rows %d..%d of the window); wanted at least 60; "
-             "its pixels are in %s" % (inside, top, top + line - 1, where)),
+             "its pixels are in %s" % (inside, top, bottom - 1, where)),
             # the picture is not cut off and not in a row further down
-            ("power-off-is-in-one-row", one_row,
+            ("power-off-is-in-one-row" + suffix, one_row,
              "the red picture is %s rows high; an entry is %d" % ("?" if where is None else where[3] - where[1] + 1, line))]
 
 
-def launcher(before, old, new, power, first=None, ini=None):
+def not_first(before, picture, ini):
+    """-> [(name, good, text)]: the control of the check above: in the picture of the same list made WITHOUT the program that keeps
+    "Power off" first, the entry is not in the first row (the 14 programs come before it by name). Where it is first all the same,
+    the launcher puts it there itself, and the program is not needed (or this measurement cannot tell the two apart)"""
+    box = where_it_differs(before, picture)
+    if box is None:
+        return [("without-the-program-list-is-seen", False, "no window appeared")]
+    top, bottom, _line = first_row(box, ini)
+    inside, where = power_tile_pixels(picture, box, (top - 2, bottom + 2))
+    return [("power-off-is-not-first-without-the-program", inside < 60,
+             "%d pixels of the red picture of Power off in the first row (rows %d..%d of the window); wanted fewer than 60; "
+             "its pixels are in %s" % (inside, top, bottom - 1, where))]
+
+
+def launcher(before, old, new, power, first=None, ini=None, used=None, bare=None):
     from PIL import Image
     width, height = Image.open(before).size
     rail = rail_edges(before)
@@ -298,6 +319,13 @@ def launcher(before, old, new, power, first=None, ini=None):
         "its middle is at column %d, row %d of %dx%d" % ((pb[0] + pb[2]) // 2, (pb[1] + pb[3]) // 2, width, height))
     if first is not None:
         for name, good, text in first_entry(before, first, ini):
+            say(name, good, text)
+    if used is not None:
+        # the list of a person who opened programs before (the launcher's file of counts has other lines): still the first
+        for name, good, text in first_entry(before, used, ini, "-after-use"):
+            say(name, good, text)
+    if bare is not None:
+        for name, good, text in not_first(before, bare, ini):
             say(name, good, text)
     print("launcher  wrong: %d" % len(wrong))
     return len(wrong)
@@ -473,7 +501,7 @@ def clock_sheet(position, label, paths):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) in (6, 8) and sys.argv[1] == "launcher":
+    if len(sys.argv) in (6, 8, 10) and sys.argv[1] == "launcher":
         sys.exit(1 if launcher(*sys.argv[2:]) else 0)
     elif len(sys.argv) == 4 and sys.argv[1] == "patch":
         patch(sys.argv[2], sys.argv[3])

@@ -1949,6 +1949,29 @@ def start_tests():
     clear_calls()
     run(home, "start", session=True, extra={"PERSONAL_OS_CMDLINE": live, **with_menu})
     ok("start-in-the-live-session-makes-the-menu-too", wait_for_call(r"^personal-os-pc-menu update$"), calls())
+    # "Power off" is kept at the top of the Start menu: the program that does it is started once at the start of a desktop session, in
+    # the background, with no word (also in the live session and for a home that an older version made), and not in a console or where
+    # it is not installed
+    orderbin = os.path.join(TMP, "orderbin")
+    os.makedirs(orderbin, exist_ok=True)
+    write(os.path.join(orderbin, "personal-os-start-order"), '#!/bin/sh\necho "personal-os-start-order $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(orderbin, "personal-os-start-order"), 0o755)
+    with_order = {"PATH": orderbin + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_order)
+    ok("start-keeps-power-off-first-in-a-session", wait_for_call(r"^personal-os-start-order $"), calls())
+    eq("start-keeps-power-off-first-once", 1, len([line for line in calls().splitlines() if line.startswith("personal-os-start-order")]))
+    clear_calls()
+    run(home, "start", extra=with_order)
+    time.sleep(0.3)
+    lacks("start-without-a-desktop-no-order", calls(), r"personal-os-start-order")
+    clear_calls()
+    run(home, "start", session=True)
+    time.sleep(0.3)
+    lacks("start-without-the-order-program-nothing", calls(), r"personal-os-start-order")
+    clear_calls()
+    run(home, "start", session=True, extra={"PERSONAL_OS_CMDLINE": live, **with_order})
+    ok("start-in-the-live-session-keeps-power-off-first-too", wait_for_call(r"^personal-os-start-order $"), calls())
     # a wallpaper chosen is the one shown
     setup(home, "reset", "lock.timeout")
     setup(home, "wallpaper", MINE_PNG)
