@@ -12,6 +12,14 @@
   change is replaced by itself; one that you changed stays, and the new one is
   put next to it, with ".personal-os-new" at the end. A launcher command that
   you set yourself in Settings, Look, is kept.
+- Fixed: the system's own description file (/etc/os-release) was a copy
+  that the image tool had left behind, with the number of the base system
+  ("13") in place of Personal OS and its version. Programs read it first, so
+  the Command Prompt's ver, the version on the login screen and the System
+  line of the About page could show the wrong thing. The update now makes it
+  the link to Personal OS's own file, as the system's rules ask, and takes
+  the tool's note about the old copy away. A file that someone else made
+  there is left as it is.
 - New: Command Prompt. Open it from the Start menu (typing cmd finds it). It
   is a black window with a prompt like C:\Users\NAME> that takes the commands
   people know from other systems: dir, cd, copy, move, del, ren, md, rd, type,

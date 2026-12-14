@@ -39,6 +39,16 @@ if ! grep -q '^ID=personal-os$' /usr/lib/os-release; then
   echo "personal-os: /usr/lib/os-release is not the Personal OS one" >&2
   exit 1
 fi
+# The file that programs read first, /etc/os-release, has to be the link to that one: the tool that makes the base system's folder
+# leaves a plain copy of the base system's own file there (with a note that sends the base system's later versions of it to another
+# name), which names the base system and says "13" for its version. The package takes the note away and makes the link.
+if [ ! -L /etc/os-release ] || ! grep -q '^ID=personal-os$' /etc/os-release; then
+  echo "personal-os: /etc/os-release is not the Personal OS one (it is $(readlink /etc/os-release 2>/dev/null || echo 'a plain file'))" >&2
+  ls -l /etc/os-release* /usr/lib/os-release >&2 || true
+  dpkg-divert --list '*os-release*' >&2 || true
+  sed -n '1,4p' /etc/os-release >&2 || true
+  exit 1
+fi
 if [ -s /var/lib/personal-os/update/kept-files ]; then
   echo "personal-os: files that were kept instead of replaced during the build:" >&2
   cat /var/lib/personal-os/update/kept-files >&2

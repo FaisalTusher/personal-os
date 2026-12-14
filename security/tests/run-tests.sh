@@ -3145,6 +3145,7 @@ the stick holds the image: yes
 the stick's boot sector: 55aa
 refusal of a disk that is no stick: personal-os-usb-write: /dev/vda is not the name of a whole USB stick or SD card (such as /dev/sdb or /dev/mmcblk0)
 password action for writing sticks: org.personal-os.usb-write; the window's program: /usr/local/bin/personal-os-usb
+the system's description: link ../usr/lib/os-release; name Personal OS; version 0.2.0; notes left: 0
 the Command Prompt says: Personal OS [Version 0.4.4]
 the Command Prompt lists the person's folder: Directory of C:\\Users\\user
 the Command Prompt puts commands together: one,two
@@ -3220,6 +3221,12 @@ for what, report, uefi, with_chrome, finished in (
         ("the prompt does not put commands together", good.replace("together: one,two", "together: one"), True, False, True),
         ("the prompt has no entry or picture", good.replace("entry: 1 window command; the picture: there", "entry: 0 window command; the picture: missing"), True, False, True),
         ("the prompt cannot be found by its short name", good.replace("found by cmd: 1", "found by cmd: 0"), True, False, True),
+        ("the description is the plain file of the base system", good.replace("description: link ../usr/lib/os-release;", "description: link ;"), True, False, True),
+        ("the description names another system", good.replace("; name Personal OS; version 0.2.0;", "; name Base; version 0.2.0;"), True, False, True),
+        ("the description says the base system's number", good.replace("version 0.2.0; notes", "version 13; notes"), True, False, True),
+        ("the description says another version than the package", good.replace("version 0.2.0; notes", "version 0.2.1; notes"), True, False, True),
+        ("the note of the base system is still there", good.replace("notes left: 0", "notes left: 1"), True, False, True),
+        ("the description is not told at all", good.replace("the system's description: link ../usr/lib/os-release; name Personal OS; version 0.2.0; notes left: 0\n", ""), True, False, True),
         ("the Start menu program starts a menu", good.replace("menus open afterwards: 0", "menus open afterwards: 1"), True, False, True),
         ("the Start menu program does not run", good.replace("no Start menu open: exit status 0", "no Start menu open: exit status 127"), True, False, True),
         ("the launcher refuses the settings", good.replace("the launcher reads them, exit status 0", "the launcher reads them, exit status 1"), True, False, True),
@@ -3319,6 +3326,12 @@ the prompt does not list the person's folder: Command Prompt: it does not list t
 the prompt does not put commands together: Command Prompt: it does not run two commands that are put together with &
 the prompt has no entry or picture: Command Prompt: the entry of the Start menu, its way of being found by cmd or its picture is missing
 the prompt cannot be found by its short name: Command Prompt: the entry of the Start menu, its way of being found by cmd or its picture is missing
+the description is the plain file of the base system: system description: /etc/os-release is not the link to the file of Personal OS (a plain file)
+the description names another system: system description: it names 'Base' and not Personal OS
+the description says the base system's number: system description: its version is not a number such as 0.4.5 (13)
+the description says another version than the package: system description: it says version 0.2.1, the installed update package is 0.2.0
+the note of the base system is still there: system description: the note of the base system about /etc/os-release is still there
+the description is not told at all: system description: not seen
 the Start menu program starts a menu: Start menu: the program that closes it does not end well when no Start menu is open, or it started one
 the Start menu program does not run: Start menu: the program that closes it does not end well when no Start menu is open, or it started one
 the launcher refuses the settings: Start menu: the real launcher does not accept the settings of the person, or they do not let the keyboard go to another window
@@ -3360,35 +3373,44 @@ False True True" "$got"
     fi
   done
 
-  # The Command Prompt's lines of the boot test, run against the real program (the paths of the image replaced by those of this tree, and
-  # the person's folder and the system's description made up), and what they print given to the judge. A line that the real program prints
-  # in another form than the judge reads is found here and not in the cloud: the listing's line starts with a space, which the sample of
-  # the cases above did not have, and the boot test of the cloud failed an image that was good.
+  # The lines of the boot test's scenes of the system's own description and of the Command Prompt, run against the real program (the
+  # paths of the image replaced by those of this tree and of a made-up root with the link that the update makes, the person's folder
+  # and the system's description made up), and what they print given to the judges. A line that the real program prints in another
+  # form than the judge reads is found here and not in the cloud: the listing's line starts with a space, which the sample of the
+  # cases above did not have, and the build of the cloud would have failed an image that was good.
   got=$(python3 -I - "$BT" "$REPO" "$T" <<'EOF' 2>&1
 import importlib.util, os, subprocess, sys
 sys.dont_write_bytecode = True
 os.environ.pop("GITHUB_ACTIONS", None)
 spec = importlib.util.spec_from_file_location("bt", sys.argv[1]); bt = importlib.util.module_from_spec(spec); spec.loader.exec_module(bt)
 repo, tmp = sys.argv[2], sys.argv[3]
-home = os.path.join(tmp, "cmd-scene", "user")
+root = os.path.join(tmp, "cmd-scene")
+home = os.path.join(root, "user")
 os.makedirs(os.path.join(home, "Documents"), exist_ok=True)
-release = os.path.join(tmp, "cmd-scene", "os-release")
-with open(release, "w", encoding="utf-8") as handle:
-    handle.write('NAME="Personal OS"\nVERSION_ID="0.4.5"\n')
-scene = bt.CMD_LINES
+os.makedirs(os.path.join(root, "etc"), exist_ok=True)
+os.makedirs(os.path.join(root, "usr", "lib"), exist_ok=True)
+with open(os.path.join(root, "usr", "lib", "os-release"), "w", encoding="utf-8") as handle:
+    handle.write('PRETTY_NAME="Personal OS 0.4.5"\nNAME="Personal OS"\nVERSION_ID="0.4.5"\nID=personal-os\nID_LIKE=debian\n')
+link = os.path.join(root, "etc", "os-release")
+if not os.path.islink(link):
+    os.symlink("../usr/lib/os-release", link)
+scene = bt.OSREL_LINES + bt.CMD_LINES
+scene = scene.replace("/etc/os-release", link)
 scene = scene.replace("/usr/share/applications/personal-os-cmd.desktop", os.path.join(repo, "desktop/data/personal-os-cmd.desktop"))
 scene = scene.replace("/usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png",
                       os.path.join(repo, "image/config/includes.chroot/usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png"))
 script = 'asuser() { env HOME="$FAKE_HOME" PERSONAL_OS_CMD_OS_RELEASE="$FAKE_RELEASE" PERSONAL_OS_CMD_MEDIA="" "$@"; }\n' + scene
-env = {"PATH": os.path.join(repo, "desktop/bin") + ":/usr/local/bin:/usr/bin:/bin", "FAKE_HOME": home, "FAKE_RELEASE": release, "LANG": "C.UTF-8"}
+env = {"PATH": os.path.join(repo, "desktop/bin") + ":/usr/local/bin:/usr/bin:/bin", "FAKE_HOME": home, "FAKE_RELEASE": link, "LANG": "C.UTF-8"}
 done = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, timeout=120)
 print("exit %d | stderr:%s" % (done.returncode, (" " + done.stderr.strip()[:200]) if done.stderr.strip() else ""))
-for line in done.stdout.splitlines():
+for line in done.stdout.replace(link, "/etc/os-release").splitlines():
     print(line)
-print("judge:", bt.judge_cmd(done.stdout))
+print("judge:", bt.judge_osrelease(done.stdout) + bt.judge_cmd(done.stdout))
 EOF
 )
-  check "boot-test-command-prompt-lines-run-for-real" "exit 0 | stderr:
+  check "boot-test-system-description-and-command-prompt-lines-run-for-real" "exit 0 | stderr:
+--- the system's own description
+the system's description: link ../usr/lib/os-release; name Personal OS; version 0.4.5; notes left: 0
 --- the Command Prompt
 the Command Prompt says: Personal OS [Version 0.4.5]
 the Command Prompt lists the person's folder: Directory of C:\\Users\\user
