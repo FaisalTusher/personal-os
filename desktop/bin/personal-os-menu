@@ -1,0 +1,49 @@
+#!/bin/sh
+# personal-os-menu - the Start menu: opens it, and closes it when it is open already.
+#
+#   personal-os-menu           opens the Start menu; when it is open, closes it instead (the round button of the
+#                              taskbar, the logo key and D, Alt + F3)
+#   personal-os-menu --close   closes the Start menu when it is open, and does nothing when it is not (the desktop
+#                              runs this for a click on the empty desktop)
+#
+# The Start menu is the launcher (fuzzel). It takes the keyboard while it is open, and it ends when the keyboard goes to
+# something else (a click on a window, on a button of the taskbar): that is in its settings (keyboard-focus=on-demand and
+# exit-on-keyboard-focus-loss=yes, desktop/data/look/fuzzel.ini.in). A click on the empty desktop goes to no window, so the
+# keyboard stays where it was; for that click the desktop's own mouse settings (~/.config/labwc/rc.xml, the part for the
+# empty desktop) run this program with --close.
+#
+# Only the Start menu of the person who runs this is closed (never another person's), and nothing else is started or ended.
+set -u
+
+PROG=${0##*/}
+MODE=toggle
+case $# in
+  0) ;;
+  1)
+    case $1 in
+      --close) MODE=close ;;
+      -h|--help)
+        printf '%s\n' \
+          "$PROG - the Start menu: opens it, and closes it when it is open already." \
+          "" \
+          "  $PROG           opens the Start menu; when it is open, closes it instead (the round button of the" \
+          "                             taskbar, the logo key and D, Alt + F3)" \
+          "  $PROG --close   closes the Start menu when it is open, and does nothing when it is not (the desktop" \
+          "                             runs this for a click on the empty desktop)"
+        exit 0 ;;
+      *) echo "$PROG: unknown option: $1 (it takes --close, or nothing)" >&2; exit 2 ;;
+    esac ;;
+  *) echo "$PROG: too many words (it takes --close, or nothing)" >&2; exit 2 ;;
+esac
+
+# the Start menu of this person is open: end it (a program that is not there, or one that cannot be ended, is no menu)
+if command -v pkill >/dev/null 2>&1 && pkill -U "$(id -u)" -x fuzzel >/dev/null 2>&1; then
+  exit 0
+fi
+[ "$MODE" = close ] && exit 0
+
+if ! command -v fuzzel >/dev/null 2>&1; then
+  echo "$PROG: the launcher (fuzzel) is not installed" >&2
+  exit 1
+fi
+exec fuzzel

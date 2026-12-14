@@ -51,12 +51,33 @@
     <default />
     <!-- Menus open on a right click only. Left to itself the desktop would also open its
          menu on a left or a middle click on the desktop, and a window's menu on a left
-         click on the window's icon. The empty lines below take those away (a binding with no
+         click on the window's icon. The bindings below take those away (a binding with no
          action empties the built-in one), so such a click only does what a click always
-         does. A right click still brings the desktop's menu and a window's own menu. -->
+         does. A right click still brings the desktop's menu and a window's own menu.
+         A left or a middle click on the empty desktop closes the Start menu when it is open
+         (the empty desktop takes the keyboard from nobody, so the Start menu would stay). -->
     <context name="Root">
-      <mousebind button="Left" action="Press" />
-      <mousebind button="Middle" action="Press" />
+      <mousebind button="Left" action="Press">
+        <action name="Execute"><command>personal-os-menu --close</command></action>
+      </mousebind>
+      <mousebind button="Middle" action="Press">
+        <action name="Execute"><command>personal-os-menu --close</command></action>
+      </mousebind>
+    </context>
+    <!-- The same for a click on a window: a window that already had the keyboard before the Start
+         menu opened does not take it from the Start menu again, so the Start menu would stay.
+         (A click on a window is passed to the program as well. A click on a button of the
+         taskbar takes the keyboard from the Start menu, which then ends by itself.) -->
+    <context name="Client">
+      <mousebind button="Left" action="Click">
+        <action name="Execute"><command>personal-os-menu --close</command></action>
+      </mousebind>
+      <mousebind button="Middle" action="Click">
+        <action name="Execute"><command>personal-os-menu --close</command></action>
+      </mousebind>
+      <mousebind button="Right" action="Click">
+        <action name="Execute"><command>personal-os-menu --close</command></action>
+      </mousebind>
     </context>
     <context name="Icon">
       <mousebind button="Left" action="Click" />
@@ -78,8 +99,9 @@
     <keybind key="W-Return">
       <action name="Execute"><command>personal-os-run foot</command></action>
     </keybind>
+    <!-- The Start menu: the logo key and D opens it, and closes it when it is open (so does the round button) -->
     <keybind key="W-d">
-      <action name="Execute"><command>fuzzel</command></action>
+      <action name="Execute"><command>personal-os-menu</command></action>
     </keybind>
     <keybind key="W-e">
       <action name="Execute"><command>personal-os-run pcmanfm</command></action>
@@ -125,7 +147,7 @@
     </keybind>
     <!-- Alt + F3: the launcher, as on many desktops -->
     <keybind key="A-F3">
-      <action name="Execute"><command>fuzzel</command></action>
+      <action name="Execute"><command>personal-os-menu</command></action>
     </keybind>
     <!-- Ctrl + W closes the window that you are working in, whatever program it is. A program that has
          unsaved work asks first, as it does for the close button. The key does not reach the program, so a

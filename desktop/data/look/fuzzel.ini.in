@@ -20,6 +20,11 @@ terminal=@app.terminal@ -e
 # greedy app cannot take the whole computer (see personal-os-run)
 launch-prefix=personal-os-run
 layer=overlay
+# The keyboard is the Start menu's while it is open, and a click on another window or on a button of the taskbar takes it
+# away: then the Start menu ends. (A click on the empty desktop goes to no window; the desktop's own mouse settings close
+# the Start menu for it, see personal-os-menu.)
+keyboard-focus=on-demand
+exit-on-keyboard-focus-loss=yes
 anchor=@launcher.anchor@
 # how far from the edge of the screen (px); the room that the rail keeps is not part of the screen here, so the list never covers the rail
 x-margin=@launcher.margin@

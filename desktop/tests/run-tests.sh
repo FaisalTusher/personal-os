@@ -1436,6 +1436,82 @@ check cmd-hook-checks-the-program yes "$(grep -q 'personal-os-clockface personal
   grep -q 'personal-os-cmd.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check cmd-hook-starts-the-program yes "$(grep -q 'personal-os-cmd /c ver' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check cmd-icon-is-drawn-by-the-art-script 1 "$(grep -c '"personal-os-cmd": tile(' "$REPO/image/art/make-art.py")"
+# The Start menu opens and closes with one program (personal-os-menu): the round button of the taskbar, the logo key and D and Alt + F3 open it
+# and close it when it is open, a click on the empty desktop closes it (the desktop's mouse settings), and a click on a window or on a button
+# of the taskbar takes the keyboard from it, on which it ends by itself (its settings: keyboard-focus=on-demand); menu-test.py tries the
+# program with made-up pkill and fuzzel, the rest is looked at here and tried for real in the cloud (menu-check.sh)
+menu_out=$(timeout 120 "$PY" -B "$HERE/menu-test.py" "$REPO" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$menu_out" | grep -c '^ok ')))
+menu_bad=$(printf '%s\n' "$menu_out" | grep -v '^ok \|^skipped\|^menu-test: [0-9]* passed, 0 failed' | head -n 30)
+if [ -n "$menu_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL start-menu-program\n%s\n' "$menu_bad"
+fi
+check start-menu-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$menu_out" | grep -c '^ok ')" -ge 25 ] && echo yes || echo no)"
+check start-menu-program-is-executable yes "$([ -x "$BIN/personal-os-menu" ] && echo yes || echo no)"
+RCXML=$INC/etc/skel/.config/labwc/rc.xml
+check start-menu-key-logo-d-opens-and-closes-it 1 "$(tr -d '\n' < "$RCXML" | grep -Eoc '<keybind key="W-d">[[:space:]]*<action name="Execute"><command>personal-os-menu</command></action>')"
+check start-menu-key-alt-f3-opens-and-closes-it 1 "$(tr -d '\n' < "$RCXML" | grep -Eoc '<keybind key="A-F3">[[:space:]]*<action name="Execute"><command>personal-os-menu</command></action>')"
+check start-menu-no-key-starts-the-launcher-by-itself 0 "$(grep -c '<command>fuzzel</command>' "$RCXML")"
+check start-menu-left-click-on-the-desktop-closes-it 1 "$(tr -d '\n' < "$RCXML" | grep -Eoc '<context name="Root">[[:space:]]*<mousebind button="Left" action="Press">[[:space:]]*<action name="Execute"><command>personal-os-menu --close</command></action>')"
+check start-menu-middle-click-on-the-desktop-closes-it 1 "$(tr -d '\n' < "$RCXML" | grep -Eoc '<mousebind button="Middle" action="Press">[[:space:]]*<action name="Execute"><command>personal-os-menu --close</command></action>')"
+check start-menu-click-on-a-window-closes-it 3 "$(sed -n '/<context name="Client">/,/<\/context>/p' "$RCXML" | grep -c '<mousebind button="\(Left\|Middle\|Right\)" action="Click">')"
+check start-menu-click-on-a-window-runs-the-program 3 "$(sed -n '/<context name="Client">/,/<\/context>/p' "$RCXML" | grep -c '<command>personal-os-menu --close</command>')"
+# (a binding for the press of a button on a window would take the place of the window manager's own: it focuses and raises the window)
+check start-menu-bindings-of-a-window-leave-the-presses-to-the-window-manager 0 "$(sed -n '/<context name="Client">/,/<\/context>/p' "$RCXML" | grep -c 'action="Press"')"
+check start-menu-right-click-on-the-desktop-still-brings-the-menu-of-the-desktop 0 "$(sed -n '/<context name="Root">/,/<\/context>/p' "$RCXML" | grep -c 'button="Right"')"
+LAUNCHER_INI=$REPO/desktop/data/look/fuzzel.ini.in
+check_has start-menu-lets-the-keyboard-go "$(cat "$LAUNCHER_INI")" '^keyboard-focus=on-demand$'
+check_has start-menu-ends-when-the-keyboard-goes "$(cat "$LAUNCHER_INI")" '^exit-on-keyboard-focus-loss=yes$'
+check start-menu-round-button-opens-and-closes-it 1 "$(grep -c '^    "on-click": "personal-os-menu",\{0,1\}$' "$T/made/.config/waybar/config")"
+check start-menu-hook-checks-the-program yes "$(grep -q 'personal-os-menu --close' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check start-menu-keys-are-in-the-list-of-shipped-files 0 "$(python3 -B "$REPO/image/update/skel-stock.py" --check >/dev/null 2>&1; echo $?)"
+# what 0.4.5 changed in the keys (old-homes, folder 18 holds the keys of 0.3.9 to 0.4.4): the keys of this tree, with the changes taken back
+# one by one (each must be there exactly as many times as it says), are the keys of folder 18 and nothing else
+cat > "$T/rc-back-to-0.4.4.py" <<'PY'
+import re
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+def back(old, new, count):
+    global text
+    if text.count(old) != count:
+        sys.exit("not %d times: %s" % (count, old[:60]))
+    text = text.replace(old, new)
+back("The bindings below take those away", "The empty lines below take those away", 1)
+back("""does. A right click still brings the desktop's menu and a window's own menu.
+         A left or a middle click on the empty desktop closes the Start menu when it is open
+         (the empty desktop takes the keyboard from nobody, so the Start menu would stay). -->""",
+     "does. A right click still brings the desktop's menu and a window's own menu. -->", 1)
+text, n = re.subn(r'<mousebind button="(Left|Middle)" action="Press">\n\s*<action name="Execute"><command>personal-os-menu --close</command></action>\n\s*</mousebind>',
+                  r'<mousebind button="\1" action="Press" />', text)
+if n != 2:
+    sys.exit("not 2 mouse bindings: %d" % n)
+text, n = re.subn(r'    <!-- The same for a click on a window:.*?-->\n    <context name="Client">.*?</context>\n', "", text, flags=re.S)
+if n != 1:
+    sys.exit("not 1 block for the windows: %d" % n)
+back("    <!-- The Start menu: the logo key and D opens it, and closes it when it is open (so does the round button) -->\n", "", 1)
+back("<command>personal-os-menu</command>", "<command>fuzzel</command>", 2)
+sys.stdout.write(text)
+PY
+python3 -I -B "$T/rc-back-to-0.4.4.py" "$RCXML" > "$T/rc-back-to-0.4.4.xml" 2> "$T/rc-back-to-0.4.4.err"
+check start-menu-keys-are-the-only-change-to-the-keys-of-0.4.4 "" "$(cat "$T/rc-back-to-0.4.4.err"; diff "$T/rc-back-to-0.4.4.xml" "$HERE/data/old-homes/18-e2e6c54/rc.xml")"
+# the cloud's try of all of it (menu-check.sh, Debian 13's window manager, taskbar and launcher): the script is shell, the recipe runs it for the
+# settings of this tree, and twice more to compare (the old keyboard setting, and the desktop before this version)
+check menu-check-script-is-valid-shell ok "$(sh -n "$HERE/menu-check.sh" 2>&1 && echo ok)"
+check menu-check-is-run-by-the-cloud-recipe 1 "$(grep -cF 'sh desktop/tests/menu-check.sh --install-share --out /work/out/menu || status=$?' "$REPO/.github/workflows/desktop-check.yml")"
+# the runs of it in the recipe (each run is joined into one line first): the first one, with the settings of this tree, decides the result of the job;
+# the other four only compare (they cannot change the result): the old keyboard setting, the desktop before this version (the old keyboard
+# setting and the mouse that does nothing for the empty desktop), the new keyboard setting alone, and the desktop before this version with
+# no picture on the wall
+MENU_RUNS=$(awk '/menu-check.sh --install-share/ { line = $0; while (line ~ /\\$/) { sub(/\\$/, "", line); getline more; line = line more } print line }' "$REPO/.github/workflows/desktop-check.yml" | sed 's/  */ /g')
+check menu-check-runs-five-times-in-the-cloud-recipe 5 "$(printf '%s\n' "$MENU_RUNS" | grep -c .)"
+check menu-check-first-run-decides-the-result 1 "$(printf '%s\n' "$MENU_RUNS" | grep -c '^ sh desktop/tests/menu-check.sh --install-share --out /work/out/menu || status=\$?$')"
+check menu-check-the-others-only-compare 4 "$(printf '%s\n' "$MENU_RUNS" | grep -c ' || true$')"
+check menu-check-tries-the-old-keyboard-setting 3 "$(printf '%s\n' "$MENU_RUNS" | grep -cF -- '--ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/"')"
+check menu-check-tries-the-desktop-before-this-version 3 "$(printf '%s\n' "$MENU_RUNS" | grep -cF -- '--rc-filter "s/personal-os-menu --close/true/g"')"
+check menu-check-tries-it-with-no-picture-on-the-wall 1 "$(printf '%s\n' "$MENU_RUNS" | grep -cF -- '--no-wallpaper')"
+check menu-check-recipe-installs-the-program-of-the-picture-on-the-wall 1 "$(grep -c '^                fuzzel foot wlrctl swaybg procps ' "$REPO/.github/workflows/desktop-check.yml")"
+check menu-check-looks-at-the-keyboard-the-clicks-and-the-keys 8 "$(grep -c '^if wanted \(keyboard\|key-opens\|key-closes\|bare-desktop\|trace\|desktop-click\|window-click\|button\)' "$HERE/menu-check.sh")"
 # the cloud's look at the Start menu (layout-check.sh, with the real launcher) asks layout-probe.py whether the entry "Power off" is the
 # first of the list; the decision is tried here with made-up pictures (it needs PIL)
 if "$PY" -c 'import PIL' >/dev/null 2>&1; then
@@ -1460,7 +1536,7 @@ check layout-check-asks-for-the-list-after-use-and-the-control 1 "$(grep -c '"$O
 check layout-check-gives-each-person-a-file-of-counts-of-their-own 1 "$(grep -c 'XDG_CACHE_HOME="$SCRATCH/launcher-cache-$_case" fuzzel' "$HERE/layout-check.sh")"
 check layout-probe-names-the-control-check 1 "$(grep -c '"power-off-is-not-first-without-the-program"' "$HERE/layout-probe.py")"
 check layout-probe-names-the-check-after-use 1 "$(grep -c 'first_entry(before, used, ini, "-after-use")' "$HERE/layout-probe.py")"
-check layout-job-has-the-icon-theme-base 1 "$(grep -c 'librsvg2-common hicolor-icon-theme$' "$REPO/.github/workflows/desktop-check.yml")"
+check layout-and-menu-jobs-have-the-icon-theme-base 2 "$(grep -c 'librsvg2-common hicolor-icon-theme$' "$REPO/.github/workflows/desktop-check.yml")"
 check clockface-is-shipped-by-the-image-build yes "$(grep -q 'desktop/bin' "$REPO/image/build.sh" && echo yes || echo no)"
 # the desktop starts with it, before the programs that read what it makes
 check_has look-autostart-uses-it "$(cat "$INC/etc/skel/.config/labwc/autostart")" '^  personal-os-look start$'
@@ -2035,10 +2111,11 @@ check rail-has-no-power-button-from-the-start 0 "$(grep -c '"on-click": "persona
 check_has power-keys-ctrl-alt-delete "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="C-A-Delete"> *<action name="Execute"><command>personal-os-power</command>'
 check_has power-keys-win-l "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="W-l"> *<action name="Execute"><command>swaylock -f</command>'
 # Ctrl + W closes the active window (the Close action, which a program with unsaved work answers with its own question); one key
-# for it only, and the lines that say so are the only difference to the keys of the versions before (old-homes, folder 17)
+# for it only, and the lines that say so are the only difference between the keys of 0.3.8 (old-homes, folder 17) and those of 0.3.9
+# to 0.4.4 (folder 18); what 0.4.5 changed in the keys is checked with the Start menu (start-menu-keys-are-the-only-change-...)
 check_has close-key-ctrl-w "$(tr -d '\n' < "$INC/etc/skel/.config/labwc/rc.xml")" '<keybind key="C-w"> *<action name="Close" */> *</keybind>'
 check close-key-ctrl-w-is-bound-once 1 "$(grep -c 'key="C-w"' "$INC/etc/skel/.config/labwc/rc.xml")"
-awk '/<!-- Ctrl \+ W closes the window/ { skip = 1 } skip { if ($0 ~ /<\/keybind>/) skip = 0; next } { print }' "$INC/etc/skel/.config/labwc/rc.xml" > "$T/rc-without-ctrl-w.xml"
+awk '/<!-- Ctrl \+ W closes the window/ { skip = 1 } skip { if ($0 ~ /<\/keybind>/) skip = 0; next } { print }' "$HERE/data/old-homes/18-e2e6c54/rc.xml" > "$T/rc-without-ctrl-w.xml"
 check close-key-is-the-only-change-to-the-keys-of-0.3.8 "" "$(diff "$T/rc-without-ctrl-w.xml" "$HERE/data/old-homes/17-3ff7938/rc.xml")"
 check close-key-the-comment-says-how-to-take-it-away 1 "$(grep -c 'delete the three lines below and choose "Reload settings"' "$INC/etc/skel/.config/labwc/rc.xml")"
 missing=
@@ -2394,23 +2471,24 @@ OLDH=$HERE/data/old-homes
 OLDP=$HERE/data/old-programs
 check session-check-script-is-valid-shell ok "$(sh -n "$HERE/session-check.sh" 2>&1 && echo ok)"
 check session-check-is-run-by-the-cloud-recipe 1 "$(grep -c 'sh desktop/tests/session-check.sh --install-share --out /work/out/session' "$REPO/.github/workflows/desktop-check.yml")"
-check old-homes-one-folder-for-each-set-of-files-that-was-shipped 17 "$(find "$OLDH" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+check old-homes-one-folder-for-each-set-of-files-that-was-shipped 18 "$(find "$OLDH" -mindepth 1 -maxdepth 1 -type d | wc -l)"
 check old-homes-each-has-its-four-files "" "$(for d in "$OLDH"/[0-9]*; do for f in autostart rc.xml menu.xml environment; do [ -s "$d/$f" ] || echo "$d/$f"; done; done | tr '\n' ' ')"
 check old-homes-the-list-names-each-folder "" "$(for d in "$OLDH"/[0-9]*; do grep -q "^$(basename "$d")  " "$OLDH/LIST" || basename "$d"; done | tr '\n' ' ')"
-check old-homes-the-ones-that-can-take-an-update-are-tried 11 "$(grep -l 'personal-os-look' "$OLDH"/[0-9]*/autostart | wc -l)"
+check old-homes-the-ones-that-can-take-an-update-are-tried 12 "$(grep -l 'personal-os-look' "$OLDH"/[0-9]*/autostart | wc -l)"
 # the set of version 0.3.3 (folder 16) is the start-up list of this tree without the second look for the taskbar; the newest old
-# set (folder 17, the versions 0.3.4 to 0.3.8) has the start-up list, the menu and the environment of this tree, and the keys
-# without the one for closing a window
+# set (folder 18, the versions 0.3.9 to 0.4.4) has the start-up list, the menu and the environment of this tree, and the keys
+# of the version before this one (the one before it, folder 17, has no key for closing a window)
 grep -v -e '^# A few seconds later the taskbar is looked for once more' -e '^# while it starts (a signal that came too early' \
   -e '^( sleep 6; pgrep -u' "$INC/etc/skel/.config/labwc/autostart" > "$T/autostart-without-second-look"
 check old-homes-start-up-list-of-0.3.3-is-this-one-without-the-second-look "" "$(diff "$T/autostart-without-second-look" "$OLDH"/16-*/autostart)"
 newest_old_home=
 for d in "$OLDH"/[0-9]*; do newest_old_home=$d; done
-check old-homes-newest-set-is-the-one-of-0.3.4-to-0.3.8 17-3ff7938 "$(basename "$newest_old_home")"
+check old-homes-newest-set-is-the-one-of-0.3.9-to-0.4.4 18-e2e6c54 "$(basename "$newest_old_home")"
 check old-homes-newest-set-has-the-start-up-list-of-this-tree "" "$(diff "$INC/etc/skel/.config/labwc/autostart" "$newest_old_home/autostart")"
 check old-homes-newest-set-has-the-menu-of-this-tree "" "$(diff "$INC/etc/skel/.config/labwc/menu.xml" "$newest_old_home/menu.xml")"
 check old-homes-newest-set-has-the-environment-of-this-tree "" "$(diff "$INC/etc/skel/.config/labwc/environment" "$newest_old_home/environment")"
-check old-homes-newest-set-has-no-key-for-closing-a-window 0 "$(grep -c 'key="C-w"' "$newest_old_home/rc.xml")"
+check old-homes-newest-set-has-the-key-for-closing-a-window 1 "$(grep -c 'key="C-w"' "$newest_old_home/rc.xml")"
+check old-homes-the-set-before-has-no-key-for-closing-a-window 0 "$(grep -c 'key="C-w"' "$OLDH"/17-*/rc.xml)"
 check old-programs-the-battery-program-of-0.3.3-is-there yes "$([ -x "$OLDP/personal-os-battery-0.3.3" ] && grep -q 'pkill' "$OLDP/personal-os-battery-0.3.3" && echo yes || echo no)"
 check old-programs-the-battery-program-of-0.3.3-is-the-old-one-and-not-this-one differ "$(cmp -s "$OLDP/personal-os-battery-0.3.3" "$BIN/personal-os-battery" && echo same || echo differ)"
 

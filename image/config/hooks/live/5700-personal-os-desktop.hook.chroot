@@ -19,6 +19,10 @@ done
 # the short list that "Power off" in the Start menu opens, and the program that keeps that entry at the top of the Start menu
 [ -x /usr/local/bin/personal-os-power ] || stop "/usr/local/bin/personal-os-power is missing or cannot run."
 [ -x /usr/local/bin/personal-os-start-order ] || stop "/usr/local/bin/personal-os-start-order is missing or cannot run."
+# the program that opens the Start menu and closes it (the round button, the logo key and D, a click on the empty desktop) runs, and
+# with no Start menu open it ends well and starts nothing
+[ -x /usr/local/bin/personal-os-menu ] || stop "/usr/local/bin/personal-os-menu is missing or cannot run."
+/usr/local/bin/personal-os-menu --close || stop "the program that opens and closes the Start menu (personal-os-menu) does not run."
 for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.personal-os.policy \
          /etc/personal-os/apps.conf /usr/lib/personal-os/patient-desktop.so \
          /usr/share/applications/personal-os-settings.desktop /usr/share/applications/personal-os-wallpaper.desktop \

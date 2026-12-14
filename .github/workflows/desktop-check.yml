@@ -12,7 +12,9 @@
 # (desktop/tests/exe-check.sh); and whether the file manager's words for the kinds of files, in Debian 13's own list of
 # them with Personal OS's list on top, name no other system (desktop/tests/mime-names-check.py); and whether the whole
 # desktop comes up WITH its taskbar on a computer that is like a laptop (a battery, a screen with a size that gives it a larger
-# scale), in the home folders that older versions made, with the programs of this tree over them (desktop/tests/session-check.sh).
+# scale), in the home folders that older versions made, with the programs of this tree over them (desktop/tests/session-check.sh);
+# and whether the Start menu closes when a person clicks outside it, and takes the keyboard when it opens, with Debian 13's own
+# window manager, taskbar and launcher, worked with a pointer and a keyboard that a program sends (desktop/tests/menu-check.sh).
 # It prints what it finds and keeps the pictures; the image is not built here.
 #
 # Safety: only someone who may change the repository can start it (with the button, or by pushing to the branch
@@ -365,6 +367,59 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: session
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  menu:
+    name: Closing the Start menu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Open and close the Start menu with the window manager, the taskbar and the launcher of Debian 13
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon \
+                python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core fonts-inter-variable adwaita-icon-theme \
+                fuzzel foot wlrctl swaybg procps ca-certificates librsvg2-common hicolor-icon-theme
+              status=0
+              echo "=== the settings of this tree (with the picture on the wall, as a person has it) ==="
+              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu || status=$?
+              echo "=== the same, with the old setting of the keyboard (exclusive), only to compare ==="
+              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-exclusive \
+                --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" || true
+              echo "=== the desktop before 0.4.5 (the old keyboard setting, and the mouse does nothing for the empty desktop), only to compare ==="
+              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-before \
+                --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" \
+                --rc-filter "s/personal-os-menu --close/true/g" || true
+              echo "=== the new keyboard setting alone (the mouse does nothing for the empty desktop), only to compare ==="
+              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-keyboard-only \
+                --rc-filter "s/personal-os-menu --close/true/g" || true
+              echo "=== the desktop before 0.4.5, with no picture on the wall, only to compare ==="
+              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-before-no-wall --no-wallpaper \
+                --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" \
+                --rc-filter "s/personal-os-menu --close/true/g" || true
+              chmod -R a+rX /work/out
+              exit $status
+            ' 2>&1 | tee out/menu.txt
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: menu
           path: out/
           if-no-files-found: ignore
           retention-days: 14

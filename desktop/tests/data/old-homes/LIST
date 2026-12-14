@@ -4,10 +4,11 @@
 # Made from the history of the project (git log of image/config/includes.chroot/etc/skel/.config/labwc), oldest first;
 # the folder is named by the first commit that had the set. session-check.sh puts the newest software over each of them.
 # The first six start-up lists do not start the look program (personal-os-look): they are from versions before updates
-# existed and nothing can update such a computer, so session-check.sh names them and leaves them out; the other eleven are tried.
-# The newest folder is the set of the versions 0.3.4 to 0.3.8 (what a computer has that was installed with one of them); when the
-# desktop's own files change again, the files they replace are added here as a new folder (a number higher). Folder 16, the set
-# of 0.3.3, is the one whose start-up list lacks the second look at the taskbar that the later ones have.
+# existed and nothing can update such a computer, so session-check.sh names them and leaves them out; the other twelve are tried.
+# The newest folder is the set of the versions 0.3.9 to 0.4.4 (what a computer has that was installed with one of them; the one
+# before it, folder 17, is the set of 0.3.4 to 0.3.8, which has no key for closing a window); when the desktop's own files change
+# again, the files they replace are added here as a new folder (a number higher). Folder 16, the set of 0.3.3, is the one whose
+# start-up list lacks the second look at the taskbar that the later ones have.
 01-82a2b64  Personal OS: build scripts, security settings, launcher and tests
 02-0c3cfc8  Desktop: plain background everywhere, no automatic lock in the live session
 03-bc6a645  Scroll bars always visible; install test recognises the chosen "Erase disk"
@@ -25,3 +26,4 @@
 15-e996a72  Brightness: a program that sets every backlight and checks that it worked
 16-a9392dc  Settings: Mouse and touchpad, the speed of the pointer
 17-3ff7938  Fix the missing taskbar on laptops (0.3.4) and test the whole desktop the way a laptop starts it
+18-e2e6c54  0.3.9, part two: the battery picture in tenths, and Ctrl+W closes the active window

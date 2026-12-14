@@ -398,7 +398,7 @@ themename("gtk.cursor", "PersonalOS", "Mouse pointer set (empty is the system's 
 number("gtk.cursor.size", 0, 0, 128, "Mouse pointer size (0 is the system's own)", theme=False)
 
 group("apps", "Programs the taskbar starts", "Which program a button starts.", theme=False)
-add("app.launcher", "command", "fuzzel", "Launcher (the round button at the top)")
+add("app.launcher", "command", "personal-os-menu", "Launcher (the round button at the top)")
 add("app.files", "command", "pcmanfm", "Files")
 add("app.web", "command", "personal-os-browser", "Web")
 add("app.terminal", "command", "foot", "Terminal")

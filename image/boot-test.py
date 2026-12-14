@@ -127,7 +127,7 @@ grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
 @UPDATE_STATIC@echo "--- browser"
 echo "chromium: $(asuser chromium --version 2>&1 | head -n 1)"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
-@WEB_LINES@@USB_LINES@@CMD_LINES@echo "--- app sandbox"
+@WEB_LINES@@USB_LINES@@CMD_LINES@@MENU_LINES@echo "--- app sandbox"
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e /home/user/.config ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "--- may the administrator open a window? (what the installer needs)"
 echo "before: $(DISPLAY="${X:-:0}" xhost 2>&1 | head -n 1)"
@@ -2261,6 +2261,15 @@ echo "the Command Prompt puts commands together: $(asuser personal-os-cmd /c 'ec
 echo "the Command Prompt entry: $(grep -c '^Exec=personal-os-cmd --window$' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null) window command; the picture: $([ -s /usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png ] && echo there || echo missing); found by cmd: $(grep -c '^Keywords=cmd;' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null)"
 """
 
+# The Start menu on the real image: the program that opens it and closes it is there and, when no Start menu is open, ends well and
+# starts nothing; the real launcher reads the person's file of settings (made by the look program) without a complaint, and that file
+# lets the keyboard go to another window; the desktop's own keys and mouse, and the round button of the taskbar, use the program.
+MENU_LINES = r"""echo "--- the Start menu"
+echo "the Start menu program with no Start menu open: exit status $(asuser personal-os-menu --close >/dev/null 2>&1; echo $?); menus open afterwards: $(pgrep -c -x fuzzel)"
+echo "the Start menu settings of the person: the launcher reads them, exit status $(asuser fuzzel --check-config >/dev/null 2>&1; echo $?); $(grep -c '^keyboard-focus=on-demand$' /home/user/.config/fuzzel/fuzzel.ini 2>/dev/null) on-demand line"
+echo "the desktop's keys and mouse use the Start menu program: $(grep -c '<command>personal-os-menu --close</command>' /home/user/.config/labwc/rc.xml 2>/dev/null) close lines, $(grep -c '<command>personal-os-menu</command>' /home/user/.config/labwc/rc.xml 2>/dev/null) key lines; the round button: $(grep -c '"on-click": "personal-os-menu"' /home/user/.config/waybar/config 2>/dev/null)"
+"""
+
 UPDATE_STATIC = r"""echo "--- Personal OS updates"
 echo "update timer: $(systemctl is-enabled personal-os-update.timer 2>&1) $(systemctl is-active personal-os-update.timer 2>&1)"
 echo "update notice unit: $(systemctl --global is-enabled personal-os-update-notify.path 2>&1)"
@@ -2427,7 +2436,8 @@ KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "
 
 def guest_script(with_chrome):
     return (GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no").replace("@UPDATE_STATIC@", UPDATE_STATIC)
-            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES).replace("@CMD_LINES@", CMD_LINES))
+            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES).replace("@CMD_LINES@", CMD_LINES)
+            .replace("@MENU_LINES@", MENU_LINES))
 
 
 def build_probe(out):
@@ -3227,7 +3237,7 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("not seen: add-chrome: exit status 0")
         if not page_shown("chrome"):
             problems.append("Google Chrome did not show a test page")
-    return problems + judge_browser(report) + judge_usb(report) + judge_cmd(report) + judge_updates(report)
+    return problems + judge_browser(report) + judge_usb(report) + judge_cmd(report) + judge_menu(report) + judge_updates(report)
 
 
 def judge_cmd(report):
@@ -3242,6 +3252,22 @@ def judge_cmd(report):
              "the entry of the Start menu, its way of being found by cmd or its picture is missing")):
         if not re.search(pattern, report, re.M):
             problems.append("Command Prompt: " + what)
+    return problems
+
+
+def judge_menu(report):
+    """-> what is wrong with the Start menu on the real image: its program (opens, closes, and with no menu open ends well and starts
+    nothing), the settings that the real launcher reads and that let the keyboard go, and the keys, the mouse and the round button"""
+    problems = []
+    for pattern, what in (
+            (r"^the Start menu program with no Start menu open: exit status 0; menus open afterwards: 0$",
+             "the program that closes it does not end well when no Start menu is open, or it started one"),
+            (r"^the Start menu settings of the person: the launcher reads them, exit status 0; 1 on-demand line$",
+             "the real launcher does not accept the settings of the person, or they do not let the keyboard go to another window"),
+            (r"^the desktop's keys and mouse use the Start menu program: 5 close lines, 2 key lines; the round button: 1$",
+             "the keys or the mouse of the desktop, or the round button of the taskbar, do not use the program of the Start menu")):
+        if not re.search(pattern, report, re.M):
+            problems.append("Start menu: " + what)
     return problems
 
 

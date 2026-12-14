@@ -430,7 +430,7 @@ def resolution_tests():
                 "rail.gap": "6", "rail.spacing": "4", "ui.transition": "160",
                 "terminal.bg": "#0f1826", "terminal.fg": "#e8eef8", "launcher.opacity": "0.97", "window.shadow.opacity": "0.44",
                 "gtk.font.size": "10.5", "clock.hours": "24", "clock.seconds": "no", "clock.date": "no", "clock.layout": "stacked",
-                "app.launcher": "fuzzel", "app.web": "personal-os-browser", "text.orb": "All programs", "lock.ring.wrong": "#ff5c5c",
+                "app.launcher": "personal-os-menu", "app.web": "personal-os-browser", "text.orb": "All programs", "lock.ring.wrong": "#ff5c5c",
                 "notices.urgent.border": "#ff5c5c", "wallpaper": "", "wallpaper.mode": "fill", "gtk.dark": "yes"}
     for name, want in expected.items():
         eq("original-" + name, want, v[name])
