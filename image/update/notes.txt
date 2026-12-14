@@ -1,3 +1,22 @@
+- New: PowerShell. Open it from the Start menu (typing powershell or pwsh
+  finds it), or type powershell in the Command Prompt. It is a dark blue
+  window with a prompt like PS C:\Users\NAME> that takes the commands people
+  know from other systems: Get-ChildItem, Set-Location, Get-Content,
+  Copy-Item, Where-Object, Select-Object, Sort-Object, ForEach-Object and
+  more, with their short names (ls, cd, cat, cp, ...), variables ($name,
+  $env:NAME, and the list Get-ChildItem Env:), pipes (|), if, foreach,
+  while, function and try. It is a look-alike with the part that is used
+  most, not the real thing: Get-Help lists what is there, and what is not
+  there (Get-Service, for example) says so when it is typed. It has the same
+  drives as the Command Prompt (C:\Users\NAME is your home folder; D:, E:
+  and so on are your USB sticks and disks), every command of the Command
+  Prompt (ipconfig, ping, tasklist, ...) can be typed in it, and the name of
+  a PC program (.exe, .msi, .bat) opens it. powershell -Command TEXT runs TEXT
+  and ends. Terminal stays as it was.
+- Changed: a Command Prompt or PowerShell that you start from the other one
+  (cmd, powershell) begins in the folder you are in, and "start cmd" and
+  "start powershell" open a new window there. The Command Prompt also takes
+  the name of a program of the system in any letters and with .exe behind it.
 - Changed: the Start menu closes when you click outside it, so you do not
   have to press Escape any more. A click on the empty desktop, on a window,
   on a button of the taskbar or on an empty part of the taskbar closes it,

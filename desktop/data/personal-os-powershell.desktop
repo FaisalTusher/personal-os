@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PowerShell
+Comment=Type commands (Get-ChildItem, Set-Location, ls, cd, ...) the way the PowerShell of other systems takes them
+Exec=personal-os-powershell --window
+Icon=personal-os-powershell
+Terminal=false
+Categories=System;
+Keywords=powershell;pwsh;ps;shell;script;command;console;cmdlet;
+StartupWMClass=personal-os-powershell

@@ -1419,7 +1419,7 @@ if [ -n "$cmd_bad" ]; then
   FAIL=$((FAIL + 1))
   printf 'FAIL cmd-prompt\n%s\n' "$cmd_bad"
 fi
-check cmd-prompt-ran-all-its-checks yes "$([ "$(printf '%s\n' "$cmd_out" | grep -c '^ok ')" -ge 900 ] && echo yes || echo no)"
+check cmd-prompt-ran-all-its-checks yes "$([ "$(printf '%s\n' "$cmd_out" | grep -c '^ok ')" -ge 1000 ] && echo yes || echo no)"
 check cmd-prompt-is-executable yes "$([ -x "$BIN/personal-os-cmd" ] && echo yes || echo no)"
 CMDENTRY=$REPO/desktop/data/personal-os-cmd.desktop
 check_has cmd-entry-exec "$(cat "$CMDENTRY")" '^Exec=personal-os-cmd --window$'
@@ -1436,6 +1436,37 @@ check cmd-hook-checks-the-program yes "$(grep -q 'personal-os-clockface personal
   grep -q 'personal-os-cmd.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check cmd-hook-starts-the-program yes "$(grep -q 'personal-os-cmd /c ver' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check cmd-icon-is-drawn-by-the-art-script 1 "$(grep -c '"personal-os-cmd": tile(' "$REPO/image/art/make-art.py")"
+# the PowerShell window: personal-os-powershell is a prompt in the way of the PowerShell of other systems (commands named Verb-Noun, parameters,
+# variables, pipelines, if, foreach, function, try) on the drives of the Command Prompt, started by the entry "PowerShell" of the Start menu or by
+# powershell in the Command Prompt; its checks are in powershell-test.py (made-up programs and drives, no screen, no network; a window is made only
+# in a terminal of the test's own)
+ps_out=$(timeout 900 "$PY" -B "$HERE/powershell-test.py" "$REPO" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$ps_out" | grep -c '^ok ')))
+ps_bad=$(printf '%s\n' "$ps_out" | grep -v '^ok \|^skipped\|^powershell-test: [0-9]* passed, 0 failed' | head -n 30)
+if [ -n "$ps_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL powershell-window\n%s\n' "$ps_bad"
+fi
+check powershell-ran-all-its-checks yes "$([ "$(printf '%s\n' "$ps_out" | grep -c '^ok ')" -ge 4400 ] && echo yes || echo no)"
+check powershell-program-is-executable yes "$([ -x "$BIN/personal-os-powershell" ] && echo yes || echo no)"
+check powershell-program-is-only-ascii "" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' "$BIN/personal-os-powershell" | head -n 3)"
+check powershell-program-runs-as-the-user "" "$(grep -n -E 'pkexec|sudo|setuid|seteuid|shell=True|os\.system|eval\(|exec\(|subprocess|popen' "$BIN/personal-os-powershell" | head -n 3)"
+check powershell-program-puts-a-window-in-its-place-in-one-place 1 "$(grep -c 'os\.exec' "$BIN/personal-os-powershell")"
+PSENTRY=$REPO/desktop/data/personal-os-powershell.desktop
+check_has powershell-entry-exec "$(cat "$PSENTRY")" '^Exec=personal-os-powershell --window$'
+check_has powershell-entry-name "$(cat "$PSENTRY")" '^Name=PowerShell$'
+check_has powershell-entry-icon-is-ours "$(cat "$PSENTRY")" '^Icon=personal-os-powershell$'
+check_has powershell-entry-window-class "$(cat "$PSENTRY")" '^StartupWMClass=personal-os-powershell$'
+check_has powershell-entry-is-found-by-its-short-name "$(cat "$PSENTRY")" '^Keywords=powershell;'
+check powershell-entry-is-copied 1 "$(grep -c 'personal-os-powershell.desktop' "$REPO/image/build.sh")"
+for size in 48 64 128; do
+  check "powershell-entry-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-powershell.png" ] && echo yes || echo no)"
+done
+check powershell-entry-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$PSENTRY")"
+check powershell-hook-checks-the-program yes "$(grep -q 'personal-os-cmd personal-os-powershell' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+  grep -q 'personal-os-powershell.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check powershell-hook-starts-the-program yes "$(grep -q "personal-os-powershell -Command '6 \* 7'" "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check powershell-icon-is-drawn-by-the-art-script 1 "$(grep -c '"personal-os-powershell": tile(' "$REPO/image/art/make-art.py")"
 # The Start menu opens and closes with one program (personal-os-menu): the round button of the taskbar, the logo key and D and Alt + F3 open it
 # and close it when it is open, a click on the empty desktop closes it (the desktop's mouse settings), and a click on a window or on a button
 # of the taskbar takes the keyboard from it, on which it ends by itself (its settings: keyboard-focus=on-demand); menu-test.py tries the
@@ -2127,6 +2158,7 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
   check wallpaper-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-wallpaper.desktop" 2>&1)"
   check usb-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-usb.desktop" 2>&1)"
   check cmd-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-cmd.desktop" 2>&1)"
+  check powershell-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-powershell.desktop" 2>&1)"
   check power-entry "" "$(desktop-file-validate "$REPO/desktop/data/personal-os-power.desktop" 2>&1)"
 fi
 
@@ -2682,6 +2714,7 @@ if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$BIN/personal-os-network" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/network-test.py" "$HERE/network-gui-test.py" "$HERE/fake-nmcli.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
   check pyflakes-cmd "" "$(python3 -m pyflakes "$BIN/personal-os-cmd" "$HERE/cmd-test.py" 2>&1 | head -n 6)"
+  check pyflakes-powershell "" "$(python3 -m pyflakes "$BIN/personal-os-powershell" "$HERE/powershell-test.py" 2>&1 | head -n 6)"
   check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi
 

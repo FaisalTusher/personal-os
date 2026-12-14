@@ -202,6 +202,16 @@ APPS = {
                             '<g fill="none" stroke="#cccccc" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">'
                             '<path d="M44 62a8 8 0 1 0 0 13"/><path d="M62 61l7 15"/><path d="M74 61l9 7-9 7"/><path d="M88 77h10"/></g>'
                             '<circle cx="54" cy="64.500" r="2.200" fill="#cccccc"/><circle cx="54" cy="74" r="2.200" fill="#cccccc"/>'),
+    # PowerShell: a blue window with a light bar on top (three dots), and in it a sign ">", a short bar and a line of "words"
+    "personal-os-powershell": tile("#4a8bf0", "#133a8f",
+                                   '<rect x="22" y="32" width="84" height="64" rx="9" fill="#012456" stroke="#e4e7ec" stroke-width="3"/>'
+                                   '<path d="M22 47h84" stroke="#e4e7ec" stroke-width="3"/>'
+                                   '<circle cx="32" cy="39.500" r="2.200" fill="#e4e7ec"/><circle cx="40" cy="39.500" r="2.200" fill="#e4e7ec"/>'
+                                   '<circle cx="48" cy="39.500" r="2.200" fill="#e4e7ec"/>'
+                                   '<g fill="none" stroke="#eeedf0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">'
+                                   '<path d="M36 61l12 9-12 9"/><path d="M56 82h20"/></g>'
+                                   '<path d="M58 62h36" stroke="#6fa8ff" stroke-width="4" stroke-linecap="round"/>'
+                                   '<path d="M58 71h24" stroke="#6fa8ff" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round"/>'),
     # the power button (Power off in the Start menu): a ring that is open at the top, and a bar standing in the opening
     "personal-os-power": tile("#ff8f7a", "#d93d5f",
                               '<path d="M44.700 47a30 30 0 1 0 38.600 0" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
