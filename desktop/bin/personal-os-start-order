@@ -1,0 +1,73 @@
+#!/bin/sh
+# personal-os-start-order - keep "Power off" at the top of the Start menu.
+#
+# The Start menu (the launcher, fuzzel) lists the programs that were opened most often first, and the rest by name.
+# It keeps how often each program was opened in one small file of the person's cache folder:
+#
+#     ~/.cache/fuzzel            (or $XDG_CACHE_HOME/fuzzel)
+#
+# one line per program, the name of its entry file, a bar and the count:   personal-os-power.desktop|100000
+#
+# This program makes sure that the file has a line for the entry "Power off" with a count that no other program comes near, so that
+# the entry is the first of the list however much else was opened, and that it is shown as it is named, with nothing in front of it.
+# Every other line of the file is left as it is. The count of "Power off" itself grows when it is opened, as that of every program.
+# Nothing else is read or written, nothing is started, and nothing is said when all is well.
+#
+# It is started with the desktop (personal-os-look start) and can be started by hand at any time; started again it changes
+# nothing. A file that is a link, or that the person cannot read, is not touched.
+#
+# Exit codes: 0 done, or nothing was to be done; 1 the file could not be written (a line says why); 2 a word that this program
+# does not know.
+
+PROG=personal-os-start-order
+ENTRY=personal-os-power.desktop
+COUNT=100000
+
+case ${1:-} in
+  '') ;;
+  -h|--help)
+    printf 'usage: %s\nKeeps the entry "Power off" at the top of the Start menu: the launcher counts how often each program was\n' "$PROG"
+    printf 'opened, in a file of the cache folder, and this makes sure that %s has a high count there.\n' "$ENTRY"
+    exit 0 ;;
+  *)
+    printf '%s: say nothing, or --help\n' "$PROG" >&2
+    exit 2 ;;
+esac
+
+# where the file is: the cache folder of the person (a folder that is not written as a full path is not used, as the standard says)
+case ${XDG_CACHE_HOME:-} in
+  /*) base=$XDG_CACHE_HOME ;;
+  *)  base=${HOME:-}/.cache ;;
+esac
+if [ -z "${HOME:-}" ] && [ "$base" = /.cache ]; then exit 0; fi
+file=$base/fuzzel
+
+# a file that is a link, or one that cannot be read, is the person's business
+if [ -L "$file" ]; then exit 0; fi
+if [ -e "$file" ]; then
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then exit 0; fi
+  have=$(awk -F'|' -v entry="$ENTRY" '$1 == entry { print $2; exit }' "$file" 2>/dev/null)
+  case $have in
+    '' | *[!0-9]*) ;;                                   # no line, or no number in it: it is made
+    *) if [ "${#have}" -gt "${#COUNT}" ] || { [ "${#have}" -eq "${#COUNT}" ] && [ "$have" -ge "$COUNT" ]; }; then exit 0; fi ;;
+  esac
+fi
+
+# the folder (a new cache folder is for the person alone), a new file next to the old, and the new one put in place at once
+umask 077
+if ! mkdir -p "$base" 2>/dev/null; then
+  printf '%s: the folder %s could not be made\n' "$PROG" "$base" >&2
+  exit 1
+fi
+new=$(mktemp "$base/.fuzzel.XXXXXX" 2>/dev/null) || {
+  printf '%s: no new file could be made in %s\n' "$PROG" "$base" >&2
+  exit 1
+}
+{
+  printf '%s|%s\n' "$ENTRY" "$COUNT"
+  if [ -f "$file" ]; then awk -F'|' -v entry="$ENTRY" '$1 != entry' "$file"; fi
+} > "$new" 2>/dev/null
+if [ -s "$new" ] && mv -f "$new" "$file" 2>/dev/null; then exit 0; fi
+rm -f "$new"
+printf '%s: %s could not be written\n' "$PROG" "$file" >&2
+exit 1

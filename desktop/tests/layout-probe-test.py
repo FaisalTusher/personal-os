@@ -1,10 +1,12 @@
 #!/usr/bin/python3
 """Tests for the part of layout-probe.py that says whether the entry "Power off" is the first of the Start menu.
 
-layout-check.sh (run in the cloud, with the real launcher) takes a picture of the Start menu with the real entry among 14 other
-programs and asks layout-probe.py whether the red picture of "Power off" is in the first row. The decision is made here with made-up
-pictures, so that it is known that it says no when the entry is not the first, not there, cut off or too small, and that it takes the
-rows of the list from the file that the launcher took.
+layout-check.sh (run in the cloud, with the real launcher) takes pictures of the Start menu with the real entry among 14 other
+programs (with the program that keeps the entry at the top, for a person who opened nothing and for one who opened programs, and
+without it) and asks layout-probe.py whether the red picture of "Power off" is in the first row. The decision is made here with
+made-up pictures, so that it is known that it says no when the entry is not the first, not there, cut off or too small, that it takes
+the rows of the list from the file that the launcher took, and that the control (the entry is NOT first without the program) says
+the opposite.
 
   layout-probe-test.py
 
@@ -88,8 +90,8 @@ def window_with(tile_row_top=None, tile_size=15, text_rows=()):
     return img
 
 
-def run(first_picture, ini_text=DEFAULT_INI):
-    """-> {name: good} of what first_entry() says about a made-up picture"""
+def run(first_picture, ini_text=DEFAULT_INI, measure=None, **more):
+    """-> {name: good} of what first_entry() (or, where measure is given, that function of the probe) says about a made-up picture"""
     with tempfile.TemporaryDirectory() as tmp:
         before = os.path.join(tmp, "before.png")
         first = os.path.join(tmp, "first.png")
@@ -99,7 +101,7 @@ def run(first_picture, ini_text=DEFAULT_INI):
         if ini_text is not None:
             with open(ini, "w", encoding="utf-8") as fh:
                 fh.write(ini_text)
-        return {name: good for name, good, _text in probe.first_entry(before, first, ini)}
+        return {name: good for name, good, _text in (measure or probe.first_entry)(before, first, ini, **more)}
 
 
 # ---- where the rows of the list are (the launcher's file) ----------------------------------------------------------------------
@@ -146,6 +148,26 @@ tall = window_with(tile_row_top=63, text_rows=(100, 130))
 check("rows-from-the-file-tile-in-the-first-row", True, run(tall, OTHER_INI).get("power-off-is-the-first-entry"))
 check("rows-from-the-file-the-usual-numbers-do-not-fit", False, run(tall, DEFAULT_INI).get("power-off-is-the-first-entry"))
 check("no-file-the-usual-numbers", True, run(window_with(tile_row_top=42), None).get("power-off-is-the-first-entry"))
+
+# the same list for a person who opened programs before: the names of the checks end in "-after-use", the decision is the same
+after_use = run(window_with(tile_row_top=42, text_rows=(70, 92, 114)), suffix="-after-use")
+check("after-use-tile-in-the-first-row-is-seen", True, after_use.get("power-off-is-the-first-entry-after-use"))
+check("after-use-tile-in-the-first-row-is-one-row", True, after_use.get("power-off-is-in-one-row-after-use"))
+check("after-use-the-names-are-only-the-ones-with-the-ending", {"power-off-is-the-first-entry-after-use", "power-off-is-in-one-row-after-use"}, set(after_use))
+after_use_second = run(window_with(tile_row_top=39 + 22 + 3, text_rows=(48, 92, 114)), suffix="-after-use")
+check("after-use-tile-in-the-second-row-is-not-the-first-entry", False, after_use_second.get("power-off-is-the-first-entry-after-use"))
+check("after-use-no-window-says-so", {"first-list-is-seen-after-use": False}, run(empty_screen(), suffix="-after-use"))
+
+# the control (the list made without the program that keeps the entry first): the entry is not in the first row
+bare = run(window_with(tile_row_top=39 + 5 * 22 + 3, text_rows=(48, 70, 92)), measure=probe.not_first)
+check("control-tile-far-down-is-not-first", True, bare.get("power-off-is-not-first-without-the-program"))
+control_none = run(window_with(tile_row_top=None, text_rows=(48, 70, 92)), measure=probe.not_first)
+check("control-no-tile-is-not-first", True, control_none.get("power-off-is-not-first-without-the-program"))
+control_first = run(window_with(tile_row_top=42, text_rows=(70, 92, 114)), measure=probe.not_first)
+check("control-tile-in-the-first-row-says-no", False, control_first.get("power-off-is-not-first-without-the-program"))
+check("control-no-window-says-so", {"without-the-program-list-is-seen": False}, run(empty_screen(), measure=probe.not_first))
+check("control-takes-the-rows-from-the-file", False, run(tall, OTHER_INI, measure=probe.not_first).get("power-off-is-not-first-without-the-program"))
+check("control-the-usual-numbers-do-not-fit-a-tall-list", True, run(tall, DEFAULT_INI, measure=probe.not_first).get("power-off-is-not-first-without-the-program"))
 
 # the colour: the blue of the launcher's own selection and the white of its text are not the red tile
 blue = empty_screen()

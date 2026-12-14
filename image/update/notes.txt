@@ -5,11 +5,22 @@
   sooner as the charge goes down. While the charger is connected the picture
   has a small lightning bolt (charging) or a tick (the charger keeps it at the
   limit you set), and a charger that is too weak has its own sign.
-- New: "Power off" is in the Start menu, the first entry of the list. It opens
-  the short list of Lock, Log out, Restart and Shut down; nothing is switched
-  off until you pick one of them. Typing "shut down", "restart", "log out" or
-  "lock" in the Start menu finds it too. (The same list is on Ctrl+Alt+Delete
-  and in Settings -> Power.)
+- New: "Power off" is in the Start menu, the first entry of the list (it stays
+  there however many programs you open; the desktop puts it there each time it
+  starts). It opens the short list of Lock, Log out, Restart and Shut down;
+  nothing is switched off until you pick one of them. Typing "shut down",
+  "restart", "log out" or "lock" in the Start menu finds it too. (The same list
+  is on Ctrl+Alt+Delete and in Settings -> Power.) It shows after you sign out
+  and in again, or restart, once after this update.
+- New: Ctrl+W closes the window you are working in, in every program. A
+  program with work that is not saved asks its own question first, as it does
+  when you close it with the X. Because the desktop takes the key, no program
+  gets Ctrl+W any more: a terminal does not delete a word with it (Alt +
+  Backspace does that), and a web browser closes its whole window and not only
+  the tab (Ctrl+F4 closes a tab). If you do not want this, delete the three
+  lines under the note about Ctrl + W in the file ~/.config/labwc/rc.xml and
+  choose "Reload settings". A key file that you changed yourself is not
+  replaced by the update; the three lines can be added to it by hand.
 - Changed: the text of the Start menu is smaller (10 points, entries 22 px
   high) and as big as the text of the taskbar and the windows on every
   screen. Before, the Start menu measured its text by the dots per inch of
