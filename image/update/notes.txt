@@ -1,3 +1,13 @@
+- Changed: the start is quieter and shows only the name and the picture.
+  On a USB stick started on a UEFI computer, the screen no longer turns into
+  a black rectangle after you choose "Personal OS": the picture stays until
+  the start-up picture comes. A blinking text cursor on the black screen
+  before the picture is switched off, and the lines about the services that
+  start are not shown any more (they stay in the system's log). The test of
+  every new image now reads each screen on the way up and fails if one shows
+  words that belong to the inside of the system. What this cannot change:
+  the first moment belongs to the computer itself (its maker's logo and, on
+  some computers, one short line of the boot program).
 - Fixed: the screen brightness you chose came back to the old one after a
   restart. The brightness is now kept (in your own folder, as a number from
   1 to 100) and put back each time the desktop starts, so what you set stays

@@ -3149,6 +3149,7 @@ running calamares: 1
 login manager: inactive; text login on the first console: active
 start-up files hold: our picture 1, drivers that should stay out 0; graphics drivers in all 30, early ones for Intel, Radeon and Nvidia 3
 start-up picture: active; it stays until the next screen draws: 1
+command line: BOOT_IMAGE=/live/vmlinuz boot=live components hostname=personal-os username=user apparmor=1 security=apparmor init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 randomize_kstack_offset=on vsyscall=none quiet splash loglevel=3 vt.global_cursor_default=0 systemd.show_status=0
 screen locked: 0
 screen size program: exit status 0; 1 screen(s), the first now at 1280x800 (the screen itself asks for 1280x800), offers 14 size(s), says it is a virtual PC: True
 picture of the screen: exit status 0; 89504e470d0a1a0a; 51234 bytes
@@ -3219,6 +3220,7 @@ for what, report, uefi, with_chrome, finished in (
         ("big drivers in the start-up files", good.replace("should stay out 0", "should stay out 14"), True, False, True),
         ("picture gives way to text", good.replace("screen draws: 1", "screen draws: 0"), True, False, True),
         ("no start-up picture program", good.replace("start-up picture: active", "start-up picture: inactive"), True, False, True),
+        ("the cursor is not hidden at the start", good.replace("vt.global_cursor_default=0", "vt.global_cursor_default=1"), True, False, True),
         ("update timer off", good.replace("update timer: enabled active", "update timer: disabled inactive"), True, False, True),
         ("updates not set to install by themselves", good.replace("MODE=auto", "MODE=notify"), True, False, True),
         ("update timer not at three", good.replace("03:00:00", "04:00:00"), True, False, True),
@@ -3305,6 +3307,7 @@ picture not in the start-up files: not seen: start-up files hold: our picture 1,
 big drivers in the start-up files: not seen: start-up files hold: our picture 1, drivers that should stay out 0;
 picture gives way to text: not seen: start-up picture: active; it stays until the next screen draws: 1
 no start-up picture program: not seen: start-up picture: active; it stays until the next screen draws: 1
+the cursor is not hidden at the start: not seen: quiet splash loglevel=3 vt.global_cursor_default=0 systemd.show_status=0
 update timer off: not seen: update timer: enabled active
 updates not set to install by themselves: updates are not set to install by themselves on the image: update settings of the image: MODE=notify SECURITY=yes 
 update timer not at three: the update timer does not look at 3 at night: update timer times: { OnCalendar=*-*-* 04:00:00 ; next_elapse=Sat 2026-12-12 03:04:00 UTC }; after the start: { OnBootSec=15min }
@@ -3509,6 +3512,7 @@ for name, mode, dark in (("restarts, back after 10 seconds", "restarts", 10), ("
     print("restart button, %s: %s | clicks %d" % (name, "; ".join(problems) if problems else "ok", pc.clicks))
 
 good = """kernel: 6.12.63+deb13-amd64  firmware: uefi
+command line: BOOT_IMAGE=/boot/vmlinuz-6.12.1-amd64 root=UUID=1 ro quiet apparmor=1 security=apparmor init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 randomize_kstack_offset=on vsyscall=none quiet splash loglevel=3 vt.global_cursor_default=0 systemd.show_status=0
 started from: /dev/vda2 ext4  live words on the command line: 0
 drive layout: table gpt; mounts / /dev/sda2 ext4;/boot/efi /dev/sda1 vfat;/home /dev/sda3 ext4;
 drive sizes: sda=25769803776;sda1=536870912;sda2=17179869184;sda3=8050966528;
@@ -3604,6 +3608,7 @@ for what, old, new in (
 print("a PC with UEFI judged by the older PC's layout:", "; ".join(bt.judge_installed(good, True, "bios-one"))[:130])
 for what, old, new in (
         ("still live", "command line: 0", "command line: 1"),
+        ("the cursor is not hidden at the start", "vt.global_cursor_default=0", "vt.global_cursor_default=1"),
         ("no secure boot", "secure boot: on", "secure boot: off"),
         ("live user kept", "id: 'user': no such user", "uid=1001(user) gid=1001(user)"),
         ("root open", "root L", "root P"),
@@ -3780,6 +3785,7 @@ older PC: a boot partition mounted: the one drive is not mounted as it should be
 older PC: it started with UEFI: not seen: firmware: bios
 a PC with UEFI judged by the older PC's layout: not seen: firmware: bios; the disk of an older PC does not have a classic table: gpt; the one drive is not mounted as it should be
 still live: not seen: live words on the command line: 0
+the cursor is not hidden at the start: not seen: quiet splash loglevel=3 vt.global_cursor_default=0 systemd.show_status=0
 no secure boot: not seen: secure boot: on
 live user kept: the live session's user is still there
 root open: not seen: administrator account: root L
@@ -4561,6 +4567,136 @@ unfinished: ['the check of the settings after a restart did not finish']
 nothing: 8
 (the cable connection was not tried before the restart: nothing to judge)
 cable not tried: []" "$got"
+
+# ---- 19c. the boot test's look at every picture on the way up ---------------------------------
+
+got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+W, H = 320, 200
+navy = bytes([13, 21, 34]) * (W * H)
+black = bytes(W * H * 3)
+
+def paint(frame, x0, y0, x1, y1, colour):
+    img = bytearray(frame)
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            img[(y * W + x) * 3:(y * W + x) * 3 + 3] = bytes(colour)
+    return bytes(img)
+
+def lines_of_text(frame, rows):
+    img = frame
+    for y0 in rows:
+        for y in range(y0, y0 + 16):
+            for x in range(20, 140, 6):
+                img = paint(img, x, y, x + 2, y + 1, (200, 200, 200))
+    return img
+
+box = paint(navy, 40, 25, 280, 175, (0, 0, 0))                 # a black window in a picture (45% of it)
+small = paint(navy, 10, 10, 60, 40, (0, 0, 0))                 # a small black patch (3%)
+logo = paint(black, 130, 90, 190, 110, (230, 230, 250))        # a logo on black, as the firmware shows
+print("black window:", [bt.black_window(W, H, f) for f in (navy, black, box, small, logo)], bt.black_window(0, 0, b""))
+print("black share of the box picture:", round(bt.black_share(W, H, box), 2), "of the navy one:", bt.black_share(W, H, navy))
+text = lines_of_text(navy, (40, 70))
+more = lines_of_text(text, (100,))
+spinner = paint(navy, 150, 150, 170, 154, (100, 180, 255))
+print("text bands:", sorted(bt.text_bands(W, H, text)), sorted(bt.text_bands(W, H, more)),
+      sorted(bt.text_bands(W, H, navy)), sorted(bt.text_bands(W, H, spinner)), sorted(bt.text_bands(W, H, black)),
+      sorted(bt.text_bands(W, H, paint(text, 150, 150, 170, 154, (100, 180, 255)))) == sorted(bt.text_bands(W, H, text)))
+for what, text_of_screen in (
+        ("the menu", "Personal OS / Personal OS (safe graphics) / Firmware settings / Enter: start e: change how it starts"),
+        ("the start-up picture", "Personal OS"),
+        ("the login screen", "Personal OS 0.3.9 / tester / Password / Log in / Restart / Shut down"),
+        ("a text menu", "GNU GRUB version 2.12 / Personal OS / Use the keys to select which entry is highlighted."),
+        ("GRUB's first line", "Welcome to GRUB!"),
+        ("the firmware's logo", "TianoCore / Open Platform Firmware Development"),
+        ("kernel lines", "Loading Linux 6.12.1-amd64 ... / Loading initial ramdisk ..."),
+        ("service lines", "[  OK  ] Started systemd-udevd.service - Rule-based Manager for Device Events"),
+        ("a failed service", "[FAILED] Failed to start Network Manager"),
+        ("the login prompt", "Debian GNU/Linux 13 tty1 / login:"),
+        ("a BIOS and the loader", "SeaBIOS (version 1.16.3) / Booting from DVD/CD... / Loading /live/vmlinuz... ready."),
+        ("a BIOS only", "SeaBIOS (version 1.16.3) / iPXE (https://ipxe.org) / Booting from DVD/CD..."),
+        ("GRUB's own error", "error: file '/boot/grub/x86_64-efi/normal.mod' not found. / grub rescue>"),
+        ("a word that only looks like one", "Linuxy Unloading kernels")):
+    print("%s: %s" % (what, bt.leaked_words(text_of_screen)))
+
+# the album: every picture is looked at, a screen with the same text is read once
+shown, said = [], {"calls": 0, "text": ""}
+bt.print_picture = lambda label, *a, **k: shown.append(label)
+bt.shutil.which = lambda name: "/usr/bin/" + name
+def fake_read(width, height, pixels, folder=None, scale=2):
+    said["calls"] += 1
+    return [line for line in said["text"].split(" / ")]
+bt.read_screen = fake_read
+bt.as_lines = lambda words: words
+album = bt.Album("start-uefi")
+said["text"] = "Personal OS"
+for frame in (black, navy, navy, text, text, text):
+    album.check((W, H, frame))
+print("a screen with text is read once: %d reading, leaks %s, black windows %d, problems: %s" % (said["calls"], album.leaks, album.windows, "; ".join(album.problems()) or "none"))
+said["text"] = "Loading Linux 6.12.1-amd64 ... / Loading initial ramdisk ..."
+album.check((W, H, more))
+album.check((W, H, more))
+print("a new screen with words from the insides: %d readings, leaks %s" % (said["calls"], album.leaks))
+print("; ".join(album.problems()))
+album.check((W, H, box))
+album.check((W, H, box))
+album.check((W, H, box))
+print("a black window, three times: windows %d, pictures printed %s" % (album.windows, shown))
+print("; ".join(album.problems()))
+print(album.summary())
+clean = bt.Album("installed-start")
+said["text"] = "Welcome to GRUB!"
+for frame in (black, logo, text, navy):
+    clean.check((W, H, frame))
+print("clean:", "; ".join(clean.problems()) or "none", "|", clean.summary())
+none = bt.Album("start-bios")
+none.check((0, 0, b""))
+print("no picture:", "; ".join(none.problems()) or "none", len(none.read_bands), none.windows)
+# not more than READ_MOST screens are read
+many = bt.Album("many")
+said["calls"], said["text"] = 0, "Personal OS"
+for i in range(20):
+    many.check((W, H, lines_of_text(navy, (8 * (i % 9) + 2, 8 * ((i * 3) % 9) + 3, i * 2 + 1))))
+print("many screens: read %d of at most %d" % (said["calls"], bt.READ_MOST))
+# without tesseract nothing is read, and nothing is claimed
+bt.shutil.which = lambda name: None
+off = bt.Album("off")
+off.check((W, H, text))
+print("no tesseract:", off.summary())
+EOF
+)
+check boot-test-silent-start-parts "black window: [False, False, True, False, False] False
+black share of the box picture: 0.54 of the navy one: 0.0
+text bands: [5, 6, 8, 9, 10] [5, 6, 8, 9, 10, 12, 13, 14] [] [] [] True
+the menu: []
+the start-up picture: []
+the login screen: []
+a text menu: ['gnu']
+GRUB's first line: []
+the firmware's logo: []
+kernel lines: ['linux', 'loading', 'ramdisk']
+service lines: ['systemd', '[  ok  ]']
+a failed service: ['[failed]']
+the login prompt: ['linux', 'debian', 'gnu', 'login:']
+a BIOS and the loader: ['loading', 'vmlinuz']
+a BIOS only: []
+GRUB's own error: ['error:', 'grub rescue>']
+a word that only looks like one: []
+a screen with text is read once: 1 reading, leaks [], black windows 0, problems: none
+words from the system's insides on the way up (start-uefi): linux, loading, ramdisk; the screen said: Loading Linux 6.12.1-amd64 ... / Loading initial ramdisk ...
+a new screen with words from the insides: 2 readings, leaks ['linux', 'loading', 'ramdisk']
+on the way up (start-uefi) the screen showed words from the system's insides: linux, loading, ramdisk
+a black window, three times: windows 3, pictures printed ['start-uefi-black-window-1', 'start-uefi-black-window-2']
+on the way up (start-uefi) the screen showed words from the system's insides: linux, loading, ramdisk; on the way up (start-uefi) the screen showed a black window in the picture (3 pictures, up to 54% black)
+screens with text read: 2; words from the system's insides: linux, loading, ramdisk; a black window in the picture: 3 pictures (up to 54% black)
+clean: none | screens with text read: 1; words from the system's insides: none; a black window in the picture: none
+no picture: none 0 0
+many screens: read 12 of at most 12
+no tesseract: screens with text read: 0; words from the system's insides: none; a black window in the picture: none" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 
