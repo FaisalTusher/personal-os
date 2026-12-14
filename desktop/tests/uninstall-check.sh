@@ -242,6 +242,14 @@ else
 fi
 
 echo "--- a real program from an installer program (.exe), taken away the quick way (Remove): 7-Zip"
+# its_folder: what 7-Zip's folder holds (a few names), or gone
+its_folder() {
+  if [ -d "$D/drive_c/Program Files/7-Zip" ]; then
+    echo "there: $(find "$D/drive_c/Program Files/7-Zip" -maxdepth 1 -printf '%f ' | cut -c 1-80)"
+  else
+    echo gone
+  fi
+}
 # its_shortcuts: the shortcuts of 7-Zip that the installer put into the Start menu and onto the desktop (their names), or none
 its_shortcuts() {
   _s=$(find "$D/drive_c" -iname '*.lnk' 2>/dev/null | grep -i '7-zip' | sed 's|.*/||' | sort | tr '\n' ';')
@@ -270,7 +278,8 @@ if [ -s "$Z" ]; then
     wait_server
     LEFT_IN_LIST=$(tw 60 'personal-os-pc-menu installed' 2>/dev/null | grep -c '^7-Zip|')
     echo "afterwards: the folder: $(its_folder); the list holds it $LEFT_IN_LIST time(s); its entry in the registry file: $(its_entries) section(s); its shortcuts: $(its_shortcuts)"
-    echo "what the registry file still says about 7-Zip (the program's own settings, written by the program itself; not taken away): $(grep -a -c -i '7-zip' "$D/system.reg" 2>/dev/null || true) line(s)"
+    echo "what the registry file still says about 7-Zip (keys that the program wrote outside its own entry; not taken away, said, not judged): $(grep -a -c -i '7-zip' "$D/system.reg" 2>/dev/null || true) line(s), in these sections:"
+    awk '/^\[/ { section = $0 } tolower($0) ~ /7-zip/ { seen[substr(section, 1, 130)] = 1 } END { for (s in seen) print "    " s }' "$D/system.reg" 2>/dev/null | sort | head -n 20
     if [ "$rc" = 0 ] && [ ! -d "$D/drive_c/Program Files/7-Zip" ] && [ "$LEFT_IN_LIST" = 0 ] && [ "$(its_entries)" = 0 ]; then
       echo "RESULT exe-remove: 7-Zip was taken away the quick way (the folder and the entry are gone, the list does not hold it)"
     else
@@ -305,14 +314,6 @@ import sys
 digits = sys.argv[1].strip("{}").replace("-", "")
 print("".join([digits[7 - at] for at in range(8)] + [digits[11 - at] for at in range(4)] + [digits[15 - at] for at in range(4)]
               + [digits[16 + 2 * at + 1 - side] for at in range(8) for side in range(2)]).upper())' "$1"
-}
-# its_folder: what 7-Zip's folder holds (a few names), or gone
-its_folder() {
-  if [ -d "$D/drive_c/Program Files/7-Zip" ]; then
-    echo "there: $(find "$D/drive_c/Program Files/7-Zip" -maxdepth 1 -printf '%f ' | cut -c 1-80)"
-  else
-    echo gone
-  fi
 }
 # listed_key: the key of the package in the list of programs, or none
 listed_key() { _k=$(msi_key); echo "${_k:-none}"; }
