@@ -4043,6 +4043,23 @@ look back to the original: exit status 0; changed settings left: 0
 after going back: waybar 1, mako 1, labwc 1; the hour's colour is gone from the rail's style: 0
 before the click: exe|off|light|PC programs (.exe)
 after a click on the switch, the question and the password: exe|on|light|PC programs (.exe)
+the network program lists: exit status 0; 
+the cable connection in use: Wired connection 1 on enp0s2
+the network now: address 10.0.2.15/24, gateway 10.0.2.2, name server 10.0.2.3
+as the system keeps it before: method auto, address '', gateway '', dns ''
+set by hand: exit status 0; says: Wired connection 1: Saved and in use.
+set by hand, as the system keeps it: method manual, address '10.0.2.15/24', gateway '10.0.2.2', dns '10.0.2.3'
+set by hand, as the computer has it: address 10.0.2.15/24, gateway 10.0.2.2, name server 10.0.2.3
+set by hand, the network works (said, not judged): a name is found: yes; a web site is reached: yes
+given back to the network: exit status 0; says: Wired connection 1: Saved and in use.
+given back, as the system keeps it: method auto, address '', gateway '', dns ''
+given back, as the computer has it: address 10.0.2.15/24, from the network: yes
+a gateway outside the network: exit status 2; says: personal-os-network: the gateway 203.0.113.1 is not in the same network as 10.0.2.15 (10.0.2.0/24): the computer could not reach it; the connection is still: method auto
+IPv6 off, saved only: exit status 0; as the system keeps it: disabled
+IPv6 from the network again, saved only: exit status 0; as the system keeps it: auto
+a new cable connection, saved only: exit status 0; says: Test cable: Saved. It is used when a cable is plugged in.
+the new one, as the system keeps it: type 802-3-ethernet, method manual, address '192.168.50.5/24', gateway '192.168.50.1', dns '192.168.50.1'
+taken away again: exit status 0; connections with that name left: 0
 Wi-Fi after connecting through Settings: wlan0:wifi:connected:Dawn Test wlan1:wifi:unmanaged: 
 password files left behind: 0"""
 print("apps, good:", bt.judge_apps(good, True))
@@ -4198,7 +4215,94 @@ for what, old, new in (
          "the .NET test program: was not built on the test computer, so this part was not tried\nextras on the disk:"),
         ("Wi-Fi password left", "left behind: 0", "left behind: 1"),
         ("no radios to try", "Wi-Fi after connecting through Settings: wlan0:wifi:connected:Dawn Test",
-         "Wi-Fi: the kernel's test driver (mac80211_hwsim) could not be loaded, so this part was not tried")):
+         "Wi-Fi: the kernel's test driver (mac80211_hwsim) could not be loaded, so this part was not tried"),
+        ("the network program does not list",
+         "the network program lists: exit status 0;",
+         "the network program lists: exit status 3;"),
+        ("no cable connection in use",
+         "the cable connection in use: Wired connection 1 on enp0s2",
+         "the cable connection in use:  on none"),
+        ("the address could not be tried",
+         "the network now: address 10.0.2.15/24",
+         "the address was not tried: no cable connection\nthe network now: address 10.0.2.15/24"),
+        ("no line about the network now",
+         "the network now:",
+         "the network then:"),
+        ("setting by hand fails",
+         "set by hand: exit status 0;",
+         "set by hand: exit status 1;"),
+        ("the system keeps another address",
+         "set by hand, as the system keeps it: method manual, address '10.0.2.15/24'",
+         "set by hand, as the system keeps it: method manual, address '10.0.2.99/24'"),
+        ("the system keeps no gateway",
+         "gateway '10.0.2.2', dns '10.0.2.3'",
+         "gateway '', dns '10.0.2.3'"),
+        ("the system keeps no name server",
+         "gateway '10.0.2.2', dns '10.0.2.3'",
+         "gateway '10.0.2.2', dns ''"),
+        ("the system keeps the address by hand as automatic",
+         "set by hand, as the system keeps it: method manual",
+         "set by hand, as the system keeps it: method auto"),
+        ("the computer has another address",
+         "set by hand, as the computer has it: address 10.0.2.15/24",
+         "set by hand, as the computer has it: address 10.0.2.77/24"),
+        ("the computer lost its router",
+         "set by hand, as the computer has it: address 10.0.2.15/24, gateway 10.0.2.2",
+         "set by hand, as the computer has it: address 10.0.2.15/24, gateway "),
+        ("giving back fails",
+         "given back to the network: exit status 0;",
+         "given back to the network: exit status 1;"),
+        ("an address is left after giving back",
+         "given back, as the system keeps it: method auto, address ''",
+         "given back, as the system keeps it: method auto, address '10.0.2.15/24'"),
+        ("a gateway is left after giving back",
+         "given back, as the system keeps it: method auto, address '', gateway ''",
+         "given back, as the system keeps it: method auto, address '', gateway '10.0.2.2'"),
+        ("name servers are left after giving back",
+         "given back, as the system keeps it: method auto, address '', gateway '', dns ''",
+         "given back, as the system keeps it: method auto, address '', gateway '', dns '10.0.2.3'"),
+        ("the address does not come from the network",
+         "from the network: yes",
+         "from the network: no"),
+        ("a gateway outside the network is taken",
+         "a gateway outside the network: exit status 2;",
+         "a gateway outside the network: exit status 0;"),
+        ("a gateway outside the network is refused for another reason",
+         "a gateway outside the network: exit status 2;",
+         "a gateway outside the network: exit status 3;"),
+        ("the refusal said nothing",
+         "exit status 2; says: personal-os-network: the gateway 203.0.113.1 is not in the same network as 10.0.2.15 (10.0.2.0/24): the computer could not reach it;",
+         "exit status 2; says: ;"),
+        ("the refusal changed the connection",
+         "; the connection is still: method auto",
+         "; the connection is still: method manual"),
+        ("IPv6 does not go off",
+         "IPv6 off, saved only: exit status 0; as the system keeps it: disabled",
+         "IPv6 off, saved only: exit status 0; as the system keeps it: auto"),
+        ("IPv6 off fails",
+         "IPv6 off, saved only: exit status 0;",
+         "IPv6 off, saved only: exit status 1;"),
+        ("IPv6 does not come back",
+         "IPv6 from the network again, saved only: exit status 0; as the system keeps it: auto",
+         "IPv6 from the network again, saved only: exit status 0; as the system keeps it: disabled"),
+        ("a new connection is not saved",
+         "a new cable connection, saved only: exit status 0;",
+         "a new cable connection, saved only: exit status 1;"),
+        ("the new connection has another address",
+         "address '192.168.50.5/24'",
+         "address '192.168.50.9/24'"),
+        ("the new connection is no cable connection",
+         "type 802-3-ethernet",
+         "type 802-11-wireless"),
+        ("the new connection has no name server",
+         "gateway '192.168.50.1', dns '192.168.50.1'",
+         "gateway '192.168.50.1', dns ''"),
+        ("the new connection stays",
+         "connections with that name left: 0",
+         "connections with that name left: 1"),
+        ("taking the new connection away fails",
+         "taken away again: exit status 0;",
+         "taken away again: exit status 1;")):
     assert old in good, old
     print(what + ":", "; ".join(bt.judge_apps(good.replace(old, new), True))[:105])
 no_look = "\n".join(l for l in good.splitlines() if not l.startswith(("look ", "after the ", "after going back", "making the look")))
@@ -4341,13 +4445,42 @@ the Windows extras: the .NET test program was not built on the test computer, so
 test program not built: 
 Wi-Fi password left: the Wi-Fi password was left behind in a file
 no radios to try: 
+the network program does not list: the network program does not list the connections (the network program lists: exit status 3; )
+no cable connection in use: the network program finds no cable connection in use (the cable connection in use:  on none)
+the address could not be tried: the address of a cable connection could not be tried: there is no cable connection in use, or it has no a
+no line about the network now: the address, router and name server of the cable connection are not known (no line)
+setting by hand fails: the address could not be set by hand (set by hand: exit status 1; says: Wired connection 1: Saved and in 
+the system keeps another address: the system does not keep the address that was set by hand (set by hand, as the system keeps it: method ma
+the system keeps no gateway: the system does not keep the address that was set by hand (set by hand, as the system keeps it: method ma
+the system keeps no name server: the system does not keep the address that was set by hand (set by hand, as the system keeps it: method ma
+the system keeps the address by hand as automatic: the system does not keep the address that was set by hand (set by hand, as the system keeps it: method au
+the computer has another address: the computer does not have the address that was set by hand (set by hand, as the computer has it: address
+the computer lost its router: the computer does not have the address that was set by hand (set by hand, as the computer has it: address
+giving back fails: the connection could not be given back to the network (given back to the network: exit status 1; says: Wi
+an address is left after giving back: after it was given back to the network the system still keeps an address, a gateway or name servers (give
+a gateway is left after giving back: after it was given back to the network the system still keeps an address, a gateway or name servers (give
+name servers are left after giving back: after it was given back to the network the system still keeps an address, a gateway or name servers (give
+the address does not come from the network: after it was given back the computer does not get its address from the network (given back, as the comput
+a gateway outside the network is taken: a gateway outside the network was not turned away, or the connection was changed by it (a gateway outside
+a gateway outside the network is refused for another reason: a gateway outside the network was not turned away, or the connection was changed by it (a gateway outside
+the refusal said nothing: a gateway outside the network was not turned away, or the connection was changed by it (a gateway outside
+the refusal changed the connection: a gateway outside the network was not turned away, or the connection was changed by it (a gateway outside
+IPv6 does not go off: IPv6 could not be switched off (IPv6 off, saved only: exit status 0; as the system keeps it: auto)
+IPv6 off fails: IPv6 could not be switched off (IPv6 off, saved only: exit status 1; as the system keeps it: disabled)
+IPv6 does not come back: IPv6 could not be given back to the network (IPv6 from the network again, saved only: exit status 0; as t
+a new connection is not saved: a new cable connection could not be saved (a new cable connection, saved only: exit status 1; says: Test 
+the new connection has another address: the new cable connection is not kept as it was given (the new one, as the system keeps it: type 802-3-eth
+the new connection is no cable connection: the new cable connection is not kept as it was given (the new one, as the system keeps it: type 802-11-wi
+the new connection has no name server: the new cable connection is not kept as it was given (the new one, as the system keeps it: type 802-3-eth
+the new connection stays: the new cable connection was not taken away (taken away again: exit status 0; connections with that name 
+taking the new connection away fails: the new cable connection was not taken away (taken away again: exit status 1; connections with that name 
 no clock lines at all: the toolkit cannot read the picture that the program of the watch makes (SVG): ; the program that draws t
 no look lines at all: the look tool found something wrong with the look of a new system: ; the list of settings is not as expec
 login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 58" "$got"
+nothing: 61" "$got"
 
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 

@@ -6,7 +6,7 @@ Usage: personal-os-settings [PAGE] [options]
 
 Pages: apps (which kinds of apps the computer can run), installed (the PC programs that were
 installed here, each with a button that takes it away again), pcs (virtual PCs: another
-system on a disc image), network (Wi-Fi),
+system on a disc image), network (cable and Wi-Fi),
 sound (volume, microphone, screen brightness), look (every colour, typeface,
 size, corner, place and text of the desktop), updates (new versions: look, install, how they are handled, go
 back), about (this computer, and a check of its security settings).
@@ -24,7 +24,7 @@ not make ten windows.
 
 This window changes nothing by itself. Every page works through a small
 program that can also be used from a terminal, and says which:
-  apps     personal-os-module     network  nmcli (NetworkManager)
+  apps     personal-os-module     network  personal-os-network, nmcli (NetworkManager)
   sound    wpctl, brightnessctl,  look     personal-os-look
            personal-os-screen
   pcs      personal-os-vm         updates  personal-os-update
@@ -44,6 +44,7 @@ button or the window was closed, 2 bad usage, 3 the window toolkit or the
 screen is missing, 4 "ask": the --extra button.
 """
 import fcntl
+import ipaddress
 import json
 import os
 import re
@@ -97,6 +98,14 @@ POWER = shlex.split(os.environ.get("PERSONAL_OS_POWER", "personal-os-power"))
 BRIGHTNESS = shlex.split(os.environ.get("PERSONAL_OS_BRIGHTNESS", "personal-os-brightness"))
 BATTERY = shlex.split(os.environ.get("PERSONAL_OS_BATTERY", "personal-os-battery"))
 BLUETOOTH = shlex.split(os.environ.get("PERSONAL_OS_BLUETOOTH", "personal-os-bluetooth"))
+NETWORK = shlex.split(os.environ.get("PERSONAL_OS_NETWORK", "personal-os-network"))     # the cable and Wi-Fi connections, and their addresses
+NET_DEVICE = re.compile(r"[A-Za-z0-9_.:@-]{1,15}")           # what the name of a network device looks like
+NET_ID = re.compile(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")       # what the id of a saved connection looks like
+NET_SECONDS = 150                   # the most that a change of the address of a connection is given (it starts the connection again)
+NET_MODES4 = (("auto", "Automatic (DHCP)"), ("auto-dns", "Automatic, with DNS servers of my own"), ("manual", "Set by hand"))
+NET_MODES6 = (("auto", "Automatic"), ("manual", "Set by hand"), ("off", "Off"))
+NET_OTHER_WAY = "Another way (change it with Advanced...)"
+NET_DNS_ROWS = 3                    # the most DNS servers that a connection can have
 BT_SCAN_SECONDS = 15                # how long "Look for devices" looks
 BT_KINDS = {"audio": ("headphones.png", "Headphones or speaker"), "keyboard": ("keyboard.png", "Keyboard"), "mouse": ("mouse.png", "Mouse"),
             "phone": ("phone.png", "Phone"), "gamepad": ("bluetooth.png", "Game controller"), "computer": ("screen.png", "Computer"),
@@ -1007,6 +1016,122 @@ def bluetooth_facts(text):
     return facts
 
 
+def net_family(item):
+    """one family (IPv4 or IPv6) of what personal-os-network said about a connection -> a dict, or None when it is not whole and sane"""
+    if not isinstance(item, dict) or item.get("mode") not in ("auto", "auto-dns", "manual", "off", "other"):
+        return None
+    more = item.get("more")
+    dns = item.get("dns")
+    return {"mode": item["mode"], "address": plain(item.get("address"), 60), "gateway": plain(item.get("gateway"), 50),
+            "dns": [plain(one, 50) for one in dns[:NET_DNS_ROWS] if plain(one, 50)] if isinstance(dns, list) else [],
+            "more": more if isinstance(more, int) and not isinstance(more, bool) and 0 <= more <= 99 else 0}
+
+
+def network_facts(text):
+    """What "personal-os-network list --json" said -> {"devices": [...], "connections": [...]}, or None when the answer is not
+    whole and sane. Everything in it that a network or a person named is cut and has no control signs."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        return None
+    devices, connections = data.get("devices"), data.get("connections")
+    if not isinstance(devices, list) or not isinstance(connections, list) or len(devices) > 64 or len(connections) > 400:
+        return None
+    facts = {"devices": [], "connections": []}
+    for item in devices:
+        if not isinstance(item, dict) or item.get("kind") not in ("wired", "wifi") or not isinstance(item.get("device"), str) \
+                or not NET_DEVICE.fullmatch(item["device"]):
+            continue
+        dns = item.get("dns")
+        facts["devices"].append({
+            "device": item["device"], "kind": item["kind"], "state": plain(item.get("state"), 40), "connected": item.get("connected") is True,
+            "connection": plain(item.get("connection"), 80), "cable": item["cable"] if isinstance(item.get("cable"), bool) else None,
+            "address": plain(item.get("address"), 60), "gateway": plain(item.get("gateway"), 50),
+            "dns": [plain(one, 50) for one in dns[:NET_DNS_ROWS] if plain(one, 50)] if isinstance(dns, list) else []})
+    for item in connections:
+        if not isinstance(item, dict) or item.get("kind") not in ("wired", "wifi") or not isinstance(item.get("id"), str) \
+                or not NET_ID.fullmatch(item["id"]):
+            continue
+        name, v4, v6 = plain(item.get("name"), 80), net_family(item.get("ipv4")), net_family(item.get("ipv6"))
+        if not name or v4 is None or v6 is None:
+            continue
+        device = item.get("device")
+        facts["connections"].append({"id": item["id"], "name": name, "kind": item["kind"], "active": item.get("active") is True,
+                                     "device": device if isinstance(device, str) and NET_DEVICE.fullmatch(device) else "",
+                                     "ipv4": v4, "ipv6": v6})
+    return facts
+
+
+def net_family_words(family, label):
+    """the settings of one family (IPv4 or IPv6) of a saved connection, in words"""
+    mode = family["mode"]
+    if mode == "manual":
+        parts = [family["address"] or "no address"]
+        if family["gateway"]:
+            parts.append("gateway " + family["gateway"])
+        if family["dns"]:
+            parts.append("DNS " + ", ".join(family["dns"]))
+        more = (" and %d more address%s" % (family["more"], "" if family["more"] == 1 else "es")) if family["more"] else ""
+        return "%s %s%s" % (label, ", ".join(parts), more)
+    if mode == "auto-dns":
+        return "%s automatic, DNS %s" % (label, ", ".join(family["dns"]))
+    if mode == "auto":
+        return "%s automatic%s" % (label, " (DHCP)" if label == "IPv4" else "")
+    if mode == "off":
+        return "%s off" % label
+    return "%s another way" % label
+
+
+def net_connection_words(entry):
+    """the line under a saved cable or Wi-Fi connection: whether it is in use, and its address settings"""
+    parts = ["In use"] if entry["active"] else []
+    parts.append(net_family_words(entry["ipv4"], "IPv4"))
+    if entry["ipv6"]["mode"] != "auto":
+        parts.append(net_family_words(entry["ipv6"], "IPv6"))
+    return " \u00b7 ".join(parts)
+
+
+def net_device_words(device):
+    """the line under a cable device: what it has now"""
+    if device["cable"] is False:
+        return "No cable plugged in"
+    if device["connected"]:
+        parts = ["Connected", device["address"]]
+        if device["gateway"]:
+            parts.append("gateway " + device["gateway"])
+        if device["dns"]:
+            parts.append("DNS " + ", ".join(device["dns"]))
+        return " \u00b7 ".join(part for part in parts if part)
+    if device["state"].startswith("connecting"):
+        return "Connecting..."
+    return "Cable plugged in, not connected" if device["cable"] else "Not connected"
+
+
+def net_new_name(taken):
+    """-> the name that a new cable connection starts with: "Cable connection", or the first of "Cable connection 2", 3... not used yet"""
+    name, number = "Cable connection", 1
+    while name in taken:
+        number += 1
+        name = "Cable connection %d" % number
+    return name
+
+
+def net_mask_words(address):
+    """"10.0.0.5/24" -> ("10.0.0.5", "255.255.255.0"); what is no address with a network comes back as it is, with no mask"""
+    try:
+        one = ipaddress.IPv4Interface(address)
+    except ValueError:
+        return address, ""
+    return str(one.ip), str(one.netmask)
+
+
+def net_problem_words(text):
+    """what personal-os-network said when it did not do something -> the words to show: one line, without its own name in front"""
+    return re.sub(r"^personal-os-network: ", "", plain(text, 400))
+
+
 def signal_words(rssi):
     """How near a device is, from the strength of its signal (a number below zero; closer to zero is stronger)"""
     if rssi is None:
@@ -1104,6 +1229,11 @@ class Settings:
         self.bt_note = ""               # the last thing that did not work, in words
         self.bt_working = False         # the switch was used and the program has not answered yet
         self.bt_box = None
+        self.net_box = None             # the Network page: where it is drawn, what it was drawn from, what is going on, what was said last
+        self.net_result = None
+        self.net_facts = None
+        self.net_note = ""
+        self.ip_open = None             # the window of the address settings, while it is open (for the tests)
         self.bt_pair_dialog = None      # the window of a pairing that is going on (and what feeds it, for the tests)
         self.bt_pair_events = None
         self.power_timer = None         # the Power page looks at the battery again every few seconds
@@ -1837,9 +1967,12 @@ class Settings:
 
     def fill_network(self, box):
         self.clear(box)
-        self.heading(box, "Network", "Wi-Fi networks nearby. A network with a cable needs no setting up.")
+        self.heading(box, "Network", "Cable and Wi-Fi. A cable usually needs no setting up: the network gives the computer its "
+                                     "address. Set one by hand here when it needs a fixed address.")
         self.net_box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=12)
         box.pack_start(self.net_box, False, False, 0)
+        self.net_note = ""
+        self.net_result = None
         buttons = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
         for text, handler in (("Look again", lambda *_: self.load_network(True)),
                               ("Hidden network...", self.on_hidden_network),
@@ -1848,8 +1981,8 @@ class Settings:
             button.connect("clicked", handler)
             buttons.pack_start(button, False, False, 0)
         box.pack_start(buttons, False, False, 0)
-        box.pack_start(self.label("From a terminal: nmcli device wifi list, nmcli device wifi connect NAME --ask, "
-                                  "or nmtui for everything else.", "small"), False, False, 0)
+        box.pack_start(self.label("From a terminal: personal-os-network list, show, set and add-wired (the address of a cable or "
+                                  "Wi-Fi connection), nmcli device wifi list, or nmtui for everything else.", "small"), False, False, 0)
         self.load_network(False)
         if self.wifi_timer is None:
             self.wifi_timer = self.GLib.timeout_add_seconds(12, lambda: (self.load_network(False), True)[1])
@@ -1863,25 +1996,42 @@ class Settings:
             if devices[0] == 0 and any(split_terse(line)[1:2] == ["wifi"] for line in devices[1].splitlines()):
                 found = run(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
                              "--rescan", "yes" if rescan else "auto"], timeout=40)
-            return devices, radio, saved, found
+            return devices, radio, saved, found, run_out(NETWORK + ["list", "--json"], timeout=60)
         self.background(work, self.show_network)
 
     def show_network(self, result):
-        devices, radio, saved, found = result
+        self.net_result = result
+        devices, radio, saved, found, survey = result
         Gtk = self.Gtk
         box = self.net_box
         self.clear(box)
+        if self.net_note:
+            box.pack_start(self.label(self.net_note, "notice"), False, False, 0)
         if devices[0] != 0:
             box.pack_start(self.label("The network service does not answer (%s)." % devices[1][:160], "notice"), False, False, 0)
             box.show_all()
             return
+        facts = network_facts(survey[1]) if survey[0] == 0 else None
+        self.net_facts = facts
         kinds = [split_terse(line) for line in devices[1].splitlines()]
+        self.heading_small(box, "Cable (Ethernet)", "")
         card = self.card(box)
-        wired = [part for part in kinds if len(part) >= 4 and part[1] == "ethernet"]
-        for part in wired:
-            self.row(card, "Cable", "Connected" if part[2].startswith("connected") else "No cable, or no network on it",
-                     self.chip("On") if part[2].startswith("connected") else None)
+        if facts is None:
+            # the program that knows the addresses does not answer: what NetworkManager says about the cable is all there is
+            for part in [part for part in kinds if len(part) >= 4 and part[1] == "ethernet"]:
+                self.row(card, "Cable", "Connected" if part[2].startswith("connected") else "No cable, or no network on it",
+                         self.chip("On") if part[2].startswith("connected") else None)
+            self.row(card, "Addresses", "The program that sets the address of a connection does not answer, so only what the "
+                                        "network service says is shown. Advanced... still works.")
+        else:
+            self.net_cable_rows(card, facts)
+            add = Gtk.Button(label="Add wired connection...")
+            add.set_halign(Gtk.Align.START)
+            add.connect("clicked", self.on_add_wired)
+            box.pack_start(add, False, False, 0)
         wifi = [part for part in kinds if len(part) >= 4 and part[1] == "wifi"]
+        self.heading_small(box, "Wi-Fi", "")
+        card = self.card(box)
         if not wifi:
             self.row(card, "Wi-Fi", "No Wi-Fi device was found in this computer. If it has one, its driver is missing; "
                                     "a cable or a phone's USB tethering gets you online to look for it.")
@@ -1892,11 +2042,20 @@ class Settings:
         switch.set_active(enabled)
         switch.connect("state-set", self.on_wifi_switch)
         connected = [part[3] for part in wifi if part[2].startswith("connected") and part[3]]
-        self.row(card, "Wi-Fi", ("Connected to %s" % connected[0]) if connected else ("On, not connected" if enabled else "Off"), switch)
+        below = ("Connected to %s" % connected[0]) if connected else ("On, not connected" if enabled else "Off")
+        if connected and facts is not None:
+            now = [d for d in facts["devices"] if d["kind"] == "wifi" and d["connected"] and d["address"]]
+            if now:
+                below = net_device_words(now[0]).replace("Connected", below, 1)
+        self.row(card, "Wi-Fi", below, switch)
         if not enabled:
             box.show_all()
             return
         known = {split_terse(line)[0] for line in saved[1].splitlines() if split_terse(line)[1:2] == ["802-11-wireless"]}
+        saved_wifi = {}
+        for entry in (facts["connections"] if facts is not None else []):
+            if entry["kind"] == "wifi":
+                saved_wifi.setdefault(entry["name"], entry)
         networks = wifi_networks(found[1]) if found[0] == 0 else []
         card = self.card(box)
         if not networks:
@@ -1911,6 +2070,10 @@ class Settings:
             level.set_size_request(46, 8)
             level.set_valign(Gtk.Align.CENTER)
             right.pack_start(level, False, False, 0)
+            if entry["ssid"] in saved_wifi:
+                settings = Gtk.Button(label="IP settings...")
+                settings.connect("clicked", self.on_ip_settings, saved_wifi[entry["ssid"]])
+                right.pack_start(settings, False, False, 0)
             if entry["in_use"]:
                 button = Gtk.Button(label="Forget")
                 button.connect("clicked", self.on_forget, entry["ssid"])
@@ -1919,8 +2082,311 @@ class Settings:
                 button.connect("clicked", self.on_connect, entry, entry["ssid"] in known)
             right.pack_start(button, False, False, 0)
             below = "Connected" if entry["in_use"] else ("Saved" if entry["ssid"] in known else "")
+            if entry["ssid"] in saved_wifi and saved_wifi[entry["ssid"]]["ipv4"]["mode"] != "auto":
+                below = " · ".join(part for part in (below, net_family_words(saved_wifi[entry["ssid"]]["ipv4"], "IPv4")) if part)
             self.row(card, entry["ssid"], below, right)
         box.show_all()
+
+    def net_cable_rows(self, card, facts):
+        """the cable devices (what each has now), and the saved cable connections (each with its buttons)"""
+        Gtk = self.Gtk
+        devices = [device for device in facts["devices"] if device["kind"] == "wired"]
+        if not devices:
+            self.row(card, "Cable", "No cable (Ethernet) device was found in this computer. A cable adapter that is plugged into "
+                                    "a USB socket works too, when the computer has found it.")
+        for device in devices:
+            self.row(card, "Cable" if len(devices) == 1 else "Cable (%s)" % device["device"], net_device_words(device),
+                     self.chip("On") if device["connected"] else None)
+        can_connect = not devices or any(device["cable"] is not False for device in devices)
+        for entry in [entry for entry in facts["connections"] if entry["kind"] == "wired"]:
+            right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            settings = Gtk.Button(label="IP settings...")
+            settings.connect("clicked", self.on_ip_settings, entry)
+            right.pack_start(settings, False, False, 0)
+            if entry["active"]:
+                use = Gtk.Button(label="Disconnect")
+                use.connect("clicked", self.on_net_action, ["down"], entry, "Disconnecting %s..." % entry["name"])
+            else:
+                use = Gtk.Button(label="Connect")
+                use.get_style_context().add_class("suggested-action")
+                use.set_sensitive(can_connect)
+                use.connect("clicked", self.on_net_action, ["up"], entry, "Connecting %s..." % entry["name"])
+            right.pack_start(use, False, False, 0)
+            forget = Gtk.Button(label="Forget")
+            forget.connect("clicked", self.on_net_forget, entry)
+            right.pack_start(forget, False, False, 0)
+            self.row(card, entry["name"], net_connection_words(entry), right)
+
+    def net_run(self, words, working):
+        """Asks personal-os-network to do something, away from the window's own thread. The page says WORKING meanwhile,
+        and afterwards what the program said (or, when it did not work, a window says why)."""
+        self.net_note = working
+        if self.net_result is not None:
+            self.show_network(self.net_result)
+
+        def done(result):
+            status, text = result
+            self.net_note = ""
+            if status != 0:
+                self.tell("That did not work", net_problem_words(text) or "The program ended with status %d." % status, True)
+            elif text.strip():
+                self.net_note = plain(text.strip().splitlines()[-1], 200)
+            self.load_network(False)
+        self.background(lambda: run(NETWORK + words, timeout=NET_SECONDS), done)
+
+    def on_net_action(self, _button, words, entry, working):
+        self.net_run(words + [entry["id"]], working)
+
+    def on_net_forget(self, _button, entry):
+        if self.ask("Forget %s?" % entry["name"], "The computer disconnects from it, and its settings are deleted.", ok="Forget"):
+            self.net_run(["forget", entry["id"]], "Forgetting %s..." % entry["name"])
+
+    def on_ip_settings(self, _button, entry):
+        """The address settings of a saved cable or Wi-Fi connection, in a window; what was changed is saved, and used at once
+        when the connection is in use."""
+        facts = self.net_facts
+        current = None
+        if facts is not None and entry["active"] and entry["device"]:
+            current = ([device for device in facts["devices"] if device["device"] == entry["device"]] or [None])[0]
+        answer = self.ip_window("IP settings: %s" % entry["name"], entry, current=current)
+        if answer is not None:
+            self.net_run(["set", entry["id"]] + answer["options"], "Saving the settings of %s..." % entry["name"])
+
+    def on_add_wired(self, *_):
+        facts = self.net_facts
+        devices = [device for device in facts["devices"] if device["kind"] == "wired"] if facts is not None else []
+        taken = {entry["name"] for entry in facts["connections"]} if facts is not None else set()
+        answer = self.ip_window("Add a wired connection", None, devices=devices, name=net_new_name(taken))
+        if answer is not None:
+            words = ["add-wired", answer["name"]] + answer["options"] + (["--device", answer["device"]] if answer["device"] else [])
+            self.net_run(words, "Adding %s..." % answer["name"])
+
+    # ---- the window of the address settings (also the one that adds a cable connection) ----
+
+    def ip_grid(self):
+        grid = self.Gtk.Grid()
+        grid.set_row_spacing(8)
+        grid.set_column_spacing(12)
+        return grid
+
+    def ip_line(self, grid, number, text, widget, hideable=True):
+        """a line of a grid: its words and what is typed or chosen. -> [the words, the widget]. A line that can be hidden is shown
+        or hidden by the window itself (see sync in build_ip_dialog), not by show_all."""
+        words = self.label(text, "muted", wrap=False)
+        words.set_valign(self.Gtk.Align.CENTER)
+        widget.set_hexpand(True)
+        grid.attach(words, 0, number, 1, 1)
+        grid.attach(widget, 1, number, 1, 1)
+        for part in (words, widget):
+            part.set_no_show_all(hideable)
+        return [words, widget]
+
+    def ip_entry(self, text, hint):
+        entry = self.Gtk.Entry()
+        entry.set_text(text)
+        entry.set_placeholder_text(hint)
+        entry.set_width_chars(26)
+        entry.set_max_length(64)
+        entry.set_activates_default(True)
+        return entry
+
+    def build_ip_dialog(self, title, entry=None, devices=(), name="", current=None):
+        """-> the window of the address settings (not shown yet). ENTRY is the saved connection; None makes the window that adds a cable
+        connection (DEVICES are the cable devices to choose from, NAME the name it starts with). CURRENT is what the connection has
+        now, when it is in use: "Set by hand" starts from it. The parts are in dialog.ip, for what uses the window and for the tests."""
+        Gtk = self.Gtk
+        adding = entry is None
+        dialog = Gtk.Dialog(title=title, transient_for=self.window, modal=True)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        go = dialog.add_button("Add" if adding else "Save", Gtk.ResponseType.OK)
+        go.get_style_context().add_class("suggested-action")
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        area = dialog.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(16)
+        area.pack_start(self.label(title, "name"), False, False, 0)
+        parts = {"go": go, "adding": adding, "current": current}
+        if adding:
+            grid = self.ip_grid()
+            parts["name"] = self.ip_entry(name, "Name of the connection")
+            self.ip_line(grid, 0, "Name", parts["name"], hideable=False)
+            parts["device"] = Gtk.ComboBoxText()
+            parts["device"].append("", "Any cable device")
+            for device in devices:
+                parts["device"].append(device["device"], device["device"] + (" (no cable plugged in)" if device["cable"] is False else ""))
+            parts["device"].set_active_id("")
+            self.ip_line(grid, 1, "For", parts["device"], hideable=False)
+            area.pack_start(grid, False, False, 0)
+        # IPv4
+        v4 = {"mode": "auto", "address": "", "gateway": "", "dns": [], "more": 0} if adding else entry["ipv4"]
+        v6 = {"mode": "auto", "address": "", "gateway": "", "dns": [], "more": 0} if adding else entry["ipv6"]
+        area.pack_start(self.label("IPv4", "name"), False, False, 0)
+        grid = self.ip_grid()
+        parts["mode4"] = Gtk.ComboBoxText()
+        for key, words in NET_MODES4:
+            parts["mode4"].append(key, words)
+        locked4 = v4["mode"] == "other" or v4["more"] > 0
+        if v4["mode"] == "other":
+            parts["mode4"].append("other", NET_OTHER_WAY)
+        parts["mode4"].set_active_id(v4["mode"])
+        parts["mode4"].set_hexpand(True)
+        grid.attach(self.label("Address", "muted", wrap=False), 0, 0, 1, 1)
+        grid.attach(parts["mode4"], 1, 0, 1, 1)
+        address, mask = net_mask_words(v4["address"]) if v4["mode"] == "manual" else ("", "")
+        parts["address4"] = self.ip_entry(address, "192.168.1.10")
+        parts["mask4"] = self.ip_entry(mask, "255.255.255.0")
+        parts["gateway4"] = self.ip_entry(v4["gateway"] if v4["mode"] == "manual" else "", "192.168.1.1")
+        parts["rows4"] = {"address": self.ip_line(grid, 1, "IP address", parts["address4"]),
+                          "mask": self.ip_line(grid, 2, "Subnet mask", parts["mask4"]),
+                          "gateway": self.ip_line(grid, 3, "Gateway (router)", parts["gateway4"])}
+        parts["dns4"], parts["dns4_rows"] = [], []
+        for number, words in enumerate(("Preferred DNS server", "Alternate DNS server", "Another DNS server")[:max(2, min(len(v4["dns"]), NET_DNS_ROWS))]):
+            parts["dns4"].append(self.ip_entry(v4["dns"][number] if number < len(v4["dns"]) and v4["mode"] != "auto" else "", "1.1.1.1"))
+            parts["dns4_rows"] += self.ip_line(grid, 4 + number, words, parts["dns4"][-1])
+        area.pack_start(grid, False, False, 0)
+        parts["note4"] = self.label("This connection gets its IPv4 address in another way, or has more than one address. "
+                                    "Change that with Advanced... on the Network page.", "small")
+        parts["note4"].set_no_show_all(True)
+        area.pack_start(parts["note4"], False, False, 0)
+        parts["locked4"] = locked4
+        parts["initial4"] = self.ip_values4(parts)
+        # IPv6, folded away unless it is not the usual
+        expander = Gtk.Expander(label="IPv6")
+        expander.set_expanded(not adding and v6["mode"] != "auto")
+        inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        expander.add(inside)
+        grid = self.ip_grid()
+        parts["mode6"] = Gtk.ComboBoxText()
+        for key, words in NET_MODES6:
+            parts["mode6"].append(key, words)
+        locked6 = v6["mode"] == "other" or v6["more"] > 0
+        if v6["mode"] == "other":
+            parts["mode6"].append("other", NET_OTHER_WAY)
+        parts["mode6"].set_active_id(v6["mode"])
+        parts["mode6"].set_hexpand(True)
+        grid.attach(self.label("Address", "muted", wrap=False), 0, 0, 1, 1)
+        grid.attach(parts["mode6"], 1, 0, 1, 1)
+        parts["address6"] = self.ip_entry(v6["address"] if v6["mode"] == "manual" else "", "2001:db8::10/64")
+        parts["gateway6"] = self.ip_entry(v6["gateway"] if v6["mode"] == "manual" else "", "fe80::1")
+        parts["rows6"] = {"address": self.ip_line(grid, 1, "IPv6 address with its prefix", parts["address6"]),
+                          "gateway": self.ip_line(grid, 2, "Gateway (router)", parts["gateway6"])}
+        parts["dns6"], parts["dns6_rows"] = [], []
+        for number, words in enumerate(("Preferred DNS server", "Alternate DNS server", "Another DNS server")[:max(2, min(len(v6["dns"]), NET_DNS_ROWS))]):
+            parts["dns6"].append(self.ip_entry(v6["dns"][number] if number < len(v6["dns"]) and v6["mode"] == "manual" else "", "2606:4700:4700::1111"))
+            parts["dns6_rows"] += self.ip_line(grid, 3 + number, words, parts["dns6"][-1])
+        inside.pack_start(grid, False, False, 0)
+        parts["note6"] = self.label("This connection gets its IPv6 address in another way, or has more than one address. "
+                                    "Change that with Advanced... on the Network page.", "small")
+        parts["note6"].set_no_show_all(True)
+        inside.pack_start(parts["note6"], False, False, 0)
+        area.pack_start(expander, False, False, 0)
+        parts["expander6"] = expander
+        parts["locked6"] = locked6
+        parts["initial6"] = self.ip_values6(parts)
+        parts["problem"] = self.label("", "notice")
+        parts["problem"].set_no_show_all(True)
+        area.pack_start(parts["problem"], False, False, 0)
+        if not adding:
+            area.pack_start(self.label("If the connection is in use, it starts again with the new settings.", "small"), False, False, 0)
+        dialog.ip = parts
+
+        def sync(*_ignored):
+            mode = parts["mode4"].get_active_id()
+            if mode == "manual" and not parts["locked4"] and parts["current"] is not None and not any(
+                    entry_.get_text().strip() for entry_ in [parts["address4"], parts["mask4"], parts["gateway4"]] + parts["dns4"]):
+                now = parts["current"]
+                address_, mask_ = net_mask_words(now["address"])
+                parts["address4"].set_text(address_)
+                parts["mask4"].set_text(mask_)
+                parts["gateway4"].set_text(now["gateway"])
+                for number, entry_ in enumerate(parts["dns4"]):
+                    entry_.set_text(now["dns"][number] if number < len(now["dns"]) else "")
+            for key, widgets in parts["rows4"].items():
+                for widget in widgets:
+                    widget.set_visible(mode == "manual")
+            for widget in parts["dns4_rows"]:
+                widget.set_visible(mode in ("manual", "auto-dns"))
+            parts["note4"].set_visible(parts["locked4"])
+            for widget in [parts["mode4"], parts["address4"], parts["mask4"], parts["gateway4"]] + parts["dns4"]:
+                widget.set_sensitive(not parts["locked4"])
+            mode6 = parts["mode6"].get_active_id()
+            for widgets in parts["rows6"].values():
+                for widget in widgets:
+                    widget.set_visible(mode6 == "manual")
+            for widget in parts["dns6_rows"]:
+                widget.set_visible(mode6 == "manual")
+            parts["note6"].set_visible(parts["locked6"])
+            for widget in [parts["mode6"], parts["address6"], parts["gateway6"]] + parts["dns6"]:
+                widget.set_sensitive(not parts["locked6"])
+            go.set_sensitive(adding or not (parts["locked4"] and parts["locked6"]))
+        parts["sync"] = sync
+        parts["mode4"].connect("changed", sync)
+        parts["mode6"].connect("changed", sync)
+        sync()
+        return dialog
+
+    def ip_values4(self, parts):
+        """what is in the IPv4 part of the window -> (way, address, mask, gateway, DNS servers), with no spaces around"""
+        return (parts["mode4"].get_active_id(), parts["address4"].get_text().strip(), parts["mask4"].get_text().strip(),
+                parts["gateway4"].get_text().strip(), tuple(text for text in (e.get_text().strip() for e in parts["dns4"]) if text))
+
+    def ip_values6(self, parts):
+        return (parts["mode6"].get_active_id(), parts["address6"].get_text().strip(), parts["gateway6"].get_text().strip(),
+                tuple(text for text in (e.get_text().strip() for e in parts["dns6"]) if text))
+
+    def ip_options(self, dialog):
+        """-> the options of personal-os-network for what was changed in the window: only a family (IPv4 or IPv6) that was
+        changed is named, so that what is not touched stays as it is. Nothing is looked at here: the program does that."""
+        parts = dialog.ip
+        options = []
+        values = self.ip_values4(parts)
+        if not parts["locked4"] and values != parts["initial4"]:
+            way, address, mask, gateway, dns = values
+            options += ["--ipv4", way]
+            if way == "manual":
+                options += ["--address", address]
+                options += ["--mask", mask] if mask else []
+                options += ["--gateway", gateway] if gateway else []
+            if way in ("manual", "auto-dns") and dns:
+                options += ["--dns", ",".join(dns)]
+        values = self.ip_values6(parts)
+        if not parts["locked6"] and values != parts["initial6"]:
+            way, address, gateway, dns = values
+            options += ["--ipv6", way]
+            if way == "manual":
+                options += ["--address6", address]
+                options += ["--gateway6", gateway] if gateway else []
+                options += ["--dns6", ",".join(dns)] if dns else []
+        return options
+
+    def ip_window(self, title, entry=None, devices=(), name="", current=None):
+        """Asks for the address settings of a connection, or for a new cable connection (ENTRY None). The program looks at the
+        answer before the window closes: what it finds wrong is said in the window, which stays open for the person to put right.
+        -> {"options", "name", "device"}, or None when the window was cancelled, or when nothing was changed in a connection."""
+        Gtk = self.Gtk
+        dialog = self.build_ip_dialog(title, entry, devices, name, current)
+        self.ip_open = dialog
+        dialog.show_all()
+        parts = dialog.ip
+        parts["sync"]()
+        try:
+            while True:
+                if dialog.run() != Gtk.ResponseType.OK:
+                    return None
+                options = self.ip_options(dialog)
+                new_name = parts["name"].get_text().strip() if parts["adding"] else None
+                device = (parts["device"].get_active_id() or "") if parts["adding"] else ""
+                if not options and not parts["adding"]:
+                    return None
+                look = options + (["--name", new_name] if parts["adding"] else []) + (["--device", device] if device else [])
+                status, text = run(NETWORK + ["check"] + look, timeout=40)
+                if status == 0:
+                    return {"options": options, "name": new_name, "device": device}
+                parts["problem"].set_text(net_problem_words(text) or "That is not right.")
+                parts["problem"].set_visible(True)
+        finally:
+            self.ip_open = None
+            dialog.destroy()
 
     def on_wifi_switch(self, _switch, state):
         self.background(lambda: run(["nmcli", "radio", "wifi", "on" if state else "off"]),

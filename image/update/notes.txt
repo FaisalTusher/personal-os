@@ -1,3 +1,15 @@
+- New: Settings -> Network shows the cable (Ethernet) as well as Wi-Fi: the
+  device with its address, the router and the DNS servers, and the saved
+  connections with the way each one gets its address. "IP settings..." on a
+  cable or Wi-Fi connection lets you choose: the address from the network
+  (the usual way), from the network with DNS servers of your own, or all by
+  hand (address, mask, router, DNS servers; the same for IPv6, or IPv6 off).
+  What you type is looked at before anything is changed: a router that is not
+  in the network of the address, or a number above 255, is refused and the
+  reason is said; nothing changes. "Add wired connection..." saves a new cable
+  connection (for one device or for any), and Connect, Disconnect and Forget
+  work for every saved connection. From a terminal: personal-os-network list,
+  show, set and add-wired.
 - Changed: the battery picture in the taskbar now follows the charge in steps
   of ten per cent. At 100% it is fully green; with every ten per cent less the
   green part is a little shorter and a little less green; at 20% and below it

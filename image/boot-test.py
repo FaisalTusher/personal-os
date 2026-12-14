@@ -1067,6 +1067,59 @@ shot apps-8-switch-clicked
 echo "PERSONAL-OS-KEY ret"
 sleep 3
 pkill -f bin/personal-os-settings
+# The address of a cable connection, the way the Network page of Settings sets it (personal-os-network is the program behind it),
+# on the real network service (NetworkManager) and the real cable of this virtual PC: the virtual network gives it an address,
+# a router and a name server. The connection is put in by hand with those same numbers (so that the network goes on working),
+# read back from the system itself, given back to the network, and a gateway outside the network is turned away before anything
+# is changed; IPv6 is switched off and on again, and a new cable connection is saved and taken away.
+echo "--- the address of a cable connection, through the network program"
+nmget() { nmcli -g "$1" connection show uuid "$NETID" 2>&1 | tr '\n' ' ' | sed 's/ *$//; s/^--$//'; }
+asuser timeout 90 personal-os-network list --json >/tmp/net-list.json 2>/tmp/net-list.err
+echo "the network program lists: exit status $?; $(head -c 160 /tmp/net-list.err | tr '\n' ' ')"
+NETIN=$(python3 -c 'import json
+try:
+    data = json.load(open("/tmp/net-list.json"))
+    use = [c for c in data["connections"] if c["kind"] == "wired" and c["active"]]
+    print("%s %s" % (use[0]["id"], use[0]["device"]) if use else "")
+except Exception as error:
+    print("")' 2>/dev/null)
+NETID=${NETIN%% *}
+NETDEV=${NETIN#* }
+[ -n "$NETID" ] || NETDEV=
+echo "the cable connection in use: $(nmcli -g connection.id connection show uuid "$NETID" 2>&1 | head -n 1 | cut -c 1-60) on ${NETDEV:-none}"
+NETADDR=$(ip -4 -o addr show dev "${NETDEV:-none}" scope global 2>/dev/null | awk '{print $4; exit}')
+NETGW=$(ip -4 route show default dev "${NETDEV:-none}" 2>/dev/null | awk '{print $3; exit}')
+NETDNS=$(nmcli -g IP4.DNS device show "${NETDEV:-none}" 2>/dev/null | tr '|' '\n' | head -n 1)
+echo "the network now: address ${NETADDR:-none}, gateway ${NETGW:-none}, name server ${NETDNS:-none}"
+echo "as the system keeps it before: method $(nmget ipv4.method), address '$(nmget ipv4.addresses)', gateway '$(nmget ipv4.gateway)', dns '$(nmget ipv4.dns)'"
+if [ -n "$NETID" ] && [ -n "$NETADDR" ] && [ -n "$NETGW" ] && [ -n "$NETDNS" ]; then
+  asuser timeout 120 personal-os-network set "$NETID" --ipv4 manual --address "$NETADDR" --gateway "$NETGW" --dns "$NETDNS" >/tmp/net-set.out 2>&1
+  echo "set by hand: exit status $?; says: $(tail -n 1 /tmp/net-set.out | cut -c 1-100)"
+  i=0
+  while [ "$i" -lt 30 ] && ! ip -4 -o addr show dev "$NETDEV" 2>/dev/null | grep -q "inet $NETADDR "; do sleep 1; i=$((i + 1)); done
+  echo "set by hand, as the system keeps it: method $(nmget ipv4.method), address '$(nmget ipv4.addresses)', gateway '$(nmget ipv4.gateway)', dns '$(nmget ipv4.dns)'"
+  echo "set by hand, as the computer has it: address $(ip -4 -o addr show dev "$NETDEV" scope global | awk '{print $4; exit}'), gateway $(ip -4 route show default dev "$NETDEV" | awk '{print $3; exit}'), name server $(nmcli -g IP4.DNS device show "$NETDEV" 2>/dev/null | tr '|' '\n' | head -n 1)"
+  echo "set by hand, the network works (said, not judged): a name is found: $(getent ahosts deb.debian.org >/dev/null 2>&1 && echo yes || echo no); a web site is reached: $(timeout 60 wget -q -T 20 -t 1 -O /dev/null https://deb.debian.org/debian/dists/trixie/InRelease >/dev/null 2>&1 && echo yes || echo no)"
+  asuser timeout 120 personal-os-network set "$NETID" --ipv4 auto >/tmp/net-auto.out 2>&1
+  echo "given back to the network: exit status $?; says: $(tail -n 1 /tmp/net-auto.out | cut -c 1-100)"
+  i=0
+  while [ "$i" -lt 40 ] && ! ip -4 -o addr show dev "$NETDEV" scope global 2>/dev/null | grep -q dynamic; do sleep 1; i=$((i + 1)); done
+  echo "given back, as the system keeps it: method $(nmget ipv4.method), address '$(nmget ipv4.addresses)', gateway '$(nmget ipv4.gateway)', dns '$(nmget ipv4.dns)'"
+  echo "given back, as the computer has it: address $(ip -4 -o addr show dev "$NETDEV" scope global | awk '{print $4; exit}'), from the network: $(ip -4 -o addr show dev "$NETDEV" scope global | grep -q dynamic && echo yes || echo no)"
+  asuser timeout 60 personal-os-network set "$NETID" --ipv4 manual --address "$NETADDR" --gateway 203.0.113.1 >/tmp/net-bad.out 2>&1
+  echo "a gateway outside the network: exit status $?; says: $(head -n 1 /tmp/net-bad.out | cut -c 1-120); the connection is still: method $(nmget ipv4.method)"
+  asuser timeout 60 personal-os-network set "$NETID" --ipv6 off --no-apply >/tmp/net-v6.out 2>&1
+  echo "IPv6 off, saved only: exit status $?; as the system keeps it: $(nmget ipv6.method)"
+  asuser timeout 60 personal-os-network set "$NETID" --ipv6 auto --no-apply >/tmp/net-v6.out 2>&1
+  echo "IPv6 from the network again, saved only: exit status $?; as the system keeps it: $(nmget ipv6.method)"
+  asuser timeout 60 personal-os-network add-wired "Test cable" --ipv4 manual --address 192.168.50.5/24 --gateway 192.168.50.1 --dns 192.168.50.1 --no-apply >/tmp/net-add.out 2>&1
+  echo "a new cable connection, saved only: exit status $?; says: $(tail -n 1 /tmp/net-add.out | cut -c 1-100)"
+  echo "the new one, as the system keeps it: type $(nmcli -g connection.type connection show "Test cable" 2>&1 | head -n 1), method $(nmcli -g ipv4.method connection show "Test cable" 2>&1 | head -n 1), address '$(nmcli -g ipv4.addresses connection show "Test cable" 2>&1 | head -n 1)', gateway '$(nmcli -g ipv4.gateway connection show "Test cable" 2>&1 | head -n 1)', dns '$(nmcli -g ipv4.dns connection show "Test cable" 2>&1 | head -n 1)'"
+  asuser timeout 60 personal-os-network forget "Test cable" >/tmp/net-forget.out 2>&1
+  echo "taken away again: exit status $?; connections with that name left: $(nmcli -g NAME connection show 2>/dev/null | grep -c '^Test cable$')"
+else
+  echo "the address was not tried: there is no cable connection in use, or it has no address, router or name server"
+fi
 # Wi-Fi. A virtual PC has none, so the kernel's own test driver makes two
 # radios that hear each other. One becomes a network with a password (run by
 # hand here, outside the system's network service, like somebody else's
@@ -3022,6 +3075,68 @@ def judge_browser(report):
     return problems
 
 
+def judge_network(report):
+    """-> what is wrong with the address of a cable connection, tried on the real network service (NetworkManager): the program
+    lists the connections; the address put in by hand (the numbers the network gave) is what the system keeps and what the
+    computer has; given back to the network it is dynamic again and nothing of the numbers is left; a gateway outside the
+    network is turned away and nothing is changed; IPv6 is switched off and on; a new cable connection is saved and taken away"""
+    problems = []
+    lines = report.splitlines()
+
+    def line_of(start):
+        return next((line for line in lines if line.startswith(start)), "")
+
+    if "the address was not tried:" in report:
+        return ["the address of a cable connection could not be tried: there is no cable connection in use, or it has no address, "
+                "router or name server"]
+    listed = line_of("the network program lists:")
+    if not listed.startswith("the network program lists: exit status 0;"):
+        problems.append("the network program does not list the connections (%s)" % (listed or "no line"))
+    use = line_of("the cable connection in use:")
+    if not re.match(r"the cable connection in use: .+ on (?!none$)\S+$", use):
+        problems.append("the network program finds no cable connection in use (%s)" % (use or "no line"))
+    now = re.match(r"the network now: address (\S+), gateway (\S+), name server (\S+)$", line_of("the network now:"))
+    if not now:
+        problems.append("the address, router and name server of the cable connection are not known (%s)" % (line_of("the network now:") or "no line"))
+        return problems
+    address, gateway, server = now.groups()
+    if not line_of("set by hand: exit status 0;"):
+        problems.append("the address could not be set by hand (%s)" % (line_of("set by hand:") or "no line"))
+    kept = "set by hand, as the system keeps it: method manual, address '%s', gateway '%s', dns '%s'" % (address, gateway, server)
+    if line_of("set by hand, as the system keeps it:") != kept:
+        problems.append("the system does not keep the address that was set by hand (%s)"
+                        % (line_of("set by hand, as the system keeps it:") or "no line"))
+    has = "set by hand, as the computer has it: address %s, gateway %s, name server %s" % (address, gateway, server)
+    if line_of("set by hand, as the computer has it:") != has:
+        problems.append("the computer does not have the address that was set by hand (%s)"
+                        % (line_of("set by hand, as the computer has it:") or "no line"))
+    if not line_of("given back to the network: exit status 0;"):
+        problems.append("the connection could not be given back to the network (%s)" % (line_of("given back to the network:") or "no line"))
+    if line_of("given back, as the system keeps it:") != "given back, as the system keeps it: method auto, address '', gateway '', dns ''":
+        problems.append("after it was given back to the network the system still keeps an address, a gateway or name servers (%s)"
+                        % (line_of("given back, as the system keeps it:") or "no line"))
+    if not re.match(r"given back, as the computer has it: address \S+, from the network: yes$", line_of("given back, as the computer has it:")):
+        problems.append("after it was given back the computer does not get its address from the network (%s)"
+                        % (line_of("given back, as the computer has it:") or "no line"))
+    if not re.match(r"a gateway outside the network: exit status 2; says: .+; the connection is still: method auto$",
+                    line_of("a gateway outside the network:")):
+        problems.append("a gateway outside the network was not turned away, or the connection was changed by it (%s)"
+                        % (line_of("a gateway outside the network:") or "no line"))
+    if line_of("IPv6 off, saved only:") != "IPv6 off, saved only: exit status 0; as the system keeps it: disabled":
+        problems.append("IPv6 could not be switched off (%s)" % (line_of("IPv6 off, saved only:") or "no line"))
+    if line_of("IPv6 from the network again, saved only:") != "IPv6 from the network again, saved only: exit status 0; as the system keeps it: auto":
+        problems.append("IPv6 could not be given back to the network (%s)" % (line_of("IPv6 from the network again, saved only:") or "no line"))
+    if not line_of("a new cable connection, saved only: exit status 0;"):
+        problems.append("a new cable connection could not be saved (%s)" % (line_of("a new cable connection, saved only:") or "no line"))
+    new = ("the new one, as the system keeps it: type 802-3-ethernet, method manual, address '192.168.50.5/24', "
+           "gateway '192.168.50.1', dns '192.168.50.1'")
+    if line_of("the new one, as the system keeps it:") != new:
+        problems.append("the new cable connection is not kept as it was given (%s)" % (line_of("the new one, as the system keeps it:") or "no line"))
+    if line_of("taken away again:") != "taken away again: exit status 0; connections with that name left: 0":
+        problems.append("the new cable connection was not taken away (%s)" % (line_of("taken away again:") or "no line"))
+    return problems
+
+
 def judge_look(report):
     """-> what is wrong in the part of a report that changes the look of the running desktop"""
     problems = []
@@ -3698,7 +3813,7 @@ def judge_apps(report, finished):
     elif line_of("password files left behind:").split(":")[-1].strip() != "0":
         problems.append("the Wi-Fi password was left behind in a file")
     # the look is changed, taken in another form and given back in this part of the checks (on the installed system)
-    return problems + judge_look(report) + judge_clock(report)
+    return problems + judge_look(report) + judge_clock(report) + judge_network(report)
 
 
 def apps_test(machine, slow):

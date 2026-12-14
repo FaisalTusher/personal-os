@@ -10,7 +10,7 @@ stop() {
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
          personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface \
-         personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery personal-os-bluetooth \
+         personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery personal-os-bluetooth personal-os-network \
          personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
@@ -45,6 +45,7 @@ python3 -I /usr/local/bin/personal-os-usb-write --help >/dev/null || stop "the p
 python3 /usr/local/bin/personal-os-brightness --help >/dev/null || stop "the program that sets the brightness does not run."
 python3 /usr/local/bin/personal-os-battery --help >/dev/null || stop "the program that tells what the battery does does not run."
 python3 /usr/local/bin/personal-os-bluetooth --help >/dev/null || stop "the program that runs Bluetooth does not run."
+python3 /usr/local/bin/personal-os-network --help >/dev/null || stop "the program that sets the addresses of the network does not run."
 python3 /usr/local/bin/personal-os-pc-menu --help >/dev/null || stop "the program that puts the PC programs in the Start menu does not run."
 python3 /usr/local/bin/personal-os-rail-poke --help >/dev/null || stop "the program that tells the taskbar to look again does not run."
 python3 /usr/local/bin/personal-os-pc-drive --help >/dev/null || stop "the program that stops the PC programs in the .exe drive does not run."
@@ -66,6 +67,12 @@ rm -rf "${_order:?}"
 _bluetooth=$(python3 /usr/local/bin/personal-os-bluetooth status --json 2>/dev/null || true)
 case $_bluetooth in
   *'"reason": "not-installed"'*) stop "the Bluetooth service (package bluez) is not where the Bluetooth program looks for it." ;;
+esac
+# ... and the network program finds nmcli (the network service does not run while the image is made, so "not running" is the answer
+# that is right here; "not installed" would leave the Network page without its addresses on every computer).
+_network=$(python3 /usr/local/bin/personal-os-network list 2>&1 || true)
+case $_network in
+  *'is not installed'*) stop "the network program (nmcli, of the package network-manager) is not where the network program looks for it." ;;
 esac
 # ... and the pictures it names: a state of the battery with no picture would leave the rail's button empty.
 for f in battery battery-full mouse bluetooth headphones keyboard phone; do

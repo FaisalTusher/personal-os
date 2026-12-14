@@ -1200,6 +1200,17 @@ MADEUP
     printf 'FAIL settings-gui-bluetooth\n%s\n' "$gui_bad"
   fi
   check settings-gui-bluetooth-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 110 ] && echo yes || echo no)"
+  # ---- 7l. Settings: the Network page (the real personal-os-network, on a made-up nmcli: fake-nmcli.py keeps its state in a file) ----
+  mkdir -p "$G/network"
+  gui=$(PERSONAL_OS_SHARE="$INC/usr/share/personal-os" XDG_CONFIG_HOME="$G/cfg" \
+    timeout 420 xvfb-run -a -s "-screen 0 1280x1000x24" "$GUIPY" -B "$HERE/network-gui-test.py" "$BIN/personal-os-settings" "$BIN/personal-os-network" "$G/network" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
+  gui_bad=$(printf '%s\n' "$gui" | grep -v '^ok ' | head -n 30)
+  if [ -n "$gui_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL settings-gui-network\n%s\n' "$gui_bad"
+  fi
+  check settings-gui-network-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 190 ] && echo yes || echo no)"
   # The login screen's password box and a key that is held down (or seems to be): one letter for each tap
   gui=$(timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/greeter-gui-test.py" "$BIN/personal-os-greeter" 2>&1)
   PASS=$((PASS + $(printf '%s\n' "$gui" | grep -c '^ok ')))
@@ -2251,6 +2262,25 @@ check bluetooth-pictures-are-shipped "" "$(for f in bluetooth mouse headphones k
 check bluetooth-is-in-the-image-list 2 "$(grep -cx -e 'bluez' -e 'libspa-0.2-bluetooth' "$REPO/image/config/package-lists/personal-os.list.chroot")"
 check bluetooth-page-comes-after-network yes "$(grep -q '("network", "Network", "net-wifi"), ("bluetooth", "Bluetooth", "bluetooth")' "$BIN/personal-os-settings" && echo yes || echo no)"
 
+# ---- 8f5. Network: personal-os-network (cable and Wi-Fi connections: the address by hand or from the router) ------------------
+# (a made-up nmcli, fake-nmcli.py, that keeps the connections in a file and refuses what the real one refuses; the checks are in
+# network-test.py, which needs Python only)
+network_out=$(timeout 420 "$PY" -B "$HERE/network-test.py" "$BIN/personal-os-network" 2>&1)
+PASS=$((PASS + $(printf '%s\n' "$network_out" | grep -c '^ok ')))
+network_bad=$(printf '%s\n' "$network_out" | grep -v '^ok ' | head -n 40)
+if [ -n "$network_bad" ]; then
+  FAIL=$((FAIL + 1))
+  printf 'FAIL network-program\n%s\n' "$network_bad"
+fi
+check network-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$network_out" | grep -c '^ok ')" -ge 400 ] && echo yes || echo no)"
+check network-program-is-shipped yes "$([ -x "$BIN/personal-os-network" ] && echo yes || echo no)"
+check network-program-is-only-ascii "" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' "$BIN/personal-os-network" | head -n 3)"
+check network-program-runs-as-the-user "" "$(grep -n -E 'pkexec|sudo|setuid|seteuid|shell=True|os\.system|eval\(|exec\(' "$BIN/personal-os-network" | head -n 3)"
+check network-program-starts-one-program-only 1 "$(grep -c 'subprocess\.run(\["nmcli"\] + list(arguments)' "$BIN/personal-os-network")"
+check network-program-starts-it-in-english 1 "$(grep -c 'LC_ALL="C", LANG="C", LANGUAGE="C"' "$BIN/personal-os-network")"
+check network-page-asks-the-program 1 "$(grep -c '^NETWORK = shlex.split(os.environ.get("PERSONAL_OS_NETWORK", "personal-os-network")) ' "$BIN/personal-os-settings")"
+check network-page-never-runs-nmcli-for-the-addresses "" "$(grep -n -E 'nmcli.*(ipv4|ipv6)\.' "$BIN/personal-os-settings" | head -n 3)"
+
 # ---- 8g. the mouse pointers: a set of Personal OS's own, which is the system's own ------------------
 # (cursor-check.py reads every file the way the pointer library of the system does, and counts its own checks)
 CURSORS=$INC/usr/share/icons/PersonalOS
@@ -2394,12 +2424,12 @@ if command -v shellcheck >/dev/null 2>&1; then
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys
-for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
+for name in sys.argv[1:]: ast.parse(open(name).read())' "$BIN/personal-os-greeter" "$BIN/personal-os-settings" "$BIN/personal-os-tasks" "$BIN/personal-os-look" "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$BIN/personal-os-network" "$REPO/image/update/skel-stock.py" "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" "$HERE/look-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/network-test.py" "$HERE/network-gui-test.py" "$HERE/fake-nmcli.py" "$HERE/pointer-gui-test.py" "$HERE/single-gui-test.py" "$HERE/wallpaper-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$REPO/desktop/tools/make-wallpapers.py" 2>&1 | tail -n 1)"
 if python3 -m pyflakes --version >/dev/null 2>&1; then
   check pyflakes-greeter "" "$(python3 -m pyflakes "$BIN/personal-os-greeter" "$HERE/greeter-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-usb "" "$(python3 -m pyflakes "$BIN/personal-os-usb" "$REPO/launcher/bin/personal-os-usb-write" "$REPO/launcher/bin/personal-os-pc-menu" "$REPO/launcher/tests/pc-menu-test.py" "$REPO/launcher/bin/personal-os-pc-drive" "$REPO/launcher/tests/pc-drive-test.py" "$REPO/launcher/bin/personal-os-pc-serve" "$REPO/launcher/tests/pc-serve-test.py" "$REPO/launcher/tests/pc-join-test.py" "$REPO/launcher/bin/personal-os-pc-check" "$REPO/launcher/tests/pc-check-test.py" "$HERE/usb-gui-test.py" "$HERE/installed-gui-test.py" 2>&1 | head -n 6)"
   check pyflakes-look "" "$(python3 -m pyflakes "$BIN/personal-os-look" "$REPO/image/update/skel-stock.py" "$HERE/look-test.py" "$HERE/layout-probe.py" "$HERE/layout-probe-test.py" 2>&1 | head -n 6)"
-  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
+  check pyflakes-screen "" "$(python3 -m pyflakes "$BIN/personal-os-screen" "$BIN/personal-os-brightness" "$BIN/personal-os-battery" "$BIN/personal-os-rail-poke" "$HERE/rail-poke-test.py" "$BIN/personal-os-bluetooth" "$BIN/personal-os-network" "$HERE/bluetooth-test.py" "$HERE/bluetooth-gui-test.py" "$HERE/fake-bluez.py" "$HERE/network-test.py" "$HERE/network-gui-test.py" "$HERE/fake-nmcli.py" "$HERE/screen-test.py" "$HERE/screen-gui-test.py" "$HERE/brightness-test.py" "$HERE/battery-test.py" "$HERE/battery-gui-test.py" "$HERE/single-gui-test.py" "$HERE/memory-test.py" "$HERE/tasks-gui-test.py" "$BIN/personal-os-tasks" 2>&1 | head -n 6)"
   check pyflakes-cursors "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-cursors.py" "$HERE/cursor-check.py" "$HERE/mime-names-check.py" 2>&1 | head -n 6)"
   check pyflakes-wallpapers "" "$(python3 -m pyflakes "$REPO/desktop/tools/make-wallpapers.py" "$HERE/wallpaper-gui-test.py" "$HERE/pointer-gui-test.py" "$HERE/look-gui-test.py" "$HERE/clockface-test.py" "$HERE/clock-gui-test.py" 2>&1 | head -n 6)"
 fi
