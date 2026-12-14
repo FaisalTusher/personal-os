@@ -118,6 +118,7 @@ GUID_KEY = re.compile(r"\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}
 MSI_COMMAND = re.compile(r'\s*"?(?:[^"\s]*[\\/])?msiexec(?:\.exe)?"?(?:\s|$)', re.IGNORECASE)
 INSTALLER_PARTS = ("software", "microsoft", "windows", "currentversion", "installer")    # where the installer service keeps its record
 MSI_SID = re.compile(r"s-1-5-[0-9]+(?:-[0-9]+)*")
+MSI_CODE = re.compile(r"[0-9a-f]{32}")                  # a code GUID as the installer service files it (in small letters)
 MSI_KINDS = ("products", "features")
 MAX_MSI_PATHS = 5000               # file names of a package's record that "remove" looks at
 MAX_REMOVE_ENTRIES = 200000        # files and folders that "remove" takes away at most
@@ -1160,17 +1161,22 @@ def squash_guid(guid):
 def msi_section_mode(header, wanted):
     """-> what is to be done with the section HEADER (the text between its square brackets) of a registry file to take the
     installer service's record of the product WANTED (its code as squash_guid writes it, in small letters) away: "section" (the
-    section is the record of the product, or below it), "values" (a list of the files of packages: the lines named for the product
-    go) or None"""
+    section is the record of the product, or below it), "values" (a list of the files of packages, or of the products of an upgrade
+    code: the lines named for the product go) or None"""
     parts = [unescape_registry(part).lower() for part in header.split("\\\\")]
     count = len(parts)
     if parts[:3] in (["software", "classes", "installer"], ["software", "microsoft", "installer"]):
-        return "section" if count >= 5 and parts[3] in MSI_KINDS and parts[4] == wanted else None
+        if count >= 5 and parts[3] in MSI_KINDS and parts[4] == wanted:
+            return "section"
+        # the products of one upgrade code are a list of values named for them
+        return "values" if count == 5 and parts[3] == "upgradecodes" and MSI_CODE.fullmatch(parts[4]) else None
+    if tuple(parts[:5]) == INSTALLER_PARTS and count == 7 and parts[5] == "upgradecodes" and MSI_CODE.fullmatch(parts[6]):
+        return "values"
     if tuple(parts[:5]) == INSTALLER_PARTS and count >= 9 and MSI_SID.fullmatch(parts[6]):
         if parts[5] == "userdata":
             if parts[7] == "products" and parts[8] == wanted:
                 return "section"
-            if parts[7] == "components" and count == 9 and len(parts[8]) == 32:
+            if parts[7] == "components" and count == 9 and MSI_CODE.fullmatch(parts[8]):
                 return "values"
         if parts[5] == "managed" and count >= 10 and parts[7] == "installer" and parts[8] in MSI_KINDS and parts[9] == wanted:
             return "section"
@@ -1204,10 +1210,14 @@ def msi_component_paths(data, wanted):
 
 def drop_msi_registration(data, wanted):
     """-> (DATA without the installer service's record of the product WANTED, how many sections went, how many lines of the lists
-    of files went). The rest is the same bytes as before: a section ends at the blank line after it, which goes with it."""
+    of files and of upgrade codes went). The rest is the same bytes as before: a section ends at the blank line after it, which goes
+    with it. A list that lost lines and has none left goes too (the installer service itself takes such a key away), and counts as
+    a section."""
     lines = data.split(b"\n")
     out = []
     mode = None
+    header_at = None        # where in OUT the list of values that is being read begins
+    emptied = []            # where in OUT the lists begin that lost a line
     sections = values = 0
     last = len(lines) - 1
     for number, raw in enumerate(lines):
@@ -1228,14 +1238,27 @@ def drop_msi_registration(data, wanted):
             if mode == "section":
                 sections += 1
                 continue
+            header_at = len(out)
         elif mode == "section":
             continue
         elif mode == "values" and text[0] == '"' and len(text) <= MAX_REGISTRY_LINE:
             match = REG_VALUE.fullmatch(text)
             if match and unescape_registry(match.group(1)).lower() == wanted:
                 values += 1
+                if not emptied or emptied[-1] != header_at:
+                    emptied.append(header_at)
                 continue
         out.append(raw)
+    for at in reversed(emptied):
+        end = at + 1
+        while end < len(out) and out[end].decode("utf-8", "replace").rstrip("\r").startswith("#time="):
+            end += 1
+        if end < len(out) and out[end].strip():
+            continue                # something is left in it, or it is not the end of it
+        if end < len(out) - 1:
+            end += 1                # the blank line after it goes with it
+        del out[at:end]
+        sections += 1
     return b"\n".join(out), sections, values
 
 

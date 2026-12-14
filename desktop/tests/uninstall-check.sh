@@ -262,6 +262,10 @@ its_folder() {
 listed_key() { _k=$(msi_key); echo "${_k:-none}"; }
 # record_lines: how many lines of the registry file hold the squashed code (the installer service's record of the package)
 record_lines() { grep -a -c -i "$1" "$D/system.reg" 2>/dev/null || true; }
+# record_rest CODE: the lines of the registry file that hold the squashed code, each with the section that it is in (at most 40)
+record_rest() {
+  awk -v code="$1" '/^\[/ { section = $0; next } index(toupper($0), code) { print "    " substr(section, 1, 140) "  =>  " substr($0, 1, 90) }' "$D/system.reg" 2>/dev/null | head -n 40
+}
 # install_package WORD: installs the package without questions the way the launcher does it and says what came of it. -> PKEY (the
 # key of the program in the list, empty when there is none), PKG_RC
 install_package() {
@@ -276,6 +280,13 @@ if curl -fsSL --retry 3 --max-time 120 -o "$M" https://www.7-zip.org/a/7z2409-x6
   chmod 644 "$M"
   echo "the package: $(stat -c %s "$M") bytes, sha256 $(sha256sum "$M" | cut -c 1-64)"
   rm -rf "${D:?}/drive_c/Program Files/7-Zip"
+  # the entry that 7-Zip's own uninstaller leaves behind (see above) names the same folder as the package does, and the quick way
+  # keeps a folder that another entry names: it is taken away first
+  for view in 64 32; do
+    tw 60 "wine reg delete \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\7-Zip\" /f /reg:$view" >/dev/null 2>&1
+  done
+  wait_server
+  echo "the entry of the other installer of 7-Zip is gone from the registry file: $(grep -a -c -F 'CurrentVersion\\Uninstall\\7-Zip]' "$D/system.reg" 2>/dev/null || true) section(s) of it are left"
   install_package first
   if [ -z "$PKEY" ] || [ ! -f "$D/drive_c/Program Files/7-Zip/7z.exe" ]; then
     echo "RESULT msi: the package was not installed through the launcher, so nothing more was tried"
@@ -284,11 +295,8 @@ if curl -fsSL --retry 3 --max-time 120 -o "$M" https://www.7-zip.org/a/7z2409-x6
     SQ=$(squashed "$PKEY")
     echo "what Wine's installer service wrote: the code $PKEY is written $SQ"
     echo "  its entry: $(grep -a -A 16 -F "CurrentVersion\\\\Uninstall\\\\$PKEY]" "$D/system.reg" | grep -a -e 'WindowsInstaller' -e 'UninstallString' -e 'InstallLocation' -e 'DisplayIcon' -e 'SystemComponent' | cut -c 1-150 | tr '\n' ';')"
-    echo "  sections that name the code: $(grep -a -c -i "^\\[.*$SQ" "$D/system.reg")"
-    grep -a -i "^\\[.*$SQ" "$D/system.reg" | cut -c 1-170 | head -n 12 | sed 's/^/    /'
-    echo "  lines that name it as a value: $(grep -a -c "^\"$SQ\"=" "$D/system.reg")"
-    grep -a "^\"$SQ\"=" "$D/system.reg" | cut -c 1-150 | head -n 6 | sed 's/^/    /'
-    echo "  record lines all in all: $(record_lines "$SQ")"
+    echo "  the lines of the registry file that name the code, all in all: $(record_lines "$SQ"); each with its section:"
+    record_rest "$SQ"
     echo "what the program says the package is: kind $(tw 60 "personal-os-pc-menu kind '$PKEY'" 2>&1 | head -n 1)"
 
     echo "--- the package taken away with the launcher (Wine's installer service, without questions)"
@@ -298,6 +306,7 @@ if curl -fsSL --retry 3 --max-time 120 -o "$M" https://www.7-zip.org/a/7z2409-x6
     echo "open-app --uninstall: exit status $rc after $(($(date +%s) - t0)) s; says: $(tr '\n' ' ' < "$OUT/msi-uninstall.txt" | cut -c 1-300)"
     wait_server
     echo "afterwards: the folder: $(its_folder); the list: $(listed_key); record lines: $(record_lines "$SQ")"
+    record_rest "$SQ"
     if [ "$rc" = 0 ] && [ ! -d "$D/drive_c/Program Files/7-Zip" ] && [ -z "$(msi_key)" ]; then
       echo "RESULT msi-uninstall: the package was taken away (the folder is gone, the list does not hold it)"
     else
@@ -320,6 +329,7 @@ if curl -fsSL --retry 3 --max-time 120 -o "$M" https://www.7-zip.org/a/7z2409-x6
       echo "open-app --remove-exe-program: exit status $rc after $(($(date +%s) - t0)) s; says: $(tr '\n' '|' < "$OUT/msi-remove.txt" | cut -c 1-400)"
       wait_server
       echo "afterwards: the folder: $(its_folder); the list: $(listed_key); record lines: $(record_lines "$SQ"); the registry file names 7-Zip's package on $(grep -a -c -F "$PKEY" "$D/system.reg" 2>/dev/null || true) line(s)"
+      record_rest "$SQ"
       if [ "$rc" = 0 ] && [ ! -d "$D/drive_c/Program Files/7-Zip" ] && [ -z "$(msi_key)" ] && [ "$(record_lines "$SQ")" = 0 ]; then
         echo "RESULT msi-remove: the package was taken away the quick way (the folder, the entry and the installer's record are gone)"
       else

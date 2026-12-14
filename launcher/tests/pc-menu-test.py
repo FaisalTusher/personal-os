@@ -1500,6 +1500,10 @@ SQUASHED = pcmenu.squash_guid(PRODUCT)
 OTHER_SQUASHED = pcmenu.squash_guid(OTHER_PRODUCT)
 SERVICE = "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer\\\\UserData\\\\S-1-5-18"
 CLASSES = "Software\\\\Classes\\\\Installer"
+UPGRADES = "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer\\\\UpgradeCodes"       # where the installer service lists the products of an upgrade code
+PERSONAL_UPGRADES = "Software\\\\Microsoft\\\\Installer\\\\UpgradeCodes"
+UPGRADE_A = "5D6A720F0E0B4F9B0A5D7A2EA1B3C4D5"
+UPGRADE_B = "1F2E3D4C5B6A79880123456789ABCDEF"
 
 
 def reg_section(header, values=()):
@@ -1550,6 +1554,16 @@ for label, header, expected in (
         ("the-data-of-one-person", SERVICE.replace("S-1-5-18", "S-1-5-21-0-0-0-1000") + "\\\\Products\\\\" + SQUASHED + "\\\\Features", "section"),
         ("the-managed-product", "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer\\\\Managed\\\\S-1-5-18\\\\Installer\\\\Products\\\\" + SQUASHED, "section"),
         ("the-list-of-files", SERVICE + "\\\\Components\\\\" + "A" * 32, "values"),
+        ("the-products-of-an-upgrade-code", UPGRADES + "\\\\" + UPGRADE_A, "values"),
+        ("the-products-of-an-upgrade-code-in-the-classes", CLASSES + "\\\\UpgradeCodes\\\\" + UPGRADE_A, "values"),
+        ("the-products-of-an-upgrade-code-of-one-person", PERSONAL_UPGRADES + "\\\\" + UPGRADE_A, "values"),
+        ("the-products-of-an-upgrade-code-in-small-letters", UPGRADES.lower() + "\\\\" + UPGRADE_A.lower(), "values"),
+        ("the-upgrade-codes-as-a-whole", UPGRADES, None),
+        ("the-upgrade-codes-as-a-whole-in-the-classes", CLASSES + "\\\\UpgradeCodes", None),
+        ("below-an-upgrade-code", UPGRADES + "\\\\" + UPGRADE_A + "\\\\More", None),
+        ("an-upgrade-code-that-is-no-code", UPGRADES + "\\\\" + "Z" * 32, None),
+        ("an-upgrade-code-that-is-short", UPGRADES + "\\\\" + UPGRADE_A[:31], None),
+        ("an-upgrade-code-below-the-data-of-a-person", SERVICE + "\\\\UpgradeCodes\\\\" + UPGRADE_A, None),
         ("another-product", CLASSES + "\\\\Products\\\\" + OTHER_SQUASHED, None),
         ("another-product-below-the-service", SERVICE + "\\\\Products\\\\" + OTHER_SQUASHED + "\\\\InstallProperties", None),
         ("a-product-code-that-only-starts-like-it", CLASSES + "\\\\Products\\\\" + SQUASHED + "0", None),
@@ -1571,6 +1585,13 @@ def package_records(product_squashed):
             + reg_section(CLASSES + "\\\\Features\\\\" + product_squashed, [("Complete", "x")])
             + reg_section(SERVICE + "\\\\Products\\\\" + product_squashed + "\\\\InstallProperties", [("DisplayName", "Pack")])
             + reg_section(SERVICE + "\\\\Products\\\\" + product_squashed + "\\\\Features", [("Complete", "")]))
+
+
+def upgrade_records(product_squashed, upgrade_squashed):
+    """what the installer service writes about the upgrade code of a package: the package is one of the products that stand for it,
+    in two places"""
+    return (reg_section(UPGRADES + "\\\\" + upgrade_squashed, [(product_squashed, "")])
+            + reg_section(CLASSES + "\\\\UpgradeCodes\\\\" + upgrade_squashed, [(product_squashed, "")]))
 
 
 def components(*lists):
@@ -1625,20 +1646,38 @@ check("msi-another-entry-in-the-folder-of-the-record-keeps-it", (None, "another 
 ARP = program(PRODUCT, [("DisplayName", "Pack 1.0"), ("DisplayVersion", "1.0"), ("WindowsInstaller", 1),
                         ("UninstallString", "MsiExec.exe /I%s" % PRODUCT)])
 OTHER_ARP = program(OTHER_PRODUCT, [("DisplayName", "Other Pack"), ("WindowsInstaller", 1), ("UninstallString", "MsiExec.exe /I%s" % OTHER_PRODUCT)])
-WORLD = registry(FONTS, ARP, OTHER_ARP, package_records(SQUASHED), package_records(OTHER_SQUASHED), pack_components(SQUASHED, OTHER_SQUASHED), MORE)
-# what is left when the record of the first package goes: the second one's, whole, and the lists of files without the first one's lines
-LEFT = registry(FONTS, ARP, OTHER_ARP, package_records(OTHER_SQUASHED),
-                components((COMP_EXE, []), (COMP_DAT, []), (COMP_LNK, []), (COMP_DLL, [(OTHER_SQUASHED, SHARED_DLL)]), (COMP_OTHER, [(OTHER_SQUASHED, OTHER_EXE)])), MORE)
-check("msi-drop-takes-the-record-and-its-lines-only", (LEFT, 5, 4), pcmenu.drop_msi_registration(WORLD, RECORD))
+WORLD = registry(FONTS, ARP, OTHER_ARP, package_records(SQUASHED), package_records(OTHER_SQUASHED), upgrade_records(SQUASHED, UPGRADE_A),
+                 upgrade_records(OTHER_SQUASHED, UPGRADE_B), pack_components(SQUASHED, OTHER_SQUASHED), MORE)
+# what is left when the record of the first package goes: the second one's, whole, and the lists of files and of upgrade codes
+# without the first one's lines (a list that has no line left goes too, as the installer service takes such a key away itself)
+LEFT = registry(FONTS, ARP, OTHER_ARP, package_records(OTHER_SQUASHED), upgrade_records(OTHER_SQUASHED, UPGRADE_B),
+                components((COMP_DLL, [(OTHER_SQUASHED, SHARED_DLL)]), (COMP_OTHER, [(OTHER_SQUASHED, OTHER_EXE)])), MORE)
+# 5 sections of the product, 2 lists of upgrade codes and 3 lists of files that are empty now: 10 sections; 2 + 3 + 1 lines
+check("msi-drop-takes-the-record-and-its-lines-only", (LEFT, 10, 6), pcmenu.drop_msi_registration(WORLD, RECORD))
 check("msi-drop-again-finds-nothing", (LEFT, 0, 0), pcmenu.drop_msi_registration(LEFT, RECORD))
-check("msi-drop-with-carriage-returns", (LEFT.replace(b"\n", b"\r\n"), 5, 4), pcmenu.drop_msi_registration(WORLD.replace(b"\n", b"\r\n"), RECORD))
+check("msi-drop-with-carriage-returns", (LEFT.replace(b"\n", b"\r\n"), 10, 6), pcmenu.drop_msi_registration(WORLD.replace(b"\n", b"\r\n"), RECORD))
 check("msi-drop-from-nothing", (b"", 0, 0), pcmenu.drop_msi_registration(b"", RECORD))
-check("msi-drop-the-other-product", (registry(FONTS, ARP, OTHER_ARP, package_records(SQUASHED),
+check("msi-drop-the-other-product", (registry(FONTS, ARP, OTHER_ARP, package_records(SQUASHED), upgrade_records(SQUASHED, UPGRADE_A),
                                               components((COMP_EXE, [(SQUASHED, PACK_EXE)]), (COMP_DAT, [(SQUASHED, PACK_DAT)]), (COMP_LNK, [(SQUASHED, PACK_LNK)]),
-                                                         (COMP_DLL, [(SQUASHED, SHARED_DLL)]), (COMP_OTHER, [])), MORE), 5, 2),
+                                                         (COMP_DLL, [(SQUASHED, SHARED_DLL)])), MORE), 8, 4),
       pcmenu.drop_msi_registration(WORLD, OTHER_SQUASHED.lower()))
 check("msi-drop-the-last-section-without-a-blank-line-after-it", (registry(FONTS)[:-1], 1, 0),
       pcmenu.drop_msi_registration(registry(FONTS) + reg_section(CLASSES + "\\\\Features\\\\" + SQUASHED, [("Complete", "x")]).rstrip("\n").encode(), RECORD))
+# a list that has nothing left goes, at the end of a file with no blank line after it too; one that was empty before is not ours to take
+check("msi-drop-the-last-list-without-a-blank-line-after-it", (registry(FONTS)[:-1], 1, 1),
+      pcmenu.drop_msi_registration(registry(FONTS) + reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, "")]).rstrip("\n").encode(), RECORD))
+EMPTY_LIST = registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, []), MORE)
+check("msi-drop-a-list-that-was-empty-before-stays", (EMPTY_LIST, 0, 0), pcmenu.drop_msi_registration(EMPTY_LIST, RECORD))
+DEFAULT_LIST = registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, "")]).rstrip("\n") + '\n@="x"\n\n', MORE)
+check("msi-drop-a-list-with-a-default-value-stays-with-it",
+      (registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, []).rstrip("\n") + '\n@="x"\n\n', MORE), 0, 1), pcmenu.drop_msi_registration(DEFAULT_LIST, RECORD))
+OTHERS_LIST = registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, ""), (OTHER_SQUASHED, "")]), MORE)
+check("msi-drop-a-list-with-another-product-stays-with-it",
+      (registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(OTHER_SQUASHED, "")]), MORE), 0, 1), pcmenu.drop_msi_registration(OTHERS_LIST, RECORD))
+check("msi-drop-two-lists-in-a-row-both-go", (registry(FONTS, MORE), 2, 2), pcmenu.drop_msi_registration(
+    registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, "")]), reg_section(CLASSES + "\\\\UpgradeCodes\\\\" + UPGRADE_A, [(SQUASHED, "")]), MORE), RECORD))
+check("msi-drop-lists-in-the-same-file-of-one-person", (registry(FONTS), 1, 1), pcmenu.drop_msi_registration(
+    registry(FONTS, reg_section(PERSONAL_UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, "")])), RECORD))
 
 # the word "kind"
 def kind(place, *words, **more):
@@ -1707,8 +1746,7 @@ check("msi-remove-the-other-one-leaves-the-first-ones-record", True, SQUASHED.en
 place = pack_place(system=registry(ARP, package_records(SQUASHED), components((COMP_DLL, [(SQUASHED, SHARED_DLL)]))))
 code, lines, err = removal(place, PRODUCT)
 check("msi-remove-without-a-folder-says-so-and-takes-the-rest", (0, True, True, registry()), (code, "Its folder was not found in the usual places, so no folder was taken away." in lines,
-                                                                                            "The installer's record of it is gone." in lines,
-                                                                                            drive_bytes(place).replace(components((COMP_DLL, [])).encode(), b"")))
+                                                                                            "The installer's record of it is gone." in lines, drive_bytes(place)))
 check("msi-remove-without-a-folder-leaves-the-files", [True, True], [there(place, "Program Files/Pack/pack.exe"), there(place, "windows/system32/pack.dll")])
 # the files of the record are in two folders: none is taken
 place = pack_place(system=registry(ARP, package_records(SQUASHED), components((COMP_EXE, [(SQUASHED, PACK_EXE)]), (COMP_OTHER, [(SQUASHED, OTHER_EXE)]))))
