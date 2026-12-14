@@ -11,7 +11,7 @@ IMAGE_NAME="personal-os"
 # The version of Personal OS itself. It is in /usr/lib/os-release, in the
 # version of the update package, and so on; raise it for every update that is
 # to reach computers that already have the system (see image/update/).
-OS_VERSION="0.4.1"
+OS_VERSION="0.4.2"
 
 # Where the computers look for updates of Personal OS itself: a folder on the web
 # that image/update/make-repo.sh made (the workflow "Publish a Personal OS update"
@@ -45,7 +45,13 @@ KERNEL_PARAMS="apparmor=1 security=apparmor init_on_alloc=1 slab_nomerge page_al
 # is built with WITH_SPLASH=0: no start-up messages unless something is
 # badly wrong, and the picture. Press Esc during start-up to see the
 # messages instead.
-SPLASH_PARAMS="quiet splash loglevel=3"
+#   quiet splash loglevel=3        the kernel says nothing, the picture shows
+#   vt.global_cursor_default=0     no blinking cursor on the black screen before
+#                                  the picture (on computers whose graphics driver
+#                                  takes a few seconds to come)
+#   systemd.show_status=0          no lines about the services that start, not even
+#                                  for a slow one (they stay in the system's log)
+SPLASH_PARAMS="quiet splash loglevel=3 vt.global_cursor_default=0 systemd.show_status=0"
 
 # Words the audit treats as a failure if it finds them on a kernel command line.
 FORBIDDEN_PARAMS="mitigations=off nokaslr norandmaps nopti pti=off nosmep nosmap apparmor=0 init_on_alloc=0 spectre_v2=off spec_store_bypass_disable=off l1tf=off mds=off tsx_async_abort=off"

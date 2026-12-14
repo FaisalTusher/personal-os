@@ -3064,7 +3064,9 @@ def judge(report, uefi, with_chrome, finished):
                    # the live session logs its user in by itself; the login screen is for installed systems
                    "login manager: inactive", "text login on the first console: active",
                    "start-up files hold: our picture 1, drivers that should stay out 0;",
-                   "start-up picture: active; it stays until the next screen draws: 1"):
+                   "start-up picture: active; it stays until the next screen draws: 1",
+                   # quiet start: no messages, no blinking cursor, no lines about the services
+                   "quiet splash loglevel=3 vt.global_cursor_default=0 systemd.show_status=0"):
         if wanted not in report:
             problems.append("not seen: " + wanted)
     lines = report.splitlines()
@@ -3388,16 +3390,114 @@ def is_startup_picture(text):
     return "personal os" in low and not any(word in low for word in NOT_THE_PICTURE)
 
 
+# What must not show on the way up (boot menu, start-up picture, login): words that belong to the insides of
+# the system, and a black window in the middle of the picture. A person is to see the name and the picture,
+# nothing else. Not in the image's hands, so said and not judged: the firmware's own screens (its logo, the
+# text of a BIOS) and GRUB's first line, "Welcome to GRUB!", which the boot program prints before it has read
+# any setting.
+LEAK_PATTERNS = (r"\blinux\b", r"\bdebian\b", r"\bubuntu\b", r"\bgnu\b", r"\bloading\b", r"\binitramfs\b",
+                 r"\binitrd\b", r"\bramdisk\b", r"\bkernel\b", r"\bsystemd\b", r"\bvmlinuz\b", r"\bcasper\b",
+                 r"\bfsck\b", r"reached target", r"\[\s*(ok|failed)\s*\]", r"\blogin:", r"\berror:", r"\bgrub\s*(rescue)?>")
+FIRMWARE_SCREENS = ("tianocore", "open platform firmware", "bdsdxe", "seabios", "ipxe", "booting from", "welcome to grub")
+BRIGHT = bytes(1 if value > 100 else 0 for value in range(256))
+BLACK_WINDOW = (0.12, 0.9)          # a black window: this share of the picture is pure black, but not nearly all of it
+READ_MOST = 12                      # pictures read for words, at most, in one album
+
+
+def leaked_words(text):
+    """-> what in the text of a screen (its lines divided by " / ") shows the system's insides: the matches, once
+    each, as found. The lines that are the firmware's own are left out; a line of the system next to them is not."""
+    low = " / ".join(line for line in text.lower().split(" / ") if not any(screen in line for screen in FIRMWARE_SCREENS))
+    found = []
+    for pattern in LEAK_PATTERNS:
+        match = re.search(pattern, low)
+        if match and match.group(0) not in found:
+            found.append(match.group(0))
+    return found
+
+
+def black_share(width, height, pixels):
+    """-> the share (0..1) of a picture's points that are pure black, every 8th point looked at (0 for no picture)"""
+    if not width or not height or len(pixels) < width * height * 3:
+        return 0.0
+    total = black = 0
+    for y in range(0, height, 8):
+        for x in range(0, width, 8):
+            i = (y * width + x) * 3
+            total += 1
+            black += pixels[i] < 6 and pixels[i + 1] < 6 and pixels[i + 2] < 6
+    return black / total
+
+
+def black_window(width, height, pixels):
+    """Is there a black window in the picture: a good part of it pure black, a good part of it not? (A screen
+    that is black all over, or a logo on black, is none, and neither is a picture without any pure black.)"""
+    low, high = BLACK_WINDOW
+    return low <= black_share(width, height, pixels) <= high
+
+
+def text_bands(width, height, pixels):
+    """-> the 8-row bands of a picture that hold text, as a set: rows where many short bright strokes (the parts
+    of letters) start. The smooth shapes of a picture, and a spinner, are not text. The same screen gives the
+    same set however often it is looked at, so that a screen is read once."""
+    if not width or not height or len(pixels) < width * height * 3:
+        return frozenset()
+    bright = pixels[1::3].translate(BRIGHT)
+    return frozenset(y // 8 for y in range(0, height, 2)
+                     if bright[y * width:(y + 1) * width].count(b"\x00\x01") >= 6)
+
+
 class Album:
     """Prints the different screens a person sees on the way (boot menu,
     start-up, login) as colour pictures: each new look once, a few at most.
-    It also reads the words of each, so that the test can say what it saw."""
+    It also reads the words of each, so that the test can say what it saw.
+    And it looks at every picture it is given for what must not be there:
+    words from the system's insides (leaks), a black window in the picture."""
 
     def __init__(self, name, most=6, folder=None):
         self.name, self.most, self.count, self.last = name, most, 0, None
         self.folder, self.texts = folder, []
+        self.read_bands, self.leaks, self.windows, self.worst = [], [], 0, 0.0
+
+    def check(self, shot):
+        width, height, pixels = shot
+        if not width or not height or not pixels:
+            return
+        if black_window(*shot):
+            self.windows += 1
+            self.worst = max(self.worst, black_share(*shot))
+            if self.windows <= 2:
+                print_picture("%s-black-window-%d" % (self.name, self.windows), *shot, colour=True)
+        bands = text_bands(*shot)
+        if len(bands) < 2 or bands in self.read_bands or len(self.read_bands) >= READ_MOST:
+            return
+        self.read_bands.append(bands)
+        if not shutil.which("tesseract"):
+            return
+        text = " / ".join(as_lines(read_screen(*shot, folder=self.folder)))
+        new = [word for word in leaked_words(text) if word not in self.leaks]
+        if new:
+            self.leaks += new
+            print("words from the system's insides on the way up (%s): %s; the screen said: %s" %
+                  (self.name, ", ".join(new), text[:300]), flush=True)
+
+    def summary(self):
+        return "screens with text read: %d; words from the system's insides: %s; a black window in the picture: %s" % (
+            len(self.read_bands) if shutil.which("tesseract") else 0, ", ".join(self.leaks) or "none",
+            "%d pictures (up to %d%% black)" % (self.windows, round(self.worst * 100)) if self.windows else "none")
+
+    def problems(self):
+        found = []
+        if self.leaks:
+            found.append("on the way up (%s) the screen showed words from the system's insides: %s" %
+                         (self.name, ", ".join(self.leaks)))
+        if self.windows:
+            found.append("on the way up (%s) the screen showed a black window in the picture (%d pictures, up to %d%% "
+                         "black)" % (self.name, self.windows, round(self.worst * 100)))
+        return found
 
     def look(self, shot):
+        self.check(shot)
         if self.count >= self.most or lit(*shot) < 0.004:
             return
         if self.last is not None and changed(self.last, shot) < 0.04:
@@ -4373,6 +4473,7 @@ def run(name, iso, out, with_chrome):
         print("desktop seen: %s" % ("yes after %d seconds" % seconds if seconds is not None else "NO"), flush=True)
         print("the start-up picture was seen on the way: %s" % ("yes" if album.startup_picture_seen() else "NO"),
               flush=True)
+        print("the screens on the way up: %s" % album.summary(), flush=True)
         if seconds is None:
             show("the screen at the end", shot)
             print_picture("no-desktop-" + name, *shot)
@@ -4397,6 +4498,7 @@ def run(name, iso, out, with_chrome):
         print("--- report from inside the running system")
         print(report, flush=True)
         problems = judge(report, uefi, with_chrome, "PERSONAL-OS-TEST-END" in text)
+        problems += album.problems()
         if not wallpaper:
             problems.append("the wallpaper is not shown")
         if uefi and "PERSONAL-OS-TEST-END" in text:
@@ -4673,7 +4775,8 @@ def judge_installed(report, finished, layout="uefi-two"):
                    "firewall=active", "apparmor=active", "updates=enabled", "timers=active active",
                    "login manager: active; its screen still running: 0; text login on the first console: inactive",
                    "start-up files hold: our picture 1, drivers that should stay out 0;",
-                   "start-up picture: active; it stays until the next screen draws: 1"):
+                   "start-up picture: active; it stays until the next screen draws: 1",
+                   "quiet splash loglevel=3 vt.global_cursor_default=0 systemd.show_status=0"):
         if wanted not in report:
             problems.append("not seen: " + wanted)
     lines = report.splitlines()
@@ -4817,6 +4920,8 @@ def install(iso, out, firmware="uefi"):
         show_text("the installed system's first screen (%d seconds after the restart)" % (time.time() - start), words)
         print("the start-up picture was seen on the way: %s" % ("yes" if album.startup_picture_seen() else "NO"),
               flush=True)
+        print("the screens on the way up: %s" % album.summary(), flush=True)
+        early += album.problems()
         if how == "screen":
             print_picture(tag + "installed-login", *shot, colour=True)
             # A wrong password first: the screen must say so and stay.

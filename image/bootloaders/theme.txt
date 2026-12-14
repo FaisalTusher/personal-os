@@ -4,6 +4,14 @@ desktop-image: "../splash.png"
 title-text: ""
 message-font: "Unifont Regular 16"
 terminal-font: "Unifont Regular 16"
+# The window that GRUB starts the system in covers the whole screen, with no
+# border: grub.cfg puts the same picture behind it as behind this menu, so that
+# no black rectangle shows between the menu and the start-up picture.
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
 
 + boot_menu {
         left = 30%

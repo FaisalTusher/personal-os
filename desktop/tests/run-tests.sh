@@ -535,6 +535,15 @@ check bootmenu-grub-words 3 "$(grep -c -E '^	(linux	@KERNEL_LIVE@ @APPEND_LIVE@(
 # live-build replaces every line that holds this word with its own entries
 check bootmenu-grub-no-entry-marker 0 "$(cat "$B"/*.cfg "$B"/*.in "$B"/*.txt | grep -c 'LINUX_LIVE')"
 check bootmenu-no-debian-word 0 "$(cat "$B"/*.cfg "$B"/*.in "$B"/*.txt | grep -c -i 'debian\|live system')"
+# After Enter, the window the system is started in has the menu's picture behind it and is as large as the screen: without
+# both, a black rectangle showed between the menu and the start-up picture (seen in pictures of the menu: GRUB in a
+# virtual computer, with the menu files of this folder)
+check_has bootmenu-grub-picture-behind-the-start "$(cat "$B/grub.cfg")" '^	background_image -m stretch /boot/grub/splash\.png$'
+check bootmenu-grub-picture-only-if-there 1 "$(grep -c '^if \[ -f /boot/grub/splash\.png \]; then$' "$B/grub.cfg")"
+check bootmenu-grub-picture-after-the-settings yes "$(awk '/^source \/boot\/grub\/config\.cfg$/ && !s { s = NR } /^	background_image / && !p { p = NR } END { print (s && p && s < p) ? "yes" : "no" }' "$B/grub.cfg")"
+check bootmenu-grub-picture-before-the-entries yes "$(awk '/^	background_image / && !p { p = NR } /^menuentry / && !m { m = NR } END { print (p && m && p < m) ? "yes" : "no" }' "$B/grub.cfg")"
+check bootmenu-theme-window-is-the-screen 5 "$(grep -c -E '^terminal-(left|top|border): "0"$|^terminal-(width|height): "100%"$' "$B/theme.txt")"
+check bootmenu-theme-window-before-the-parts yes "$(awk '/^terminal-height:/ && !h { h = NR } /^\+ / && !c { c = NR } END { print (h && c && h < c) ? "yes" : "no" }' "$B/theme.txt")"
 check_has bootmenu-bios-entry "$(cat "$B/live.cfg.in")" '^	menu label \^Personal OS$'
 check bootmenu-bios-words 2 "$(grep -c '^	append @APPEND_LIVE@' "$B/live.cfg.in")"
 check_has bootmenu-bios-keeps-installer-line "$(cat "$B/menu.cfg")" '^@OPTIONAL_INSTALLER_INCLUDE@$'
@@ -598,11 +607,15 @@ for f in usr/local/bin/personal-os-greeter usr/local/bin/personal-os-desktop etc
 done
 check stage-all-makes-the-package yes "$([ -s "$A/includes.chroot_after_packages/usr/share/personal-os-build/personal-os.deb" ] && echo yes || echo no)"
 check stage-all-programs-can-run "" "$(find "$I/usr/local/bin" "$I/usr/share/personal-os/initramfs" "$A/hooks/live" -type f ! -perm -0111 \( -name '*personal-os*' -o -name 'plymouth-hook' \) | head -n 3)"
-check_has stage-all-quiet-start "$(cat "$I/etc/default/grub.d/50-personal-os.cfg")" ' quiet splash loglevel=3"$'
+check_has stage-all-quiet-start "$(cat "$I/etc/default/grub.d/50-personal-os.cfg")" ' quiet splash loglevel=3 vt\.global_cursor_default=0 systemd\.show_status=0"$'
+# the same words start the live session from the USB stick, and the build accepts the words it is given
+check stage-all-quiet-start-in-the-live-menu 1 "$(grep -c -F -- 'components hostname=$LIVE_HOSTNAME username=$LIVE_USER $KERNEL_PARAMS$SPLASH_WORDS $EXTRA_APPEND"' "$BUILD")"
+check stage-splash-words-are-ones-the-build-accepts 0 "$(sed -n 's/^SPLASH_PARAMS="\(.*\)"$/\1/p' "$REPO/image/settings.sh" | grep -c '[^A-Za-z0-9=._ -]')"
 S=nosplash; stage S=nosplash WITH_SPLASH=0
 check stage-nosplash-exit 0 "$?"
 check stage-nosplash-leaves-out "" "$(find "$T/nosplash/config" "$T/nosplash/pkgroot" -name 'splash.list.chroot' -o -name '*plymouth*' -o -name '*personal-os-splash*' -o -name 'initramfs' | head -n 3)"
 check stage-nosplash-no-quiet-words 0 "$(grep -c 'splash\|quiet' "$T/nosplash/pkgroot/etc/default/grub.d/50-personal-os.cfg")"
+check stage-nosplash-no-cursor-or-status-words 0 "$(grep -c 'vt\.global_cursor_default\|show_status' "$T/nosplash/pkgroot/etc/default/grub.d/50-personal-os.cfg")"
 check stage-nosplash-keeps-login yes "$([ -s "$T/nosplash/config/package-lists/login.list.chroot" ] && echo yes || echo no)"
 S=nologin; stage S=nologin WITH_LOGIN_SCREEN=0
 check stage-nologin-exit 0 "$?"
