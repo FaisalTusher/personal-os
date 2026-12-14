@@ -4482,6 +4482,86 @@ offline: []
 unfinished: ['the part about the kinds of apps did not finish']
 nothing: 61" "$got"
 
+# ---- 19b. the boot test's judge of the settings that stay after a restart -------------------
+
+got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bt", sys.argv[1])
+bt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bt)
+good = """before the restart, the look: lock after 7 minutes, pointer speed -0.4
+before the restart, the brightness (a made-up backlight): set to 35: exit status 0; says: brightness is now 35% (fake_backlight; sysfs); it holds 35; kept in the home folder: 35
+before the restart, the cable connection set by hand: exit status 0; as the system keeps it: method manual, address '10.0.2.15/24'
+before the restart, the kinds of apps: exe|on|light|PC programs (.exe);apk|off|heavy|Phone apps (.apk);
+before the restart, the choices for updates: mode=notify;security=yes;
+before the restart, the volume (said, not judged): Volume: 0.37
+after the restart: the system has been up for 143 seconds
+after the restart, the look: lock after 7 minutes, pointer speed -0.4
+after the restart, the brightness (a made-up backlight): the firmware started it at 100; put back: exit status 0; says: brightness put back to 35% (fake_backlight); it holds 35
+after the restart, the cable connection as the system keeps it: method manual, address '10.0.2.15/24'; the computer has: 10.0.2.15/24
+the cable connection given back to the network: exit status 0; method auto
+after the restart, the kinds of apps: exe|on|light|PC programs (.exe);apk|off|heavy|Phone apps (.apk);
+after the restart, the choices for updates: mode=notify;security=yes;
+after the restart, the volume (said, not judged): Volume: 0.37"""
+print("restart, good:", bt.judge_restart(good, True))
+for what, old, new in (
+        ("not restarted", "has been up for 143 seconds", "has been up for 5200 seconds"),
+        ("no uptime line", "after the restart: the system has been up for 143 seconds", "after the restart: uptime unknown"),
+        ("look not set", "before the restart, the look: lock after 7 minutes", "before the restart, the look: lock after 5 minutes"),
+        ("look lost", "after the restart, the look: lock after 7 minutes, pointer speed -0.4", "after the restart, the look: lock after 5 minutes, pointer speed 0"),
+        ("no look line after", "after the restart, the look:", "after the restart, the lookk:"),
+        ("brightness not kept", "kept in the home folder: 35", "kept in the home folder: "),
+        ("brightness not set", "set to 35: exit status 0;", "set to 35: exit status 1;"),
+        ("brightness not put back", "put back: exit status 0; says: brightness put back to 35% (fake_backlight); it holds 35",
+         "put back: exit status 0; says: ; it holds 100"),
+        ("restore fails", "put back: exit status 0;", "put back: exit status 1;"),
+        ("no brightness line after", "the firmware started it at 100", "the firmware started it at 90"),
+        ("cable not set by hand", "exit status 0; as the system keeps it: method manual, address '10.0.2.15/24'",
+         "exit status 1; as the system keeps it: method auto, address ''"),
+        ("cable lost its address", "after the restart, the cable connection as the system keeps it: method manual, address '10.0.2.15/24';",
+         "after the restart, the cable connection as the system keeps it: method auto, address '';"),
+        ("computer lacks the address", "the computer has: 10.0.2.15/24", "the computer has: "),
+        ("not given back", "given back to the network: exit status 0; method auto", "given back to the network: exit status 0; method manual"),
+        ("no give back line", "the cable connection given back to the network", "the cable connection kept"),
+        ("an app layer was lost", "after the restart, the kinds of apps: exe|on|", "after the restart, the kinds of apps: exe|off|"),
+        ("no line about the kinds of apps before", "before the restart, the kinds of apps: exe|on|", "before the restart, the kinds of apps: nothing|on|"),
+        ("no line about the kinds of apps after", "after the restart, the kinds of apps:", "after the restart, the apps:"),
+        ("the updating mode changed", "after the restart, the choices for updates: mode=notify;", "after the restart, the choices for updates: mode=off;"),
+        ("no line about the updating mode", "before the restart, the choices for updates:", "before the restart, the updates:")):
+    print("%s:" % what, bt.judge_restart(good.replace(old, new), True))
+print("unfinished:", bt.judge_restart(good, False))
+print("nothing:", len(bt.judge_restart("", True)))
+untried = good.replace("before the restart, the cable connection set by hand: exit status 0; as the system keeps it: method manual, address '10.0.2.15/24'", "before the restart, the cable connection was not tried: there is no cable connection in use, or it has no address, router or name server")
+print("cable not tried:", bt.judge_restart(untried, True))
+EOF
+)
+check boot-test-restart-parts "restart, good: []
+not restarted: ['the check after the restart ran on a system that had been up for 5200 seconds: it was not restarted']
+no uptime line: ['not seen: after the restart: the system has been up for N seconds']
+look not set: ['the look settings were not set before the restart (lock.timeout 7, pointer.mouse.speed -0.4): 5, -0.4', 'the look settings did not stay after the restart: 5 minutes and speed -0.4 became 7 minutes and speed -0.4']
+look lost: ['the look settings did not stay after the restart: 7 minutes and speed -0.4 became 5 minutes and speed 0']
+no look line after: ['not seen: after the restart, the look: lock after N minutes, pointer speed X']
+brightness not kept: ['the brightness was not set and kept before the restart (the program said exit status, the backlight held, the home folder kept): 0, 35, ']
+brightness not set: ['the brightness was not set and kept before the restart (the program said exit status, the backlight held, the home folder kept): 1, 35, 35']
+brightness not put back: ['the brightness that was chosen was not put back after the restart: exit status 0, the backlight holds 100 (35 was chosen)']
+restore fails: ['the brightness that was chosen was not put back after the restart: exit status 1, the backlight holds 35 (35 was chosen)']
+no brightness line after: ['not seen: after the restart, the brightness (a made-up backlight): the firmware started it at 100; put back: ...']
+cable not set by hand: [\"the cable connection was not set by hand before the restart: exit status 1, method auto, address ''\", \"the fixed address of the cable connection did not stay after the restart: before method manual, address ''; after method manual, address '10.0.2.15/24'\"]
+cable lost its address: [\"the fixed address of the cable connection did not stay after the restart: before method manual, address '10.0.2.15/24'; after method auto, address ''\"]
+computer lacks the address: [\"the computer did not have the fixed address after the restart: it should have 10.0.2.15/24 and has ''\"]
+not given back: ['the cable connection could not be given back to the network after the check: 0, manual']
+no give back line: ['the cable connection could not be given back to the network after the check: no line about it']
+an app layer was lost: ['the kinds of apps that are on or off did not stay as they were over the restart: before exe|on|light|PC programs (.exe);apk|off|heavy|Phone apps (.apk);; after exe|off|light|PC programs (.exe);apk|off|heavy|Phone apps (.apk);']
+no line about the kinds of apps before: ['not seen: before the restart, the kinds of apps: exe|...']
+no line about the kinds of apps after: ['not seen: after the restart, the kinds of apps: ...']
+the updating mode changed: ['the choices for updates did not stay as they were over the restart: before mode=notify;security=yes;; after mode=off;security=yes;']
+no line about the updating mode: ['not seen: the choices for updates, before and after the restart']
+unfinished: ['the check of the settings after a restart did not finish']
+nothing: 8
+(the cable connection was not tried before the restart: nothing to judge)
+cable not tried: []" "$got"
+
 # ---- 20. the boot test's judge of phone apps -------------------------------------
 
 got=$(python3 - "$REPO/image/boot-test.py" <<'EOF'

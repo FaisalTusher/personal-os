@@ -2168,11 +2168,18 @@ if [ -n "$bright_bad" ]; then
   FAIL=$((FAIL + 1))
   printf 'FAIL brightness-program\n%s\n' "$bright_bad"
 fi
-check brightness-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$bright_out" | grep -c '^ok ')" -ge 60 ] && echo yes || echo no)"
+check brightness-program-ran-all-its-checks yes "$([ "$(printf '%s\n' "$bright_out" | grep -c '^ok ')" -ge 100 ] && echo yes || echo no)"
 check brightness-program-is-shipped yes "$([ -x "$BIN/personal-os-brightness" ] && echo yes || echo no)"
 check brightness-keys-use-the-program 2 "$(grep -c '<command>personal-os-brightness \(up\|down\) --notify</command>' "$RC")"
 check brightness-keys-do-not-pick-one-backlight-any-more 0 "$(grep -c '<command>brightnessctl' "$RC")"
 check brightness-package-brightnessctl 1 "$(grep -cx brightnessctl "$REPO/image/config/package-lists/personal-os.list.chroot")"
+# the chosen brightness stays after a restart: the program keeps it and puts it back, the desktop asks for that each time it starts
+check brightness-program-has-restore 1 "$(grep -c '^def restore():' "$BIN/personal-os-brightness")"
+check brightness-program-keeps-the-choice 1 "$(grep -c 'why_not = remember(percent)' "$BIN/personal-os-brightness")"
+check brightness-restore-is-in-the-help 1 "$(grep -c '^       personal-os-brightness restore ' "$BIN/personal-os-brightness")"
+check look-puts-the-brightness-back-at-the-start 1 "$(grep -c 'quiet(\["personal-os-brightness", "restore"\], wait=False)' "$BIN/personal-os-look")"
+check look-start-calls-it 1 "$(grep -c '^    start_brightness()$' "$BIN/personal-os-look")"
+check settings-says-the-brightness-stays 1 "$(grep -c 'The brightness you choose stays after a restart' "$BIN/personal-os-settings")"
 
 # ---- 8f3. the battery and the charger: personal-os-battery ---------------------------------------------------
 # (a made-up folder of power sources, made-up notify-send and pkill; the checks are in battery-test.py)

@@ -2880,7 +2880,7 @@ class Settings:
             scale.set_value(level)
             scale.set_size_request(240, -1)
             scale.set_draw_value(False)
-            below = "Backlight%s found: %s." % ("s" if len(names) > 1 else "", ", ".join(names))
+            below = "Backlight%s found: %s. The brightness you choose stays after a restart." % ("s" if len(names) > 1 else "", ", ".join(names))
             self.row(card, "Screen brightness", below, scale)
             report = self.label("", "muted")
             report.set_line_wrap(True)

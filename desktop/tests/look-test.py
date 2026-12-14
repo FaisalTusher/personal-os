@@ -1972,6 +1972,28 @@ def start_tests():
     clear_calls()
     run(home, "start", session=True, extra={"PERSONAL_OS_CMDLINE": live, **with_order})
     ok("start-in-the-live-session-keeps-power-off-first-too", wait_for_call(r"^personal-os-start-order $"), calls())
+    # the brightness that was chosen last is put back at the start of a desktop session: the program is started once, in the
+    # background, with the one word (also in the live session), and not in a console or where it is not installed
+    lightbin = os.path.join(TMP, "lightbin")
+    os.makedirs(lightbin, exist_ok=True)
+    write(os.path.join(lightbin, "personal-os-brightness"), '#!/bin/sh\necho "personal-os-brightness $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(lightbin, "personal-os-brightness"), 0o755)
+    with_light = {"PATH": lightbin + ":" + BIN + ":/usr/bin:/bin"}
+    clear_calls()
+    run(home, "start", session=True, extra=with_light)
+    ok("start-puts-the-brightness-back-in-a-session", wait_for_call(r"^personal-os-brightness restore$"), calls())
+    eq("start-puts-the-brightness-back-once", 1, len([line for line in calls().splitlines() if line.startswith("personal-os-brightness")]))
+    clear_calls()
+    run(home, "start", extra=with_light)
+    time.sleep(0.3)
+    lacks("start-without-a-desktop-no-brightness", calls(), r"personal-os-brightness")
+    clear_calls()
+    run(home, "start", session=True)
+    time.sleep(0.3)
+    lacks("start-without-the-brightness-program-nothing", calls(), r"personal-os-brightness")
+    clear_calls()
+    run(home, "start", session=True, extra={"PERSONAL_OS_CMDLINE": live, **with_light})
+    ok("start-in-the-live-session-puts-the-brightness-back-too", wait_for_call(r"^personal-os-brightness restore$"), calls())
     # a wallpaper chosen is the one shown
     setup(home, "reset", "lock.timeout")
     setup(home, "wallpaper", MINE_PNG)

@@ -1,3 +1,10 @@
+- Fixed: the screen brightness you chose came back to the old one after a
+  restart. The brightness is now kept (in your own folder, as a number from
+  1 to 100) and put back each time the desktop starts, so what you set stays
+  after a restart; it is never put darker than 5%, so a screen cannot be left
+  too dark to see. The other settings (the look, the pointer speed, the
+  screen size, the kinds of apps that are on, the way updates are looked
+  for, Wi-Fi and cable connections) were checked too: they were already kept.
 - New: Settings -> Network shows the cable (Ethernet) as well as Wi-Fi: the
   device with its address, the router and the DNS servers, and the saved
   connections with the way each one gets its address. "IP settings..." on a
