@@ -113,7 +113,7 @@ def write_list(text):
 
 
 def reset():
-    for name in (log, log + ".fail", log + ".keep", log + ".drive", log + ".checkfail", log + ".checkslow", listing + ".fail"):
+    for name in (log, log + ".fail", log + ".removefail", log + ".keep", log + ".drive", log + ".checkfail", log + ".checkslow", listing + ".fail"):
         try:
             os.remove(name)
         except OSError:
@@ -142,6 +142,16 @@ check("question-busy-names-the-programs", True, "rustdesk.exe, Notepad" in quest
 question = s.uninstall_question({"name": "RustDesk"}, True, [])
 check("question-busy-without-names", True, "left running in the background" in question[1])
 
+question = s.remove_question({"name": "RustDesk"}, False, [])
+check("remove-question-free", ("Remove RustDesk?", "Remove"), (question[0], question[2]))
+check("remove-question-says-what-goes", True, "its folder in the .exe drive" in question[1] and "the shortcuts that start it" in question[1]
+      and "Use this when Uninstall does not work" in question[1] and "stay in your own folders" in question[1])
+check("remove-question-free-has-no-running-words", False, "running" in question[1])
+question = s.remove_question({"name": "RustDesk"}, True, ["rustdesk.exe", "Notepad"])
+check("remove-question-busy-names-the-programs", True, "rustdesk.exe, Notepad" in question[1] and "lost" in question[1])
+question = s.remove_question({"name": "RustDesk"}, True, [])
+check("remove-question-busy-without-names", True, "left running in the background" in question[1])
+
 # ---- the page ----------------------------------------------------------------------------------------------------------------
 reset()
 check("page-is-listed-after-apps", ["apps", "installed", "pcs"], [p[0] for p in s.PAGES][:3])
@@ -155,23 +165,28 @@ shown = words(app.installed_box)
 check("names-in-order", ["RustDesk", "7-Zip 24.09 (x64)", "Bench Tool"], [words(r)[0] for r in rows(app.installed_box)])
 check("rubbish-left-out", False, any("rubbish" in w or "Evil" in w or "No key" in w for w in shown))
 check("line-under-the-name", "Version 1.5.5, RustDesk Pty Ltd, about 50 MB", words(row_of(app.installed_box, "RustDesk"))[1])
-check("every-row-has-a-button", ["[Uninstall]"] * 3, [w for w in shown if w.startswith("[")])
+check("every-row-has-two-buttons", ["[Uninstall]", "[Remove]"] * 3, [w for w in shown if w.startswith("[")])
 check("layer-on-no-notice", False, any("are off" in w for w in words(page)))
 check("page-says-where-the-terminal-way-is", True, any("open-app --uninstall NAME" in w for w in words(page)))
+check("page-says-where-the-terminal-way-to-remove-is", True, any("open-app --remove-exe-program NAME" in w for w in words(page)))
+check("page-explains-both-buttons", True, any("Uninstall runs the program's own uninstaller; Remove takes a program away without it" in w
+                                              for w in words(page)))
 check("page-says-what-stays", True, any("part of the system and stays" in w for w in words(page)))
 check("nothing-asked-yet", [], calls())
 
 # ---- a question that is answered with no -------------------------------------------------------------------------------------
 questions = []
 answer = [False]
-app.ask = lambda title, text, **more: (questions.append((title, text, more.get("ok"), more.get("warning"))), answer[0])[1]
+answers = []        # answers for the next questions, in order; when it is empty every question gets answer[0]
+app.ask = lambda title, text, **more: (questions.append((title, text, more.get("ok"), more.get("warning"))),
+                                       answers.pop(0) if answers else answer[0])[1]
 told = []
 app.tell = lambda title, text, warning=False: told.append((title, text, warning))
 check("uninstall-pressed", True, press(app.installed_box, "RustDesk", "Uninstall"))
 pump(1.0)
 check("asks-first", [("Uninstall RustDesk?", "Uninstall", True)], [(q[0], q[2], q[3]) for q in questions])
 check("refused-does-nothing", False, any(line.startswith("open-app") or "--uninstall" in line for line in calls()))
-check("refused-gives-the-buttons-back", ["[Uninstall]"] * 3, [w for w in words(app.installed_box) if w.startswith("[")])
+check("refused-gives-the-buttons-back", ["[Uninstall]", "[Remove]"] * 3, [w for w in words(app.installed_box) if w.startswith("[")])
 check("refused-says-nothing", [], told)
 
 # ---- yes: the program is taken away ---------------------------------------------------------------------------------------------
@@ -184,7 +199,7 @@ check("the-question-did-not-name-programs", True, "These PC programs are still r
 check("not-replacing-when-the-drive-is-free", False, any("--replace" in line for line in calls()))
 check("list-is-made-again", ["7-Zip 24.09 (x64)", "Bench Tool"], [words(r)[0] for r in rows(app.installed_box)])
 check("says-it-is-gone", [("RustDesk was uninstalled", False)], [(t[0], t[2]) for t in told])
-check("buttons-are-usable-again", ["[Uninstall]"] * 2, [w for w in words(app.installed_box) if w.startswith("[")])
+check("buttons-are-usable-again", ["[Uninstall]", "[Remove]"] * 2, [w for w in words(app.installed_box) if w.startswith("[")])
 check("progress-is-hidden-again", False, app.installed_progress.get_visible())
 check("only-the-listing-and-the-uninstall-were-asked", True, all(line == "--uninstall RustDesk" for line in calls()))
 
@@ -202,29 +217,134 @@ pump(1.5)
 check("busy-list-is-made-again", ["Bench Tool"], [words(r)[0] for r in rows(app.installed_box)])
 os.remove(log + ".drive")
 
-# ---- the uninstaller says no --------------------------------------------------------------------------------------------------
+# ---- the uninstaller says no: the window says why, and offers to take the program away without it (answered with no) ----
 del questions[:], told[:]
 os.remove(log)
 write_list(LIST)
 open(log + ".fail", "w").close()
 app.load_installed()
 pump(1.0)
+answers[:] = [True, False]          # yes to Uninstall, no to the offer that comes after the failure
 press(app.installed_box, "Bench Tool", "Uninstall")
 pump(1.5)
-check("failure-is-told", True, len(told) == 1 and told[0][0] == "That did not work" and "made-up failure" in told[0][1] and told[0][2])
+check("failure-is-told-with-the-way-on", True, len(questions) == 2 and questions[1][0] == "That did not work" and "made-up failure" in questions[1][1])
+check("failure-offer-says-what-goes", True, "its folder in the .exe drive" in questions[1][1] and "its entry in this list" in questions[1][1]
+      and "its shortcuts" in questions[1][1] and "stay in your own folders" in questions[1][1])
+check("failure-offer-has-its-own-words-and-is-a-warning", ("Remove it anyway", True), (questions[1][2], questions[1][3]))
+check("failure-no-takes-nothing-away", False, any("--remove-exe-program" in line for line in calls()))
+check("failure-says-nothing-else", [], told)
 check("failure-keeps-the-list", ["RustDesk", "7-Zip 24.09 (x64)", "Bench Tool"], [words(r)[0] for r in rows(app.installed_box)])
-check("failure-gives-the-buttons-back", ["[Uninstall]"] * 3, [w for w in words(app.installed_box) if w.startswith("[")])
+check("failure-gives-the-buttons-back", ["[Uninstall]", "[Remove]"] * 3, [w for w in words(app.installed_box) if w.startswith("[")])
 os.remove(log + ".fail")
 
-# ---- the uninstaller was closed without finishing: the program is still there -------------------------------------------------
+# ---- the uninstaller was closed without finishing: the program is still there ----------------------------------------------------
 del questions[:], told[:]
 os.remove(log)
 open(log + ".keep", "w").close()
+answers[:] = [True, False]
 press(app.installed_box, "RustDesk", "Uninstall")
 pump(1.5)
-check("unfinished-is-told", [("RustDesk is still installed", False)], [(t[0], t[2]) for t in told])
+check("unfinished-offers-the-way-on", [("RustDesk is still installed", "Remove it anyway", True)], [(q[0], q[2], q[3]) for q in questions[1:]])
+check("unfinished-says-so", True, "still in the list" in questions[1][1] and "Press Uninstall to try again" in questions[1][1])
 check("unfinished-keeps-the-list", ["RustDesk", "7-Zip 24.09 (x64)", "Bench Tool"], [words(r)[0] for r in rows(app.installed_box)])
+check("unfinished-says-nothing-else", [], told)
 os.remove(log + ".keep")
+
+# ---- the offer is taken: the uninstaller says no, and the program is taken away without it ----------------------------------------
+del questions[:], told[:]
+os.remove(log)
+open(log + ".fail", "w").close()
+answer[0] = True
+press(app.installed_box, "Bench Tool", "Uninstall")
+check("taken-offer-asks-the-program-to-take-it-away", True, wait_for("--remove-exe-program {2157AD4B-460A-4B49-8E6B-171B9ED27FA1}"))
+pump(1.5)
+check("taken-offer-asked-two-things-in-order", ["--uninstall {2157AD4B-460A-4B49-8E6B-171B9ED27FA1}",
+                                                "--remove-exe-program {2157AD4B-460A-4B49-8E6B-171B9ED27FA1}"], calls())
+check("taken-offer-was-the-only-question-with-a-free-drive", 2, len(questions))
+check("taken-offer-says-what-was-taken", [("Bench Tool was removed", False)], [(t[0], t[2]) for t in told])
+check("taken-offer-shows-the-words-of-the-program", True, "Its folder is gone (3 files)." in told[0][1] and "Its entry is gone" in told[0][1])
+check("taken-offer-makes-the-list-again", ["RustDesk", "7-Zip 24.09 (x64)"], [words(r)[0] for r in rows(app.installed_box)])
+check("taken-offer-gives-the-buttons-back", ["[Uninstall]", "[Remove]"] * 2, [w for w in words(app.installed_box) if w.startswith("[")])
+check("taken-offer-hides-the-progress", False, app.installed_progress.get_visible())
+os.remove(log + ".fail")
+
+# ---- the Remove button of a row: asks first (answered with no, then yes) ----------------------------------------------------------
+write_list(LIST)
+app.load_installed()
+pump(1.0)
+del questions[:], told[:]
+os.remove(log)
+answer[0] = False
+check("remove-pressed", True, press(app.installed_box, "RustDesk", "Remove"))
+pump(1.0)
+check("remove-asks-first", [("Remove RustDesk?", "Remove", True)], [(q[0], q[2], q[3]) for q in questions])
+check("remove-refused-does-nothing", ([], []), (told, calls()))
+check("remove-refused-gives-the-buttons-back", ["[Uninstall]", "[Remove]"] * 3, [w for w in words(app.installed_box) if w.startswith("[")])
+answer[0] = True
+del questions[:]
+check("remove-pressed-again", True, press(app.installed_box, "RustDesk", "Remove"))
+check("remove-asks-the-program", True, wait_for("--remove-exe-program RustDesk"))
+pump(1.5)
+check("remove-is-the-only-thing-asked-with-a-free-drive", ["--remove-exe-program RustDesk"], calls())
+check("remove-says-it-is-gone", [("RustDesk was removed", False)], [(t[0], t[2]) for t in told])
+check("remove-list-is-made-again", ["7-Zip 24.09 (x64)", "Bench Tool"], [words(r)[0] for r in rows(app.installed_box)])
+check("remove-buttons-are-usable-again", ["[Uninstall]", "[Remove]"] * 2, [w for w in words(app.installed_box) if w.startswith("[")])
+
+# ---- the drive is taken by running programs: Remove names them and closes them first -----------------------------------------------
+del questions[:], told[:]
+os.remove(log)
+with open(log + ".drive", "w") as handle:
+    handle.write("busy\nprogram rustdesk.exe\n")
+press(app.installed_box, "7-Zip 24.09 (x64)", "Remove")
+pump(1.0)
+check("remove-busy-question-names-the-program", True, len(questions) == 1 and "rustdesk.exe" in questions[0][1] and "lost" in questions[0][1])
+check("remove-busy-asks-the-program-to-replace", True, wait_for("--replace --remove-exe-program 7-Zip"))
+pump(1.5)
+check("remove-busy-list-is-made-again", ["Bench Tool"], [words(r)[0] for r in rows(app.installed_box)])
+os.remove(log + ".drive")
+# after the offer of the failure window the programs that run are still asked about (they are closed)
+write_list(LIST)
+app.load_installed()
+pump(1.0)
+del questions[:], told[:]
+os.remove(log)
+open(log + ".fail", "w").close()
+with open(log + ".drive", "w") as handle:
+    handle.write("busy\nprogram tray.exe\n")
+press(app.installed_box, "Bench Tool", "Uninstall")
+check("offer-with-programs-running-asks-to-replace", True, wait_for("--replace --remove-exe-program {2157AD4B-460A-4B49-8E6B-171B9ED27FA1}"))
+pump(1.5)
+check("offer-with-programs-running-asks-three-questions", ["Uninstall Bench Tool?", "That did not work", "Remove Bench Tool?"], [q[0] for q in questions])
+check("offer-with-programs-running-names-them", True, "tray.exe" in questions[2][1] and "lost" in questions[2][1])
+os.remove(log + ".fail")
+os.remove(log + ".drive")
+
+# ---- taking it away does not work ------------------------------------------------------------------------------------------------
+write_list(LIST)
+app.load_installed()
+pump(1.0)
+del questions[:], told[:]
+os.remove(log)
+open(log + ".removefail", "w").close()
+press(app.installed_box, "RustDesk", "Remove")
+check("remove-failure-asked-the-program", True, wait_for("--remove-exe-program RustDesk"))
+pump(1.5)
+check("remove-failure-is-told", True, len(told) == 1 and told[0][0] == "That did not work" and "made-up failure" in told[0][1] and told[0][2])
+check("remove-failure-keeps-the-list", ["RustDesk", "7-Zip 24.09 (x64)", "Bench Tool"], [words(r)[0] for r in rows(app.installed_box)])
+check("remove-failure-gives-the-buttons-back", ["[Uninstall]", "[Remove]"] * 3, [w for w in words(app.installed_box) if w.startswith("[")])
+os.remove(log + ".removefail")
+# the program ended well, but the entry is still in the list: that is not "removed"
+del questions[:], told[:]
+os.remove(log)
+open(log + ".keep", "w").close()
+press(app.installed_box, "RustDesk", "Remove")
+check("remove-unfinished-asked-the-program", True, wait_for("--remove-exe-program RustDesk"))
+pump(1.5)
+check("remove-unfinished-is-not-called-removed", [("That did not work", True)], [(t[0], t[2]) for t in told])
+os.remove(log + ".keep")
+write_list(LIST)
+app.load_installed()
+pump(1.0)
 
 # ---- a second click while one is going is not taken -----------------------------------------------------------------------------
 del questions[:], told[:]
@@ -309,8 +429,11 @@ with open(log + ".check", "w") as handle:
 write_list(LIST)
 app.load_installed()
 pump(1.0)
-check("buttons-of-the-page", ["[Look again]", "[Check PC programs]", "[Stop all PC programs]"],
-      [w for w in words(app.page_boxes["installed"]) if w in ("[Look again]", "[Check PC programs]", "[Stop all PC programs]")])
+check("buttons-of-the-page", ["[Look again]", "[Check PC programs]", "[Stop all PC programs]", "[Reset .exe drive]"],
+      [w for w in words(app.page_boxes["installed"]) if w in ("[Look again]", "[Check PC programs]", "[Stop all PC programs]", "[Reset .exe drive]")])
+check("the-reset-is-explained-on-the-page", True, any("Reset .exe drive makes the drive of the PC programs new" in w and "open-app --reset-exe" in w
+                                                      for w in words(app.page_boxes["installed"])))
+check("the-reset-progress-is-hidden-before", False, app.reset_progress.get_visible())
 check("the-check-says-nothing-before-it-is-asked", [], rows(app.check_box))
 check("the-check-progress-is-hidden-before", False, app.check_progress.get_visible())
 check("the-check-explained-on-the-page", True, any("Check PC programs says why a PC program does not start" in w for w in words(app.page_boxes["installed"])))
@@ -400,6 +523,88 @@ check("stop-a-second-click-is-not-taken", ([], before), (questions, calls()))
 app.stop_busy = False
 write_list(LIST)
 
+# ---- reset the .exe drive -----------------------------------------------------------------------------------------------------------
+reset()
+questions = []
+answer = [False]
+told = []
+app.ask = lambda title, text, **more: (questions.append((title, text, more.get("ok"), more.get("warning"))), answer[0])[1]
+app.tell = lambda title, text, warning=False: told.append((title, text, warning))
+button("Reset .exe drive").clicked()
+pump(1.2)
+check("reset-asks-first-as-a-warning", [("Make the .exe drive new?", "Make it new", True)], [(q[0], q[2], q[3]) for q in questions])
+check("reset-says-what-goes-and-what-stays", True, "taken away, with everything that was installed in it" in questions[0][1]
+      and "have to be installed again" in questions[0][1] and "stay in your own folders" in questions[0][1])
+check("reset-free-drive-names-no-programs", False, "These run now" in questions[0][1])
+check("reset-no-does-nothing", ([], False), (told, "--reset-exe" in " ".join(calls())))
+check("reset-no-gives-the-button-back", True, button("Reset .exe drive").get_sensitive())
+check("reset-no-hides-the-progress", False, app.reset_progress.get_visible())
+# the drive is taken: the programs are named, and stopped first (the program is asked with --replace)
+with open(log + ".drive", "w") as handle:
+    handle.write("busy\nprogram rustdesk.exe\nprogram Notepad\n")
+del questions[:]
+button("Reset .exe drive").clicked()
+pump(1.2)
+check("reset-busy-names-the-programs", True, len(questions) == 1 and "These run now and are stopped first: rustdesk.exe, Notepad." in questions[0][1]
+      and "lost" in questions[0][1])
+os.remove(log + ".drive")
+# yes: the program is asked, with the words that stop what runs first, and the person is told when the drive is new
+answer[0] = True
+del questions[:], told[:]
+button("Reset .exe drive").clicked()
+check("reset-yes-asks-the-program", True, wait_for("--reset-exe --replace"))
+pump(1.0)
+check("reset-yes-says-it-is-new", [("The .exe drive is new", False)], [(t[0], t[2]) for t in told])
+check("reset-yes-gives-the-button-back", True, button("Reset .exe drive").get_sensitive())
+check("reset-yes-hides-the-progress", False, app.reset_progress.get_visible())
+# it fails: the words of the program are told
+del told[:]
+open(log + ".fail", "w").close()
+button("Reset .exe drive").clicked()
+pump(2.0)
+check("reset-failure-is-told", True, len(told) == 1 and told[0][0] == "That did not work" and "made-up failure" in told[0][1] and told[0][2])
+check("reset-failure-gives-the-button-back", True, button("Reset .exe drive").get_sensitive())
+os.remove(log + ".fail")
+# while it works the button is off, and the progress is shown; a second click is not taken
+del told[:], questions[:]
+before = calls()
+app.reset_busy = True
+app.on_reset_drive(None)
+pump(0.6)
+check("reset-a-second-click-is-not-taken", ([], before), (questions, calls()))
+app.reset_busy = False
+write_list(LIST)
+
+# ---- "Find out why": the page asked for with --want check starts the check by itself -----------------------------------------------
+reset()
+with open(log + ".check", "w") as handle:
+    handle.write(CHECK)
+s.layer = lambda name: {"state": "on", "title": "PC programs (.exe)"}
+app.wanted["want"] = "check"
+for entry in app.menu.get_children():
+    if entry.page == "apps":
+        app.menu.select_row(entry)
+pump(0.3)
+for entry in app.menu.get_children():
+    if entry.page == "installed":
+        app.menu.select_row(entry)
+pump(3.0)
+check("want-check-starts-the-check", True, "check --machine" in calls())
+check("want-check-shows-its-rows", True, len(rows(app.check_box)) > 0)
+check("want-check-is-used-up", "", app.wanted["want"])
+reset()
+for entry in app.menu.get_children():
+    if entry.page == "apps":
+        app.menu.select_row(entry)
+pump(0.3)
+for entry in app.menu.get_children():
+    if entry.page == "installed":
+        app.menu.select_row(entry)
+pump(2.0)
+check("the-page-without-the-word-starts-no-check", False, "check --machine" in calls())
+check("parse-installed-want-check", ("installed", "check"), (s.parse_arguments(["installed", "--want", "check"])["page"],
+                                                           s.parse_arguments(["installed", "--want", "check"])["want"]))
+
 # ---- the layer of PC programs is off ---------------------------------------------------------------------------------------------
 s.layer = lambda name: {"state": "off", "title": "PC programs (.exe)"}
 for entry in app.menu.get_children():
@@ -413,7 +618,7 @@ pump(1.5)
 page = app.page_boxes["installed"]
 check("off-says-so", True, any("are off. Turn them on under Apps to uninstall one." in w for w in words(page)))
 check("off-still-lists", True, row_of(app.installed_box, "RustDesk") is not None)
-check("off-buttons-cannot-be-pressed", ["[Uninstall](off)"] * 3, [w for w in words(app.installed_box) if w.startswith("[")])
+check("off-buttons-cannot-be-pressed", ["[Uninstall](off)", "[Remove](off)"] * 3, [w for w in words(app.installed_box) if w.startswith("[")])
 check("off-stop-all-cannot-be-pressed-but-the-check-can", ["[Check PC programs]", "[Stop all PC programs](off)"],
       [w for w in words(page) if w.startswith("[Check") or w.startswith("[Stop")])
 go = [part for part in walk(page) if isinstance(part, Gtk.Button) and part.get_label() == "Open Apps"]

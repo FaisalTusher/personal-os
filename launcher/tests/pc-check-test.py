@@ -89,6 +89,7 @@ exit 0
 write(os.path.join(TMP, "meminfo"), "MemTotal:        3900000 kB\nMemFree:          500000 kB\nMemAvailable:    2400000 kB\n")
 os.makedirs(os.path.join(DRIVE, "drive_c"))
 write(os.path.join(DRIVE, "system.reg"), "WINE REGISTRY Version 2\n")
+write(os.path.join(DRIVE, ".update-timestamp"), "")       # the mark that the engine's set-up writes at its very end
 
 ENV = dict(os.environ)
 ENV.update({
@@ -311,6 +312,23 @@ found = machine()[3]
 check("drive-not-finished-is-a-note", "note", found["drive"][0])
 check("drive-not-finished-no-test-programs", ("skip", "skip"), (found["one"][0], found["several"][0]))
 write(os.path.join(DRIVE, "system.reg"), "WINE REGISTRY Version 2\n")
+# the registry files without any mark of a finished set-up: the set-up was cut short. A note that says what to do; the test programs
+# still run (open-app finishes the set-up before it starts them)
+os.unlink(os.path.join(DRIVE, ".update-timestamp"))
+found = machine()[3]
+check("drive-cut-short-is-a-note", "note", found["drive"][0])
+check("drive-cut-short-says-what-to-do", True, "switched off" in found["drive"][2] and "Reset .exe drive" in found["drive"][2]
+      and "finishes it" in found["drive"][2])
+check("drive-cut-short-still-tries-the-test-programs", True, found["one"][0] != "skip")
+check("drive-cut-short-names-no-other-system", False, "Windows" in found["drive"][1] + found["drive"][2] or "Wine" in found["drive"][1] + found["drive"][2])
+# the mark of open-app (a file next to the drive) says that it was seen to end well
+write(DRIVE + ".ready", "")
+found = machine()[3]
+check("drive-with-the-mark-of-open-app-is-ready", ("ok", "Your .exe drive is ready"), (found["drive"][0], found["drive"][1]))
+os.unlink(DRIVE + ".ready")
+write(os.path.join(DRIVE, ".update-timestamp"), "")
+found = machine()[3]
+check("drive-with-the-mark-of-the-set-up-is-ready", ("ok", "Your .exe drive is ready"), (found["drive"][0], found["drive"][1]))
 os.chmod(DRIVE, 0o500)
 if os.geteuid() != 0:
     found = machine()[3]

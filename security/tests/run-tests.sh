@@ -3978,6 +3978,22 @@ apt says: 0 upgraded, 187 newly installed, 0 to remove and 0 not upgraded.
 kinds of apps now: exe|on|light|PC programs (.exe)
 wine: wine-10.0 (Debian 10.0~repack-6); 32-bit programs allowed: i386 
 the .exe drive: exit status 0 after 38 seconds; Your .exe drive is ready.; 151 MB
+the drive's marks: the engine's set-up mark there; ours there; fonts done there; the first files: .update-timestamp dosdevices drive_c system.reg user.reg userdef.reg 
+the fonts replaced: 5
+finishing a drive that has no marks: exit status 0 after 41 seconds; marks: engine there, ours there; says: 2 note(s) about finishing, Your .exe drive is ready.
+a program in the finished drive: Microsoft Windows 10.0.19045
+7-Zip package: 1888526 bytes, sha256 abc, seen as msi
+the package's window program running: 1
+the package installed without questions: exit status 0 after 52 seconds; the program: installed; says: 7-Zip installed.;
+the package's program says: 7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29
+the package taken away again: exit status 0; the program: gone
+the package installed again: its key: {23170F69-40C1-2702-2409-000001000000}; the program: installed; kind: msi
+the package taken away through the launcher: exit status 0 after 6 seconds; its folder: gone; in the list: 0 time(s); says: open-app: warning: starting this .exe program without the sandbox.;
+the package taken away the quick way: exit status 0 after 3 seconds; its folder: gone; in the list: 0 time(s); the installer's record: 0 line(s); says: 7-Zip 24.09 (x64 edition) was taken away.|Its folder is gone (31 files).|Its entry is gone from the list of installed programs.|The installer's record of it is gone.|
+the package installed once more after the quick way: its key: {23170F69-40C1-2702-2409-000001000000}; the program: installed
+the package taken away at the end: its folder: gone
+the drive made new: exit status 0 after 63 seconds; the old file: gone; the new drive: there; marks: ours there, fonts there; says: Your .exe drive is new.
+a program in the new drive: Microsoft Windows 10.0.19045
 a 64-bit .exe program says: Microsoft Windows 10.0.19045
 a 32-bit .exe program says: Microsoft Windows 10.0.19045
 a .exe program and a private file: could not read it
@@ -4081,6 +4097,49 @@ for what, old, new in (
         ("32-bit does not run", "32-bit .exe program says: Microsoft Windows 10.0.19045", "32-bit .exe program says: "),
         ("sandbox leaks", "could not read it", "IT READ THE FILE"),
         ("no window", "Notepad running: 1", "Notepad running: 0"),
+        ("the drive is not marked as set up", "; ours there; fonts done there;", "; ours MISSING; fonts done there;"),
+        ("the fonts are not marked as done", "; ours there; fonts done there;", "; ours there; fonts done MISSING;"),
+        ("no marks line", "the drive's marks:", "the drive: "),
+        ("no fonts were replaced", "the fonts replaced: 5", "the fonts replaced: 0"),
+        ("a drive without marks is not finished", "finishing a drive that has no marks: exit status 0", "finishing a drive that has no marks: exit status 5"),
+        ("finishing leaves no mark of ours", "marks: engine there, ours there; says: 2", "marks: engine there, ours MISSING; says: 2"),
+        ("the engine's own mark after finishing is only printed", "marks: engine there, ours there; says: 2", "marks: engine MISSING, ours there; says: 2"),
+        ("finishing is not said in words", "says: 2 note(s)", "says: 0 note(s)"),
+        ("finishing takes too long", "has no marks: exit status 0 after 41 seconds", "has no marks: exit status 0 after 401 seconds"),
+        ("no program runs after finishing", "a program in the finished drive: Microsoft Windows 10.0.19045", "a program in the finished drive: "),
+        ("the package does not install", "the package installed without questions: exit status 0", "the package installed without questions: exit status 1603"),
+        ("the package leaves no program", "after 52 seconds; the program: installed;", "after 52 seconds; the program: MISSING;"),
+        ("the package takes too long", "after 52 seconds; the program: installed;", "after 501 seconds; the program: installed;"),
+        ("no line about the package", "the package installed without questions:", "the package: "),
+        ("the package is not installed again", "the package installed again: its key: {23170F69-40C1-2702-2409-000001000000}; the program: installed; kind: msi",
+         "the package installed again: its key: none; the program: MISSING; kind: other"),
+        ("the launcher does not know the package as a package", "the program: installed; kind: msi", "the program: installed; kind: other"),
+        ("no line about installing the package again", "the package installed again:", "the package: "),
+        ("the package is not taken away through the launcher", "the package taken away through the launcher: exit status 0",
+         "the package taken away through the launcher: exit status 1"),
+        ("the folder stays after the launcher took the package away", "after 6 seconds; its folder: gone;", "after 6 seconds; its folder: STILL THERE;"),
+        ("the package stays in the list after the launcher took it away", "its folder: gone; in the list: 0 time(s); says: open-app",
+         "its folder: gone; in the list: 1 time(s); says: open-app"),
+        ("taking the package away through the launcher takes too long", "through the launcher: exit status 0 after 6 seconds",
+         "through the launcher: exit status 0 after 451 seconds"),
+        ("no line about taking the package away through the launcher", "the package taken away through the launcher:", "the package: "),
+        ("the quick way fails", "the package taken away the quick way: exit status 0", "the package taken away the quick way: exit status 5"),
+        ("the quick way leaves the folder", "after 3 seconds; its folder: gone;", "after 3 seconds; its folder: STILL THERE;"),
+        ("the quick way leaves the package in the list", "its folder: gone; in the list: 0 time(s); the installer's record", "its folder: gone; in the list: 1 time(s); the installer's record"),
+        ("the quick way leaves the record of the installer", "the installer's record: 0 line(s);", "the installer's record: 2 line(s);"),
+        ("the quick way takes too long", "the quick way: exit status 0 after 3 seconds", "the quick way: exit status 0 after 201 seconds"),
+        ("no line about the quick way", "the package taken away the quick way:", "the package: "),
+        ("the package is not installed again after the quick way", "the package installed once more after the quick way: its key: {23170F69-40C1-2702-2409-000001000000}; the program: installed",
+         "the package installed once more after the quick way: its key: none; the program: MISSING"),
+        ("no line about installing the package once more", "the package installed once more after the quick way:", "the package: "),
+        ("the drive is not made new", "the drive made new: exit status 0", "the drive made new: exit status 1"),
+        ("the old file is still there after the new drive", "the old file: gone;", "the old file: STILL THERE;"),
+        ("the new drive is missing", "the new drive: there;", "the new drive: MISSING;"),
+        ("the new drive is not marked", "marks: ours there, fonts there; says: Your", "marks: ours MISSING, fonts there; says: Your"),
+        ("the new drive has no fonts mark", "marks: ours there, fonts there; says: Your", "marks: ours there, fonts MISSING; says: Your"),
+        ("the new drive takes too long", "the drive made new: exit status 0 after 63 seconds", "the drive made new: exit status 0 after 801 seconds"),
+        ("no program runs in the new drive", "a program in the new drive: Microsoft Windows 10.0.19045", "a program in the new drive: "),
+        ("no line about the new drive", "the drive made new:", "the drive: "),
         ("no hook", "enabled interpreter /usr/local/bin/open-app", "disabled"),
         ("direct start does not run", "started directly: running: 1", "started directly: running: 0"),
         ("nothing stays in the background", "left something running in the background: notepad.exe running: 1",
@@ -4324,7 +4383,7 @@ print("login screen:", bt.login_screen(login), bt.login_screen(words("Personal",
 print("start-up picture:", bt.is_startup_picture("Personal OS / a)"), bt.is_startup_picture("Personal OS / Personal OS (safe graphics) / Enter: start"),
       bt.is_startup_picture("Personal OS / tester / Password / Restart / Shut down"), bt.is_startup_picture("Debian GNU/Linux"), bt.is_startup_picture(""))
 # no way to the 7-Zip site: that part is skipped, the rest still counts
-offline = "\n".join(line for line in good.splitlines() if not line.startswith(("7-Zip", "Start menu", "the Start menu", "shortcuts that Wine"))) + "\n7-Zip installer: could not be downloaded, so this part was not tried"
+offline = "\n".join(line for line in good.splitlines() if not line.startswith(("7-Zip", "Start menu", "the Start menu", "shortcuts that Wine", "the package"))) + "\n7-Zip installer: could not be downloaded, so this part was not tried\n7-Zip package: could not be downloaded, so this part was not tried"
 print("offline:", bt.judge_apps(offline, True))
 print("unfinished:", bt.judge_apps(good, False))
 print("nothing:", len(bt.judge_apps("", False)))
@@ -4342,6 +4401,44 @@ no drive: the .exe drive could not be set up
 32-bit does not run: a 32-bit .exe program did not run
 sandbox leaks: not seen: a .exe program and a private file: could not read it
 no window: a .exe program with a window (Notepad) did not start
+the drive is not marked as set up: the .exe drive was not marked as set up to the end, or the fonts were not put on it (the drive's marks: t
+the fonts are not marked as done: the .exe drive was not marked as set up to the end, or the fonts were not put on it (the drive's marks: t
+no marks line: the .exe drive was not marked as set up to the end, or the fonts were not put on it (no line)
+no fonts were replaced: the fonts that this system does not have were not put on Liberation Sans in the .exe drive (the fonts rep
+a drive without marks is not finished: a .exe drive without the marks of a finished set-up was not finished by the launcher (finishing a drive t
+finishing leaves no mark of ours: a .exe drive without the marks of a finished set-up was not finished by the launcher (finishing a drive t
+the engine's own mark after finishing is only printed: 
+finishing is not said in words: a .exe drive without the marks of a finished set-up was not finished by the launcher (finishing a drive t
+finishing takes too long: a .exe drive without the marks of a finished set-up was not finished by the launcher (finishing a drive t
+no program runs after finishing: a program did not run in the .exe drive after its set-up was finished
+the package does not install: an installer package (.msi) was not installed without questions through the launcher (the package install
+the package leaves no program: an installer package (.msi) was not installed without questions through the launcher (the package install
+the package takes too long: an installer package (.msi) was not installed without questions through the launcher (the package install
+no line about the package: an installer package (.msi) was not installed without questions through the launcher (no line; 7-Zip pack
+the package is not installed again: an installer package (.msi) was not installed again for taking it away, or the launcher did not know it a
+the launcher does not know the package as a package: an installer package (.msi) was not installed again for taking it away, or the launcher did not know it a
+no line about installing the package again: an installer package (.msi) was not installed again for taking it away, or the launcher did not know it a
+the package is not taken away through the launcher: an installer package (.msi) was not taken away by the launcher by its key in the list (the package taken 
+the folder stays after the launcher took the package away: an installer package (.msi) was not taken away by the launcher by its key in the list (the package taken 
+the package stays in the list after the launcher took it away: an installer package (.msi) was not taken away by the launcher by its key in the list (the package taken 
+taking the package away through the launcher takes too long: an installer package (.msi) was not taken away by the launcher by its key in the list (the package taken 
+no line about taking the package away through the launcher: an installer package (.msi) was not taken away by the launcher by its key in the list (no line)
+the quick way fails: an installer package (.msi) was not taken away completely the quick way (the package taken away the quick
+the quick way leaves the folder: an installer package (.msi) was not taken away completely the quick way (the package taken away the quick
+the quick way leaves the package in the list: an installer package (.msi) was not taken away completely the quick way (the package taken away the quick
+the quick way leaves the record of the installer: an installer package (.msi) was not taken away completely the quick way (the package taken away the quick
+the quick way takes too long: an installer package (.msi) was not taken away completely the quick way (the package taken away the quick
+no line about the quick way: an installer package (.msi) was not taken away completely the quick way (no line)
+the package is not installed again after the quick way: an installer package (.msi) was not installed again after the quick way took it away (the package install
+no line about installing the package once more: an installer package (.msi) was not installed again after the quick way took it away (no line)
+the drive is not made new: the .exe drive was not made new when that was asked for (the drive made new: exit status 1 after 63 secon
+the old file is still there after the new drive: the .exe drive was not made new when that was asked for (the drive made new: exit status 0 after 63 secon
+the new drive is missing: the .exe drive was not made new when that was asked for (the drive made new: exit status 0 after 63 secon
+the new drive is not marked: the .exe drive was not made new when that was asked for (the drive made new: exit status 0 after 63 secon
+the new drive has no fonts mark: the .exe drive was not made new when that was asked for (the drive made new: exit status 0 after 63 secon
+the new drive takes too long: the .exe drive was not made new when that was asked for (the drive made new: exit status 0 after 801 seco
+no program runs in the new drive: a program did not run in the .exe drive after it was made new
+no line about the new drive: the .exe drive was not made new when that was asked for (no line)
 no hook: the system does not hand a started-directly Windows program to open-app (the hook for programs started di
 direct start does not run: a Windows program with its execute mark set did not start when it was started directly (no word from open
 nothing stays in the background: the test could not leave a program running in the background of the .exe drive (a program left something 
@@ -4486,7 +4583,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 61" "$got"
+nothing: 72" "$got"
 
 # ---- 19b. the boot test's judge of the settings that stay after a restart -------------------
 

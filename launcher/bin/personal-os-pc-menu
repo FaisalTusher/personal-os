@@ -30,6 +30,19 @@ at again when the entry is used. The program in the shortcut runs in the sandbox
 Not taken: shortcuts to the drive's own programs (Notepad and the like, which Wine puts in), shortcuts to remove a
 program, to read about it, to open its web site, and the Startup folder.
 
+"remove NAME" takes one of those programs away when its own uninstaller does not do it (it hangs, it asks for something that
+is not there, it ends with an error): the folder of the program, its entry in the list and the shortcuts that start it. It works
+on the drive's files alone (no engine runs), and only on a drive in which no PC program runs. What it takes is bounded as the
+reading is: the folder only when it is a folder below "Program Files" or "Program Files (x86)" or below "AppData\\Local" of
+an account (never one of the system's own, never one that another listed program also uses), never through a link (a link is
+taken away as a link, what it points to stays), and the registry files only through a new file that takes the old one's place,
+and only when the new one holds every other program as before.
+
+A program from an installer package (.msi; its key is the package's product code) has no folder of its own in the list: its
+files are found from the installer service's record of the package, which is in the same registry files, and that record goes
+with the entry (left behind, it would make the same package look installed already, and it would put nothing back). "kind NAME"
+says whether a program is one of those; open-app takes it away with the installer service's own command, without its windows.
+
 "installed" reads the list that the programs in the drive keep of themselves (the registry files of the drive, which a program
 can write whatever it likes into), and prints the programs that can be taken away again with their own uninstaller, which
 is what Settings, Installed apps, shows: a program with a name and an uninstall command, that is not a part of the system
@@ -40,8 +53,8 @@ name that open-app --uninstall is given, and it must stay one harmless word), an
 
 The places can be changed for tests with PERSONAL_OS_PC_DRIVE (the .exe drive), PERSONAL_OS_PC_APPLICATIONS (where the
 entries go) and PERSONAL_OS_OPEN_APP (the program that opens a shortcut). Exit codes: 0 done, 2 bad usage or no place
-to work, 4 an entry that is not there any more, 5 the program could not be started, 6 refused to work for the
-administrator.
+to work, 4 an entry that is not there any more (for remove: a program that is not in the list), 5 the program could not be
+started (for remove: a PC program runs in the drive, or something was left), 6 refused to work for the administrator.
 """
 import fcntl
 import hashlib
@@ -60,6 +73,8 @@ USAGE = """Usage: personal-os-pc-menu update [--notify]   make the Start menu en
        personal-os-pc-menu target FILE         say which program the shortcut FILE starts
        personal-os-pc-menu launch FILE         say which program the shortcut FILE starts, when it adds nothing to it
        personal-os-pc-menu installed           list the programs of the .exe drive that can be uninstalled
+       personal-os-pc-menu remove NAME         take a program away without its own uninstaller (see: installed)
+       personal-os-pc-menu kind NAME           say how a program is taken away: msi (an installer package) or other
        personal-os-pc-menu clear               take all of the entries away"""
 MAX_SHORTCUT = 65536          # bytes: a shortcut is small; a bigger file is something else
 MIN_SHORTCUT = 76             # the header of a shortcut is 76 bytes long
@@ -93,6 +108,21 @@ REG_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r"
 REG_WANTED = {"displayname", "displayversion", "publisher", "uninstallstring", "systemcomponent", "parentkeyname",
               "parentdisplayname", "releasetype", "estimatedsize", "noremove"}
 NOT_A_PROGRAM = {"update", "hotfix", "security update", "service pack", "update rollup", "critical update"}
+REG_PATHS = {"installlocation", "displayicon", "windowsinstaller"}      # what "remove" and "kind" also read: where the program is, and how it came
+PROGRAM_FOLDERS = {"program files", "program files (x86)"}      # folders of the C drive that hold one folder for each program
+KEEP_FOLDERS = {"common files", "windows nt", "windows", "internet explorer", "windows media player", "windows defender",
+                "windows mail", "windows photo viewer", "windows sidebar", "windowsapps", "microsoft", "microsoft shared",
+                "microsoft.net", "reference assemblies", "msbuild", "wine", "temp", "tmp", "packages", "programs",
+                "package cache", "installer", "uninstall information"}      # never taken away, whatever a program says
+GUID_KEY = re.compile(r"\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}")        # the key of a program from an installer package
+MSI_COMMAND = re.compile(r'\s*"?(?:[^"\s]*[\\/])?msiexec(?:\.exe)?"?(?:\s|$)', re.IGNORECASE)
+INSTALLER_PARTS = ("software", "microsoft", "windows", "currentversion", "installer")    # where the installer service keeps its record
+MSI_SID = re.compile(r"s-1-5-[0-9]+(?:-[0-9]+)*")
+MSI_CODE = re.compile(r"[0-9a-f]{32}")                  # a code GUID as the installer service files it (in small letters)
+MSI_KINDS = ("products", "features")
+MAX_MSI_PATHS = 5000               # file names of a package's record that "remove" looks at
+MAX_REMOVE_ENTRIES = 200000        # files and folders that "remove" takes away at most
+MAX_REMOVE_DEPTH = 40              # folders inside folders that it goes down
 MARK = "X-Personal-OS-PC-Menu=1"
 ENTRY_NAME = re.compile(r"^personal-os-pc-([0-9a-f]{12})\.desktop$")
 ID = re.compile(r"^[0-9a-f]{12}$")
@@ -437,9 +467,9 @@ def program_key_of(header):
     return None
 
 
-def program_keys(data):
+def program_keys(data, wanted=REG_WANTED):
     """-> {key name: {value name in small letters: text or number}} for the keys of programs in the text DATA of one registry
-    file, with only the values that are used. A line is read only inside such a key, and a long one is not read."""
+    file, with only the values in WANTED. A line is read only inside such a key, and a long one is not read."""
     found = {}
     current = None
     count = 0
@@ -462,7 +492,7 @@ def program_keys(data):
             if not match:
                 continue
             name = unescape_registry(match.group(1)).lower()
-            if name not in REG_WANTED:
+            if name not in wanted:
                 continue
             as_text = REG_TEXT.fullmatch(match.group(2))
             as_number = REG_NUMBER.fullmatch(match.group(2))
@@ -987,6 +1017,550 @@ def read_shortcut_file(path):
     return data if len(data) <= MAX_SHORTCUT else None
 
 
+def uninstall_key_below(header):
+    """-> the name of a program's key when HEADER (the text between the square brackets of a section) is that key or a key
+    below it, in the drive's own view or in the one for 32-bit programs; None for every other key"""
+    parts = [unescape_registry(part) for part in header.split("\\\\")]
+    lowered = [part.lower() for part in parts]
+    if len(parts) >= 6 and tuple(lowered[:5]) == UNINSTALL_PARTS:
+        return parts[5]
+    if len(parts) >= 7 and lowered[0] == "software" and lowered[1] == "wow6432node" and tuple(lowered[2:6]) == UNINSTALL_PARTS[1:]:
+        return parts[6]
+    return None
+
+
+def drop_program_sections(data, key):
+    """-> (DATA without the sections of the program KEY and of the keys below it, how many sections went). The rest is the
+    same bytes as before: a section ends at the blank line after it, which goes with it."""
+    lines = data.split(b"\n")
+    out = []
+    dropped = 0
+    skipping = False
+    last = len(lines) - 1
+    for number, raw in enumerate(lines):
+        text = raw.decode("utf-8", "replace")
+        if text.endswith("\r"):
+            text = text[:-1]
+        if not text:
+            if skipping:
+                skipping = False
+                if number != last:
+                    continue
+            out.append(raw)
+            continue
+        if text[0] == "[":
+            skipping = False
+            match = REG_SECTION.fullmatch(text) if len(text) <= MAX_REGISTRY_LINE else None
+            found = uninstall_key_below(match.group(1)) if match else None
+            if found is not None and found == key:
+                skipping = True
+                dropped += 1
+                continue
+        elif skipping:
+            continue
+        out.append(raw)
+    return b"\n".join(out), dropped
+
+
+def write_in_place_of(drive_fd, name, data):
+    """puts DATA in the place of the file NAME of the folder DRIVE_FD through a new file (the old one is whole until the new
+    one is), with the old one's rights"""
+    old = os.stat(name, dir_fd=drive_fd, follow_symlinks=False)
+    if not stat.S_ISREG(old.st_mode):
+        raise OSError("not an ordinary file")
+    temporary = "%s.new-%d" % (name, os.getpid())
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, stat.S_IMODE(old.st_mode),
+                 dir_fd=drive_fd)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, name, src_dir_fd=drive_fd, dst_dir_fd=drive_fd)
+    except OSError:
+        try:
+            os.unlink(temporary, dir_fd=drive_fd)
+        except OSError:
+            pass
+        raise
+
+
+def place_length(parts):
+    """-> how many of the first PARTS name a folder that holds a folder for each program (Program Files, Program Files (x86),
+    the Programs and the Local folder of an account's AppData), 0 when PARTS do not start with one"""
+    lowered = [part.lower() for part in parts]
+    if lowered and lowered[0] in PROGRAM_FOLDERS:
+        return 1
+    if len(lowered) >= 5 and lowered[0] == "users" and lowered[2] == "appdata" and lowered[3] == "local":
+        return 5 if lowered[4] == "programs" else 4
+    return 0
+
+
+def valid_folder(parts):
+    """-> True when PARTS (names from the C drive) are a folder that may be taken away: below one of the places for programs
+    and not one that belongs to the system"""
+    length = place_length(parts)
+    return bool(length) and len(parts) > length and parts[length].lower() not in KEEP_FOLDERS and len(parts) <= 12
+
+
+def path_text(value):
+    """-> the path in a value of the registry (without quotes around it, an icon's number after a comma left off)"""
+    text = (value or "").strip()
+    if text.startswith('"'):
+        end = text.find('"', 1)
+        text = text[1:end] if end > 1 else text[1:]
+    return re.sub(r",\s*-?[0-9]+$", "", text).strip()
+
+
+def folders_of(values):
+    """-> (the folder that InstallLocation names or None, the folders of the files that the icon and the uninstall command
+    name), as lists of names from the C drive"""
+    install = windows_parts(path_text(values.get("installlocation"))) if isinstance(values.get("installlocation"), str) else None
+    files = []
+    icon = values.get("displayicon")
+    paths = [path_text(icon)] if isinstance(icon, str) else []
+    command = values.get("uninstallstring")
+    if isinstance(command, str):
+        paths.extend(program_paths(command))
+    for path in paths:
+        parts = windows_parts(path)
+        if parts and len(parts) > 1:
+            files.append(parts[:-1])
+    return install, files
+
+
+def lower_path(parts):
+    return "\\".join(part.lower() for part in parts)
+
+
+def uses_folder(folder, paths):
+    """-> True when one of PATHS (lowercase paths as lower_path writes them) is the folder FOLDER or inside it"""
+    prefix = lower_path(folder)
+    return any(path == prefix or path.startswith(prefix + "\\") for path in paths)
+
+
+def is_msi(key, values):
+    """-> True for a program that was installed from an installer package (.msi): its key is the package's product code, and the
+    entry says that it is one of the installer service's (WindowsInstaller) or its uninstall command is that service's"""
+    if not GUID_KEY.fullmatch(key):
+        return False
+    if values.get("windowsinstaller") == 1:
+        return True
+    command = values.get("uninstallstring")
+    return isinstance(command, str) and MSI_COMMAND.match(command) is not None
+
+
+def squash_guid(guid):
+    """-> the 32 letters under which the installer service files the code GUID (a product or a component) in the registry: the
+    first three groups of it backwards, and the rest with each pair of letters turned round"""
+    digits = guid[1:-1].replace("-", "")
+    rest = digits[16:]
+    return (digits[0:8][::-1] + digits[8:12][::-1] + digits[12:16][::-1] + "".join(rest[at + 1] + rest[at] for at in range(0, 16, 2))).upper()
+
+
+def msi_section_mode(header, wanted):
+    """-> what is to be done with the section HEADER (the text between its square brackets) of a registry file to take the
+    installer service's record of the product WANTED (its code as squash_guid writes it, in small letters) away: "section" (the
+    section is the record of the product, or below it), "values" (a list of the files of packages, or of the products of an upgrade
+    code: the lines named for the product go) or None"""
+    parts = [unescape_registry(part).lower() for part in header.split("\\\\")]
+    count = len(parts)
+    if parts[:3] in (["software", "classes", "installer"], ["software", "microsoft", "installer"]):
+        if count >= 5 and parts[3] in MSI_KINDS and parts[4] == wanted:
+            return "section"
+        # the products of one upgrade code are a list of values named for them
+        return "values" if count == 5 and parts[3] == "upgradecodes" and MSI_CODE.fullmatch(parts[4]) else None
+    if tuple(parts[:5]) == INSTALLER_PARTS and count == 7 and parts[5] == "upgradecodes" and MSI_CODE.fullmatch(parts[6]):
+        return "values"
+    if tuple(parts[:5]) == INSTALLER_PARTS and count >= 9 and MSI_SID.fullmatch(parts[6]):
+        if parts[5] == "userdata":
+            if parts[7] == "products" and parts[8] == wanted:
+                return "section"
+            if parts[7] == "components" and count == 9 and MSI_CODE.fullmatch(parts[8]):
+                return "values"
+        if parts[5] == "managed" and count >= 10 and parts[7] == "installer" and parts[8] in MSI_KINDS and parts[9] == wanted:
+            return "section"
+    return None
+
+
+def msi_component_paths(data, wanted):
+    """-> the paths of the files that the installer service has on record for the product WANTED, from the text DATA of one registry
+    file (at most MAX_MSI_PATHS)"""
+    found = []
+    inside = False
+    count = 0
+    for line in data.decode("utf-8", "replace").split("\n"):
+        count += 1
+        if count > MAX_REGISTRY_LINES or len(found) >= MAX_MSI_PATHS:
+            break
+        if line.endswith("\r"):
+            line = line[:-1]
+        if not line:
+            inside = False
+        elif line[0] == "[":
+            match = REG_SECTION.fullmatch(line) if len(line) <= MAX_REGISTRY_LINE else None
+            inside = match is not None and msi_section_mode(match.group(1), wanted) == "values"
+        elif inside and line[0] == '"' and len(line) <= MAX_REGISTRY_LINE:
+            match = REG_VALUE.fullmatch(line)
+            as_text = REG_TEXT.fullmatch(match.group(2)) if match and unescape_registry(match.group(1)).lower() == wanted else None
+            if as_text:
+                found.append(unescape_registry(as_text.group(1)))
+    return found
+
+
+def drop_msi_registration(data, wanted):
+    """-> (DATA without the installer service's record of the product WANTED, how many sections went, how many lines of the lists
+    of files and of upgrade codes went). The rest is the same bytes as before: a section ends at the blank line after it, which goes
+    with it. A list that lost lines and has none left goes too (the installer service itself takes such a key away), and counts as
+    a section."""
+    lines = data.split(b"\n")
+    out = []
+    mode = None
+    header_at = None        # where in OUT the list of values that is being read begins
+    emptied = []            # where in OUT the lists begin that lost a line
+    sections = values = 0
+    last = len(lines) - 1
+    for number, raw in enumerate(lines):
+        text = raw.decode("utf-8", "replace")
+        if text.endswith("\r"):
+            text = text[:-1]
+        if not text:
+            if mode == "section":
+                mode = None
+                if number != last:
+                    continue
+            mode = None
+            out.append(raw)
+            continue
+        if text[0] == "[":
+            match = REG_SECTION.fullmatch(text) if len(text) <= MAX_REGISTRY_LINE else None
+            mode = msi_section_mode(match.group(1), wanted) if match else None
+            if mode == "section":
+                sections += 1
+                continue
+            header_at = len(out)
+        elif mode == "section":
+            continue
+        elif mode == "values" and text[0] == '"' and len(text) <= MAX_REGISTRY_LINE:
+            match = REG_VALUE.fullmatch(text)
+            if match and unescape_registry(match.group(1)).lower() == wanted:
+                values += 1
+                if not emptied or emptied[-1] != header_at:
+                    emptied.append(header_at)
+                continue
+        out.append(raw)
+    for at in reversed(emptied):
+        end = at + 1
+        while end < len(out) and out[end].decode("utf-8", "replace").rstrip("\r").startswith("#time="):
+            end += 1
+        if end < len(out) and out[end].strip():
+            continue                # something is left in it, or it is not the end of it
+        if end < len(out) - 1:
+            end += 1                # the blank line after it goes with it
+        del out[at:end]
+        sections += 1
+    return b"\n".join(out), sections, values
+
+
+def package_folder(paths):
+    """-> the one folder of a place for programs that the files PATHS (of a package's record) are in, as a list of names from the
+    C drive, or None when they are in none or in more than one"""
+    found = {}
+    for path in paths:
+        parts = windows_parts(path)
+        if parts and len(parts) > 1 and valid_folder(parts[:-1]):
+            level = parts[:place_length(parts) + 1]
+            found[lower_path(level)] = level
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def choose_folder(values, others, package=()):
+    """-> (the folder of a program as a list of names from the C drive or None, the reason when it is None). OTHERS are the
+    lowercase paths that the other keys of the registry name: a folder that one of them is in is not taken. PACKAGE are the paths
+    of the files that the installer service has on record for a program from an installer package: the last thing to go by."""
+    install, from_files = folders_of(values)
+    chosen = None
+    if install and valid_folder(install):
+        chosen = install
+    else:
+        for folder in from_files:
+            if valid_folder(folder):
+                level = folder[:place_length(folder) + 1]
+                chosen = folder if uses_folder(level, others) else level
+                break
+        if chosen is None:
+            chosen = package_folder(package)
+    if chosen is None:
+        return None, "its folder was not found in the usual places, so no folder was taken away"
+    if uses_folder(chosen, others):
+        return None, "another program is in the same folder, so the folder was kept"
+    return chosen, ""
+
+
+def open_folder_for_removal(parent_fd, name, info):
+    """-> a file number for the folder NAME (whose status is INFO) of the folder PARENT_FD, after giving the person the rights
+    to go into it and to take things out of it: a program in the drive can make a folder without any (what it made in the
+    person's own drive is the person's to take). Never through a link."""
+    wanted = stat.S_IMODE(info.st_mode) | 0o700
+    if wanted != stat.S_IMODE(info.st_mode):
+        try:
+            # a file number that stands for the folder itself, for which the rights can be changed through /proc without
+            # a name that could be turned into a link meanwhile
+            marker = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
+            try:
+                os.chmod("/proc/self/fd/%d" % marker, wanted)
+            finally:
+                os.close(marker)
+        except OSError:
+            pass
+    fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        if stat.S_IMODE(os.fstat(fd).st_mode) & 0o700 != 0o700:
+            os.fchmod(fd, wanted)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def remove_tree(parent_fd, name, counter, depth=0):
+    """takes the file or folder NAME of the folder PARENT_FD away with everything in it, never through a link (a link is
+    taken away as a link), giving a folder the rights for it first. COUNTER counts what goes."""
+    info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode):
+        os.unlink(name, dir_fd=parent_fd)
+        counter["files"] += 1
+        if counter["files"] + counter["folders"] > MAX_REMOVE_ENTRIES:
+            raise OSError("too many files")
+        return
+    if depth > MAX_REMOVE_DEPTH:
+        raise OSError("folders inside folders go too deep")
+    fd = open_folder_for_removal(parent_fd, name, info)
+    try:
+        for child in os.listdir(fd):
+            remove_tree(fd, child, counter, depth + 1)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent_fd)
+    counter["folders"] += 1
+
+
+def sweep_shortcuts(dir_fd, prefix, depth=0):
+    """-> how many shortcuts in the folder DIR_FD (and the folders in it) that start a program inside PREFIX (a lowercase path
+    ending in a backslash) were taken away; a folder of the Start menu that this leaves empty goes too"""
+    removed = 0
+    try:
+        entries = sorted(os.scandir(dir_fd), key=lambda entry: entry.name.lower())
+    except OSError:
+        return 0
+    for entry in entries[:MAX_SEEN]:
+        try:
+            if entry.is_symlink():
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                if depth >= MAX_DEPTH or entry.name.lower() in SKIP_FOLDERS:
+                    continue
+                child = open_step(dir_fd, entry.name)
+                if child is None:
+                    continue
+                try:
+                    gone = sweep_shortcuts(child, prefix, depth + 1)
+                    removed += gone
+                    if gone and not os.listdir(child):
+                        os.rmdir(entry.name, dir_fd=dir_fd)
+                finally:
+                    os.close(child)
+            elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".lnk"):
+                data = read_shortcut(dir_fd, entry.name)
+                target = (target_of(data) or "").replace("/", "\\").lower() if data is not None else ""
+                if target.startswith(prefix):
+                    os.unlink(entry.name, dir_fd=dir_fd)
+                    removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def remove_shortcuts(root_fd, folder):
+    """-> the number of shortcuts (in the Start menu, on the desktops) that start a program in FOLDER that were taken away"""
+    prefix = "c:\\" + lower_path(folder) + "\\"
+    scan = Scan("")
+    removed = 0
+    for place in scan.places(root_fd):
+        place = scan.real_place(root_fd, place)
+        start = open_path(root_fd, place) if place else None
+        if start is None:
+            continue
+        try:
+            removed += sweep_shortcuts(start, prefix)
+        finally:
+            os.close(start)
+    return removed
+
+
+def cmd_remove(args):
+    """takes the program NAME away without its own uninstaller; prints what was taken"""
+    refuse_root()
+    if len(args) != 1 or not KEY_NAME.fullmatch(args[0]) or args[0] != args[0].strip():
+        say("remove needs the name of a program (see: personal-os-pc-menu installed)")
+        return 2
+    key = args[0]
+    drive = os.path.abspath(drive_folder())
+    try:
+        drive_fd = os.open(drive, DIR_FLAGS)
+    except OSError:
+        say("there is no .exe drive (%s), so there is nothing to take away." % drive)
+        return 2
+    c_fd = lock_fd = None
+    try:
+        # no PC program may run in the drive meanwhile: the engine's background service writes its own copy of the registry
+        # over ours when it ends
+        try:
+            lock_fd = os.open(drive + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            say("a PC program is running in the .exe drive. Close it first (Settings, Installed apps, Stop all PC programs).")
+            return 5
+        values = {}
+        found_in = []
+        files = {}
+        others = []
+        for name in ("system.reg", "user.reg"):
+            data, why = read_registry(drive_fd, name)
+            if data is None:
+                if why != "not there":
+                    say("the list of programs in the .exe drive could not be read: %s (%s)" % (name, why))
+                    return 5
+                continue
+            files[name] = data
+            for other, other_values in program_keys(data, REG_WANTED | REG_PATHS).items():
+                if other == key:
+                    found_in.append(name)
+                    for value_name, value in other_values.items():
+                        values.setdefault(value_name, value)
+                else:
+                    install, from_files = folders_of(other_values)
+                    others.extend(lower_path(folder) for folder in ([install] if install else []) + from_files)
+        row = installed_row(key, values) if found_in else None
+        if row is None:
+            say("%s is not in the list of installed programs (it may be gone already)." % key)
+            return 4
+        title = row[1]
+        words = []
+        problems = []
+        c_fd = open_path(drive_fd, ["drive_c"])
+        msi = is_msi(key, values)
+        record = squash_guid(key).lower() if msi else None
+        package = [path for data in files.values() for path in msi_component_paths(data, record)] if msi else []
+        folder, reason = choose_folder(values, others, package)
+        folder_gone = False
+        if folder is None:
+            words.append(reason[:1].upper() + reason[1:] + ".")
+        elif c_fd is None:
+            words.append("The C drive of the .exe drive is not there, so no folder was taken away.")
+        else:
+            parent = open_path(c_fd, folder[:-1], lax=True)
+            real = real_name(parent, folder[-1]) if parent is not None else None
+            counter = {"files": 0, "folders": 0}
+            try:
+                if real is None:
+                    words.append("Its folder was not there any more.")
+                    folder_gone = True
+                else:
+                    remove_tree(parent, real, counter)
+                    words.append("Its folder is gone (%d file%s)." % (counter["files"], "" if counter["files"] == 1 else "s"))
+                    folder_gone = True
+            except OSError as why:
+                problems.append("Its folder could not be taken away completely (%s); %d file%s went." % (
+                    why.strerror or why, counter["files"], "" if counter["files"] == 1 else "s"))
+            finally:
+                if parent is not None:
+                    os.close(parent)
+        if folder is not None and folder_gone and c_fd is not None:
+            shortcuts = remove_shortcuts(c_fd, folder)
+            if shortcuts:
+                words.append("%d shortcut%s %s gone." % (shortcuts, "" if shortcuts == 1 else "s", "is" if shortcuts == 1 else "are"))
+        # the entry in the list goes last: one that is left when something above failed still says what is left to take away
+        if not problems:
+            entry_words = record_words = None
+            for name in ("system.reg", "user.reg"):
+                if name not in files:
+                    continue
+                new, dropped = drop_program_sections(files[name], key) if name in found_in else (files[name], 0)
+                kept = 0
+                if msi:
+                    # the installer service's own record of the program goes too: with it left, the same package would be taken for
+                    # one that is installed already, and would put nothing back
+                    new, sections, lines = drop_msi_registration(new, record)
+                    kept = sections + lines
+                if not dropped and not kept:
+                    continue
+                left = program_keys(new, REG_WANTED | REG_PATHS)
+                before = program_keys(files[name], REG_WANTED | REG_PATHS)
+                same = {other for other in before if other != key} == set(left) and key not in left
+                if (name in found_in and not dropped) or not same or len(new) >= len(files[name]):
+                    problems.append("The list of programs (%s) could not be changed safely, so the entry stays." % name)
+                    continue
+                try:
+                    write_in_place_of(drive_fd, name, new)
+                    if dropped:
+                        entry_words = "Its entry is gone from the list of installed programs."
+                    if kept:
+                        record_words = "The installer's record of it is gone."
+                except OSError as why:
+                    problems.append("The list of programs (%s) could not be changed (%s)." % (name, why.strerror or why))
+            words.extend(word for word in (entry_words, record_words) if word)
+        words = [word for word in words if word]
+        if problems:
+            print("%s was not taken away completely." % title)
+            for word in words + problems:
+                print(word)
+            return 5
+        print("%s was taken away." % title)
+        for word in words:
+            print(word)
+        return 0
+    finally:
+        if c_fd is not None:
+            os.close(c_fd)
+        if lock_fd is not None:
+            os.close(lock_fd)
+        os.close(drive_fd)
+
+
+def cmd_kind(args):
+    """prints "msi" for a program that was installed from an installer package (it is taken away by the installer service) and
+    "other" for any other one that can be taken away; exit 4 for a name that is not in the list"""
+    if len(args) != 1 or not KEY_NAME.fullmatch(args[0]) or args[0] != args[0].strip():
+        say("kind needs the name of a program (see: personal-os-pc-menu installed)")
+        return 2
+    key = args[0]
+    try:
+        drive_fd = os.open(os.path.abspath(drive_folder()), DIR_FLAGS)
+    except OSError:
+        say("there is no .exe drive.")
+        return 2
+    values = {}
+    found = False
+    try:
+        for name in ("system.reg", "user.reg"):
+            data, _why = read_registry(drive_fd, name)
+            if data is None:
+                continue
+            for other, other_values in program_keys(data, REG_WANTED | REG_PATHS).items():
+                if other == key:
+                    found = True
+                    for value_name, value in other_values.items():
+                        values.setdefault(value_name, value)
+    finally:
+        os.close(drive_fd)
+    if not found or installed_row(key, values) is None:
+        say("%s is not in the list of installed programs." % key)
+        return 4
+    print("msi" if is_msi(key, values) else "other")
+    return 0
+
+
 def cmd_installed(args):
     """prints one line for each program of the .exe drive that can be taken away: key|name|version|publisher|size in KB"""
     if args:
@@ -1030,6 +1604,10 @@ def main(argv):
         return cmd_launch(rest)
     if command == "installed":
         return cmd_installed(rest)
+    if command == "remove":
+        return cmd_remove(rest)
+    if command == "kind":
+        return cmd_kind(rest)
     if command == "clear":
         return cmd_clear(rest)
     say("unknown word: %s" % command)

@@ -1127,11 +1127,19 @@ MADEUP
   cat > "$G/inst/bin/open-app" <<'MADEUP'
 #!/bin/sh
 echo "$*" >> "$INSTALLED_GUI_LOG"
-if [ -e "$INSTALLED_GUI_LOG.fail" ]; then echo "open-app: made-up failure: the uninstaller did not work" >&2; exit 5; fi
+removing=no
+for last; do [ "$last" = --remove-exe-program ] && removing=yes; done
+if [ "$removing" = yes ]; then
+  # taking a program away without its uninstaller: it fails only when the test asks for that, and says what it took
+  if [ -e "$INSTALLED_GUI_LOG.removefail" ]; then echo "personal-os-pc-menu: made-up failure: the folder could not be taken away" >&2; exit 5; fi
+elif [ -e "$INSTALLED_GUI_LOG.fail" ]; then echo "open-app: made-up failure: the uninstaller did not work" >&2; exit 5; fi
+for last; do :; done
 if [ ! -e "$INSTALLED_GUI_LOG.keep" ]; then
-  for last; do :; done
   grep -v "^$last|" "$INSTALLED_GUI_LIST" > "$INSTALLED_GUI_LIST.new"
   mv "$INSTALLED_GUI_LIST.new" "$INSTALLED_GUI_LIST"
+fi
+if [ "$removing" = yes ]; then
+  printf 'Some program was taken away.\nIts folder is gone (3 files).\nIts entry is gone from the list of installed programs.\n'
 fi
 exit 0
 MADEUP
@@ -1164,7 +1172,7 @@ MADEUP
     FAIL=$((FAIL + 1))
     printf 'FAIL settings-gui-installed-apps\n%s\n' "$gui_bad"
   fi
-  check settings-gui-installed-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 50 ] && echo yes || echo no)"
+  check settings-gui-installed-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 165 ] && echo yes || echo no)"
 
   # ---- 7c. Settings: the Updates page; a made-up personal-os-update and a made-up password window ----
   mkdir -p "$G/upd"

@@ -1093,6 +1093,690 @@ check("installed-the-administrator-may-look", 0, place.run("installed", PERSONAL
 result = subprocess.run([sys.executable, PROGRAM, "--help"], capture_output=True, text=True)
 check("help-names-installed", True, "personal-os-pc-menu installed" in result.stdout)
 
+# ---- "remove": a program is taken away without its own uninstaller ----------------------------------------------------------------------------------
+# What goes is chosen from what the program's own entry in the registry says, and a program writes whatever it likes there. So it
+# is only a folder of one of the places for programs, never one that belongs to the system or that another entry uses, never through
+# a link, and the list of programs changes by the bytes of that program's sections only.
+OTHER = [("DisplayName", "Other tool"), ("DisplayVersion", "1.0"), ("UninstallString", "C:\\\\Program Files\\\\Other\\\\unins000.exe")]
+FONTS = "[Software\\\\Wine\\\\Fonts] 1700000000\n#time=1db4e5a2f1d8d3a\n\"Replacement\"=\"x\"\n\n"     # a section that is no program's
+
+
+def removal(place, *words, **more):
+    result = place.run("remove", *words, **more)
+    return result.returncode, result.stdout.splitlines(), result.stderr
+
+
+def drive_bytes(place, name="system.reg"):
+    with open(os.path.join(place.drive, name), "rb") as handle:
+        return handle.read()
+
+
+def there(place, relative):
+    return os.path.lexists(os.path.join(place.c, relative))
+
+
+def outside_folder(place):
+    """a folder outside the drive, with a file in it that must stay whatever happens inside the drive"""
+    folder = os.path.join(TMP, "outside%d" % Place.counter)
+    os.makedirs(folder)
+    with open(os.path.join(folder, "precious.txt"), "w") as handle:
+        handle.write("keep me")
+    return folder
+
+
+def zip_place():
+    """a drive with 7-Zip (three files) and another program"""
+    place = Place()
+    place.exe("Program Files/7-Zip/Uninstall.exe")
+    place.exe("Program Files/7-Zip/7zFM.exe")
+    place.write("Program Files/7-Zip/Lang/en.txt", b"words")
+    place.exe("Program Files/Other/unins000.exe")
+    drive_files(place, system=registry(program("7-Zip", GOOD), program("Other", OTHER), FONTS))
+    return place
+
+
+place = zip_place()
+mode_before = os.stat(os.path.join(place.drive, "system.reg")).st_mode & 0o777
+check("remove-one-program", (0, ["7-Zip 23.01 (x64) was taken away.", "Its folder is gone (3 files).",
+                                 "Its entry is gone from the list of installed programs."], ""), removal(place, "7-Zip"))
+check("remove-its-folder-is-gone", False, there(place, "Program Files/7-Zip"))
+check("remove-the-folder-of-the-other-program-stays", True, there(place, "Program Files/Other/unins000.exe"))
+check("remove-the-list-is-the-same-bytes-without-its-sections", registry(program("Other", OTHER), FONTS), drive_bytes(place))
+check("remove-the-list-shows-the-other-one-only", ["Other|Other tool|1.0||0"], listing(place)[1])
+code, lines, err = removal(place, "7-Zip")
+check("remove-the-second-time-it-is-not-in-the-list", (4, [], True), (code, lines, "is not in the list of installed programs" in err))
+check("remove-the-second-time-changes-nothing", registry(program("Other", OTHER), FONTS), drive_bytes(place))
+check("remove-leaves-no-temporary-file", ["system.reg"], [name for name in os.listdir(place.drive) if name.endswith(".reg") or ".new" in name])
+check("remove-leaves-the-rights-of-the-list", mode_before, os.stat(os.path.join(place.drive, "system.reg")).st_mode & 0o777)
+
+place = Place()
+place.exe("Program Files/Solo/Uninstall.exe")
+drive_files(place, system=registry(program("Solo", [("DisplayName", "Solo"), ("UninstallString", "C:\\\\Program Files\\\\Solo\\\\Uninstall.exe")])))
+check("remove-one-file-is-said-in-the-singular", (0, ["Solo was taken away.", "Its folder is gone (1 file).",
+                                                       "Its entry is gone from the list of installed programs."]), removal(place, "Solo")[:2])
+
+# the 32-bit view, a section below the key, the key in both files
+place = Place()
+place.exe("Program Files (x86)/Tool/u.exe")
+COMMAND = "C:\\\\Program Files (x86)\\\\Tool\\\\u.exe"
+drive_files(place, system=registry(program("Other", OTHER), program("Tool", [("DisplayName", "Tool 2"), ("UninstallString", COMMAND)], base=WOW),
+                                   program("Tool\\\\Extra", [("Note", "below the key")], base=WOW), FONTS),
+            user=registry(program("Tool", [("DisplayName", "Tool 2"), ("UninstallString", COMMAND)])))
+code, lines, err = removal(place, "Tool")
+check("remove-in-the-32-bit-view-and-in-both-files", (0, "Tool 2 was taken away.", False), (code, lines[0], there(place, "Program Files (x86)/Tool")))
+check("remove-the-section-below-the-key-goes-with-it", registry(program("Other", OTHER), FONTS), drive_bytes(place))
+check("remove-the-other-file-has-no-section-left", registry(), drive_bytes(place, "user.reg"))
+check("remove-says-the-entry-once", 1, len([line for line in lines if line.startswith("Its entry")]))
+
+# only the entry of a program that was named, and only one that can be taken away with its uninstaller
+for label, values in (("a-hidden-one", [("DisplayName", "Hidden"), ("UninstallString", "C:\\\\Program Files\\\\Solo\\\\u.exe"), ("SystemComponent", 1)]),
+                      ("one-that-cannot-be-removed", [("DisplayName", "Fixed"), ("UninstallString", "C:\\\\Program Files\\\\Solo\\\\u.exe"), ("NoRemove", 1)]),
+                      ("an-update", [("DisplayName", "Update"), ("UninstallString", "C:\\\\Program Files\\\\Solo\\\\u.exe"), ("ParentKeyName", "Solo")]),
+                      ("one-without-a-name", [("UninstallString", "C:\\\\Program Files\\\\Solo\\\\u.exe")]),
+                      ("one-without-a-command", [("DisplayName", "No command")]),
+                      ("a-part-of-the-layer", [("DisplayName", "Wine Mono Runtime"), ("UninstallString", "C:\\\\Program Files\\\\Solo\\\\u.exe")])):
+    place = Place()
+    place.exe("Program Files/Solo/u.exe")
+    drive_files(place, system=registry(program("Solo", values)))
+    before = drive_bytes(place)
+    code, lines, err = removal(place, "Solo")
+    check("remove-%s-is-not-taken" % label, (4, [], before, True), (code, lines, drive_bytes(place), there(place, "Program Files/Solo/u.exe")))
+
+# names that are no names of programs
+for label, words in (("nothing", ()), ("two-names", ("7-Zip", "Other")), ("an-empty-name", ("",)), ("a-leading-space", (" 7-Zip",)),
+                     ("a-trailing-space", ("7-Zip ",)), ("a-path", ("../7-Zip",)), ("a-bar", ("7-Zip|x",)), ("a-new-line", ("7-Zip\nOther",)),
+                     ("a-quote", ('7-Zip"',)), ("a-name-that-is-too-long", ("x" * 121,)), ("an-option", ("--help",))):
+    place = zip_place()
+    before = drive_bytes(place)
+    code, lines, err = removal(place, *words)
+    check("remove-%s-is-refused" % label, (2, [], True, before, True),
+          (code, lines, "remove needs the name of a program" in err or "usage" in err.lower(), drive_bytes(place), there(place, "Program Files/7-Zip/Uninstall.exe")))
+check("remove-a-name-of-the-longest-length-is-read", True, pcmenu.KEY_NAME.fullmatch("x" * 120) is not None)
+
+# the administrator does not work in a person's drive
+place = zip_place()
+result = place.run("remove", "7-Zip", PERSONAL_OS_TEST_UID="0")
+check("remove-refuses-the-administrator", (6, True, True), (result.returncode, "refusing to work for the administrator" in result.stderr,
+                                                            there(place, "Program Files/7-Zip/Uninstall.exe")))
+
+# no drive, no C drive, no list
+place = Place()
+shutil.rmtree(place.drive)
+code, lines, err = removal(place, "7-Zip")
+check("remove-without-a-drive-says-so", (2, [], True), (code, lines, "there is no .exe drive" in err))
+place = zip_place()
+shutil.rmtree(place.c)
+code, lines, err = removal(place, "7-Zip")
+check("remove-without-a-c-drive-takes-the-entry-and-says-so", (0, True, registry(program("Other", OTHER), FONTS)),
+      (code, "The C drive of the .exe drive is not there, so no folder was taken away." in lines, drive_bytes(place)))
+place = zip_place()
+os.unlink(os.path.join(place.drive, "system.reg"))
+code, lines, err = removal(place, "7-Zip")
+check("remove-without-a-list-it-is-not-in-the-list", (4, True), (code, "is not in the list of installed programs" in err))
+
+# a program is running in the drive: nothing is touched
+place = zip_place()
+before = drive_bytes(place)
+holder = os.open(place.drive + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(holder, fcntl.LOCK_EX)
+code, lines, err = removal(place, "7-Zip")
+check("remove-while-a-program-runs-touches-nothing", (5, [], True, before, True),
+      (code, lines, "a PC program is running in the .exe drive" in err, drive_bytes(place), there(place, "Program Files/7-Zip/Uninstall.exe")))
+os.close(holder)
+check("remove-when-the-program-ended-it-goes-ahead", 0, removal(place, "7-Zip")[0])
+
+# links: never followed, taken away as links
+place = zip_place()
+outside = outside_folder(place)
+inside = os.path.join(place.c, "Program Files/7-Zip")
+os.symlink(outside, os.path.join(inside, "link-to-a-folder"))
+os.symlink(os.path.join(outside, "precious.txt"), os.path.join(inside, "link-to-a-file"))
+os.symlink("/nonexistent-folder/x", os.path.join(inside, "link-to-nothing"))
+code, lines, err = removal(place, "7-Zip")
+check("remove-links-in-the-folder-go-as-links", (0, False, True, "Its folder is gone (6 files)."),
+      (code, there(place, "Program Files/7-Zip"), os.path.exists(os.path.join(outside, "precious.txt")), lines[1]))
+place = Place()
+outside = outside_folder(place)
+os.makedirs(os.path.join(outside, "7-Zip"))
+with open(os.path.join(outside, "7-Zip", "Uninstall.exe"), "w") as handle:
+    handle.write("MZ")
+os.makedirs(os.path.join(place.c, "Program Files"))
+os.symlink(os.path.join(outside, "7-Zip"), os.path.join(place.c, "Program Files", "7-Zip"))
+drive_files(place, system=registry(program("7-Zip", GOOD)))
+code, lines, err = removal(place, "7-Zip")
+check("remove-a-link-in-the-place-of-the-folder-goes-as-a-link", (0, False, True, True, "Its folder is gone (1 file)."),
+      (code, there(place, "Program Files/7-Zip"), os.path.exists(os.path.join(outside, "7-Zip", "Uninstall.exe")),
+       os.path.exists(os.path.join(outside, "precious.txt")), lines[1]))
+place = Place()
+outside = outside_folder(place)
+os.makedirs(os.path.join(outside, "7-Zip"))
+with open(os.path.join(outside, "7-Zip", "Uninstall.exe"), "w") as handle:
+    handle.write("MZ")
+os.symlink(outside, os.path.join(place.c, "Program Files"))
+drive_files(place, system=registry(program("7-Zip", GOOD)))
+code, lines, err = removal(place, "7-Zip")
+check("remove-a-link-in-the-place-of-programs-is-not-gone-through", (0, True, True, "Its folder was not there any more."),
+      (code, os.path.exists(os.path.join(outside, "7-Zip", "Uninstall.exe")), os.path.exists(os.path.join(outside, "precious.txt")), lines[1]))
+place = Place()
+outside = outside_folder(place)
+os.makedirs(os.path.join(outside, "Program Files", "7-Zip"))
+with open(os.path.join(outside, "Program Files", "7-Zip", "Uninstall.exe"), "w") as handle:
+    handle.write("MZ")
+shutil.rmtree(place.c)
+os.symlink(outside, place.c)
+drive_files(place, system=registry(program("7-Zip", GOOD)))
+code, lines, err = removal(place, "7-Zip")
+check("remove-a-link-in-the-place-of-the-c-drive-is-not-gone-through", (0, True, True, "The C drive of the .exe drive is not there, so no folder was taken away."),
+      (code, os.path.exists(os.path.join(outside, "Program Files", "7-Zip", "Uninstall.exe")), os.path.exists(os.path.join(outside, "precious.txt")), lines[1]))
+# a list that is a link is not read, and nothing at all is taken away before it is
+place = zip_place()
+other = os.path.join(TMP, "linked-list.reg")
+os.rename(os.path.join(place.drive, "system.reg"), other)
+os.symlink(other, os.path.join(place.drive, "system.reg"))
+code, lines, err = removal(place, "7-Zip")
+check("remove-a-list-that-is-a-link-stops-before-anything-goes", (5, [], True, True),
+      (code, lines, "system.reg (not an ordinary file)" in err, there(place, "Program Files/7-Zip/Uninstall.exe")))
+place = zip_place()
+with open(os.path.join(place.drive, "user.reg"), "wb") as handle:
+    handle.truncate(pcmenu.MAX_REGISTRY + 1)
+before = drive_bytes(place)
+code, lines, err = removal(place, "7-Zip")
+check("remove-a-list-that-is-too-big-stops-before-anything-goes", (5, True, before, True),
+      (code, "user.reg (too big)" in err, drive_bytes(place), there(place, "Program Files/7-Zip/Uninstall.exe")))
+
+# the places and the folders of the system
+for label, parts, ok in (("a-programs-own-folder", ["Program Files", "Tool"], True),
+                         ("a-programs-folder-in-the-32-bit-place", ["Program Files (x86)", "Tool"], True),
+                         ("a-folder-deeper-in", ["Program Files", "Tool", "bin"], True),
+                         ("the-place-itself", ["Program Files"], False), ("the-c-drive", [], False),
+                         ("the-systems-own-folder", ["Windows", "System32", "x"], False),
+                         ("common-files", ["Program Files", "Common Files"], False),
+                         ("common-files-in-capitals", ["PROGRAM FILES", "COMMON FILES", "x"], False),
+                         ("windows-nt", ["Program Files", "Windows NT"], False),
+                         ("a-system-folder-in-the-32-bit-place", ["Program Files (x86)", "Internet Explorer"], False),
+                         ("the-folder-of-the-layer", ["Program Files", "Wine"], False),
+                         ("the-documents", ["users", "user", "Documents", "Tool"], False),
+                         ("the-desktop", ["users", "user", "Desktop", "Tool"], False), ("the-account", ["users", "user"], False),
+                         ("the-local-data-itself", ["users", "user", "AppData", "Local"], False),
+                         ("a-program-in-the-local-data", ["users", "user", "AppData", "Local", "Tool"], True),
+                         ("a-program-in-the-local-programs", ["users", "user", "AppData", "Local", "Programs", "Tool"], True),
+                         ("the-local-programs-itself", ["users", "user", "AppData", "Local", "Programs"], False),
+                         ("the-roaming-data", ["users", "user", "AppData", "Roaming", "Tool"], False),
+                         ("the-temporary-files", ["users", "user", "AppData", "Local", "Temp", "x"], False),
+                         ("microsofts-own-folder-in-the-local-data", ["users", "user", "AppData", "Local", "Microsoft", "x"], False),
+                         ("the-installer-folder", ["users", "user", "AppData", "Local", "Package Cache", "x"], False),
+                         ("folders-inside-folders-too-deep", ["Program Files"] + ["d"] * 12, False)):
+    check("remove-folder-check-%s" % label, ok, pcmenu.valid_folder(parts))
+FOLDER_TOOL = ["Program Files", "Tool"]
+for label, values, others, expected in (
+        ("the-install-location", {"installlocation": "C:\\Program Files\\Tool\\"}, [], (FOLDER_TOOL, "")),
+        ("slashes-in-the-install-location", {"installlocation": "C:/Program Files/Tool"}, [], (FOLDER_TOOL, "")),
+        ("quotes-in-the-install-location", {"installlocation": '"C:\\Program Files\\Tool"'}, [], (FOLDER_TOOL, "")),
+        ("the-install-location-wins-over-the-icon", {"installlocation": "C:\\Program Files\\Tool", "displayicon": "C:\\Program Files\\Other\\o.exe,0"}, [], (FOLDER_TOOL, "")),
+        ("the-icon-when-the-location-is-the-systems", {"installlocation": "C:\\Windows\\System32", "displayicon": '"C:\\Program Files\\Tool\\tool.exe",0'}, [], (FOLDER_TOOL, "")),
+        ("the-icon-alone-with-a-number", {"displayicon": '"C:\\Program Files\\Tool\\bin\\tool.exe",0'}, [], (FOLDER_TOOL, "")),
+        ("the-uninstall-command", {"uninstallstring": '"C:\\Program Files\\Tool\\bin\\u.exe" /S'}, [], (FOLDER_TOOL, "")),
+        ("a-deeper-folder-when-another-entry-is-in-the-first", {"displayicon": '"C:\\Program Files\\Tool\\bin\\tool.exe",0'},
+         ["program files\\tool\\u.exe"], (FOLDER_TOOL + ["bin"], "")),
+        ("nothing-when-another-entry-is-in-the-same-folder", {"displayicon": '"C:\\Program Files\\Tool\\bin\\tool.exe",0'},
+         ["program files\\tool\\bin\\o.exe"], (None, "another program is in the same folder, so the folder was kept")),
+        ("nothing-when-another-entry-is-in-the-install-location", {"installlocation": "C:\\Program Files\\Tool"},
+         ["program files\\tool\\o.exe"], (None, "another program is in the same folder, so the folder was kept")),
+        ("a-folder-that-only-starts-with-the-same-letters-is-another-folder", {"installlocation": "C:\\Program Files\\Tool"},
+         ["program files\\tool 2\\o.exe"], (FOLDER_TOOL, "")),
+        ("nothing-for-the-installer-of-the-system", {"uninstallstring": "C:\\Windows\\system32\\msiexec.exe /x {GUID}"}, [],
+         (None, "its folder was not found in the usual places, so no folder was taken away")),
+        ("nothing-for-another-drive", {"installlocation": "D:\\Program Files\\Tool"}, [],
+         (None, "its folder was not found in the usual places, so no folder was taken away")),
+        ("nothing-for-a-path-with-two-dots", {"installlocation": "C:\\Program Files\\Tool\\..\\Other"}, [],
+         (None, "its folder was not found in the usual places, so no folder was taken away")),
+        ("nothing-for-the-documents", {"installlocation": "C:\\users\\user\\Documents\\Tool"}, [],
+         (None, "its folder was not found in the usual places, so no folder was taken away")),
+        ("nothing-for-a-number", {"installlocation": 5}, [], (None, "its folder was not found in the usual places, so no folder was taken away")),
+        ("nothing-without-a-word", {}, [], (None, "its folder was not found in the usual places, so no folder was taken away"))):
+    check("remove-choice-%s" % label, expected, pcmenu.choose_folder(values, others))
+
+# the places and the folders, through the whole command
+for label, values, files, kept in (
+        ("the-folder-of-the-system-is-kept", [("DisplayName", "Sneaky"), ("InstallLocation", "C:\\\\Windows\\\\system32"),
+                                              ("UninstallString", "C:\\\\Windows\\\\system32\\\\msiexec.exe /x")], ["Windows/system32/kernel32.dll"],
+         "Windows/system32/kernel32.dll"),
+        ("common-files-are-kept", [("DisplayName", "Sneaky"), ("InstallLocation", "C:\\\\Program Files\\\\Common Files"),
+                                   ("UninstallString", "C:\\\\Program Files\\\\Common Files\\\\x\\\\u.exe")], ["Program Files/Common Files/x/u.exe"],
+         "Program Files/Common Files/x/u.exe"),
+        ("the-documents-are-kept", [("DisplayName", "Sneaky"), ("InstallLocation", "C:\\\\users\\\\user\\\\Documents"),
+                                    ("UninstallString", "C:\\\\users\\\\user\\\\Documents\\\\u.exe")], ["users/user/Documents/letter.txt"],
+         "users/user/Documents/letter.txt"),
+        ("the-whole-c-drive-is-kept", [("DisplayName", "Sneaky"), ("InstallLocation", "C:\\\\"), ("UninstallString", "C:\\\\u.exe")],
+         ["u.exe", "Program Files/Other/o.exe"], "Program Files/Other/o.exe"),
+        ("the-place-for-programs-is-kept", [("DisplayName", "Sneaky"), ("InstallLocation", "C:\\\\Program Files"),
+                                            ("UninstallString", "C:\\\\Program Files\\\\u.exe")], ["Program Files/Other/o.exe"],
+         "Program Files/Other/o.exe"),
+        ("a-path-with-two-dots-is-kept", [("DisplayName", "Sneaky"), ("InstallLocation", "C:\\\\Program Files\\\\Tool\\\\..\\\\Other"),
+                                          ("UninstallString", "x")], ["Program Files/Other/o.exe"], "Program Files/Other/o.exe")):
+    place = Place()
+    for name in files:
+        place.exe(name)
+    drive_files(place, system=registry(program("Sneaky", values)))
+    code, lines, err = removal(place, "Sneaky")
+    check("remove-%s" % label, (0, True, True), (code, there(place, kept),
+                                                 any(line.startswith("Its folder was not found in the usual places") or line.startswith("Another program is in") for line in lines)))
+    check("remove-%s-and-the-entry-goes-all-the-same" % label, registry(), drive_bytes(place))
+
+# a program that shares its folder with another one
+place = Place()
+place.exe("Program Files/Suite/A/u.exe")
+place.exe("Program Files/Suite/B/u.exe")
+drive_files(place, system=registry(program("A", [("DisplayName", "Suite A"), ("UninstallString", "C:\\\\Program Files\\\\Suite\\\\A\\\\u.exe")]),
+                                   program("B", [("DisplayName", "Suite B"), ("UninstallString", "C:\\\\Program Files\\\\Suite\\\\B\\\\u.exe")])))
+code, lines, err = removal(place, "A")
+check("remove-takes-the-deeper-folder-when-another-entry-is-in-the-first", (0, False, True), (code, there(place, "Program Files/Suite/A"), there(place, "Program Files/Suite/B/u.exe")))
+place = Place()
+place.exe("Program Files/Suite/u.exe")
+same = [("UninstallString", "C:\\\\Program Files\\\\Suite\\\\u.exe")]
+drive_files(place, system=registry(program("A", [("DisplayName", "Suite A")] + same), program("B", [("DisplayName", "Suite B")] + same)))
+code, lines, err = removal(place, "A")
+check("remove-keeps-a-folder-that-two-entries-use", (0, True, True), (code, there(place, "Program Files/Suite/u.exe"),
+                                                                      "Another program is in the same folder, so the folder was kept." in lines))
+check("remove-keeps-the-other-entry-of-that-folder", ["B|Suite B|||0"], listing(place)[1])
+# the other key may be in the other file, and in the other view
+place = Place()
+place.exe("Program Files/Suite/u.exe")
+drive_files(place, system=registry(program("A", [("DisplayName", "Suite A")] + same)), user=registry(program("B", [("DisplayName", "Suite B")] + same, base=WOW)))
+check("remove-keeps-a-folder-that-an-entry-of-the-other-file-uses", (0, True), (removal(place, "A")[0], there(place, "Program Files/Suite/u.exe")))
+
+# letter case, other spellings of the place, the user's own places
+place = Place()
+place.exe("Program Files/7-Zip/Uninstall.exe")
+drive_files(place, system=registry(program("7-Zip", [("DisplayName", "7-Zip"), ("InstallLocation", "c:/PROGRAM FILES/7-zip/"), ("UninstallString", "x")])))
+check("remove-letter-case-and-slashes-do-not-matter", (0, False), (removal(place, "7-Zip")[0], there(place, "Program Files/7-Zip")))
+place = Place()
+place.exe("Program Files/Tool/bin/tool.exe")
+drive_files(place, system=registry(program("Tool", [("DisplayName", "Tool"), ("UninstallString", "x"),
+                                                     ("DisplayIcon", '\\"C:\\\\Program Files\\\\Tool\\\\bin\\\\tool.exe\\",0')])))
+check("remove-the-icon-with-quotes-and-a-number-names-the-folder", (0, False), (removal(place, "Tool")[0], there(place, "Program Files/Tool")))
+place = Place()
+place.exe("users/user/AppData/Local/Programs/Tool/tool.exe")
+place.exe("users/user/AppData/Local/Programs/Other/o.exe")
+drive_files(place, system=registry(program("Tool", [("DisplayName", "Tool"), ("UninstallString", "x"),
+                                                     ("InstallLocation", "C:\\\\users\\\\user\\\\AppData\\\\Local\\\\Programs\\\\Tool")])))
+check("remove-a-program-in-the-users-own-place", (0, False, True), (removal(place, "Tool")[0], there(place, "users/user/AppData/Local/Programs/Tool"),
+                                                                    there(place, "users/user/AppData/Local/Programs/Other/o.exe")))
+place = Place()
+place.exe("Program Files/Tool/tool.exe")
+drive_files(place, system=registry(program("Tool", [("DisplayName", "Tool"), ("UninstallString", "x"), ("InstallLocation", "C:\\\\Program Files\\\\Tool")])))
+shutil.rmtree(os.path.join(place.c, "Program Files", "Tool"))
+code, lines, err = removal(place, "Tool")
+check("remove-a-folder-that-is-gone-already-is-said-and-the-entry-goes", (0, True, registry()), (code, "Its folder was not there any more." in lines, drive_bytes(place)))
+
+# a folder without rights inside, and one with many levels
+place = zip_place()
+locked = place.write("Program Files/7-Zip/locked/secret.txt", b"x")
+os.chmod(os.path.dirname(locked), 0o000)
+code, lines, err = removal(place, "7-Zip")
+check("remove-a-folder-without-rights-is-taken-away-too", (0, False), (code, there(place, "Program Files/7-Zip")))
+place = zip_place()
+deep = os.path.join(place.c, "Program Files/7-Zip", *["d%d" % number for number in range(pcmenu.MAX_REMOVE_DEPTH + 5)])
+os.makedirs(deep)
+before = drive_bytes(place)
+code, lines, err = removal(place, "7-Zip")
+check("remove-folders-that-go-too-deep-are-said-and-the-entry-stays", (5, "7-Zip 23.01 (x64) was not taken away completely.", True, before),
+      (code, lines[0], any("could not be taken away completely" in line for line in lines), drive_bytes(place)))
+check("remove-the-other-program-is-untouched-after-a-failure", True, there(place, "Program Files/Other/unins000.exe"))
+
+# the shortcuts that start it
+place = zip_place()
+outside = outside_folder(place)
+target = "C:\\Program Files\\7-Zip\\7zFM.exe"
+place.write(PROGRAMS + "/7-Zip/7-Zip File Manager.lnk", lnk(target))
+place.write(PROGRAMS + "/7-Zip/Help.lnk", lnk("C:\\Program Files\\7-Zip\\7-zip.chm"))
+place.write(PROGRAMS + "/Other tool.lnk", lnk("C:\\Program Files\\Other\\other.exe"))
+place.write(PROGRAMS + "/Extra.lnk", lnk("C:\\Program Files\\7-Zip Extra\\extra.exe"))
+place.write(PROGRAMS + "/Suite/7-Zip again.lnk", lnk("c:\\program files\\7-zip\\7zFM.exe"))
+place.write(PROGRAMS + "/Suite/Other in the suite.lnk", lnk("C:\\Program Files\\Other\\other.exe"))
+place.write("users/user/Desktop/7-Zip.lnk", lnk(target))
+place.write("users/user/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/7-Zip User.lnk", lnk(target))
+os.rename(place.write("outside-shortcut.lnk", lnk(target)), os.path.join(outside, "linked.lnk"))
+os.symlink(os.path.join(outside, "linked.lnk"), os.path.join(place.c, PROGRAMS, "Linked.lnk"))
+code, lines, err = removal(place, "7-Zip")
+check("remove-says-how-many-shortcuts-went", (0, "5 shortcuts are gone."), (code, lines[2]))
+check("remove-the-shortcuts-of-the-program-are-gone", [False] * 5, [there(place, name) for name in (
+    PROGRAMS + "/7-Zip/7-Zip File Manager.lnk", PROGRAMS + "/7-Zip/Help.lnk", PROGRAMS + "/Suite/7-Zip again.lnk", "users/user/Desktop/7-Zip.lnk",
+    "users/user/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/7-Zip User.lnk")])
+check("remove-the-folder-of-the-start-menu-it-emptied-is-gone", False, there(place, PROGRAMS + "/7-Zip"))
+check("remove-the-folder-of-the-start-menu-with-another-shortcut-stays", [True, True], [there(place, PROGRAMS + "/Suite"), there(place, PROGRAMS + "/Suite/Other in the suite.lnk")])
+check("remove-the-shortcuts-of-other-programs-stay", [True, True], [there(place, PROGRAMS + "/Other tool.lnk"), there(place, PROGRAMS + "/Extra.lnk")])
+check("remove-a-shortcut-that-is-a-link-stays-as-it-is", (True, True), (there(place, PROGRAMS + "/Linked.lnk"), os.path.exists(os.path.join(outside, "linked.lnk"))))
+place = Place()
+place.exe("Program Files/Solo/u.exe")
+drive_files(place, system=registry(program("Solo", [("DisplayName", "Solo"), ("UninstallString", "C:\\\\Program Files\\\\Solo\\\\u.exe")])))
+place.write(PROGRAMS + "/Solo.lnk", lnk("C:\\Program Files\\Solo\\u.exe"))
+check("remove-says-one-shortcut-in-the-singular", "1 shortcut is gone.", removal(place, "Solo")[1][2])
+place = Place()
+place.exe("Program Files/Solo/u.exe")
+drive_files(place, system=registry(program("Solo", [("DisplayName", "Solo"), ("UninstallString", "C:\\\\Program Files\\\\Solo\\\\u.exe")])))
+check("remove-says-nothing-of-shortcuts-when-there-are-none", [], [line for line in removal(place, "Solo")[1] if "shortcut" in line])
+place = zip_place()
+place.write(PROGRAMS + "/Other tool.lnk", lnk("C:\\Program Files\\Other\\other.exe"))
+place.write(PROGRAMS + "/Broken.lnk", b"this is no shortcut" * 20)
+check("remove-shortcuts-that-start-nothing-of-it-and-broken-ones-stay", (0, [True, True]),
+      (removal(place, "7-Zip")[0], [there(place, PROGRAMS + "/Other tool.lnk"), there(place, PROGRAMS + "/Broken.lnk")]))
+
+# it works while the Start menu has its own entries: it does not touch them (open-app does that afterwards)
+place = zip_place()
+os.makedirs(place.apps)
+with open(os.path.join(place.apps, "personal-os-pc-0123456789ab.desktop"), "w") as handle:
+    handle.write("[Desktop Entry]\nName=Mine\n")
+removal(place, "7-Zip")
+check("remove-leaves-the-entries-of-the-start-menu-to-update", ["personal-os-pc-0123456789ab.desktop"], sorted(os.listdir(place.apps)))
+
+# what goes out of the list, as the function that does it sees it: the sections of that program and of the keys below it, nothing else
+def section(key, base=UNINSTALL):
+    return program(key, [("DisplayName", key)], base=base)
+
+
+MORE = FONTS.replace("Fonts", "More")
+text = registry(FONTS, section("A"), section("A B"), section("A\\\\Sub"), section("a"), section("A", base=WOW), MORE)
+check("remove-drop-takes-the-sections-of-the-key-and-below-it-only", (registry(FONTS, section("A B"), section("a"), MORE), 3),
+      pcmenu.drop_program_sections(text, "A"))
+check("remove-drop-with-carriage-returns", (registry(FONTS, section("A B"), section("a"), MORE).replace(b"\n", b"\r\n"), 3),
+      pcmenu.drop_program_sections(text.replace(b"\n", b"\r\n"), "A"))
+check("remove-drop-a-key-that-is-not-there-changes-nothing", (text, 0), pcmenu.drop_program_sections(text, "Z"))
+check("remove-drop-nothing-from-nothing", (b"", 0), pcmenu.drop_program_sections(b"", "A"))
+check("remove-drop-the-last-section-without-a-blank-line-after-it", (registry(FONTS)[:-1], 1),      # the blank line before it ends the file
+      pcmenu.drop_program_sections(registry(FONTS) + section("A").rstrip("\n").encode(), "A"))
+check("remove-drop-a-section-that-is-followed-by-another-without-a-blank-line", (registry(FONTS, section("B")), 1),
+      pcmenu.drop_program_sections(registry(FONTS) + section("A").rstrip("\n").encode() + b"\n" + section("B").encode(), "A"))
+check("remove-drop-leaves-lines-after-the-blank-line", (registry(section("B")) + b"stray line\n", 1),
+      pcmenu.drop_program_sections(registry(section("A"), section("B")) + b"stray line\n", "A"))
+
+# ---- a program from an installer package (.msi) ------------------------------------------------------------------------------------------------------
+# It has no folder in its entry (its key is the package's product code, and its uninstall command is the installer service's), so
+# its files are found from the installer service's record of the package in the registry files, and that record goes with the
+# entry: left behind, the same package would be taken for one that is installed already.
+PRODUCT = "{23170F69-40C1-2702-2409-000001000000}"
+OTHER_PRODUCT = "{F1C3AF50-8B56-4A69-A00C-00773FE42F30}"
+SQUASHED = pcmenu.squash_guid(PRODUCT)
+OTHER_SQUASHED = pcmenu.squash_guid(OTHER_PRODUCT)
+SERVICE = "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer\\\\UserData\\\\S-1-5-18"
+CLASSES = "Software\\\\Classes\\\\Installer"
+UPGRADES = "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer\\\\UpgradeCodes"       # where the installer service lists the products of an upgrade code
+PERSONAL_UPGRADES = "Software\\\\Microsoft\\\\Installer\\\\UpgradeCodes"
+UPGRADE_A = "5D6A720F0E0B4F9B0A5D7A2EA1B3C4D5"
+UPGRADE_B = "1F2E3D4C5B6A79880123456789ABCDEF"
+
+
+def reg_section(header, values=()):
+    lines = ["[%s] 1700000000" % header, "#time=1db4e5a2f1d8d3a"] + ['"%s"="%s"' % pair for pair in values]
+    return "\n".join(lines) + "\n\n"
+
+
+def squash_reference(guid):
+    """Wine's own way to write a code GUID in the registry, written out again, differently"""
+    digits = guid.strip("{}").replace("-", "")
+    return "".join([digits[7 - at] for at in range(8)] + [digits[11 - at] for at in range(4)] + [digits[15 - at] for at in range(4)]
+                   + [digits[16 + 2 * at + 1 - side] for at in range(8) for side in range(2)]).upper()
+
+
+for guid in (PRODUCT, OTHER_PRODUCT, "{00000000-0000-0000-0000-000000000000}", "{ABCDEF01-2345-6789-abcd-ef0123456789}"):
+    check("msi-squash-%s" % guid, squash_reference(guid), pcmenu.squash_guid(guid))
+check("msi-squash-known-value", "05FA3C1F65B896A40AC00077F34EF203", pcmenu.squash_guid(OTHER_PRODUCT))
+check("msi-the-squashed-code-is-32-letters", 32, len(SQUASHED))
+
+for label, key, values, expected in (
+        ("a-product-code-with-the-flag", PRODUCT, {"windowsinstaller": 1}, True),
+        ("a-product-code-with-the-installer-service-as-the-command", PRODUCT, {"uninstallstring": "MsiExec.exe /I%s" % PRODUCT}, True),
+        ("a-product-code-with-the-service-by-its-path", PRODUCT, {"uninstallstring": '"C:\\Windows\\system32\\msiexec.exe" /x %s' % PRODUCT}, True),
+        ("a-product-code-with-the-service-in-capitals-and-slashes", PRODUCT, {"uninstallstring": "C:/WINDOWS/SYSTEM32/MSIEXEC /x %s" % PRODUCT}, True),
+        ("the-command-that-is-only-the-service", PRODUCT, {"uninstallstring": "msiexec"}, True),
+        ("a-product-code-with-another-command", PRODUCT, {"uninstallstring": "C:\\Program Files\\X\\unins000.exe"}, False),
+        ("a-command-that-only-ends-like-the-service", PRODUCT, {"uninstallstring": "C:\\Program Files\\X\\notmsiexec.exe /x"}, False),
+        ("a-flag-that-is-off", PRODUCT, {"windowsinstaller": 0, "uninstallstring": "x"}, False),
+        ("a-flag-that-is-a-text", PRODUCT, {"windowsinstaller": "1"}, False),
+        ("a-name-that-is-no-product-code", "Some Program", {"windowsinstaller": 1}, False),
+        ("a-product-code-with-letters-added", PRODUCT[:-1] + "x}", {"windowsinstaller": 1}, False),
+        ("a-product-code-without-braces", PRODUCT[1:-1], {"windowsinstaller": 1}, False),
+        ("a-product-code-with-more-after-it", PRODUCT + "_is1", {"windowsinstaller": 1}, False),
+        ("nothing", PRODUCT, {}, False)):
+    check("msi-is-%s" % label, expected, pcmenu.is_msi(key, values))
+
+# which sections are the record of a product
+RECORD = SQUASHED.lower()
+for label, header, expected in (
+        ("the-product", CLASSES + "\\\\Products\\\\" + SQUASHED, "section"),
+        ("below-the-product", CLASSES + "\\\\Products\\\\" + SQUASHED + "\\\\SourceList\\\\Net", "section"),
+        ("the-features", CLASSES + "\\\\Features\\\\" + SQUASHED, "section"),
+        ("the-product-of-one-person", "Software\\\\Microsoft\\\\Installer\\\\Products\\\\" + SQUASHED, "section"),
+        ("the-features-of-one-person", "Software\\\\Microsoft\\\\Installer\\\\Features\\\\" + SQUASHED, "section"),
+        ("the-data-of-the-product", SERVICE + "\\\\Products\\\\" + SQUASHED + "\\\\InstallProperties", "section"),
+        ("the-data-of-the-product-itself", SERVICE + "\\\\Products\\\\" + SQUASHED, "section"),
+        ("the-data-in-small-letters", SERVICE.lower() + "\\\\products\\\\" + RECORD + "\\\\features", "section"),
+        ("the-data-of-one-person", SERVICE.replace("S-1-5-18", "S-1-5-21-0-0-0-1000") + "\\\\Products\\\\" + SQUASHED + "\\\\Features", "section"),
+        ("the-managed-product", "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer\\\\Managed\\\\S-1-5-18\\\\Installer\\\\Products\\\\" + SQUASHED, "section"),
+        ("the-list-of-files", SERVICE + "\\\\Components\\\\" + "A" * 32, "values"),
+        ("the-products-of-an-upgrade-code", UPGRADES + "\\\\" + UPGRADE_A, "values"),
+        ("the-products-of-an-upgrade-code-in-the-classes", CLASSES + "\\\\UpgradeCodes\\\\" + UPGRADE_A, "values"),
+        ("the-products-of-an-upgrade-code-of-one-person", PERSONAL_UPGRADES + "\\\\" + UPGRADE_A, "values"),
+        ("the-products-of-an-upgrade-code-in-small-letters", UPGRADES.lower() + "\\\\" + UPGRADE_A.lower(), "values"),
+        ("the-upgrade-codes-as-a-whole", UPGRADES, None),
+        ("the-upgrade-codes-as-a-whole-in-the-classes", CLASSES + "\\\\UpgradeCodes", None),
+        ("below-an-upgrade-code", UPGRADES + "\\\\" + UPGRADE_A + "\\\\More", None),
+        ("an-upgrade-code-that-is-no-code", UPGRADES + "\\\\" + "Z" * 32, None),
+        ("an-upgrade-code-that-is-short", UPGRADES + "\\\\" + UPGRADE_A[:31], None),
+        ("an-upgrade-code-below-the-data-of-a-person", SERVICE + "\\\\UpgradeCodes\\\\" + UPGRADE_A, None),
+        ("another-product", CLASSES + "\\\\Products\\\\" + OTHER_SQUASHED, None),
+        ("another-product-below-the-service", SERVICE + "\\\\Products\\\\" + OTHER_SQUASHED + "\\\\InstallProperties", None),
+        ("a-product-code-that-only-starts-like-it", CLASSES + "\\\\Products\\\\" + SQUASHED + "0", None),
+        ("the-list-of-products", CLASSES + "\\\\Products", None),
+        ("the-list-of-files-as-a-whole", SERVICE + "\\\\Components", None),
+        ("a-list-of-files-with-a-short-name", SERVICE + "\\\\Components\\\\" + "A" * 31, None),
+        ("below-a-list-of-files", SERVICE + "\\\\Components\\\\" + "A" * 32 + "\\\\More", None),
+        ("a-person-who-is-no-account", SERVICE.replace("S-1-5-18", "Someone") + "\\\\Products\\\\" + SQUASHED, None),
+        ("a-program-key", "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\" + PRODUCT, None),
+        ("something-else-with-the-code-in-it", "Software\\\\Vendor\\\\" + SQUASHED, None),
+        ("nothing", "", None)):
+    check("msi-record-section-%s" % label, expected, pcmenu.msi_section_mode(header, RECORD))
+
+
+def package_records(product_squashed):
+    """what the installer service writes for a package: the product, its features, and its data"""
+    return (reg_section(CLASSES + "\\\\Products\\\\" + product_squashed, [("ProductName", "Pack")])
+            + reg_section(CLASSES + "\\\\Products\\\\" + product_squashed + "\\\\SourceList", [("PackageName", "pack.msi")])
+            + reg_section(CLASSES + "\\\\Features\\\\" + product_squashed, [("Complete", "x")])
+            + reg_section(SERVICE + "\\\\Products\\\\" + product_squashed + "\\\\InstallProperties", [("DisplayName", "Pack")])
+            + reg_section(SERVICE + "\\\\Products\\\\" + product_squashed + "\\\\Features", [("Complete", "")]))
+
+
+def upgrade_records(product_squashed, upgrade_squashed):
+    """what the installer service writes about the upgrade code of a package: the package is one of the products that stand for it,
+    in two places"""
+    return (reg_section(UPGRADES + "\\\\" + upgrade_squashed, [(product_squashed, "")])
+            + reg_section(CLASSES + "\\\\UpgradeCodes\\\\" + upgrade_squashed, [(product_squashed, "")]))
+
+
+def components(*lists):
+    """the lists of files: one for each file, whose lines are named for the products that have it. LISTS: [(name, [(product, path)])]"""
+    return "".join(reg_section(SERVICE + "\\\\Components\\\\" + name, values) for name, values in lists)
+
+
+COMP_EXE, COMP_DAT, COMP_LNK, COMP_DLL, COMP_OTHER = ["A000000000000000000000000000000%d" % number for number in (1, 2, 3, 4)] + ["B0000000000000000000000000000001"]
+PACK_EXE = "C:\\\\Program Files\\\\Pack\\\\pack.exe"
+PACK_DAT = "C:\\\\Program Files\\\\Pack\\\\data\\\\x.dat"
+PACK_LNK = "C:\\\\ProgramData\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\Pack\\\\Pack.lnk"
+SHARED_DLL = "C:\\\\windows\\\\system32\\\\pack.dll"            # a file that two packages have
+OTHER_EXE = "C:\\\\Program Files\\\\Other Pack\\\\o.exe"
+
+
+def single(path):
+    return path.replace("\\\\", "\\")
+
+
+def pack_components(first, second):
+    """the lists of files of the two packages: the first one's files, a file that both have, and the second one's file"""
+    return components((COMP_EXE, [(first, PACK_EXE)]), (COMP_DAT, [(first, PACK_DAT)]), (COMP_LNK, [(first, PACK_LNK)]),
+                      (COMP_DLL, [(first, SHARED_DLL), (second, SHARED_DLL)]), (COMP_OTHER, [(second, OTHER_EXE)]))
+
+
+check("msi-the-paths-of-a-record", [single(PACK_EXE), single(PACK_DAT), single(PACK_LNK), single(SHARED_DLL)],
+      pcmenu.msi_component_paths(registry(pack_components(SQUASHED, OTHER_SQUASHED)), RECORD))
+check("msi-the-paths-of-a-record-of-the-other-product", [single(SHARED_DLL), single(OTHER_EXE)],
+      pcmenu.msi_component_paths(registry(pack_components(SQUASHED, OTHER_SQUASHED)), OTHER_SQUASHED.lower()))
+check("msi-the-paths-of-a-record-of-a-product-that-is-in-none", [], pcmenu.msi_component_paths(registry(pack_components(SQUASHED, OTHER_SQUASHED)), "0" * 32))
+check("msi-the-paths-of-nothing", [], pcmenu.msi_component_paths(b"", RECORD))
+check("msi-the-paths-need-a-list-of-files", [], pcmenu.msi_component_paths(
+    registry(reg_section(CLASSES + "\\\\Products\\\\" + SQUASHED, [(SQUASHED, PACK_EXE)])), RECORD))
+check("msi-the-paths-are-at-most", pcmenu.MAX_MSI_PATHS, len(pcmenu.msi_component_paths(
+    registry(*[reg_section(SERVICE + "\\\\Components\\\\" + ("%032X" % number), [(SQUASHED, "C:\\\\Program Files\\\\P\\\\f%d.exe" % number)])
+               for number in range(pcmenu.MAX_MSI_PATHS + 50)]), RECORD)))
+check("msi-a-path-that-is-no-text-is-no-path", [], pcmenu.msi_component_paths(
+    registry(reg_section(SERVICE + "\\\\Components\\\\" + "A" * 32, []).rstrip("\n") + '\n"%s"=dword:00000001\n\n' % SQUASHED), RECORD))
+check("msi-the-folder-of-the-files", ["Program Files", "Pack"], pcmenu.package_folder([single(PACK_EXE), single(PACK_DAT), single(PACK_LNK), single(SHARED_DLL)]))
+check("msi-the-folder-needs-one-place", None, pcmenu.package_folder(["C:\\Program Files\\A\\a.exe", "C:\\Program Files\\B\\b.exe"]))
+check("msi-the-folder-is-one-when-the-files-are-in-it-all", ["Program Files", "A"], pcmenu.package_folder(["C:\\Program Files\\A\\a.exe", "C:\\Program Files\\A\\bin\\b.exe"]))
+check("msi-the-folder-of-the-system-is-none", None, pcmenu.package_folder(["C:\\windows\\system32\\a.dll", "C:\\Program Files\\Common Files\\x\\a.dll"]))
+check("msi-no-files-no-folder", None, pcmenu.package_folder([]))
+check("msi-a-file-in-the-place-itself-is-no-folder", None, pcmenu.package_folder(["C:\\Program Files\\a.exe"]))
+check("msi-the-folder-is-the-last-thing-to-go-by", (["Program Files", "Pack"], ""), pcmenu.choose_folder({}, [], ["C:\\Program Files\\Pack\\pack.exe"]))
+check("msi-the-entry-goes-before-the-record", (["Program Files", "Tool"], ""), pcmenu.choose_folder(
+    {"installlocation": "C:\\Program Files\\Tool"}, [], ["C:\\Program Files\\Pack\\pack.exe"]))
+check("msi-another-entry-in-the-folder-of-the-record-keeps-it", (None, "another program is in the same folder, so the folder was kept"),
+      pcmenu.choose_folder({}, ["program files\\pack\\o.exe"], ["C:\\Program Files\\Pack\\pack.exe"]))
+
+# what goes out of the files
+ARP = program(PRODUCT, [("DisplayName", "Pack 1.0"), ("DisplayVersion", "1.0"), ("WindowsInstaller", 1),
+                        ("UninstallString", "MsiExec.exe /I%s" % PRODUCT)])
+OTHER_ARP = program(OTHER_PRODUCT, [("DisplayName", "Other Pack"), ("WindowsInstaller", 1), ("UninstallString", "MsiExec.exe /I%s" % OTHER_PRODUCT)])
+WORLD = registry(FONTS, ARP, OTHER_ARP, package_records(SQUASHED), package_records(OTHER_SQUASHED), upgrade_records(SQUASHED, UPGRADE_A),
+                 upgrade_records(OTHER_SQUASHED, UPGRADE_B), pack_components(SQUASHED, OTHER_SQUASHED), MORE)
+# what is left when the record of the first package goes: the second one's, whole, and the lists of files and of upgrade codes
+# without the first one's lines (a list that has no line left goes too, as the installer service takes such a key away itself)
+LEFT = registry(FONTS, ARP, OTHER_ARP, package_records(OTHER_SQUASHED), upgrade_records(OTHER_SQUASHED, UPGRADE_B),
+                components((COMP_DLL, [(OTHER_SQUASHED, SHARED_DLL)]), (COMP_OTHER, [(OTHER_SQUASHED, OTHER_EXE)])), MORE)
+# 5 sections of the product, 2 lists of upgrade codes and 3 lists of files that are empty now: 10 sections; 2 + 3 + 1 lines
+check("msi-drop-takes-the-record-and-its-lines-only", (LEFT, 10, 6), pcmenu.drop_msi_registration(WORLD, RECORD))
+check("msi-drop-again-finds-nothing", (LEFT, 0, 0), pcmenu.drop_msi_registration(LEFT, RECORD))
+check("msi-drop-with-carriage-returns", (LEFT.replace(b"\n", b"\r\n"), 10, 6), pcmenu.drop_msi_registration(WORLD.replace(b"\n", b"\r\n"), RECORD))
+check("msi-drop-from-nothing", (b"", 0, 0), pcmenu.drop_msi_registration(b"", RECORD))
+check("msi-drop-the-other-product", (registry(FONTS, ARP, OTHER_ARP, package_records(SQUASHED), upgrade_records(SQUASHED, UPGRADE_A),
+                                              components((COMP_EXE, [(SQUASHED, PACK_EXE)]), (COMP_DAT, [(SQUASHED, PACK_DAT)]), (COMP_LNK, [(SQUASHED, PACK_LNK)]),
+                                                         (COMP_DLL, [(SQUASHED, SHARED_DLL)])), MORE), 8, 4),
+      pcmenu.drop_msi_registration(WORLD, OTHER_SQUASHED.lower()))
+check("msi-drop-the-last-section-without-a-blank-line-after-it", (registry(FONTS)[:-1], 1, 0),
+      pcmenu.drop_msi_registration(registry(FONTS) + reg_section(CLASSES + "\\\\Features\\\\" + SQUASHED, [("Complete", "x")]).rstrip("\n").encode(), RECORD))
+# a list that has nothing left goes, at the end of a file with no blank line after it too; one that was empty before is not ours to take
+check("msi-drop-the-last-list-without-a-blank-line-after-it", (registry(FONTS)[:-1], 1, 1),
+      pcmenu.drop_msi_registration(registry(FONTS) + reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, "")]).rstrip("\n").encode(), RECORD))
+EMPTY_LIST = registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, []), MORE)
+check("msi-drop-a-list-that-was-empty-before-stays", (EMPTY_LIST, 0, 0), pcmenu.drop_msi_registration(EMPTY_LIST, RECORD))
+DEFAULT_LIST = registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, "")]).rstrip("\n") + '\n@="x"\n\n', MORE)
+check("msi-drop-a-list-with-a-default-value-stays-with-it",
+      (registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, []).rstrip("\n") + '\n@="x"\n\n', MORE), 0, 1), pcmenu.drop_msi_registration(DEFAULT_LIST, RECORD))
+OTHERS_LIST = registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, ""), (OTHER_SQUASHED, "")]), MORE)
+check("msi-drop-a-list-with-another-product-stays-with-it",
+      (registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(OTHER_SQUASHED, "")]), MORE), 0, 1), pcmenu.drop_msi_registration(OTHERS_LIST, RECORD))
+check("msi-drop-two-lists-in-a-row-both-go", (registry(FONTS, MORE), 2, 2), pcmenu.drop_msi_registration(
+    registry(FONTS, reg_section(UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, "")]), reg_section(CLASSES + "\\\\UpgradeCodes\\\\" + UPGRADE_A, [(SQUASHED, "")]), MORE), RECORD))
+check("msi-drop-lists-in-the-same-file-of-one-person", (registry(FONTS), 1, 1), pcmenu.drop_msi_registration(
+    registry(FONTS, reg_section(PERSONAL_UPGRADES + "\\\\" + UPGRADE_A, [(SQUASHED, "")])), RECORD))
+
+# the word "kind"
+def kind(place, *words, **more):
+    result = place.run("kind", *words, **more)
+    return result.returncode, result.stdout.splitlines(), result.stderr
+
+
+place = Place()
+drive_files(place, system=registry(ARP, program("Plain", [("DisplayName", "Plain"), ("UninstallString", "C:\\\\Program Files\\\\Plain\\\\u.exe")]),
+                                   program("Wrongly", [("DisplayName", "Wrongly"), ("WindowsInstaller", 1), ("UninstallString", "x")]),
+                                   program("{23170F69-40C1-2702-2409-000001000001}", [("DisplayName", "Guid"), ("UninstallString", "C:\\\\Program Files\\\\G\\\\u.exe")]),
+                                   program("{23170F69-40C1-2702-2409-000001000002}", [("DisplayName", "Service"), ("UninstallString", "msiexec /x {23170F69-40C1-2702-2409-000001000002}")]),
+                                   program("{23170F69-40C1-2702-2409-000001000003}", [("DisplayName", "Hidden"), ("WindowsInstaller", 1), ("SystemComponent", 1),
+                                                                                      ("UninstallString", "msiexec /x")])),
+            user=registry(program("{23170F69-40C1-2702-2409-000001000004}", [("DisplayName", "Of the person"), ("WindowsInstaller", 1), ("UninstallString", "x")])))
+check("kind-of-a-package", (0, ["msi"], ""), kind(place, PRODUCT))
+check("kind-of-a-package-by-its-command", (0, ["msi"], ""), kind(place, "{23170F69-40C1-2702-2409-000001000002}")[:3])
+check("kind-of-a-package-in-the-other-file", (0, ["msi"], ""), kind(place, "{23170F69-40C1-2702-2409-000001000004}"))
+check("kind-of-an-ordinary-program", (0, ["other"], ""), kind(place, "Plain"))
+check("kind-of-a-name-that-says-it-is-one-and-is-none", (0, ["other"], ""), kind(place, "Wrongly"))
+check("kind-of-a-code-with-another-command", (0, ["other"], ""), kind(place, "{23170F69-40C1-2702-2409-000001000001}"))
+code, lines, err = kind(place, "{23170F69-40C1-2702-2409-000001000003}")
+check("kind-of-a-hidden-one-is-not-in-the-list", (4, [], True), (code, lines, "is not in the list of installed programs" in err))
+code, lines, err = kind(place, "Nobody")
+check("kind-of-one-that-is-not-there", (4, [], True), (code, lines, "is not in the list of installed programs" in err))
+for label, words in (("nothing", ()), ("two-names", ("Plain", "Wrongly")), ("a-name-with-a-bar", ("a|b",)), ("a-leading-space", (" Plain",)), ("a-new-line", ("Plain\nx",))):
+    code, lines, err = kind(place, *words)
+    check("kind-%s-is-refused" % label, (2, [], True), (code, lines, "kind needs the name of a program" in err))
+check("kind-the-administrator-may-look", 0, place.run("kind", PRODUCT, PERSONAL_OS_TEST_UID="0").returncode)
+place = Place()
+shutil.rmtree(place.drive)
+code, lines, err = kind(place, PRODUCT)
+check("kind-without-a-drive-says-so", (2, [], True), (code, lines, "there is no .exe drive" in err))
+place = Place()
+check("kind-without-a-list-it-is-not-in-the-list", 4, kind(place, PRODUCT)[0])
+
+# a package is taken away: the folder from the record, the entry, the record, and nothing of the other package
+def pack_place(system=None, user=None):
+    place = Place()
+    place.exe("Program Files/Pack/pack.exe")
+    place.write("Program Files/Pack/data/x.dat", b"data")
+    place.exe("Program Files/Other Pack/o.exe")
+    place.write("windows/system32/pack.dll", b"shared")
+    drive_files(place, system=WORLD if system is None else system, user=user)
+    return place
+
+
+place = pack_place()
+before = drive_bytes(place)
+code, lines, err = removal(place, PRODUCT)
+check("msi-remove-says-what-went", (0, ["Pack 1.0 was taken away.", "Its folder is gone (2 files).",
+                                        "Its entry is gone from the list of installed programs.", "The installer's record of it is gone."], ""), (code, lines, err))
+check("msi-remove-its-folder-is-gone", False, there(place, "Program Files/Pack"))
+check("msi-remove-the-other-package-and-the-shared-file-stay", [True, True], [there(place, "Program Files/Other Pack/o.exe"), there(place, "windows/system32/pack.dll")])
+check("msi-remove-leaves-exactly-the-rest-of-the-list", LEFT.replace(ARP.encode(), b""), drive_bytes(place))
+check("msi-remove-the-list-shows-the-other-one-only", [OTHER_PRODUCT + "|Other Pack|||0"], listing(place)[1])
+check("msi-remove-twice-is-not-in-the-list", 4, removal(place, PRODUCT)[0])
+# the other package goes the same way, and takes only its own folder
+place = pack_place()
+code, lines, err = removal(place, OTHER_PRODUCT)
+check("msi-remove-the-other-one", (0, False, True, True), (code, there(place, "Program Files/Other Pack"), there(place, "Program Files/Pack/pack.exe"),
+                                                           there(place, "windows/system32/pack.dll")))
+check("msi-remove-the-other-one-leaves-the-first-ones-record", True, SQUASHED.encode() in drive_bytes(place) and PRODUCT.encode() in drive_bytes(place))
+
+# no folder in the record: the folder is not found, the entry and the record go all the same
+place = pack_place(system=registry(ARP, package_records(SQUASHED), components((COMP_DLL, [(SQUASHED, SHARED_DLL)]))))
+code, lines, err = removal(place, PRODUCT)
+check("msi-remove-without-a-folder-says-so-and-takes-the-rest", (0, True, True, registry()), (code, "Its folder was not found in the usual places, so no folder was taken away." in lines,
+                                                                                            "The installer's record of it is gone." in lines, drive_bytes(place)))
+check("msi-remove-without-a-folder-leaves-the-files", [True, True], [there(place, "Program Files/Pack/pack.exe"), there(place, "windows/system32/pack.dll")])
+# the files of the record are in two folders: none is taken
+place = pack_place(system=registry(ARP, package_records(SQUASHED), components((COMP_EXE, [(SQUASHED, PACK_EXE)]), (COMP_OTHER, [(SQUASHED, OTHER_EXE)]))))
+code, lines, err = removal(place, PRODUCT)
+check("msi-remove-with-two-folders-takes-none", (0, True, True), (code, there(place, "Program Files/Pack/pack.exe") and there(place, "Program Files/Other Pack/o.exe"),
+                                                                   "Its folder was not found in the usual places, so no folder was taken away." in lines))
+# the record is in the other file, the entry in the first
+place = pack_place(system=registry(FONTS, ARP), user=registry(package_records(SQUASHED), pack_components(SQUASHED, OTHER_SQUASHED)))
+code, lines, err = removal(place, PRODUCT)
+check("msi-remove-with-the-record-in-the-other-file", (0, False, False, False, "The installer's record of it is gone."),
+      (code, there(place, "Program Files/Pack"), SQUASHED.encode() in drive_bytes(place, "user.reg"), PRODUCT.encode() in drive_bytes(place), lines[-1]))
+check("msi-remove-with-the-record-in-the-other-file-leaves-the-rest", registry(FONTS), drive_bytes(place))
+# a program that has the flag but whose key is no product code is an ordinary one
+place = Place()
+place.exe("Program Files/Plain/u.exe")
+drive_files(place, system=registry(program("Plain", [("DisplayName", "Plain"), ("WindowsInstaller", 1), ("UninstallString", "C:\\\\Program Files\\\\Plain\\\\u.exe")])))
+check("msi-remove-an-ordinary-program-has-no-record-words", (0, ["Plain was taken away.", "Its folder is gone (1 file).", "Its entry is gone from the list of installed programs."]),
+      removal(place, "Plain")[:2])
+# the record of a package is not touched when the program that is taken away is no package
+place = Place()
+place.exe("Program Files/Plain/u.exe")
+keep = package_records(SQUASHED)
+drive_files(place, system=registry(program("Plain", [("DisplayName", "Plain"), ("UninstallString", "C:\\\\Program Files\\\\Plain\\\\u.exe")]), keep))
+removal(place, "Plain")
+check("msi-remove-an-ordinary-program-leaves-a-record-of-another-product", registry(keep), drive_bytes(place))
+
+# how it is called
+result = subprocess.run([sys.executable, PROGRAM, "--help"], capture_output=True, text=True)
+check("help-names-remove", True, "personal-os-pc-menu remove NAME" in result.stdout)
+
 # ---- how it is called ------------------------------------------------------------------------------------------------------------------------------
 result = subprocess.run([sys.executable, PROGRAM], capture_output=True, text=True)
 check("no-words-says-how-and-exits-2", (2, True), (result.returncode, "Usage: personal-os-pc-menu update" in result.stderr))

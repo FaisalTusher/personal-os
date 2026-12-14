@@ -490,6 +490,21 @@ t0=$(date +%s)
 asuser timeout 900 open-app --prepare-exe >/tmp/prepare.log 2>&1
 echo "the .exe drive: exit status $? after $(($(date +%s) - t0)) seconds; $(tail -n 1 /tmp/prepare.log | cut -c 1-160); $(du -sm "$D" 2>/dev/null | cut -f1) MB"
 calm
+# 0.4.3: what the set-up left (the engine's own mark of a finished set-up, and ours, which says that the launcher saw it end well), and
+# the fonts that were put on Liberation Sans for the names that are not here
+echo "the drive's marks: the engine's set-up mark $([ -f "$D/.update-timestamp" ] && echo there || echo MISSING); ours $([ -e "$D.ready" ] && echo there || echo MISSING); fonts done $([ -e "$D.fonts-1" ] && echo there || echo MISSING); the first files: $(find "$D" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | head -n 12 | tr '\n' ' ')"
+echo "the fonts replaced: $(inwin wine reg query 'HKCU\Software\Wine\Fonts\Replacements' 2>/dev/null | tr -d '\r' | grep -c 'Liberation Sans')"
+calm
+# A drive that was not set up to the end (the computer was switched off while it hung): without the marks the launcher finishes the
+# set-up with the engine's own, and programs run afterwards
+echo "--- a drive that was not set up to the end"
+rm -f "$D/.update-timestamp" "$D.ready"
+t0=$(date +%s)
+asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app --prepare-exe >/tmp/finish.log 2>&1
+echo "finishing a drive that has no marks: exit status $? after $(($(date +%s) - t0)) seconds; marks: engine $([ -f "$D/.update-timestamp" ] && echo there || echo MISSING), ours $([ -e "$D.ready" ] && echo there || echo MISSING); says: $(grep -c 'finishing it' /tmp/finish.log) note(s) about finishing, $(tail -n 1 /tmp/finish.log | cut -c 1-80)"
+calm
+echo "a program in the finished drive: $(inwin wine cmd /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
+calm
 echo "a 64-bit .exe program says: $(inwin wine cmd /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
 calm
 echo "a 32-bit .exe program says: $(inwin wine 'C:\windows\syswow64\cmd.exe' /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
@@ -962,6 +977,84 @@ XWINDOWS_PY
 else
   echo "the .NET test program: was not built on the test computer, so this part was not tried"
 fi
+# An installer package (.msi), the other kind of installer that people double-click: the package of 7-Zip, from its makers. Opened the
+# way a double-click opens it (its window comes up: printed, not judged: the window belongs to the engine), then installed without
+# questions through the launcher (words after the file go to the installer), and taken away again.
+echo "--- an installer package (.msi), from the makers of 7-Zip"
+PKG="/home/$U/Downloads/7z-setup.msi"
+if asuser timeout 180 wget -q -O "$PKG" https://www.7-zip.org/a/7z2409-x64.msi && [ -s "$PKG" ]; then
+  echo "7-Zip package: $(stat -c %s "$PKG") bytes, sha256 $(sha256sum "$PKG" | cut -c 1-64), seen as $(asuser open-app --detect "$PKG" 2>&1)"
+  rm -rf "$D/drive_c/Program Files/7-Zip"
+  asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$PKG" >/tmp/msi-window.log 2>&1 &
+  sleep 15
+  echo "the package's window program running: $(pgrep -c -x msiexec.exe)"
+  shot apps-3b-package
+  pkill -x msiexec.exe
+  calm
+  t0=$(date +%s)
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi.log 2>&1
+  echo "the package installed without questions: exit status $? after $(($(date +%s) - t0)) seconds; the program: $([ -f "$D/drive_c/Program Files/7-Zip/7z.exe" ] && echo installed || echo MISSING); says: $(tail -n 2 /tmp/msi.log | cut -c 1-160 | tr '\n' ';')"
+  calm
+  echo "the package's program says: $(inwin wine 'C:\Program Files\7-Zip\7z.exe' 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1 | cut -c 1-120)"
+  calm
+  echo "the programs that can be uninstalled now: $(asuser personal-os-pc-menu installed 2>&1 | cut -c 1-100 | head -n 6 | tr '\n' ';')"
+  asuser env WINEDEBUG=-all timeout 300 personal-os-sandbox --wineprefix "$D" --ro "$PKG" -- wine msiexec /x "$PKG" /qn >/dev/null 2>&1
+  echo "the package taken away again: exit status $?; the program: $([ -f "$D/drive_c/Program Files/7-Zip/7z.exe" ] && echo STILL THERE || echo gone)"
+  calm
+  # 0.4.3: the package taken away the way the list of Settings does it: through the launcher by the key of its entry (the installer
+  # service of the engine, without questions: the way that Wine's own uninstaller starts the same service, with its windows, did
+  # not end in two minutes on GitHub's computers), and the quick way ("Remove": neither the engine nor the installer is asked).
+  # The package has to install again after that: a record of the installer service that was left would make it believe that the
+  # package is there already.
+  pkg_key() { asuser personal-os-pc-menu installed 2>/dev/null | awk -F'|' '$1 ~ /^[{]/ && index($2, "7-Zip") { print $1; exit }'; }
+  pkg_state() { [ -f "$D/drive_c/Program Files/7-Zip/7z.exe" ] && echo installed || echo MISSING; }
+  pkg_folder() { [ -d "$D/drive_c/Program Files/7-Zip" ] && echo "STILL THERE" || echo gone; }
+  pkg_listed() { asuser personal-os-pc-menu installed 2>/dev/null | grep -c -F "${PKEY:-none}|"; }
+  # (the entry that the installer of 7-Zip for .exe files left in the list names the same folder, which the quick way keeps then)
+  inwin wine reg delete 'HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\7-Zip' /f /reg:64 >/dev/null 2>&1
+  calm
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi-again.log 2>&1
+  calm
+  PKEY=$(pkg_key)
+  echo "the package installed again: its key: ${PKEY:-none}; the program: $(pkg_state); kind: $(asuser personal-os-pc-menu kind "${PKEY:-none}" 2>&1 | head -n 1)"
+  t0=$(date +%s)
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 500 open-app --uninstall "${PKEY:-none}" >/tmp/msi-un.log 2>&1
+  rc=$?
+  calm
+  echo "the package taken away through the launcher: exit status $rc after $(($(date +%s) - t0)) seconds; its folder: $(pkg_folder); in the list: $(pkg_listed) time(s); says: $(tail -n 2 /tmp/msi-un.log | cut -c 1-120 | tr '\n' ';')"
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi-third.log 2>&1
+  calm
+  PKEY=$(pkg_key)
+  SQ=none
+  [ -n "$PKEY" ] && SQ=$(python3 -I -c 'import sys; d = sys.argv[1].strip("{}").replace("-", ""); print("".join([d[7 - a] for a in range(8)] + [d[11 - a] for a in range(4)] + [d[15 - a] for a in range(4)] + [d[16 + 2 * a + 1 - s] for a in range(8) for s in range(2)]).upper())' "$PKEY")
+  # shellcheck disable=SC2016  # $1 is for the shell that is started here
+  asuser sh -c 'echo test > "$1"' sh "$D/drive_c/Program Files/7-Zip/made-by-the-test.txt"
+  t0=$(date +%s)
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 200 open-app --remove-exe-program "${PKEY:-none}" >/tmp/msi-rm.log 2>&1
+  rc=$?
+  calm
+  echo "the package taken away the quick way: exit status $rc after $(($(date +%s) - t0)) seconds; its folder: $(pkg_folder); in the list: $(pkg_listed) time(s); the installer's record: $(grep -a -c -i "$SQ" "$D/system.reg" 2>/dev/null) line(s); says: $(tr '\n' '|' </tmp/msi-rm.log | cut -c 1-300)"
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi-last.log 2>&1
+  calm
+  PKEY=$(pkg_key)
+  echo "the package installed once more after the quick way: its key: ${PKEY:-none}; the program: $(pkg_state)"
+  asuser env PERSONAL_OS_NO_WINDOW=1 timeout 500 open-app --uninstall "${PKEY:-none}" >/dev/null 2>&1
+  calm
+  echo "the package taken away at the end: its folder: $(pkg_folder)"
+else
+  echo "7-Zip package: could not be downloaded, so this part was not tried"
+fi
+# 0.4.3: a drive that does not work is made new: what is in it is taken away (the programs that run are stopped first), a new one is
+# set up the way the first one was, and programs run in it
+echo "--- the .exe drive made new"
+# shellcheck disable=SC2016  # $1 is for the shell that is started here
+asuser sh -c 'echo old > "$1"' sh "$D/drive_c/before-the-reset.txt"
+t0=$(date +%s)
+asuser env PERSONAL_OS_NO_WINDOW=1 timeout 900 open-app --reset-exe --replace >/tmp/reset.log 2>&1
+echo "the drive made new: exit status $? after $(($(date +%s) - t0)) seconds; the old file: $([ -e "$D/drive_c/before-the-reset.txt" ] && echo STILL THERE || echo gone); the new drive: $([ -f "$D/system.reg" ] && echo there || echo MISSING); marks: ours $([ -e "$D.ready" ] && echo there || echo MISSING), fonts $([ -e "$D.fonts-1" ] && echo there || echo MISSING); says: $(tail -n 1 /tmp/reset.log | cut -c 1-120)"
+calm
+echo "a program in the new drive: $(inwin wine cmd /c ver 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1)"
+calm
 # Facts for later work, printed and not judged: what a .exe program has
 # for sound and 3D, what the sandbox hands it of the desktop, and which
 # programs of the desktop still show their windows through X11 (those are the
@@ -3902,6 +3995,52 @@ def judge_apps(report, finished):
     for bits in ("64-bit", "32-bit"):
         if not re.search(r"Microsoft Windows \d+\.\d+", line_of("a %s .exe program says:" % bits)):
             problems.append("a %s .exe program did not run" % bits)
+    # 0.4.3: the drive is marked as set up to the end, the fonts are put on, a drive that lacks the marks is finished, a package
+    # (.msi) is installed through the launcher, and a drive that is made new works
+    marks = line_of("the drive's marks:")
+    if "; ours there; fonts done there;" not in marks:
+        problems.append("the .exe drive was not marked as set up to the end, or the fonts were not put on it (%s)" % (marks or "no line"))
+    if not re.match(r"the fonts replaced: [1-9]", line_of("the fonts replaced:")):
+        problems.append("the fonts that this system does not have were not put on Liberation Sans in the .exe drive (%s)"
+                        % (line_of("the fonts replaced:") or "no line"))
+    finishing = line_of("finishing a drive that has no marks:")
+    m = re.match(r"finishing a drive that has no marks: exit status (\d+) after (\d+) seconds; marks: engine (\w+), ours (\w+); says: (\d+) note", finishing)
+    if not m or m.group(1) != "0" or m.group(4) != "there" or m.group(5) == "0" or int(m.group(2)) > 400:
+        problems.append("a .exe drive without the marks of a finished set-up was not finished by the launcher (%s)" % (finishing or "no line"))
+    if not re.search(r"Microsoft Windows \d+\.\d+", line_of("a program in the finished drive:")):
+        problems.append("a program did not run in the .exe drive after its set-up was finished")
+    if not line_of("7-Zip package: could not be downloaded"):
+        package = line_of("the package installed without questions:")
+        m = re.match(r"the package installed without questions: exit status (\d+) after (\d+) seconds; the program: (\w+);", package)
+        if not m or m.group(1) != "0" or m.group(3) != "installed" or int(m.group(2)) > 500:
+            problems.append("an installer package (.msi) was not installed without questions through the launcher (%s; %s)"
+                            % (package or "no line", line_of("7-Zip package:") or "no word about the package"))
+        # 0.4.3: taken away through the launcher by its key (the installer service, without questions), taken away the quick way
+        # ("Remove"), and installed again after that (the record of the installer service has to be gone with it)
+        again = line_of("the package installed again:")
+        if not re.fullmatch(r"the package installed again: its key: \{[0-9A-Fa-f-]+\}; the program: installed; kind: msi", again):
+            problems.append("an installer package (.msi) was not installed again for taking it away, or the launcher did not know it as a package (%s)"
+                            % (again or "no line"))
+        through = line_of("the package taken away through the launcher:")
+        m = re.match(r"the package taken away through the launcher: exit status (\d+) after (\d+) seconds; its folder: (.+?); in the list: (\d+) time\(s\);", through)
+        if not m or m.group(1) != "0" or m.group(3) != "gone" or m.group(4) != "0" or int(m.group(2)) > 450:
+            problems.append("an installer package (.msi) was not taken away by the launcher by its key in the list (%s)" % (through or "no line"))
+        quick = line_of("the package taken away the quick way:")
+        m = re.match(r"the package taken away the quick way: exit status (\d+) after (\d+) seconds; its folder: (.+?); in the list: (\d+) time\(s\); "
+                     r"the installer's record: (\d+) line\(s\);", quick)
+        if not m or m.group(1) != "0" or m.group(3) != "gone" or m.group(4) != "0" or m.group(5) != "0" or int(m.group(2)) > 200:
+            problems.append("an installer package (.msi) was not taken away completely the quick way (%s)" % (quick or "no line"))
+        more = line_of("the package installed once more after the quick way:")
+        if not re.fullmatch(r"the package installed once more after the quick way: its key: \{[0-9A-Fa-f-]+\}; the program: installed", more):
+            problems.append("an installer package (.msi) was not installed again after the quick way took it away (%s)" % (more or "no line"))
+    reset = line_of("the drive made new:")
+    m = re.match(r"the drive made new: exit status (\d+) after (\d+) seconds; the old file: (.+?); the new drive: (\w+); "
+                 r"marks: ours (\w+), fonts (\w+); says: ", reset)
+    if not m or m.group(1) != "0" or m.group(3) != "gone" or m.group(4) != "there" or m.group(5) != "there" or m.group(6) != "there" \
+            or int(m.group(2)) > 800:
+        problems.append("the .exe drive was not made new when that was asked for (%s)" % (reset or "no line"))
+    if not re.search(r"Microsoft Windows \d+\.\d+", line_of("a program in the new drive:")):
+        problems.append("a program did not run in the .exe drive after it was made new")
     if not re.match(r"Notepad running: [1-9]", line_of("Notepad running:")):
         problems.append("a .exe program with a window (Notepad) did not start")
     hook = line_of("the hook for programs started directly:")
