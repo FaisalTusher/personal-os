@@ -471,6 +471,32 @@ stop_drive() {
   return 0
 }
 
+# drive_settle -> true when the drive is free after a short wait. The drive is taken for as long as the sandbox of the last program has
+# not ended, and that is a few seconds after the last program has: Wine's own helpers are stopped first, and whoever only looks at the
+# drive (this program, Settings) holds the lock for a moment too. A program that was opened right after another one had ended was
+# turned away with "Another PC program is still running in your .exe drive" in that moment, with nothing running (the boot test saw
+# it for a package that was installed without questions right after another one was closed). So when no PC program runs in the drive
+# (personal-os-pc-drive status names none) this waits, up to PERSONAL_OS_SETTLE steps of a fifth of a second (default 50, ten
+# seconds), for the end of the moment. At once false when a PC program runs, when the program that says what runs is not there,
+# and with --replace (that stops what is in the drive anyway).
+drive_settle() {
+  [ "${REPLACE:-0}" -eq 0 ] || return 1
+  command -v personal-os-pc-drive >/dev/null 2>&1 || return 1
+  case ${PERSONAL_OS_SETTLE:-50} in
+    ""|*[!0-9]*) _ds_max=50 ;;
+    *) _ds_max=${PERSONAL_OS_SETTLE:-50} ;;
+  esac
+  _ds_n=0
+  while [ "$_ds_n" -lt "$_ds_max" ]; do
+    drive_busy || return 0
+    if personal-os-pc-drive status 2>/dev/null | grep -q '^program '; then return 1; fi
+    sleep 0.2
+    _ds_n=$((_ds_n + 1))
+  done
+  drive_busy && return 1
+  return 0
+}
+
 # The gate. Programs that are started at the same moment (several files opened at once; one more while the first is still coming
 # up; the first start of all, which sets the drive up for a minute) each looked at the drive and decided alone. The sandbox of the
 # first one takes the drive a moment before the small helper inside it listens for the next program, so a program that came in that
@@ -611,6 +637,8 @@ run_join() {
 # no terminal the person is asked, with the names of what is running; on a terminal the words say how to go on.
 # False when the person does not want it or it did not work (the exit code is 5, nothing more is said).
 busy_choice() {
+  # nothing that a person started runs in the drive: its sandbox is on its way out, and this one goes on when it has ended
+  if drive_settle; then return 0; fi
   _bc_words=$(busy_words)
   _bc_do="open this one"
   if [ "$KIND" = uninstall ]; then _bc_do="uninstall it"; fi
@@ -1269,7 +1297,7 @@ if [ "$RESETEXE" -eq 1 ]; then
     *) say "refusing to take away $_rx: it is not the usual place of the .exe drive."; exit 2 ;;
   esac
   gate_enter
-  if drive_busy; then
+  if drive_busy && ! drive_settle; then
     if [ "$REPLACE" -eq 1 ]; then
       stop_drive || { gate_leave; say "$(busy_words) They could not be stopped. Restart the computer and try again."; exit 5; }
     else
@@ -1319,7 +1347,7 @@ if [ -n "$REMOVEEXE" ]; then
     exit 0
   fi
   gate_enter
-  if drive_busy; then
+  if drive_busy && ! drive_settle; then
     if [ "$REPLACE" -eq 1 ]; then
       stop_drive || { gate_leave; say "$(busy_words) They could not be stopped. Restart the computer and try again."; exit 5; }
     else

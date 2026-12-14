@@ -460,10 +460,13 @@ echo PERSONAL-OS-APPS-BEGIN
 abegan=$(date +%s)
 D="/home/$U/.local/share/personal-os/wine/default"
 shot() { echo "PERSONAL-OS-PICTURE $1"; sleep 8; }
-# calm: wait until no .exe program is left in the drive (one sandbox at a time may use it)
+# calm: wait until nothing keeps the .exe drive any longer (one sandbox at a time may use it). The drive's lock is what the launcher looks
+# at, so this looks at it too (personal-os-pc-drive status): the sandbox of a program ends a few seconds after the program, and a step
+# that came before that was turned away with "Another PC program is still running" (a package that was installed right after another
+# one was closed). Waiting for a Wine process by its name was a pause of one second where that name is not the one that is there.
 calm() {
   i=0
-  while [ "$i" -lt 90 ] && pgrep -x wineserver >/dev/null; do sleep 1; i=$((i + 1)); done
+  while [ "$i" -lt 90 ] && [ "$(asuser personal-os-pc-drive status 2>/dev/null | head -n 1)" = busy ]; do sleep 1; i=$((i + 1)); done
   sleep 1
 }
 # inwin COMMAND...: a .exe program inside the sandbox, the way open-app starts one
@@ -991,6 +994,7 @@ if asuser timeout 180 wget -q -O "$PKG" https://www.7-zip.org/a/7z2409-x64.msi &
   shot apps-3b-package
   pkill -x msiexec.exe
   calm
+  echo "the drive before the package is installed without questions: $(asuser personal-os-pc-drive status 2>&1 | tr '\n' '|')"
   t0=$(date +%s)
   asuser env PERSONAL_OS_NO_WINDOW=1 timeout 600 open-app "$PKG" /qn >/tmp/msi.log 2>&1
   echo "the package installed without questions: exit status $? after $(($(date +%s) - t0)) seconds; the program: $([ -f "$D/drive_c/Program Files/7-Zip/7z.exe" ] && echo installed || echo MISSING); says: $(tail -n 2 /tmp/msi.log | cut -c 1-160 | tr '\n' ';')"

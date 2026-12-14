@@ -1,3 +1,10 @@
+- Fixed: a PC program that was opened right after another one had been
+  closed was sometimes turned away with "Another PC program is still running
+  in your .exe drive" while nothing ran. The drive is free only a few seconds
+  after the last program has ended. Now the next one waits for that moment
+  (ten seconds at most), and is turned away at once only when a PC program
+  that you started really runs. The same goes for "Reset .exe drive" and
+  "Remove".
 - Fixed: uninstalling a PC program that came from an installer package
   (.msi) did not end. The uninstaller of the PC-program layer started the
   installer service with its windows, which nobody could see or answer, and
