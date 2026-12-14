@@ -4709,6 +4709,8 @@ for what, text_of_screen in (
         ("the login screen", "Personal OS 0.3.9 / tester / Password / Log in / Restart / Shut down"),
         ("a text menu", "GNU GRUB version 2.12 / Personal OS / Use the keys to select which entry is highlighted."),
         ("GRUB's first line", "Welcome to GRUB!"),
+        ("GRUB's first block in an old BIOS start", "SeaBIOS (version 1.16.3-debian-1.16.3-2) / iPXE (https://ipxe.org) 00:02.0 CA00 PCI2.10 PnP PMM+7EFCAC00+7EF0AC00 CA00 / Booting from Hard Disk... / GRUB loading."),
+        ("GRUB's first block, then a line of the system", "GRUB loading. / Loading initial ramdisk ..."),
         ("the firmware's logo", "TianoCore / Open Platform Firmware Development"),
         ("the firmware's own lines", "BdsDxe: loading Boot0001 UEFI QEMU DVD-ROM QM00001 from PciRoot(0x0)/Pci(0x1F,0x2) / BdsDxe: starting Boot0001 UEFI QEMU DVD-ROM QM00001"),
         ("kernel lines", "Loading Linux 6.12.1-amd64 ... / Loading initial ramdisk ..."),
@@ -4775,6 +4777,8 @@ the start-up picture: []
 the login screen: []
 a text menu: ['gnu']
 GRUB's first line: []
+GRUB's first block in an old BIOS start: []
+GRUB's first block, then a line of the system: ['loading', 'ramdisk']
 the firmware's logo: []
 the firmware's own lines: []
 kernel lines: ['linux', 'loading', 'ramdisk']

@@ -3492,12 +3492,14 @@ def is_startup_picture(text):
 # What must not show on the way up (boot menu, start-up picture, login): words that belong to the insides of
 # the system, and a black window in the middle of the picture. A person is to see the name and the picture,
 # nothing else. Not in the image's hands, so said and not judged: the firmware's own screens (its logo, the
-# text of a BIOS) and GRUB's first line, "Welcome to GRUB!", which the boot program prints before it has read
-# any setting.
+# text of a BIOS), GRUB's first line, "Welcome to GRUB!", which the boot program prints before it has read
+# any setting, and the line "GRUB Loading." that the first block of the disk prints in an old-style BIOS start
+# (a computer that has no UEFI), after the BIOS and before any file of the image has been read.
 LEAK_PATTERNS = (r"\blinux\b", r"\bdebian\b", r"\bubuntu\b", r"\bgnu\b", r"\bloading\b", r"\binitramfs\b",
                  r"\binitrd\b", r"\bramdisk\b", r"\bkernel\b", r"\bsystemd\b", r"\bvmlinuz\b", r"\bcasper\b",
                  r"\bfsck\b", r"reached target", r"\[\s*(ok|failed)\s*\]", r"\blogin:", r"\berror:", r"\bgrub\s*(rescue)?>")
-FIRMWARE_SCREENS = ("tianocore", "open platform firmware", "bdsdxe", "seabios", "ipxe", "booting from", "welcome to grub")
+FIRMWARE_SCREENS = ("tianocore", "open platform firmware", "bdsdxe", "seabios", "ipxe", "booting from", "welcome to grub",
+                    "grub loading")
 BRIGHT = bytes(1 if value > 100 else 0 for value in range(256))
 BLACK_WINDOW = (0.12, 0.9)          # a black window: this share of the picture is pure black, but not nearly all of it
 READ_MOST = 12                      # pictures read for words, at most, in one album
