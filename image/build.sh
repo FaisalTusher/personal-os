@@ -208,8 +208,9 @@ stage() {
     rm -f "$cfg/hooks/live/5500-personal-os-splash.hook.chroot"
   fi
   if [ "$WITH_LOGIN_SCREEN" != 1 ]; then
-    rm -rf "$inc/etc/greetd" "$inc/etc/systemd/system/greetd.service.d" \
-      "$inc/usr/lib/systemd/system/getty@tty1.service.d"
+    # (the text login of the first console stays in its quiet form: zz-personal-os-quiet.conf)
+    rm -rf "$inc/etc/greetd" "$inc/etc/systemd/system/greetd.service.d"
+    rm -f "$inc/usr/lib/systemd/system/getty@tty1.service.d/personal-os-login.conf"
     rm -f "$cfg/hooks/live/5600-personal-os-login.hook.chroot" \
       "$inc/usr/share/polkit-1/rules.d/50-personal-os-login-power.rules"
   fi

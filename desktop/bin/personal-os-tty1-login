@@ -1,0 +1,74 @@
+#!/bin/sh
+# personal-os-tty1-login - the text login of the first console (tty1). The unit getty@tty1 starts it, through the file
+# /usr/lib/systemd/system/getty@tty1.service.d/zz-personal-os-quiet.conf.
+#
+# In the live session (the system started from a USB stick or a disc, which logs its one user in by itself) that user is logged
+# in without a word on the screen: no banner, no "login:" line, no "automatic login" line and no message of the day, so that the
+# start-up picture is followed by the desktop and nothing in between. On every other system it is the usual text login of the
+# first console (the one that asks for a name and a password), started with the options that the plain unit starts it with.
+#
+# Only a system that was started as a live session (the word boot=live on the kernel's command line) logs anybody in by itself,
+# and only the one account that session made: a name of plain letters and digits, an account number from 1000 to 59999, never
+# the administrator. The words noautologin and live-config.noautologin turn it off. Anything that looks wrong gives the usual text
+# login, which asks for a password.
+#
+# Usage (from the unit): personal-os-tty1-login TTY TERM          for example: personal-os-tty1-login tty1 linux
+#
+# For the tests: PERSONAL_OS_AGETTY (the program that is started), PERSONAL_OS_CMDLINE (the file with the kernel's command line)
+# and PERSONAL_OS_PASSWD (the list of accounts).
+
+set -f
+PROG=personal-os-tty1-login
+
+AGETTY=${PERSONAL_OS_AGETTY:-}
+if [ -z "$AGETTY" ]; then
+  for candidate in /sbin/agetty /usr/sbin/agetty; do
+    if [ -x "$candidate" ]; then
+      AGETTY=$candidate
+      break
+    fi
+  done
+fi
+if [ -z "$AGETTY" ] || [ ! -x "$AGETTY" ]; then
+  echo "$PROG: the text login program (agetty) is not there." >&2
+  exit 127
+fi
+
+CMDLINE=${PERSONAL_OS_CMDLINE:-/proc/cmdline}
+PASSWD_FILE=${PERSONAL_OS_PASSWD:-/etc/passwd}
+
+live=0
+noauto=0
+user=user
+line=
+if [ -r "$CMDLINE" ]; then
+  read -r line < "$CMDLINE" || true
+fi
+# shellcheck disable=SC2086  # the words of the command line are split on purpose (globbing is off)
+for word in $line; do
+  case $word in
+    boot=live)                          live=1 ;;
+    noautologin|live-config.noautologin) noauto=1 ;;
+    username=*|live-config.username=*)  user=${word#*=} ;;
+  esac
+done
+
+if [ "$live" -eq 1 ]; then
+  case $user in
+    ''|[!a-z_]*|*[!a-z0-9_-]*) live=0 ;;
+  esac
+  if [ "${#user}" -gt 32 ]; then live=0; fi
+fi
+if [ "$live" -eq 1 ]; then
+  uid=$(awk -F: -v name="$user" '$1 == name { print $3; exit }' "$PASSWD_FILE" 2>/dev/null) || uid=
+  case $uid in
+    ''|*[!0-9]*) live=0 ;;
+    *) if [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; then live=0; fi ;;
+  esac
+fi
+
+if [ "$live" -eq 1 ] && [ "$noauto" -eq 0 ]; then
+  exec "$AGETTY" --skip-login --noissue --nohints --nonewline --noclear --autologin "$user" "$@"
+fi
+# the options of the plain unit (getty@.service): the login program gets "-- NAME" and the terminal is not cleared
+exec "$AGETTY" -o '-- \u' --noreset --noclear "$@"

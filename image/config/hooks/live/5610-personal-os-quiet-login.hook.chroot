@@ -1,0 +1,41 @@
+#!/bin/sh
+# Personal OS build hook: nothing that names the system's insides is printed when somebody logs in on a text console (the
+# live session logs its user in on the first one): no message of the day, no line with the name and the version of the kernel.
+# A missing piece stops the build and not somebody's first start-up. (The text login of the live session is started by
+# personal-os-tty1-login; this hook only checks that it is there.)
+set -eu
+
+stop() {
+  echo "personal-os: $*" >&2
+  exit 1
+}
+
+# "hushed" logins print no message of the day. Debian's login.defs names the file that makes a login hushed as .hushlogin in each
+# home folder; an empty /etc/hushlogins hushes every login when that line names it instead.
+defs=/etc/login.defs
+[ -f "$defs" ] || stop "$defs is missing."
+if grep -q '^HUSHLOGIN_FILE' "$defs"; then
+  sed -i 's|^HUSHLOGIN_FILE.*|HUSHLOGIN_FILE /etc/hushlogins|' "$defs"
+else
+  printf 'HUSHLOGIN_FILE /etc/hushlogins\n' >> "$defs"
+fi
+[ "$(grep -c '^HUSHLOGIN_FILE' "$defs")" = 1 ] || stop "$defs names more than one file for hushed logins."
+grep -q '^HUSHLOGIN_FILE /etc/hushlogins$' "$defs" || stop "$defs does not name /etc/hushlogins as the file that hushes logins."
+[ -f /etc/hushlogins ] && [ ! -s /etc/hushlogins ] || stop "/etc/hushlogins is not there, or it is not empty (an empty file hushes every login)."
+
+# The script that prints the name and the version of the kernel at every login, and the static message of the day.
+rm -f /etc/update-motd.d/10-uname
+if [ -d /etc/update-motd.d ]; then
+  for f in /etc/update-motd.d/*; do
+    [ -e "$f" ] || continue
+    if grep -q 'uname' "$f"; then stop "$f still prints the name of the kernel at every login."; fi
+  done
+fi
+: > /etc/motd
+
+for f in /usr/local/bin/personal-os-tty1-login /sbin/agetty; do
+  [ -x "$f" ] || stop "$f is missing or cannot run; the text login of the first console needs it."
+done
+conf=/usr/lib/systemd/system/getty@tty1.service.d/zz-personal-os-quiet.conf
+[ -s "$conf" ] || stop "the rule that starts the text login of the first console quietly is missing ($conf)."
+grep -q '^ExecStart=-/usr/local/bin/personal-os-tty1-login ' "$conf" || stop "$conf does not start personal-os-tty1-login."

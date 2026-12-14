@@ -5,9 +5,13 @@
   before the picture is switched off, and the lines about the services that
   start are not shown any more (they stay in the system's log). The test of
   every new image now reads each screen on the way up and fails if one shows
-  words that belong to the inside of the system. What this cannot change:
-  the first moment belongs to the computer itself (its maker's logo and, on
-  some computers, one short line of the boot program).
+  words that belong to the inside of the system. A system that is started
+  from a USB stick or a disc (the live session) does not show its text login
+  for a moment between the start-up picture and the desktop any more (a
+  welcome line, "login:" and a line with the name of the system's insides).
+  What this cannot change: the first moment belongs to the computer itself
+  (its maker's logo and, on some computers, one short line of the boot
+  program).
 - Fixed: the screen brightness you chose came back to the old one after a
   restart. The brightness is now kept (in your own folder, as a number from
   1 to 100) and put back each time the desktop starts, so what you set stays

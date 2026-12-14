@@ -151,6 +151,8 @@ echo "what can draw a picture early: $(tr '\n' ';' < /proc/fb 2>/dev/null) drm: 
 dmesg 2>/dev/null | grep -i -E 'simple-framebuffer|simpledrm|efifb|bochs|fbcon|fb0:' | head -n 8 | cut -c 1-170 | sed 's/^/kernel: /'
 echo "start-up files on the stick: $(stat -c '%n %s' /run/live/medium/live/* 2>/dev/null | awk '{n=$1; sub(".*/", "", n); printf "%s=%dM ", n, $2/1048576}')"
 echo "login manager: $(systemctl is-active greetd 2>&1); text login on the first console: $(systemctl is-active getty@tty1 2>&1)"
+echo "text login rules: $(systemctl cat getty@tty1 2>/dev/null | grep -E '^(ExecStart|Type)=' | tr '\n' ' ' | cut -c 1-420)"
+echo "text login is silent: the program is there $(test -x /usr/local/bin/personal-os-tty1-login && echo yes || echo no); logins are hushed $(test -e /etc/hushlogins && echo yes || echo no) (file of $(stat -c %s /etc/hushlogins 2>/dev/null) bytes); lines that print the kernel's name at a login: $(cat /etc/update-motd.d/* 2>/dev/null | grep -c uname); message of the day: $(stat -c %s /etc/motd 2>/dev/null) bytes"
 lsinitramfs /run/live/medium/live/initrd.img >/tmp/initrd.list 2>/dev/null
 echo "start-up files hold: our picture $(grep -c 'themes/personal-os/watermark.png' /tmp/initrd.list), drivers that should stay out $(grep -c -E 'drivers/gpu/drm/(amd|xe)/|/kvmgt\.ko|firmware/(xe|nvidia)/' /tmp/initrd.list); graphics drivers in all $(grep -c 'drivers/gpu/drm/.*\.ko' /tmp/initrd.list), early ones for Intel, Radeon and Nvidia $(grep -c -E 'drivers/gpu/drm/(i915|radeon|nouveau)/.*\.ko' /tmp/initrd.list)"
 echo "start-up picture: $(systemctl is-active plymouth-start 2>&1); it stays until the next screen draws: $(systemctl cat plymouth-quit 2>/dev/null | grep -c 'retain-splash')"
