@@ -3398,7 +3398,7 @@ def is_startup_picture(text):
 LEAK_PATTERNS = (r"\blinux\b", r"\bdebian\b", r"\bubuntu\b", r"\bgnu\b", r"\bloading\b", r"\binitramfs\b",
                  r"\binitrd\b", r"\bramdisk\b", r"\bkernel\b", r"\bsystemd\b", r"\bvmlinuz\b", r"\bcasper\b",
                  r"\bfsck\b", r"reached target", r"\[\s*(ok|failed)\s*\]", r"\blogin:", r"\berror:", r"\bgrub\s*(rescue)?>")
-FIRMWARE_SCREENS = ("tianocore", "open platform firmware", "seabios", "ipxe", "booting from", "welcome to grub")
+FIRMWARE_SCREENS = ("tianocore", "open platform firmware", "bdsdxe", "seabios", "ipxe", "booting from", "welcome to grub")
 BRIGHT = bytes(1 if value > 100 else 0 for value in range(256))
 BLACK_WINDOW = (0.12, 0.9)          # a black window: this share of the picture is pure black, but not nearly all of it
 READ_MOST = 12                      # pictures read for words, at most, in one album

@@ -4613,6 +4613,7 @@ for what, text_of_screen in (
         ("a text menu", "GNU GRUB version 2.12 / Personal OS / Use the keys to select which entry is highlighted."),
         ("GRUB's first line", "Welcome to GRUB!"),
         ("the firmware's logo", "TianoCore / Open Platform Firmware Development"),
+        ("the firmware's own lines", "BdsDxe: loading Boot0001 UEFI QEMU DVD-ROM QM00001 from PciRoot(0x0)/Pci(0x1F,0x2) / BdsDxe: starting Boot0001 UEFI QEMU DVD-ROM QM00001"),
         ("kernel lines", "Loading Linux 6.12.1-amd64 ... / Loading initial ramdisk ..."),
         ("service lines", "[  OK  ] Started systemd-udevd.service - Rule-based Manager for Device Events"),
         ("a failed service", "[FAILED] Failed to start Network Manager"),
@@ -4678,6 +4679,7 @@ the login screen: []
 a text menu: ['gnu']
 GRUB's first line: []
 the firmware's logo: []
+the firmware's own lines: []
 kernel lines: ['linux', 'loading', 'ramdisk']
 service lines: ['systemd', '[  ok  ]']
 a failed service: ['[failed]']
