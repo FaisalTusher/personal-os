@@ -482,6 +482,33 @@ EOT
   for _case in old new first power; do
     echo "launcher  what the launcher said ($_case): $(head -n 3 "$OUT/launcher-$_case.log" | tr '\n' '|' | cut -c 1-300)"
   done
+  # Ways to keep "Power off" at the top of the list (said, not judged: the lines and the pictures in the log are for reading).
+  # The launcher does not keep a space that begins a name (a file's "Name = value" ignores the spaces around the sign), so the
+  # entry would come after the 14 programs above it, out of sight. Tried: the space as the file format writes it (\s), and the
+  # launcher's own memory of what was started most (its cache file, the name or the file's name as the key).
+  for _way in space-as-written escaped-space cache-by-title cache-by-file; do
+    _dir=$SCRATCH/launcher-order-$_way
+    rm -rf "$_dir"; mkdir -p "$_dir/applications" "$_dir/cache"
+    cp -R "$_apps_first/icons" "$_dir/icons"
+    cp "$_apps_first"/applications/aaa-*.desktop "$_dir/applications/"
+    case $_way in
+      space-as-written) _name='Name= Power off' ;;
+      escaped-space)    _name='Name=\sPower off' ;;
+      *)                _name='Name=Power off' ;;
+    esac
+    { grep -v '^Name=' "$REPO/desktop/data/personal-os-power.desktop"; printf '%s\n' "$_name"; } > "$_dir/applications/personal-os-power.desktop"
+    case $_way in
+      cache-by-title) printf 'Power off|1000\n' > "$_dir/cache/fuzzel" ;;
+      cache-by-file) printf 'personal-os-power.desktop|1000\n' > "$_dir/cache/fuzzel" ;;
+    esac
+    XDG_DATA_DIRS="$_dir:/usr/share" XDG_CACHE_HOME="$_dir/cache" fuzzel --config="$_ini" >"$OUT/launcher-order-$_way.log" 2>&1 &
+    _fz=$!
+    sleep 5
+    grim "$OUT/$_v-launcher-order-$_way.png" 2>/dev/null
+    kill "$_fz" 2>/dev/null; wait "$_fz" 2>/dev/null
+    sleep 2
+    "$MEASURE_PYTHON" "$PROBE" order "$OUT/$_v-launcher-before.png" "$OUT/$_v-launcher-order-$_way.png" "$_ini" "$_way" 2>&1
+  done
 }
 
 # buttons_check NAME HOME: does the web browser draw the window buttons that the look asks for? Two pictures of the
