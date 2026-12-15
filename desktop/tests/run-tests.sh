@@ -2443,6 +2443,13 @@ check exe-apps-check-refuses-words-it-does-not-know 2 "$(sh "$HERE/exe-apps-chec
 check exe-apps-check-is-run-by-the-cloud-recipe 4 "$(grep -c 'sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps' "$REPO/.github/workflows/desktop-check.yml")"
 check exe-apps-check-the-four-jobs-take-each-program-once "$(sh "$HERE/exe-apps-check.sh" --list | tr ' ' '\n' | sort | tr '\n' ' ')" "$(sed -n 's/.*exe-apps-check.sh --out \/tmp\/exe-apps --apps "\(.*\)"$/\1/p' "$REPO/.github/workflows/desktop-check.yml" | tr ' ' '\n' | sort | tr '\n' ' ')"
 check exe-apps-check-runs-a-downloaded-program-only-as-the-test-user 0 "$(grep -c -E '^[[:space:]]*(wine |exec wine |sh "?\$DL|"?\$DL/)' "$HERE/exe-apps-check.sh")"
+# what the first twenty-program run showed, and what was changed because of it
+check exe-apps-check-vlc-comes-from-the-download-server 1 "$(grep -c 'https://download.videolan.org/pub/videolan/vlc/last/win64/\$_f"' "$HERE/exe-apps-check.sh")"
+check exe-apps-check-vlc-is-not-got-from-the-mirror-page 0 "$(grep -v '^ *#' "$HERE/exe-apps-check.sh" | grep -c 'get\.videolan\.org')"
+check exe-apps-check-says-what-was-on-the-page-when-a-file-is-not-found 1 "$(grep -c 'the files on its page' "$HERE/exe-apps-check.sh")"
+check exe-apps-check-watches-opened-programs-on 3 "$(grep -c -E '^ *look .* (yes|"\$_keep")$' "$HERE/exe-apps-check.sh")"
+check exe-apps-check-libreoffice-gets-a-second-run-with-its-drawing-layer-off 1 "$(grep -c 'A_ALT_ENV="SAL_DISABLE_SKIA=1"' "$HERE/exe-apps-check.sh")"
+check exe-apps-check-node-gets-the-log-of-its-package-and-a-second-try 1 "$(grep -c 'A_MSILOG=yes; A_RETRY_MENU=yes' "$HERE/exe-apps-check.sh")"
 
 # ---- 8e2. RustDesk's own package for this kind of system, tried in the cloud (rustdesk-native-check.sh) --------------
 # (the script gets the package of its makers and runs the program, so here only what can be known without that: the script is well
@@ -2461,6 +2468,22 @@ check rustdesk-native-check-runs-the-program-only-as-the-test-user 0 "$(grep -v 
 check rustdesk-native-check-asks-the-loader-only-as-the-test-user 0 "$(grep -v '^ *#' "$RDN" | grep "ldd" | grep -c -v 'su tester')"
 check rustdesk-native-check-does-not-print-the-settings-of-the-program 0 "$(grep -c -E 'cat[^|]*(RustDesk|rustdesk)[0-9A-Za-z_]*\.toml|\.config/rustdesk' "$RDN")"
 check rustdesk-native-check-says-what-it-did-not-try 1 "$(grep -c 'NOT tried here' "$RDN")"
+
+# ---- 8e3. the set-up program of the RustDesk layer, tried for real in a bare container (rustdesk-helper-check.sh) --------
+# (the script runs the set-up program of this tree as administrator in a container that is thrown away, and opens RustDesk as the
+# test user; here only what can be known without that: it is well formed, refuses words it does not know, fetches nothing itself,
+# runs the program only as the test user, tries every mode of the set-up program, and the cloud recipe runs it once)
+RDH=$HERE/rustdesk-helper-check.sh
+check rustdesk-helper-check-syntax "" "$(sh -n "$RDH" 2>&1)"
+check rustdesk-helper-check-says-how-it-is-used 0 "$(sh "$RDH" --help 2>&1 | grep -q -e '--no-apt' && echo 0 || echo 1)"
+check rustdesk-helper-check-refuses-words-it-does-not-know 2 "$(sh "$RDH" --nonsense >/dev/null 2>&1; echo $?)"
+check rustdesk-helper-check-refuses-a-wait-that-is-not-a-number 2 "$(sh "$RDH" --wait soon >/dev/null 2>&1; echo $?)"
+check rustdesk-helper-check-is-run-by-the-cloud-recipe 1 "$(grep -c 'sh desktop/tests/rustdesk-helper-check.sh --out /tmp/rustdesk-helper' "$REPO/.github/workflows/desktop-check.yml")"
+check rustdesk-helper-check-fetches-nothing-itself 0 "$(grep -v '^ *#' "$RDH" | grep -c -E '(^|[^A-Za-z_-])(curl|wget)( |$)')"
+check rustdesk-helper-check-runs-the-set-up-program-of-this-tree 1 "$(grep -c '^HELPER=\${RUSTDESK_HELPER:-\$REPO/launcher/bin/personal-os-add-rustdesk}$' "$RDH")"
+check rustdesk-helper-check-runs-the-program-only-as-the-test-user 0 "$(grep -v '^ *#' "$RDH" | grep -c -E '^[[:space:]]*[^[:space:]]*\$BIN')"
+check rustdesk-helper-check-says-what-it-did-not-try 1 "$(grep -c 'NOT tried here' "$RDH")"
+check rustdesk-helper-check-tries-every-mode-of-the-set-up-program "yes|yes|yes|yes|yes" "$(for m in --plan --yes --check --stop --remove; do grep -q -e "run_helper [a-z0-9-]* $m" -e '"\$HELPER" '"$m" "$RDH" && printf yes || printf no; printf '|'; done | sed 's/|$//')"
 
 # ---- 8f2. the brightness of a laptop's screen: personal-os-brightness -------------------------------
 # (a made-up folder of backlights, made-up helper programs and an ordinary account; the checks are in brightness-test.py)

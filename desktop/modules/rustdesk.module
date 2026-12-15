@@ -1,0 +1,31 @@
+# Personal OS app layer: RustDesk (remote desktop).
+# RustDesk shows another computer's screen on this one and lets you work on it, and the other way round.
+# Its build for PC programs (.exe) does not work in the .exe layer: the window closes after a second, because
+# its background service needs parts of the other system that are not there. Its makers also publish a package
+# for this kind of system, and the system's own package archive does not have it. So personal-os-add-rustdesk
+# fetches that one file from the makers' release page and installs it only if its size and its SHA-256
+# fingerprint are exactly the ones written into the program (and so into every update of Personal OS). What
+# the package needs besides itself comes from the system's package archive. The package starts a background
+# service of RustDesk's own; the layer's text says so, and turning the layer off stops it.
+# In a test machine in the cloud (15 December 2026) version 1.5.5 opened its window, showed an ID number and
+# found no library missing. Not tried: the desktop of Personal OS itself, being controlled from another
+# computer (that needs the desktop's screen to be shared through a service the image does not have yet), a
+# real connection between two computers.
+ORDER="50"
+TITLE="RustDesk (remote desktop)"
+SUMMARY="Shows another computer's screen on this one and lets you work on it, and the other way round (the program RustDesk). The PC-program (.exe) build of RustDesk does not work here, so this is the version its makers publish for this system."
+STATE="ready"
+HELPER="personal-os-add-rustdesk"
+AFTER_ON="Open RustDesk from the Start menu. It shows this computer's ID number and a password; to work on another computer, type that computer's ID number and press Connect. Letting another computer see and control this screen has not been tried on this desktop and may not work yet."
+COMES_FROM="RustDesk comes from its makers' release page, not from the system's own package sources: one file of about 26 MB, installed only if its size and SHA-256 fingerprint are exactly the ones written into Personal OS. The libraries it needs come from the system's package sources. It does not update itself; a newer version arrives with an update of Personal OS. It starts a background service of its own, with administrator rights, that lets another computer reach this one when it knows this computer's ID number and password. Turning RustDesk off here stops that service."
+PACKAGES=""
+PROBE="rustdesk"
+WEIGHT="light"
+# Not measured yet on the installed system: these are upper estimates from the cloud test (a bare system with
+# 104 packages added, where the installed system already has most of the libraries). The cloud job "rustdesk"
+# of the Desktop check prints the real figures; replace these when they are known.
+RAM_NEED_MB="350"
+RAM_FLOOR_MB="0"
+DOWNLOAD_MB="130"
+DISK_MB="450"
+PER_USER_MB="0"

@@ -252,6 +252,7 @@ done
 section "unpack it (its scripts are not run) and find the program"
 dpkg-deb -x "$DEB" "$OUT/root" 2>"$OUT/unpack.err" || { say "it could not be unpacked:"; tail -n 3 "$OUT/unpack.err"; }
 chmod -R go+rX "$OUT/root" 2>/dev/null
+say "SIZE: unpacked it takes $(du -sm "$OUT/root" | cut -f1) MB in $(find "$OUT/root" -type f | wc -l) files (the file itself: $(wc -c < "$DEB") bytes)"
 for _c in $(find "$OUT/root" -type f -name rustdesk -perm -u+x 2>/dev/null | sort); do
   if [ -z "$MAIN" ]; then MAIN=$_c; fi
   if readelf -h "$_c" >/dev/null 2>&1; then MAIN=$_c; break; fi
@@ -284,6 +285,8 @@ if [ "$NOAPT" -eq 0 ]; then
   # shellcheck disable=SC2086
   if apt-get install -y --no-install-recommends $DEPS >"$OUT/apt-deps.log" 2>&1; then
     say "installed in one step"
+    say "SIZE: apt's own words on it (the container already has the tools of this check, so this is a little less than a bare system needs):"
+    grep -E 'newly installed|Need to get|After this operation' "$OUT/apt-deps.log" | cut -c 1-200
   else
     say "not in one step; one by one:"
     tail -n 3 "$OUT/apt-deps.log" | cut -c 1-200
@@ -321,6 +324,7 @@ say "the program still runs after $WAIT seconds: $ALIVE"
 if [ -s "$OUT/run/gui.exit" ]; then say "it ended, with the code $(cat "$OUT/run/gui.exit")"; fi
 say "windows: ${WINDOWS:-none}"
 picture rustdesk-native-window
+say "MEMORY: the processes of RustDesk use $(ps -u tester -o rss= -o args= 2>/dev/null | awk '/rustdesk/ { s += $1 } END { printf "%d", s / 1024 }') MB (resident, summed; shared parts are counted once for each process)"
 say "what the program wrote while it ran (the last 25 lines):"
 tail -n 25 "$OUT/run/gui.log" 2>/dev/null | cut -c 1-220
 

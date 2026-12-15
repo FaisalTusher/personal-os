@@ -178,6 +178,7 @@ check list "exe|off|light|PC programs (.exe)
 apk|off|heavy|Phone apps (.apk)
 apple|planned|light|Apple-computer programs (.app)
 vpc|off|heavy|Another system, in a virtual PC (.iso)
+rustdesk|off|light|RustDesk (remote desktop)
 ipa|impossible|light|Apple phone apps (.ipa)" "$OUT"
 run as-user show exe
 check show-exit 0 "$RC"
@@ -741,6 +742,49 @@ check android-file-helper 1 "$(grep -c '^HELPER="personal-os-add-phone-apps"$' "
 check android-file-heavy 1 "$(grep -c '^WEIGHT="heavy"$' "$f")"
 check android-file-no-debian-packages 1 "$(grep -c '^PACKAGES=""$' "$f")"
 check android-file-says-origin 1 "$(grep -c '^COMES_FROM="..*not from the system.s own package sources' "$f")"
+
+# the RustDesk layer that comes with Personal OS: a light layer that a helper sets up, and what its words must say
+f=$REPO/desktop/modules/rustdesk.module
+check rustdesk-file-helper 1 "$(grep -c '^HELPER="personal-os-add-rustdesk"$' "$f")"
+check rustdesk-file-light 1 "$(grep -c '^WEIGHT="light"$' "$f")"
+check rustdesk-file-no-system-packages 1 "$(grep -c '^PACKAGES=""$' "$f")"
+check rustdesk-file-comes-after-the-others 1 "$(grep -c '^ORDER="50"$' "$f")"
+check rustdesk-file-probe 1 "$(grep -c '^PROBE="rustdesk"$' "$f")"
+check rustdesk-file-says-origin 1 "$(grep -c '^COMES_FROM="..*not from the system.s own package sources' "$f")"
+check rustdesk-file-says-fingerprint 1 "$(grep -c '^COMES_FROM="..*SHA-256 fingerprint' "$f")"
+check rustdesk-file-says-service 1 "$(grep -c '^COMES_FROM="..*background service' "$f")"
+check rustdesk-file-says-no-self-update 1 "$(grep -c '^COMES_FROM="..*does not update itself' "$f")"
+check rustdesk-file-says-what-was-not-tried 1 "$(grep -c '^AFTER_ON=".*may not work yet' "$f")"
+# Settings shows the words about where a layer comes from only when it also has a download size and a disk size
+check rustdesk-file-has-both-sizes 2 "$(grep -c -E '^(DOWNLOAD_MB|DISK_MB)="[1-9][0-9]*"$' "$f")"
+check rustdesk-helper-is-shipped yes "$([ -x "$REPO/launcher/bin/personal-os-add-rustdesk" ] && echo yes || echo no)"
+# the real layer file with a made-up helper
+fresh
+mkdir -p "$T/root/usr/local/bin"
+cat > "$T/root/usr/local/bin/personal-os-add-rustdesk" <<EOF
+#!/bin/sh
+echo "rustdesk-helper \$*" >> "$T/calls"
+case " \$* " in
+  *" --plan "*)   echo "the RustDesk helper would do this"; exit 0 ;;
+  *" --stop "*)   exit 0 ;;
+  *" --remove "*) rm -f "$T/bin/rustdesk"; exit 0 ;;
+esac
+echo "STEP: Installing RustDesk"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/rustdesk"
+chmod +x "$T/bin/rustdesk"
+EOF
+chmod +x "$T/root/usr/local/bin/personal-os-add-rustdesk"
+run as-user show rustdesk
+check rustdesk-shown "personal-os-add-rustdesk|off|no|light|RustDesk (remote desktop)" "$(field helper)|$(field state)|$(field installed)|$(field weight)|$(field title)"
+check_has rustdesk-shown-origin "$(field comes_from)" 'not from the system.s own package sources'
+run on rustdesk -y
+check rustdesk-on "0 on|rustdesk-helper --plan;rustdesk-helper --yes" "$RC $(state_of rustdesk)|$(calls)"
+check_has rustdesk-on-shows-the-helpers-plan "$OUT" '^the RustDesk helper would do this$'
+check rustdesk-on-steps "Installing RustDesk|done" "$(printf '%s\n' "$OUT" | sed -n 's/^STEP: //p' | tr '\n' '|' | sed 's/|$//')"
+: > "$T/calls"; run off rustdesk -y
+check rustdesk-off "0 off|rustdesk-helper --stop" "$RC $(state_of rustdesk)|$(calls)"
+: > "$T/calls"; run off rustdesk -y --remove
+check rustdesk-remove "0 off|rustdesk-helper --stop;rustdesk-helper --remove --yes" "$RC $(state_of rustdesk)|$(calls)"
 
 check syntax "" "$(sh -n "$MOD" 2>&1 | head -n 2)"
 if command -v shellcheck >/dev/null 2>&1; then

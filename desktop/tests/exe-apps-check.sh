@@ -117,24 +117,35 @@ page() { curl -fsSL --retry 3 --max-time 90 -A 'Mozilla/5.0 (X11; Linux x86_64) 
 gh_tag() { # PROJECT-PAGE -> its latest tag, from the redirect of ".../releases/latest"
   curl -fsSL --retry 3 --max-time 60 -o /dev/null -w '%{url_effective}' "$1/releases/latest" 2>/dev/null | sed 's|.*/tag/||'
 }
-gh_file() { # PROJECT-PAGE REGEX -> the address of the first file of the latest release whose address matches
-  _tag=$(gh_tag "$1")
-  [ -n "$_tag" ] || return 1
-  page "$1/releases/expanded_assets/$_tag" | grep -o 'href="[^"]*/releases/download/[^"]*"' | sed 's/^href="//; s/"$//' | grep -E "$2" | head -n 1 | sed 's|^/|https://github.com/|'
+gh_file() { # PROJECT-PAGE REGEX... -> the address of the first file of the latest release that the first matching pattern finds
+  _proj=$1; shift
+  _tag=$(gh_tag "$_proj")
+  if [ -z "$_tag" ]; then echo "  (no latest release was found for $_proj)" >&2; return 1; fi
+  _assets=$(page "$_proj/releases/expanded_assets/$_tag" | grep -o 'href="[^"]*/releases/download/[^"]*"' | sed 's/^href="//; s/"$//')
+  for _re in "$@"; do
+    _hit=$(printf '%s\n' "$_assets" | grep -E "$_re" | head -n 1)
+    if [ -n "$_hit" ]; then printf '%s\n' "$_hit" | sed 's|^/|https://github.com/|'; return 0; fi
+  done
+  echo "  (the latest release of $_proj is $_tag; the files on its page: $(printf '%s\n' "$_assets" | sed 's|.*/||' | head -n 12 | tr '\n' ' '))" >&2
+  return 1
 }
 
 # ---- the programs: where they come from, how they are told to work without questions, what is opened afterwards ----------
 # After app_spec: A_TITLE, A_FILE (the installer), A_KIND (exe | msi | portable), A_QUIET (the switches), A_MAIN (the file name of the program
 # to open after the install), A_CONSOLE (yes: it has no window, ask it for its version), A_ALT (what to add the second time), A_WAIT
-# (seconds to watch the window of the program), A_INSTALL (seconds the install may take)
+# (seconds to watch the window of the program), A_INSTALL (seconds the install may take), A_ALT_ENV (a setting to add, as NAME=value, the
+# second time: for a program whose window opens but stays empty), A_MSILOG (yes: the install package writes a full log of its own),
+# A_RETRY_MENU (yes: when the install without questions fails, try once more with Wine's menu maker left on)
 app_spec() {
-  A_TITLE=$1; A_FILE=$1.exe; A_KIND=exe; A_QUIET=; A_MAIN=; A_CONSOLE=no; A_ALT=; A_WAIT=25; A_INSTALL=420
+  A_TITLE=$1; A_FILE=$1.exe; A_KIND=exe; A_QUIET=; A_MAIN=; A_CONSOLE=no; A_ALT=; A_ALT_ENV=; A_WAIT=25; A_INSTALL=420
+  A_MSILOG=no; A_RETRY_MENU=no
   case $1 in
     chrome)      A_TITLE="Google Chrome"; A_QUIET="/silent /install"; A_MAIN=chrome.exe; A_ALT="--no-sandbox --disable-gpu"; A_WAIT=35 ;;
     firefox)     A_TITLE="Mozilla Firefox"; A_QUIET="/S"; A_MAIN=firefox.exe; A_WAIT=35 ;;
     thunderbird) A_TITLE="Mozilla Thunderbird"; A_QUIET="/S"; A_MAIN=thunderbird.exe; A_WAIT=35 ;;
     vlc)         A_TITLE="VLC media player"; A_QUIET="/S"; A_MAIN=vlc.exe ;;
-    libreoffice) A_TITLE="LibreOffice"; A_FILE=libreoffice.msi; A_KIND=msi; A_QUIET="/qn"; A_MAIN=soffice.exe; A_WAIT=70; A_INSTALL=900 ;;
+    libreoffice) A_TITLE="LibreOffice"; A_FILE=libreoffice.msi; A_KIND=msi; A_QUIET="/qn"; A_MAIN=soffice.exe; A_WAIT=70; A_INSTALL=900
+                 A_ALT_ENV="SAL_DISABLE_SKIA=1" ;;
     7zip)        A_TITLE="7-Zip"; A_QUIET="/S"; A_MAIN=7zFM.exe ;;
     winrar)      A_TITLE="WinRAR"; A_QUIET="/S"; A_MAIN=WinRAR.exe ;;
     notepadpp)   A_TITLE="Notepad++"; A_QUIET="/S"; A_MAIN=notepad++.exe ;;
@@ -147,7 +158,8 @@ app_spec() {
     obs)         A_TITLE="OBS Studio"; A_QUIET="/S"; A_MAIN=obs64.exe; A_WAIT=40; A_INSTALL=600 ;;
     python)      A_TITLE="Python"; A_QUIET="/quiet InstallAllUsers=0 PrependPath=0 Include_launcher=0 Include_test=0 Include_doc=0"; A_MAIN=python.exe; A_CONSOLE=yes ;;
     git)         A_TITLE="Git"; A_QUIET="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-"; A_MAIN=git.exe; A_CONSOLE=yes; A_INSTALL=600 ;;
-    node)        A_TITLE="Node.js"; A_FILE=node.msi; A_KIND=msi; A_QUIET="/qn"; A_MAIN=node.exe; A_CONSOLE=yes ;;
+    node)        A_TITLE="Node.js"; A_FILE=node.msi; A_KIND=msi; A_QUIET="/qn"; A_MAIN=node.exe; A_CONSOLE=yes
+                 A_MSILOG=yes; A_RETRY_MENU=yes ;;
     vscode)      A_TITLE="Visual Studio Code"; A_QUIET="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MERGETASKS=!runcode"; A_MAIN=Code.exe
                  A_ALT="--no-sandbox --disable-gpu"; A_WAIT=40; A_INSTALL=600 ;;
     putty)       A_TITLE="PuTTY"; A_FILE=putty.msi; A_KIND=msi; A_QUIET="/qn"; A_MAIN=putty.exe ;;
@@ -166,8 +178,9 @@ app_get() { # NAME -> the installer in $DL/$A_FILE, or a failure
       get "$A_FILE" "https://download.mozilla.org/?product=thunderbird-162.0-SSL&os=win64&lang=en-US" \
         || get "$A_FILE" "https://download.mozilla.org/?product=thunderbird-latest-ssl&os=win64&lang=en-US" ;;
     vlc)
-      _f=$(page https://get.videolan.org/vlc/last/win64/ | grep -o -E 'vlc-[0-9.]+-win64\.exe' | sort -V | tail -n 1)
-      found "$_f" "the name of the file on the page of VLC" && get "$A_FILE" "https://get.videolan.org/vlc/last/win64/$_f" ;;
+      # (get.videolan.org answers a page to choose a mirror, which is no program: the file itself is on download.videolan.org)
+      _f=$(page https://download.videolan.org/pub/videolan/vlc/last/win64/ | grep -o -E 'vlc-[0-9.]+-win64\.exe' | sort -V | tail -n 1)
+      found "$_f" "the name of the file on the page of VLC" && get "$A_FILE" "https://download.videolan.org/pub/videolan/vlc/last/win64/$_f" ;;
     libreoffice)
       _v=$(page https://download.documentfoundation.org/libreoffice/stable/ | grep -o -E 'href="[0-9]+\.[0-9]+\.[0-9]+/"' | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
       found "$_v" "the version on the page of LibreOffice" && get "$A_FILE" "https://download.documentfoundation.org/libreoffice/stable/$_v/win/x86_64/LibreOffice_${_v}_Win_x86-64.msi" ;;
@@ -194,7 +207,8 @@ app_get() { # NAME -> the installer in $DL/$A_FILE, or a failure
       _u=$(gh_file https://github.com/pbatard/rufus '/rufus-[0-9.]+\.exe$')
       found "$_u" "the file in the latest release of Rufus" && get "$A_FILE" "$_u" ;;
     audacity)
-      _u=$(gh_file https://github.com/audacity/audacity '/audacity-win-[0-9.]+-64bit\.exe$')
+      _u=$(gh_file https://github.com/audacity/audacity '/audacity-win-[0-9.]+-64bit\.exe$' '/audacity-win-[0-9.]+-x64\.exe$' \
+             '/[Aa]udacity-[^/]*(64|x64)[^/]*\.exe$' '/[Aa]udacity-[^/]*\.exe$')
       found "$_u" "the file in the latest release of Audacity" && get "$A_FILE" "$_u" ;;
     obs)
       _u=$(gh_file https://github.com/obsproject/obs-studio '/OBS-Studio-[0-9.]+-Windows(-x64)?-Installer\.exe$')
@@ -226,13 +240,16 @@ make_pristine() {
   [ -d "$PRISTINE/drive/drive_c" ]
 }
 
+# GO_OVERRIDES (the list of what Wine leaves out; the engine's list when empty) and GO_ENV (one more setting, NAME=value) are read by write_go
+GO_OVERRIDES=; GO_ENV=
 write_go() { # SCRIPT HOME DRIVE DIRECTORY WORDS... -> a script that goes to the directory and runs Wine on the words
   _s=$1; _home=$2; _drive=$3; _dir=$4; shift 4
   {
     echo '#!/bin/sh'
     echo "export HOME=$(shq "$_home") WINEPREFIX=$(shq "$_drive") DISPLAY=:77"
     echo "export WINEDEBUG='err+all,fixme-all'"
-    echo "export WINEDLLOVERRIDES='mscoree=d;mshtml=d;winedbg.exe=d;winemenubuilder.exe=d'"
+    echo "export WINEDLLOVERRIDES=$(shq "${GO_OVERRIDES:-mscoree=d;mshtml=d;winedbg.exe=d;winemenubuilder.exe=d}")"
+    if [ -n "${GO_ENV:-}" ]; then echo "export $(shq "$GO_ENV")"; fi
     echo "export XDG_RUNTIME_DIR=$(shq "$_home/run")"
     # shellcheck disable=SC2016  # the text is for the script that is written, not for this one
     echo 'mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"'
@@ -254,6 +271,7 @@ list_windows() { # the names of the windows that are showing, without the little
 
 picture() { # NAME -> a picture of the screen, kept, and written into the log (as text) so that it can be seen from there
   DISPLAY=:77 import -window root -resize 640x400 "$OUT/pics/$1.png" 2>/dev/null || return 0
+  echo "  picture $1: $(identify -format '%k colours' "$OUT/pics/$1.png" 2>/dev/null) (a window that stays empty has few)"
   echo "PICTURE-BEGIN $1"
   base64 "$OUT/pics/$1.png" 2>/dev/null
   echo "PICTURE-END $1"
@@ -267,10 +285,12 @@ stop_all() { # DRIVE -> nothing of that drive and nothing of the user is left
 
 # look SCRIPT DRIVE SECONDS LOG -> R_ALIVE (yes/no), R_CODE (the exit status when it ended), R_ENDED (the second when it ended; 0 = it
 # did not end), R_FIRST (seconds until the first window; 0 = none), R_WINDOWS (their names), R_SECS (how long it was watched): the
-# program runs for the seconds, or until it ends, whichever is first
+# program runs for the seconds, or until it ends, whichever is first. With the fifth word "yes" (the program is opened to see whether it
+# stays) a program that has ended but whose window is still there is watched on for the whole time: a window that goes away in the
+# first seconds, as the one of a program that needs a service of the other system does, is not "working".
 R_ALIVE=; R_CODE=; R_ENDED=0; R_FIRST=0; R_WINDOWS=; R_SECS=0
 look() {
-  _script=$1; _drive=$2; _secs=$3; _log=$4
+  _script=$1; _drive=$2; _secs=$3; _log=$4; _keep=${5:-no}
   R_ALIVE=yes; R_CODE=; R_ENDED=0; R_FIRST=0; R_WINDOWS=; R_SECS=0
   su tester -c "timeout -k 5 $((_secs + 15)) sh $_script" >"$_log" 2>&1 &
   _runner=$!
@@ -290,7 +310,10 @@ look() {
     fi
     # the program has ended (some programs only start another one and end): a window that is going to show shows within seconds
     if [ "$_ended" -gt 0 ] && [ "$R_FIRST" -eq 0 ] && [ "$_i" -ge $((_ended + 6)) ]; then break; fi
-    if [ "$_ended" -gt 0 ] && [ "$R_FIRST" -gt 0 ] && [ "$_i" -ge $((_ended + 2)) ]; then break; fi
+    if [ "$_ended" -gt 0 ] && [ "$R_FIRST" -gt 0 ] && [ "$_i" -ge $((_ended + 2)) ]; then
+      if [ "$_keep" != yes ]; then break; fi
+      if [ -z "$(list_windows)" ]; then break; fi
+    fi
   done
   R_SECS=$_i
   R_WINDOWS=$(list_windows)
@@ -308,7 +331,7 @@ finish_look() { # DRIVE -> the program is stopped
   wait "${LOOK_RUNNER:-0}" 2>/dev/null
 }
 wine_said() { # LOG -> the first lines of what Wine called an error
-  grep -E 'err:|Unhandled|page fault|exception' "$1" 2>/dev/null | grep -v -E 'winemenubuilder|winedbg' | cut -c 1-170 | head -n 4 | sed 's/^/      wine said: /'
+  grep -E 'err:|Unhandled|page fault|exception' "$1" 2>/dev/null | grep -v -E 'winemenubuilder|winedbg' | cut -c 1-400 | head -n 6 | sed 's/^/      wine said: /'
 }
 
 # one quiet run: run SCRIPT to its end (or the seconds) -> Q_CODE, Q_SECS
@@ -330,7 +353,13 @@ SUMMARY=
 add_summary() { SUMMARY="$SUMMARY$1
 "; }
 show_log() { # LOG -> the last lines of what the program or the installer said (for a program that did not work)
-  grep -v -E 'winemenubuilder|^$' "$1" 2>/dev/null | tail -n 6 | cut -c 1-170 | sed 's/^/      log: /'
+  grep -v -E 'winemenubuilder|^$' "$1" 2>/dev/null | tail -n 10 | cut -c 1-400 | sed 's/^/      log: /'
+}
+msi_said() { # LOG -> the lines of the install package's own log that tell why it stopped, and its end
+  if [ ! -s "$1" ]; then echo "      (the package wrote no log of its own)"; return; fi
+  tr -d '\000\r' < "$1" | grep -a -n -E 'Return value 3|returned actual error|Error [0-9]{4}|Note: 1: [0-9]{4}|[Ff]ailed' | cut -c 1-300 | head -n 10 | sed 's/^/      package log: /'
+  echo "      the end of the package's log:"
+  tr -d '\000\r' < "$1" | tail -n 8 | cut -c 1-300 | sed 's/^/      package log: /'
 }
 shallowest() { # the file with the fewest folders above it, from the lines on the input
   awk -F/ '{print NF "\t" $0}' | sort -n | head -n 1 | cut -f 2-
@@ -389,8 +418,8 @@ try_app() {
   else
     write_go "$work/go-a.sh" "$work/home-a" "$work/drive-a" "$DL" "$inst"
   fi
-  if [ "$A_KIND" = portable ]; then _wait=$A_WAIT; else _wait=30; fi
-  look "$work/go-a.sh" "$work/drive-a" "$_wait" "$work/a.log"
+  if [ "$A_KIND" = portable ]; then _wait=$A_WAIT; _keep=yes; else _wait=30; _keep=no; fi
+  look "$work/go-a.sh" "$work/drive-a" "$_wait" "$work/a.log" "$_keep"
   describe_run
   if [ -n "$R_WINDOWS" ]; then
     echo "  the installer, opened: first window after $R_FIRST s: $R_WINDOWS; still running at $R_SECS s: $R_ALIVE"
@@ -422,7 +451,9 @@ try_app() {
   : > "$work/marker"
   sleep 1
   # shellcheck disable=SC2086  # the switches are words on purpose
-  if [ "$A_KIND" = msi ]; then
+  if [ "$A_KIND" = msi ] && [ "$A_MSILOG" = yes ]; then
+    write_go "$work/go-q.sh" "$work/home" "$work/drive" "$DL" msiexec /i "$(winpath "$inst")" $A_QUIET '/l*v' "$(winpath "$work/msi.log")"
+  elif [ "$A_KIND" = msi ]; then
     write_go "$work/go-q.sh" "$work/home" "$work/drive" "$DL" msiexec /i "$(winpath "$inst")" $A_QUIET
   else
     write_go "$work/go-q.sh" "$work/home" "$work/drive" "$DL" "$inst" $A_QUIET
@@ -447,7 +478,31 @@ try_app() {
     v_quiet="status $Q_CODE, ${Q_SECS}s, $made .exe"
   fi
   [ "$Q_CODE" = 0 ] || wine_said "$work/q.log"
+  if [ "$Q_CODE" != 0 ] && [ "$A_MSILOG" = yes ]; then msi_said "$work/msi.log"; fi
   finish_look "$work/drive"
+  if [ "$Q_CODE" != 0 ] && [ "$A_RETRY_MENU" = yes ]; then
+    # the engine leaves Wine's menu maker out (winemenubuilder); a package that makes Start menu entries may stop on that
+    cp -a "$PRISTINE/drive" "$work/drive-r" && chown -R tester "$work"
+    mkdir -p "$work/home-r" && chown tester "$work/home-r"
+    GO_OVERRIDES='mscoree=d;mshtml=d;winedbg.exe=d'
+    # shellcheck disable=SC2086  # the switches are words on purpose
+    write_go "$work/go-r.sh" "$work/home-r" "$work/drive-r" "$DL" msiexec /i "$(winpath "$inst")" $A_QUIET '/l*v' "$(winpath "$work/msi-r.log")"
+    GO_OVERRIDES=
+    quiet_run "$work/go-r.sh" "$A_INSTALL" "$work/r.log"
+    echo "  once more, with Wine's menu maker left on (the engine turns it off): status $Q_CODE after $Q_SECS s"
+    v_quiet="$v_quiet; with the menu maker on: status $Q_CODE"
+    if [ "$Q_CODE" = 0 ]; then
+      stop_all "$work/drive-r"
+      rm -rf "${work:?}/drive" "${work:?}/home"
+      mv "$work/drive-r" "$work/drive"
+      mv "$work/home-r" "$work/home"
+    else
+      wine_said "$work/r.log"
+      msi_said "$work/msi-r.log"
+      stop_all "$work/drive-r"
+      rm -rf "$work/drive-r" "$work/home-r"
+    fi
+  fi
 
   # 3. the program that was installed
   main=$(find "$work/drive/drive_c" -type f -iname "$A_MAIN" 2>/dev/null | grep -v -i '/drive_c/windows/' | shallowest)
@@ -477,7 +532,7 @@ try_app() {
     return
   fi
   write_go "$work/go-m.sh" "$work/home" "$work/drive" "$maindir" "$main"
-  look "$work/go-m.sh" "$work/drive" "$A_WAIT" "$work/m.log"
+  look "$work/go-m.sh" "$work/drive" "$A_WAIT" "$work/m.log" yes
   describe_run
   first_level=$D_LEVEL; v_program=$D_TEXT
   if [ -n "$R_WINDOWS" ]; then
@@ -492,11 +547,13 @@ try_app() {
   wine_said "$work/m.log"
   finish_look "$work/drive"
   level=$first_level
-  if [ "$first_level" -lt 2 ] && [ -n "$A_ALT" ]; then
-    echo "  once more, with: $A_ALT"
+  if { [ "$first_level" -lt 2 ] && [ -n "$A_ALT" ]; } || [ -n "$A_ALT_ENV" ]; then
+    echo "  once more, with: $A_ALT ${A_ALT_ENV:+(and the setting $A_ALT_ENV)}"
+    GO_ENV=$A_ALT_ENV
     # shellcheck disable=SC2086  # the switches are words on purpose
     write_go "$work/go-m2.sh" "$work/home" "$work/drive" "$maindir" "$main" $A_ALT
-    look "$work/go-m2.sh" "$work/drive" "$A_WAIT" "$work/m2.log"
+    GO_ENV=
+    look "$work/go-m2.sh" "$work/drive" "$A_WAIT" "$work/m2.log" yes
     describe_run
     if [ -n "$R_WINDOWS" ]; then
       echo "  the program with those switches: first window after $R_FIRST s: $R_WINDOWS; still running at $R_SECS s: $R_ALIVE"
@@ -506,8 +563,8 @@ try_app() {
     fi
     wine_said "$work/m2.log"
     finish_look "$work/drive"
-    v_program="$v_program; with $A_ALT: $D_TEXT"
-    if [ "$D_LEVEL" -ge 1 ]; then level=1; fi
+    v_program="$v_program; with ${A_ALT}${A_ALT_ENV}: $D_TEXT"
+    if [ "$first_level" -lt 2 ] && [ "$D_LEVEL" -ge 1 ]; then level=1; fi
   fi
   case $level in
     2) finish_app WORKS ;;
