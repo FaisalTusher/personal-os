@@ -1,3 +1,31 @@
+- New: RustDesk, as a switch in Settings, Apps ("RustDesk (remote desktop)").
+  RustDesk shows another computer's screen on this one and lets you work on
+  it. Its PC build (the .exe file) cannot work here: its window opens blank
+  or closes at once, because its background service needs parts of another
+  system that are not in this one. Its makers also publish a package for this
+  kind of system, so the switch fetches that one file from their release page
+  (about 26 MB) and installs it, with the libraries it needs from the system's
+  own package sources (up to about 90 MB in all, about 340 MB of disk, about
+  350 MB of memory while it is open). The file is used only if its size and
+  its SHA-256 fingerprint are exactly the ones written into Personal OS. It
+  does not update itself: a newer version comes with an update of Personal
+  OS, after it was tried. It starts a background service with administrator
+  rights, which is what lets another computer reach this one with its ID
+  number and password; turning the switch off stops it, and RustDesk can be
+  taken away again. Tried in a test machine in the cloud, on a bare system:
+  set up, window open with its ID number, set up again, stop, take away, set
+  up once more. Not tried: letting another computer see and control this
+  desktop, and a real connection between two computers.
+- Changed: when the PC build of RustDesk is opened and stops or closes within
+  a moment, the window now says that its version for this system is in
+  Settings, Apps.
+- Tried, nothing changed by it: twenty well-known PC programs were
+  downloaded from their makers and run with the engine in a test machine in
+  the cloud. Ten open and work: Firefox, Thunderbird, 7-Zip, WinRAR,
+  Notepad++, SumatraPDF, AnyDesk, Python, Git, PuTTY. LibreOffice opens a
+  window with an empty body. Seven do not work: Chrome (use the Chrome
+  add-on), VLC, Telegram, OBS Studio, Rufus (use "Make a USB stick"),
+  Node.js and Visual Studio Code.
 - Changed: when a PC program stops at once, the window now says the reason
   first. If the program asked for a file that is not there (a .dll), the
   window names it ("The program needs a file that is missing or cannot be
