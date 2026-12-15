@@ -1,0 +1,456 @@
+#!/bin/sh
+# personal-os-add-rustdesk - add RustDesk, from the package that its makers publish for this kind of system.
+#
+# RustDesk shows another computer's screen on this one, and lets another computer do the same with this one. The
+# build of it that is made for PC programs (.exe) does not work in the .exe layer: its window closes after a second
+# and its background service needs parts of the other system that are not there. Its makers also publish a package
+# for this kind of system, and the system's own package archive does not have it. This program fetches that one
+# file and installs it, with these safeguards:
+#
+#   - Exactly one version is fetched. Its address, its size and its SHA-256 fingerprint are written into this file
+#     (PINNED_* below). They were measured in a cloud test on 15 December 2026, where the fingerprint that the
+#     makers' release page shows for the file was the same. A file with another size or another fingerprint is
+#     thrown away before anything is installed, and nothing on the computer is changed. The fingerprint, not the
+#     network connection, is what decides whether the file is used.
+#   - The package is read before it is installed: it must be named rustdesk, be that version, and be made for
+#     this kind of processor (64-bit PC).
+#   - A plain list of everything that will change is shown first, and nothing happens until you answer "y"
+#     (or use --yes).
+#   - What RustDesk needs besides itself comes from the system's own package archive.
+#   - If the install fails, RustDesk is taken away again (unless it was there before: then it is left as it was).
+#   - Nothing updates by itself. A newer RustDesk arrives with an update of Personal OS, after it was tried here.
+#
+# The package starts a background service of RustDesk's own, with the administrator's rights: it is what lets
+# another computer reach this one, when that computer knows this computer's ID number and password. --stop
+# switches it off again; so does the switch in RustDesk's own settings.
+#
+# Exit codes: 0 done (or --check found nothing wrong), 1 --check found a problem, 2 bad usage, 3 not possible on this
+# computer, 4 the file did not match what is written into this program, 5 download, free space or apt problem,
+# 6 not run as root, 7 you answered no.
+#
+# The variables PERSONAL_OS_ROOT, PERSONAL_OS_TEST_UID, PERSONAL_OS_CMDLINE and PERSONAL_OS_RUSTDESK_MIN_KB exist
+# for the tests; they only move the files, pretend to be root, fake the kernel command line, or lower the free-space
+# check. The pinned values cannot be changed from outside.
+#
+# To move to a newer RustDesk: run the job "rustdesk" of the Desktop check (desktop/tests/rustdesk-native-check.sh);
+# it prints the release, the file, its size and its SHA-256 as measured and as the makers' page shows it. Copy the
+# values below only when the two fingerprints are the same and the window opened, then run the tests.
+#
+# Status: launcher/tests/rustdesk-tests.sh covers every step with made-up apt-get, wget, dpkg, dpkg-deb, dpkg-query
+# and systemctl programs and a real sha256sum. RustDesk 1.5.5 itself was got from its makers, read, unpacked and
+# opened in the cloud on 15 December 2026 (it showed its window and gave an ID). This program has not yet been run
+# on a Personal OS image against the real apt.
+
+set -u
+umask 022
+LC_ALL=C
+export LC_ALL
+
+PROG=personal-os-add-rustdesk
+
+# The one version that this program installs (see above).
+PINNED_VERSION=1.5.5
+PINNED_FILE=rustdesk-1.5.5-x86_64.deb
+PINNED_URL=https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-x86_64.deb
+PINNED_SIZE=25697372
+PINNED_SHA256=351ad84e10042e061170287ef5332c9fd8d2c8a41596441ea1fefbc452f4f26f
+PKG=rustdesk
+SERVICE=rustdesk.service
+# The base system's release that the package was tried on.
+SUITE=trixie
+
+ROOT=${PERSONAL_OS_ROOT:-}
+RUN_UID=${PERSONAL_OS_TEST_UID:-$(id -u)}
+CMDLINE=${PERSONAL_OS_CMDLINE:-/proc/cmdline}
+MIN_KB=${PERSONAL_OS_RUSTDESK_MIN_KB:-400000}
+
+MODE=install
+ASSUME_YES=0
+WORK=
+HELPERS=
+WAS_INSTALLED=0
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { _rc=$1; shift; say "$*"; exit "$_rc"; }
+step() { printf 'STEP: %s\n' "$*"; }
+
+usage() {
+  cat <<EOF
+Usage: sudo $PROG [option]
+  (no option)  install RustDesk (it asks first), or switch its background service on again
+  --plan       show what would be changed, and stop (no sudo needed)
+  --check      show what is set up, and change nothing (no sudo needed)
+  --stop       stop RustDesk and switch its background service off
+  --remove     remove RustDesk
+  -y, --yes    do not ask before changing things
+  -h, --help   this text
+Exit codes: 0 done, 1 --check found a problem, 2 wrong use, 3 not possible on this computer, 4 the file
+did not match what was expected, 5 download, free space or install problem, 6 not run as root, 7 you said no.
+EOF
+}
+
+set_mode() {
+  if [ "$MODE" != install ] && [ "$MODE" != "$1" ]; then
+    say "use only one of --plan, --check, --stop and --remove"
+    exit 2
+  fi
+  MODE=$1
+}
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --plan)    set_mode plan ;;
+    --check)   set_mode check ;;
+    --stop)    set_mode stop ;;
+    --remove)  set_mode remove ;;
+    -y|--yes)  ASSUME_YES=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *)         say "unknown option: $1"; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+
+# A private work folder for the downloaded file. It can be read (not changed) by everybody, so that apt, which reads a
+# file for the administrator through an account of its own, does not have to complain about it.
+setup_work() {
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/personal-os-rustdesk.XXXXXX") || die 5 "cannot make a temporary folder"
+  chmod 755 "$WORK" || die 5 "cannot make a temporary folder"
+}
+
+have_fetcher() { command -v wget >/dev/null 2>&1 || command -v curl >/dev/null 2>&1; }
+have_certs() { [ -s "$ROOT/etc/ssl/certs/ca-certificates.crt" ]; }
+
+# what is missing for fetching a file over HTTPS (the system has it; a bare system may not): put in first, from the
+# system's own package archive
+find_helpers() {
+  HELPERS=
+  have_fetcher || HELPERS="$HELPERS wget"
+  have_certs || HELPERS="$HELPERS ca-certificates"
+}
+
+# fetch URL FILE. The address is an HTTPS one; whatever arrives is used only if it has exactly the pinned size and
+# SHA-256 fingerprint (verify_file), so the connection cannot change what gets installed.
+fetch() {
+  if command -v wget >/dev/null 2>&1; then
+    wget --quiet --tries=3 --timeout=30 --output-document="$2" "$1"
+  else
+    curl --silent --show-error --fail --location --retry 3 --max-time 600 \
+      --proto '=https' --proto-redir '=https' --tlsv1.2 --output "$2" "$1"
+  fi
+}
+
+apt_run() { DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+
+pkg_installed() {
+  [ "$(dpkg-query -W -f='${db:Status-Status}' "${1:-$PKG}" 2>/dev/null)" = installed ]
+}
+
+installed_version() { dpkg-query -W -f='${Version}' "$PKG" 2>/dev/null; }
+
+need_root() {
+  [ "$RUN_UID" = 0 ] || die 6 "this changes system files; run it with sudo: sudo $PROG $*"
+}
+
+need_apt() {
+  for _c in apt-get dpkg dpkg-deb dpkg-query sha256sum; do
+    command -v "$_c" >/dev/null 2>&1 || die 3 "$_c is not available; this program is for systems with this package system"
+  done
+}
+
+need_arch() {
+  _arch=$(dpkg --print-architecture 2>/dev/null)
+  [ "$_arch" = amd64 ] || die 3 "RustDesk's package is made for 64-bit PCs (amd64) only; this computer reports '${_arch:-unknown}'"
+}
+
+need_release() {
+  _name=$(sed -n 's/^VERSION_CODENAME=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -d '"' | head -n 1)
+  [ "$_name" = "$SUITE" ] ||
+    die 3 "RustDesk's package was tried on the release called '$SUITE'; this system says '${_name:-unknown}', so it is not installed here"
+}
+
+need_installed_system() {
+  if grep -qw 'boot=live' "$CMDLINE" 2>/dev/null; then
+    die 3 "this is the try-out session: RustDesk would be put into memory and be gone at the next start. Install Personal OS first, then turn RustDesk on there. Nothing was changed."
+  fi
+}
+
+check_space() {
+  _dir=${ROOT:-/}
+  _free=$(df -Pk "$_dir" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  case $_free in
+    ''|*[!0-9]*) die 5 "cannot tell how much free space there is" ;;
+  esac
+  if [ "$_free" -lt "$MIN_KB" ]; then
+    die 5 "not enough free space: about $((MIN_KB / 1024)) MB is needed on the system drive and $((_free / 1024)) MB is free; nothing was changed"
+  fi
+}
+
+confirm() {
+  [ "$ASSUME_YES" = 1 ] && return 0
+  printf 'Go ahead? [y/N] '
+  _ans=
+  read -r _ans || _ans=
+  # a typed answer ends its own line; a piped one does not
+  [ -t 0 ] || echo
+  case $_ans in
+    y|Y|yes|YES|Yes) return 0 ;;
+  esac
+  return 1
+}
+
+svc() { command -v systemctl >/dev/null 2>&1 && systemctl "$@"; }
+
+# ---- install ----------------------------------------------------------------
+
+show_plan() {
+  _half=$(printf '%s' "$PINNED_SHA256" | cut -c 1-32)
+  _rest=$(printf '%s' "$PINNED_SHA256" | cut -c 33-64)
+  _have=
+  if command -v dpkg-query >/dev/null 2>&1 && pkg_installed; then _have=$(installed_version); fi
+  cat <<EOF
+$PROG will change this computer as follows:
+
+  1. Fetch one file from RustDesk's makers, $PINNED_FILE
+     (about 26 MB), from
+         $PINNED_URL
+     It is used only if its size is exactly $PINNED_SIZE bytes and its SHA-256
+     fingerprint is exactly
+         $_half
+         $_rest
+     Anything else stops the program before anything is changed.
+EOF
+  if [ -n "$HELPERS" ]; then
+    echo "     (Before that, from the system's package archive, because they are missing here:$HELPERS.)"
+  fi
+  cat <<EOF
+  2. Install RustDesk $PINNED_VERSION from that file, and from the system's package
+     archive the libraries it needs (for its window, its picture and its sound).
+EOF
+  if [ -n "$_have" ]; then
+    echo "     (RustDesk $_have is installed now; it is replaced.)"
+  fi
+  cat <<EOF
+  3. RustDesk's package starts its own background service, with the
+     administrator's rights. It is what lets another computer reach this one when
+     that computer knows this computer's ID number and the password RustDesk shows.
+     Switch it off with: sudo $PROG --stop
+
+RustDesk comes from its makers, not from the system's package archive, and it
+does not update itself: a newer version arrives with an update of Personal OS,
+after it was tried. Like every RustDesk, it asks its makers' public servers for an ID
+and to find other computers, unless you set up a server of your own in its settings.
+Undo everything later with: sudo $PROG --remove
+EOF
+  echo
+}
+
+start_service() {
+  svc enable "$SERVICE" >/dev/null 2>&1 || say "note: could not switch $SERVICE on for the next start"
+  if ! svc is-active --quiet "$SERVICE"; then
+    svc start "$SERVICE" >/dev/null 2>&1 || say "note: $SERVICE did not start; look at: systemctl status $SERVICE"
+  fi
+}
+
+# verify_file FILE: only the pinned file passes; anything else ends the program, with nothing changed
+verify_file() {
+  _size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+  [ "${_size:-0}" = "$PINNED_SIZE" ] ||
+    die 4 "the downloaded file is ${_size:-0} bytes, not the $PINNED_SIZE bytes this program expects, so it was NOT installed; nothing was changed. Do not work around this: a newer RustDesk arrives with an update of Personal OS."
+  _sum=$(sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1)
+  [ "$_sum" = "$PINNED_SHA256" ] ||
+    die 4 "the downloaded file does not have the SHA-256 fingerprint this program expects ($PINNED_SHA256), so it was NOT installed; nothing was changed. Do not work around this: a newer RustDesk arrives with an update of Personal OS."
+  _pkg=$(dpkg-deb -f "$1" Package 2>/dev/null)
+  _ver=$(dpkg-deb -f "$1" Version 2>/dev/null)
+  _arch=$(dpkg-deb -f "$1" Architecture 2>/dev/null)
+  if [ "$_pkg" != "$PKG" ] || [ "$_ver" != "$PINNED_VERSION" ] || [ "$_arch" != amd64 ]; then
+    die 4 "the package inside the file is '$_pkg $_ver ($_arch)', not '$PKG $PINNED_VERSION (amd64)'; nothing was changed"
+  fi
+}
+
+# A failed install: what this run added is taken away again (a half-installed package too). A RustDesk that was
+# there before this run is left as it was.
+fail_install() { # TEXT
+  if [ "$WAS_INSTALLED" = 0 ]; then
+    if [ -n "$(dpkg-query -W -f='${db:Status-Status}' "$PKG" 2>/dev/null)" ]; then
+      apt_run purge -y "$PKG" >/dev/null 2>&1 || true
+    fi
+    die 5 "$1, so it was taken away again. Check the messages above and try again."
+  fi
+  die 5 "$1. The RustDesk that was installed before was left as it is. Check the messages above and try again."
+}
+
+do_install() {
+  setup_work
+  if pkg_installed; then
+    WAS_INSTALLED=1
+    _have=$(installed_version)
+    if dpkg --compare-versions "$_have" ge "$PINNED_VERSION"; then
+      # Set up before (and not older than the pinned one): only the background service, which --stop or the person
+      # may have switched off, is switched on again. Nothing is fetched.
+      step "Switching RustDesk's background service on"
+      start_service
+      step "done"
+      echo "RustDesk is ready."
+      return 0
+    fi
+  fi
+
+  check_space
+  find_helpers
+
+  show_plan
+  confirm || die 7 "stopped; nothing was changed"
+
+  step "Reading the package lists"
+  apt_run update || die 5 "could not read the system's package lists (is the network up?); nothing was changed"
+  if [ -n "$HELPERS" ]; then
+    step "Installing what is needed to fetch the file"
+    # shellcheck disable=SC2086  # HELPERS is a list of plain package names
+    apt_run install -y --no-install-recommends $HELPERS || die 5 "could not install$HELPERS; nothing else was changed"
+  fi
+
+  step "Fetching RustDesk (about 26 MB)"
+  fetch "$PINNED_URL" "$WORK/$PINNED_FILE" ||
+    die 5 "could not download $PINNED_URL (is the network up?); nothing was changed"
+  chmod 644 "$WORK/$PINNED_FILE" || die 5 "cannot prepare the downloaded file"
+  step "Checking the file"
+  verify_file "$WORK/$PINNED_FILE"
+
+  step "Installing RustDesk"
+  apt_run install -y --no-install-recommends "$WORK/$PINNED_FILE" || fail_install "the install of RustDesk failed"
+  if ! pkg_installed || [ "$(installed_version)" != "$PINNED_VERSION" ]; then
+    fail_install "RustDesk did not end up installed in the version that was expected"
+  fi
+  apt_run clean >/dev/null 2>&1 || true
+  step "Switching RustDesk's background service on"
+  start_service
+  step "done"
+  cat <<EOF
+
+Done. RustDesk $PINNED_VERSION is installed. Open it from the Start menu (or with: rustdesk).
+  look it over:   $PROG --check
+  background service off:   sudo $PROG --stop
+  take it away:   sudo $PROG --remove
+EOF
+}
+
+# ---- stop, remove -----------------------------------------------------------
+
+stop_everything() {
+  svc disable --now "$SERVICE" >/dev/null 2>&1 || true
+  if command -v pkill >/dev/null 2>&1; then pkill -x rustdesk >/dev/null 2>&1 || true; fi
+}
+
+do_stop() {
+  step "Stopping RustDesk"
+  stop_everything
+  echo "RustDesk and its background service are stopped, and the service does not start again by itself."
+}
+
+do_remove() {
+  if ! pkg_installed; then
+    echo "Nothing to remove: RustDesk is not installed on this computer."
+    return 0
+  fi
+  cat <<EOF
+$PROG will:
+  - stop RustDesk and its background service
+  - remove the package $PKG
+The libraries that RustDesk needed stay (the system's own package archive keeps
+them, and other programs may use them); 'sudo apt-get autoremove' takes away those
+that nothing needs any more. The settings that RustDesk made in each person's
+home folder (.config/rustdesk) stay too; delete that folder to remove them.
+EOF
+  echo
+  confirm || die 7 "stopped; nothing was changed"
+
+  step "Stopping RustDesk"
+  stop_everything
+  step "Removing RustDesk"
+  apt_run purge -y "$PKG" || die 5 "apt could not remove RustDesk; it was stopped but is still installed"
+  step "done"
+  echo
+  echo "Done. RustDesk is gone."
+}
+
+# ---- check ------------------------------------------------------------------
+
+NPASS=0
+NFAIL=0
+NWARN=0
+res() { # LEVEL ID TEXT
+  case $1 in
+    PASS) NPASS=$((NPASS + 1)) ;;
+    FAIL) NFAIL=$((NFAIL + 1)) ;;
+    WARN) NWARN=$((NWARN + 1)) ;;
+  esac
+  printf '%-5s %-9s %s\n' "$1" "$2" "$3"
+}
+
+do_check() {
+  if ! pkg_installed; then
+    echo "RustDesk is not installed on this computer (turn it on in Settings, under Apps, or with: sudo $PROG)."
+    return 0
+  fi
+  _ver=$(installed_version)
+  if [ "$_ver" = "$PINNED_VERSION" ]; then
+    res PASS PACKAGE "$PKG $_ver is installed (the version this program installs)"
+  else
+    res WARN PACKAGE "$PKG $_ver is installed; this program installs $PINNED_VERSION"
+  fi
+  if [ -x "$ROOT/usr/bin/rustdesk" ]; then
+    res PASS PROGRAM "the program /usr/bin/rustdesk is there"
+  else
+    res FAIL PROGRAM "/usr/bin/rustdesk is missing"
+  fi
+  if command -v dpkg >/dev/null 2>&1; then
+    _changed=$(dpkg --verify "$PKG" 2>/dev/null | head -n 3 | tr '\n' ' ')
+    if [ -z "$_changed" ]; then
+      res PASS FILES "the files of the package are as they were installed"
+    else
+      res FAIL FILES "files of the package were changed or are missing: $_changed"
+    fi
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    if [ "$(systemctl is-enabled "$SERVICE" 2>/dev/null)" = enabled ]; then
+      res PASS SERVICE "RustDesk's background service is switched on (another computer can reach this one with its ID number and password)"
+    else
+      res WARN SERVICE "RustDesk's background service is switched off, so another computer cannot reach this one; to reach other computers from here it is not needed"
+    fi
+  fi
+  printf 'summary: %s passed, %s failed, %s warnings\n' "$NPASS" "$NFAIL" "$NWARN"
+  [ "$NFAIL" -eq 0 ]
+}
+
+# ---- main -------------------------------------------------------------------
+
+case $MODE in
+  plan)
+    find_helpers
+    show_plan
+    ;;
+  check)
+    do_check
+    exit $?
+    ;;
+  stop)
+    need_root --stop
+    do_stop
+    ;;
+  remove)
+    need_root --remove
+    need_apt
+    do_remove
+    ;;
+  install)
+    need_root
+    need_apt
+    need_arch
+    need_release
+    need_installed_system
+    do_install
+    ;;
+esac

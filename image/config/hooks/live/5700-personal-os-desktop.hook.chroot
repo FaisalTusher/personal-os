@@ -9,7 +9,7 @@ stop() {
 }
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
-         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface personal-os-cmd personal-os-powershell \
+         personal-os-add-phone-apps personal-os-add-rustdesk phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface personal-os-cmd personal-os-powershell \
          personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery personal-os-bluetooth personal-os-network \
          personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."

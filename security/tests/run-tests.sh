@@ -1665,7 +1665,7 @@ check build-grub-words yes "$(
   echo $ok
 )"
 check build-settings-copied yes "$(cmp -s "$REPO/image/settings.sh" "$OV/usr/share/personal-os/settings.sh" && echo yes || echo no)"
-for f in open-app personal-os-sandbox personal-os-vm exe-prompt apple-shell phone-system personal-os-add-phone-apps; do
+for f in open-app personal-os-sandbox personal-os-vm exe-prompt apple-shell phone-system personal-os-add-phone-apps personal-os-add-rustdesk; do
   check "build-launcher-$f" 755 "$(stat -c %a "$OV/usr/local/bin/$f" 2>/dev/null)"
 done
 check build-audit-installed 755 "$(stat -c %a "$OV/usr/local/sbin/personal-os-audit" 2>/dev/null)"
