@@ -154,7 +154,7 @@ app_spec() {
     anydesk)     A_TITLE="AnyDesk"; A_KIND=portable ;;
     rustdesk)    A_TITLE="RustDesk"; A_KIND=portable ;;
     rufus)       A_TITLE="Rufus"; A_KIND=portable ;;
-    audacity)    A_TITLE="Audacity"; A_QUIET="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"; A_MAIN=audacity.exe ;;
+    audacity)    A_TITLE="Audacity"; A_FILE=audacity.msi; A_KIND=msi; A_QUIET="/qn"; A_MAIN=audacity.exe ;;
     obs)         A_TITLE="OBS Studio"; A_QUIET="/S"; A_MAIN=obs64.exe; A_WAIT=40; A_INSTALL=600 ;;
     python)      A_TITLE="Python"; A_QUIET="/quiet InstallAllUsers=0 PrependPath=0 Include_launcher=0 Include_test=0 Include_doc=0"; A_MAIN=python.exe; A_CONSOLE=yes ;;
     git)         A_TITLE="Git"; A_QUIET="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-"; A_MAIN=git.exe; A_CONSOLE=yes; A_INSTALL=600 ;;
@@ -207,8 +207,8 @@ app_get() { # NAME -> the installer in $DL/$A_FILE, or a failure
       _u=$(gh_file https://github.com/pbatard/rufus '/rufus-[0-9.]+\.exe$')
       found "$_u" "the file in the latest release of Rufus" && get "$A_FILE" "$_u" ;;
     audacity)
-      _u=$(gh_file https://github.com/audacity/audacity '/audacity-win-[0-9.]+-64bit\.exe$' '/audacity-win-[0-9.]+-x64\.exe$' \
-             '/[Aa]udacity-[^/]*(64|x64)[^/]*\.exe$' '/[Aa]udacity-[^/]*\.exe$')
+      # version 4 comes as an .msi and a .7z for x86_64 (the files of 4.0.2 were read from the page of the release on 15 December 2026)
+      _u=$(gh_file https://github.com/audacity/audacity '/audacity-win-[0-9.]+-x86_64\.msi$' '/[Aa]udacity-win-[^/]*(x86_64|x64)[^/]*\.msi$')
       found "$_u" "the file in the latest release of Audacity" && get "$A_FILE" "$_u" ;;
     obs)
       _u=$(gh_file https://github.com/obsproject/obs-studio '/OBS-Studio-[0-9.]+-Windows(-x64)?-Installer\.exe$')
