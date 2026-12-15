@@ -2444,6 +2444,24 @@ check exe-apps-check-is-run-by-the-cloud-recipe 4 "$(grep -c 'sh desktop/tests/e
 check exe-apps-check-the-four-jobs-take-each-program-once "$(sh "$HERE/exe-apps-check.sh" --list | tr ' ' '\n' | sort | tr '\n' ' ')" "$(sed -n 's/.*exe-apps-check.sh --out \/tmp\/exe-apps --apps "\(.*\)"$/\1/p' "$REPO/.github/workflows/desktop-check.yml" | tr ' ' '\n' | sort | tr '\n' ' ')"
 check exe-apps-check-runs-a-downloaded-program-only-as-the-test-user 0 "$(grep -c -E '^[[:space:]]*(wine |exec wine |sh "?\$DL|"?\$DL/)' "$HERE/exe-apps-check.sh")"
 
+# ---- 8e2. RustDesk's own package for this kind of system, tried in the cloud (rustdesk-native-check.sh) --------------
+# (the script gets the package of its makers and runs the program, so here only what can be known without that: the script is well
+# formed, refuses words it does not know, takes the package only from the pages of the makers, never installs it the way that runs its
+# scripts, runs nothing of it as administrator, and the cloud recipe runs it once)
+RDN=$HERE/rustdesk-native-check.sh
+check rustdesk-native-check-syntax "" "$(sh -n "$RDN" 2>&1)"
+check rustdesk-native-check-says-how-it-is-used 0 "$(sh "$RDN" --help 2>&1 | grep -q -e '--resolve-only' -e '--no-apt' && echo 0 || echo 1)"
+check rustdesk-native-check-refuses-words-it-does-not-know 2 "$(sh "$RDN" --nonsense >/dev/null 2>&1; echo $?)"
+check rustdesk-native-check-refuses-a-wait-that-is-not-a-number 2 "$(sh "$RDN" --wait soon >/dev/null 2>&1; echo $?)"
+check rustdesk-native-check-is-run-by-the-cloud-recipe 1 "$(grep -c 'sh desktop/tests/rustdesk-native-check.sh --out /tmp/rustdesk-native' "$REPO/.github/workflows/desktop-check.yml")"
+check rustdesk-native-check-gets-things-only-from-the-pages-of-its-makers "" "$(grep -o 'https\?://[A-Za-z0-9./_-]*' "$RDN" | grep -v -E '^https://(github\.com|api\.github\.com/repos)/rustdesk/rustdesk' | tr '\n' ' ')"
+check rustdesk-native-check-never-runs-the-scripts-of-the-package 0 "$(grep -v '^ *#' "$RDN" | grep -c -E 'dpkg +(-i|--install|--unpack|--configure)|apt(-get)? +install[^|]* \./|apt(-get)? +install[^|]* "?\$DEB')"
+check rustdesk-native-check-only-looks-into-the-package-without-running-it 0 "$(grep -v '^ *#' "$RDN" | grep -o 'dpkg-deb *-[A-Za-z]*' | grep -c -v -E 'dpkg-deb *-(f|c|e|x)$')"
+check rustdesk-native-check-runs-the-program-only-as-the-test-user 0 "$(grep -v '^ *#' "$RDN" | grep -c -E '^[[:space:]]*[^[:space:]]*\$MAIN')"
+check rustdesk-native-check-asks-the-loader-only-as-the-test-user 0 "$(grep -v '^ *#' "$RDN" | grep "ldd" | grep -c -v 'su tester')"
+check rustdesk-native-check-does-not-print-the-settings-of-the-program 0 "$(grep -c -E 'cat[^|]*(RustDesk|rustdesk)[0-9A-Za-z_]*\.toml|\.config/rustdesk' "$RDN")"
+check rustdesk-native-check-says-what-it-did-not-try 1 "$(grep -c 'NOT tried here' "$RDN")"
+
 # ---- 8f2. the brightness of a laptop's screen: personal-os-brightness -------------------------------
 # (a made-up folder of backlights, made-up helper programs and an ordinary account; the checks are in brightness-test.py)
 bright_out=$(timeout 300 "$PY" "$HERE/brightness-test.py" "$BIN/personal-os-brightness" 2>&1)
