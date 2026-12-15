@@ -15,7 +15,9 @@
 # and whether RustDesk's own package for this kind of system, which its makers publish, opens and gives an ID
 # (desktop/tests/rustdesk-native-check.sh), and whether the set-up program of the RustDesk layer
 # (launcher/bin/personal-os-add-rustdesk) installs it, runs again, stops, removes and installs it again in a bare system, with
-# the sizes and the memory that the layer's file states (desktop/tests/rustdesk-helper-check.sh);
+# the sizes and the memory that the layer's file states (desktop/tests/rustdesk-helper-check.sh), and whether the RustDesk that it
+# installed opens, with a window of its own and an ID, on the desktop's own window manager (labwc, here without a screen), started
+# as it is, told to use X, and told to use X and to draw in software (desktop/tests/rustdesk-session-check.sh);
 # and whether the file manager's words for the kinds of files, in Debian 13's own list of
 # them with Personal OS's list on top, name no other system (desktop/tests/mime-names-check.py); and whether the whole
 # desktop comes up WITH its taskbar on a computer that is like a laptop (a battery, a screen with a size that gives it a larger
@@ -28,8 +30,8 @@
 # "desktop-check"), it can only read the repository, it uses no secrets, and it uses only actions published by
 # GitHub itself. The everyday programs of the four jobs "apps1" to "apps4", and the package of the jobs "rustdesk" and
 # "rustdesk-helper", come from the pages of their makers and are only ever run inside a container that is thrown away (the
-# package of "rustdesk-helper" is installed there, as administrator, by the set-up program that is being tested; the program
-# itself is opened by an ordinary user), never on a computer of a person.
+# package of "rustdesk-helper" and "rustdesk-session" is installed there, as administrator, by the set-up program that is being
+# tested; the program itself is opened by an ordinary user), never on a computer of a person.
 
 name: Desktop check
 
@@ -437,6 +439,36 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: rustdesk-helper
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  rustdesk-session:
+    name: RustDesk - on the desktop's own window manager
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Put RustDesk in with the set-up program, then open it on the window manager three ways
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              sh desktop/tests/rustdesk-session-check.sh --out /tmp/rustdesk-session
+            ' 2>&1 | tee out/rustdesk-session.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustdesk-session
           path: out/*.txt
           if-no-files-found: ignore
           retention-days: 14

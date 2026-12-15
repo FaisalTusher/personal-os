@@ -2485,6 +2485,21 @@ check rustdesk-helper-check-runs-the-program-only-as-the-test-user 0 "$(grep -v 
 check rustdesk-helper-check-says-what-it-did-not-try 1 "$(grep -c 'NOT tried here' "$RDH")"
 check rustdesk-helper-check-tries-every-mode-of-the-set-up-program "yes|yes|yes|yes|yes" "$(for m in --plan --yes --check --stop --remove; do grep -q -e "run_helper [a-z0-9-]* $m" -e '"\$HELPER" '"$m" "$RDH" && printf yes || printf no; printf '|'; done | sed 's/|$//')"
 
+# ---- 8e4. RustDesk on the desktop's own window manager, tried in a cloud container (rustdesk-session-check.sh) -------------
+# (the script is run for real by the Desktop check; here only what can be told without labwc and without RustDesk)
+RDS=$HERE/rustdesk-session-check.sh
+check rustdesk-session-check-syntax "" "$(sh -n "$RDS" 2>&1)"
+check rustdesk-session-check-says-how-it-is-used 0 "$(sh "$RDS" --help 2>&1 | grep -q -e '--no-apt' && echo 0 || echo 1)"
+check rustdesk-session-check-refuses-words-it-does-not-know 2 "$(sh "$RDS" --nonsense >/dev/null 2>&1; echo $?)"
+check rustdesk-session-check-refuses-a-wait-that-is-not-a-number 2 "$(sh "$RDS" --wait soon >/dev/null 2>&1; echo $?)"
+check rustdesk-session-check-is-run-by-the-cloud-recipe 1 "$(grep -c 'sh desktop/tests/rustdesk-session-check.sh --out /tmp/rustdesk-session' "$REPO/.github/workflows/desktop-check.yml")"
+check rustdesk-session-check-fetches-nothing-itself 0 "$(grep -v '^ *#' "$RDS" | grep -v 'command -v' | grep -c -E '(^|[^A-Za-z_-])(curl|wget)( |$)')"
+check rustdesk-session-check-runs-the-set-up-program-of-this-tree 1 "$(grep -c '^HELPER=\${RUSTDESK_HELPER:-\$REPO/launcher/bin/personal-os-add-rustdesk}$' "$RDS")"
+check rustdesk-session-check-never-runs-the-program-itself 0 "$(grep -v '^ *#' "$RDS" | grep -c -E '^[[:space:]]*[^[:space:]]*\$BIN')"
+check rustdesk-session-check-has-no-screen-of-its-own 1 "$(grep -v '^ *#' "$RDS" | grep -c 'WLR_BACKENDS=headless')"
+check rustdesk-session-check-tries-three-ways "yes|yes|yes" "$(for w in 'wayland|' 'x11|GDK_BACKEND=x11' 'x11-soft|GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1'; do grep -q -F "\"$w\"" "$RDS" && printf yes || printf no; printf '|'; done | sed 's/|$//')"
+check rustdesk-session-check-says-what-it-did-not-try 1 "$(grep -c '^say "NOT tried here' "$RDS")"
+
 # ---- 8f2. the brightness of a laptop's screen: personal-os-brightness -------------------------------
 # (a made-up folder of backlights, made-up helper programs and an ordinary account; the checks are in brightness-test.py)
 bright_out=$(timeout 300 "$PY" "$HERE/brightness-test.py" "$BIN/personal-os-brightness" 2>&1)
