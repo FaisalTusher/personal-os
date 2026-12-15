@@ -447,16 +447,39 @@ def age_words(seconds):
     return "%d days ago" % round(seconds / 86400.0)
 
 
+NOISE = re.compile(r"ntlm_check_version|ntlm_LsaApInitializePackage")
+
+
 def meaningful(text, width):
-    """-> the lines of what a run said that mean something: not the engine's notes about what it does not do, cleaned"""
+    """-> the lines of what a run said that mean something, cleaned: not the engine's notes about what it does not do, not what it
+    says about NTLM (a helper that nothing here uses; those two lines came last and pushed the cause out), without the number of
+    the thread in front, and with the long place of a program (a quoted path) cut down to its name"""
     lines = []
     for line in str(text).splitlines():
-        if re.match(r"(fixme|warn|trace)(:|$)", line):
+        line = re.sub(r"^[0-9a-f]{4}:", "", line)
+        if re.match(r"(fixme|warn|trace)(:|$)", line) or NOISE.search(line):
             continue
+        line = re.sub(r'L"[^"]*\\([^"\\]*)"', r"\1", line)
+        line = re.sub(r'L"([^"]*)"', r"\1", line)
         line = clean(re.sub(r"^[?\s]+", "", clean(line, 400)), width)
         if line.strip("? "):
             lines.append(line)
     return lines
+
+
+def headline(lines):
+    """-> the lines of LINES that tell most: the ones that say which file the program needed and the engine could not use (the
+    cause, wherever in the run it was said) come first, two at most, then the last lines (two, or three when there is no such line)"""
+    why = []
+    for line in lines:
+        if "import_dll" in line and line not in why:
+            why.append(line)
+    rest = []
+    for line in lines:
+        if "import_dll" not in line and (not rest or rest[-1] != line):
+            rest.append(line)
+    why = why[:2]
+    return why + rest[-(2 if why else 3):]
 
 
 def step_lastrun(ctx):
@@ -475,7 +498,7 @@ def step_lastrun(ctx):
     lines = meaningful(data, 140)
     if not lines:
         return skipped("lastrun", "The last PC program that was opened said nothing, which is fine.")
-    ctx.notes = lines[-3:]
+    ctx.notes = headline(lines)
     return Step("note", "lastrun", "What the last PC program said (%s)" % age_words(time.time() - info.st_mtime),
                 " / ".join(ctx.notes))
 

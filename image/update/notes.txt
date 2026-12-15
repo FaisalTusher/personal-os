@@ -1,3 +1,14 @@
+- Changed: when a PC program stops at once, the window now says the reason
+  first. If the program asked for a file that is not there (a .dll), the
+  window names it ("The program needs a file that is missing or cannot be
+  used: ...") and shows the line of the system that says so before the last
+  lines, with the long folder of the program cut down to its name. Before,
+  only the last three lines were shown, and two lines about NTLM, which every
+  run prints and nothing here uses, took their place, so the file that was
+  missing could not be read. A program made with .NET says so (this system
+  does not carry .NET yet). Settings, Apps, "Check PC programs" shows the
+  same lines for the last program that was opened. This does not make more
+  programs run: it makes the reason readable, so that it can be dealt with.
 - New: PowerShell. Open it from the Start menu (typing powershell or pwsh
   finds it), or type powershell in the Command Prompt. It is a dark blue
   window with a prompt like PS C:\Users\NAME> that takes the commands people

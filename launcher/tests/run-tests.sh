@@ -1433,13 +1433,91 @@ win=$(cat "$T/window.log" 2>/dev/null)
 case $win in *"What the system said: "*"err:module:import_dll Library MSVCP140.dll"*"not found"*) check runlog-window-says-what-the-run-said ok ok ;; *) check runlog-window-says-what-the-run-said "the last lines" "$win" ;; esac
 case $win in *fixme*) check runlog-window-leaves-out-the-notes "no fixme lines" "$win" ;; *) check runlog-window-leaves-out-the-notes ok ok ;; esac
 case $win in *indows*|*Wine*|*wine:*) check runlog-window-names-no-other-system "no names" "$win" ;; *) check runlog-window-names-no-other-system ok ok ;; esac
-case $win in *"engine: cannot find the file"*"PC program app.exe"*) check runlog-window-uses-the-words-of-this-system ok ok ;; *) check runlog-window-uses-the-words-of-this-system "engine / PC" "$win" ;; esac
+case $win in *"engine: cannot find the file"*) check runlog-window-uses-the-words-of-this-system ok ok ;; *) check runlog-window-uses-the-words-of-this-system "engine / PC" "$win" ;; esac
+case $win in *"needed by PC program app.exe"*) check runlog-window-says-pc-for-the-other-system ok ok ;; *) check runlog-window-says-pc-for-the-other-system "PC program" "$win" ;; esac
 case $win in *"ended after "*"with the code 3."*"What the system said: "*) check runlog-window-keeps-the-usual-words-first ok ok ;; *) check runlog-window-keeps-the-usual-words-first "usual words, then the lines" "$win" ;; esac
 # nothing was said: the usual window, as before
 printf '#!/bin/sh\nexit 3\n' > "$FAKE/wine"; chmod +x "$FAKE/wine"
 rm -f "$T/window.log"
 PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
 case $(cat "$T/window.log" 2>/dev/null) in *"What the system said"*) check runlog-silent-run-adds-nothing "the usual window" "$(cat "$T/window.log")" ;; *"ended after "*) check runlog-silent-run-adds-nothing ok ok ;; *) check runlog-silent-run-adds-nothing "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;; esac
+# a program that could not get a file it needs (the log that a big office program left on a real laptop): the lines that say
+# which file come first, in plain words, and what the engine says about NTLM (nothing here uses it) does not push them out
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+printf '%s\n' '0358:err:module:import_dll Library kso.dll (which is needed by L"C:\\users\\darksoul\\AppData\\Local\\Kingsoft\\WPS Office\\12.1.0.29681\\office6\\ksomisc.exe") not found' >&2
+printf '%s\n' '0358:err:module:loader_init Importing dlls for L"C:\\users\\darksoul\\AppData\\Local\\Kingsoft\\WPS Office\\12.1.0.29681\\office6\\ksomisc.exe" failed, status c0000135' >&2
+printf '%s\n' '039c:err:winediag:ntlm_check_version ntlm_auth was not found. Make sure that ntlm_auth >= 3.0.25 is in your path. Usually, you can find it in the winbind package of your distribution.' >&2
+printf '%s\n' '039c:err:ntlm:ntlm_LsaApInitializePackage no NTLM support, expect problems' >&2
+exit 1
+EOT
+chmod +x "$FAKE/wine"
+rm -f "$T/window.log"
+PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+win=$(cat "$T/window.log" 2>/dev/null)
+case $win in *"What the system said: err:module:import_dll Library kso.dll (which is needed by ksomisc.exe) not found | err:module:loader_init Importing dlls for ksomisc.exe failed, status c0000135"*) check cause-the-missing-file-and-the-engines-words ok ok ;; *) check cause-the-missing-file-and-the-engines-words "the cause, then the engine's own words" "$win" ;; esac
+case $win in *[Nn][Tt][Ll][Mm]*|*ntlm_auth*) check cause-ntlm-notes-do-not-push-it-out "no NTLM lines" "$win" ;; *) check cause-ntlm-notes-do-not-push-it-out ok ok ;; esac
+case $win in *darksoul*|*Kingsoft*|*'??'*|*'L?'*|*0358*|*039c*) check cause-the-long-place-is-cut-to-the-name "the name only" "$win" ;; *) check cause-the-long-place-is-cut-to-the-name ok ok ;; esac
+case $win in *"The program needs a file that is missing or cannot be used: kso.dll. If it was installed here before"*"Reset .exe drive"*"installed again)."*) check cause-says-it-in-plain-words ok ok ;; *) check cause-says-it-in-plain-words "plain words and the way out" "$win" ;; esac
+case $win in *"Some PC programs cannot"*|*"driver of their own"*) check cause-leaves-out-the-words-about-disks "no words about disks" "$win" ;; *) check cause-leaves-out-the-words-about-disks ok ok ;; esac
+case $win in *"ended after "*"with the code 1."*"The program needs a file"*"What the system said: "*) check cause-keeps-the-order-of-the-window ok ok ;; *) check cause-keeps-the-order-of-the-window "usual words, the file, the lines" "$win" ;; esac
+# several files, and a file that is there but could not be used: up to three are named
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+printf '%s\n' '0024:err:module:import_dll Library one.dll (which is needed by L"C:\\a\\b.exe") not found' >&2
+printf '%s\n' '0024:err:module:import_dll Library two.dll (which is needed by L"C:\\a\\b.exe") not found' >&2
+printf '%s\n' '0024:err:module:import_dll Loading library three.dll (which is needed by L"C:\\a\\b.exe") failed (error c000007b).' >&2
+printf '%s\n' '0024:err:module:import_dll Library four.dll (which is needed by L"C:\\a\\b.exe") not found' >&2
+exit 1
+EOT
+rm -f "$T/window.log"
+PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+win=$(cat "$T/window.log" 2>/dev/null)
+case $win in *"cannot be used: one.dll, two.dll, three.dll. "*) check cause-names-up-to-three-files ok ok ;; *) check cause-names-up-to-three-files "one.dll, two.dll, three.dll" "$win" ;; esac
+case $win in *four.dll.\ *|*"used: one.dll, two.dll, three.dll, four.dll"*) check cause-names-no-fourth-file "three names" "$win" ;; *) check cause-names-no-fourth-file ok ok ;; esac
+# a program made with .NET: the engine here does not carry that, and the window says so instead of the disks and the drivers
+printf '#!/bin/sh\nprintf "%%s\\n" '"'"'0024:err:module:import_dll Library mscoree.dll (which is needed by L"C:\\\\a\\\\net.exe") not found'"'"' >&2\nexit 1\n' > "$FAKE/wine"; chmod +x "$FAKE/wine"
+rm -f "$T/window.log"
+PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+win=$(cat "$T/window.log" 2>/dev/null)
+case $win in *"made with .NET, which this system does not carry yet"*) check cause-dotnet-is-said-in-plain-words ok ok ;; *) check cause-dotnet-is-said-in-plain-words "made with .NET" "$win" ;; esac
+case $win in *"Reset .exe drive"*|*"Some PC programs cannot"*) check cause-dotnet-has-no-reset-advice "no reset, no disk words" "$win" ;; *) check cause-dotnet-has-no-reset-advice ok ok ;; esac
+# the cause is shown even when much is said after it
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+i=0; while [ "$i" -lt 12 ]; do printf '%s\n' "err:test:before $i" >&2; i=$((i + 1)); done
+printf '%s\n' '0024:err:module:import_dll Library middle.dll (which is needed by L"C:\\a\\b.exe") not found' >&2
+i=0; while [ "$i" -lt 12 ]; do printf '%s\n' "err:test:after $i" >&2; i=$((i + 1)); done
+exit 1
+EOT
+rm -f "$T/window.log"
+PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+win=$(cat "$T/window.log" 2>/dev/null)
+case $win in *"What the system said: err:module:import_dll Library middle.dll (which is needed by b.exe) not found | err:test:after 10 | err:test:after 11"*) check cause-comes-first-wherever-it-was-said ok ok ;; *) check cause-comes-first-wherever-it-was-said "the cause, then the last two lines" "$win" ;; esac
+case $win in *"err:test:before"*) check cause-leaves-out-what-came-before "no early lines" "$win" ;; *) check cause-leaves-out-what-came-before ok ok ;; esac
+# the notes of the engine keep out of the window also with the number of the thread in front of them; a window of nothing but NTLM is the usual one
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+printf '%s\n' '0024:fixme:ntdll:NtQuerySomething stub' >&2
+printf '%s\n' '0024:err:test:something real' >&2
+printf '%s\n' '039c:err:ntlm:ntlm_LsaApInitializePackage no NTLM support, expect problems' >&2
+exit 1
+EOT
+rm -f "$T/window.log"
+PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+win=$(cat "$T/window.log" 2>/dev/null)
+case $win in *fixme*|*NtQuery*) check cause-notes-with-a-thread-number-are-left-out "no fixme lines" "$win" ;; *) check cause-notes-with-a-thread-number-are-left-out ok ok ;; esac
+case $win in *"What the system said: err:test:something real"*) check cause-without-a-missing-file-shows-the-last-lines ok ok ;; *) check cause-without-a-missing-file-shows-the-last-lines "err:test:something real" "$win" ;; esac
+case $win in *"Some PC programs cannot"*) check cause-without-a-missing-file-keeps-the-old-words ok ok ;; *) check cause-without-a-missing-file-keeps-the-old-words "the usual words" "$win" ;; esac
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+printf '%s\n' '039c:err:winediag:ntlm_check_version ntlm_auth was not found. Make sure that ntlm_auth >= 3.0.25 is in your path.' >&2
+printf '%s\n' '039c:err:ntlm:ntlm_LsaApInitializePackage no NTLM support, expect problems' >&2
+exit 1
+EOT
+rm -f "$T/window.log"
+PERSONAL_OS_RUNLOG=1 WAYLAND_DISPLAY=wayland-test PATH=$T/fake-window:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+case $(cat "$T/window.log" 2>/dev/null) in *"What the system said"*) check cause-only-ntlm-adds-nothing "the usual window" "$(cat "$T/window.log")" ;; *"ended after "*) check cause-only-ntlm-adds-nothing ok ok ;; *) check cause-only-ntlm-adds-nothing "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;; esac
 # a program that says a great deal is neither stopped nor lets the file grow without end
 cat > "$FAKE/wine" <<'EOT'
 #!/bin/sh
@@ -2317,7 +2395,7 @@ if command -v python3 >/dev/null 2>&1; then
     FAIL=$((FAIL + 1))
     printf 'FAIL pc-check\n%s\n' "$pccheck_bad"
   fi
-  check pc-check-ran-all-its-checks yes "$([ "$(printf '%s\n' "$pccheck_out" | grep -c '^ok ')" -ge 145 ] && echo yes || echo no)"
+  check pc-check-ran-all-its-checks yes "$([ "$(printf '%s\n' "$pccheck_out" | grep -c '^ok ')" -ge 160 ] && echo yes || echo no)"
 else
   echo "the programs that start a PC program next to a running one were not tried: python3 is not installed"
 fi
