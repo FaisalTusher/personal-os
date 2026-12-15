@@ -601,6 +601,24 @@ check check-missing-program-fails "1|yes" "$rc|$(printf '%s' "$out" | grep -q '^
 reset; UIDX=1000; installed_before; FAKE_VERIFY='??5?????? /usr/share/rustdesk/rustdesk'; export FAKE_VERIFY
 out=$(add --check 2>&1); rc=$?
 check check-changed-files-fail "1|yes" "$rc|$(printf '%s' "$out" | grep -q '^FAIL  FILES .*changed or are missing: ??5' && echo yes || echo no)"
+# dpkg's guess, an M in the second place (a link where its list has a plain file: RustDesk's own package has one, found in the cloud),
+# is only noted; a missing file and a changed content are failures, also next to a note
+reset; UIDX=1000; installed_before; FAKE_VERIFY='?M.??????   /usr/lib/rustdesk/libdrmtap.so.0'; export FAKE_VERIFY
+out=$(add --check 2>&1); rc=$?
+check check-mode-guess-is-not-a-failure-exit 0 "$rc"
+check_has check-mode-guess-is-noted "$out" '^PASS  FILES .*dpkg also notes 1 path'
+check_has check-mode-guess-summary "$out" '^summary: 4 passed, 0 failed, 0 warnings$'
+FAKE_VERIFY='missing     /usr/share/rustdesk/rustdesk'; export FAKE_VERIFY
+out=$(add --check 2>&1); rc=$?
+check check-missing-file-fails "1|yes" "$rc|$(printf '%s' "$out" | grep -q '^FAIL  FILES .*changed or are missing: missing ' && echo yes || echo no)"
+FAKE_VERIFY='?M.??????   /usr/lib/rustdesk/libdrmtap.so.0
+??5??????   /usr/share/rustdesk/rustdesk'; export FAKE_VERIFY
+out=$(add --check 2>&1); rc=$?
+check check-real-change-next-to-a-note-fails "1|yes|yes" "$rc|$(printf '%s' "$out" | grep -q '^FAIL  FILES .*??5' && echo yes || echo no)|$(printf '%s' "$out" | grep -q 'libdrmtap' && echo no || echo yes)"
+FAKE_VERIFY='?M.?????? c /etc/rustdesk/some.conf'; export FAKE_VERIFY
+out=$(add --check 2>&1); rc=$?
+check check-note-of-a-conffile-is-not-a-failure "0|yes" "$rc|$(printf '%s' "$out" | grep -q '^PASS  FILES .*dpkg also notes 1 path' && echo yes || echo no)"
+unset FAKE_VERIFY
 
 # ---- 11b. the try-out session, an older RustDesk, a newer one --------------------------------------
 

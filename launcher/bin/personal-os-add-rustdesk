@@ -407,11 +407,19 @@ do_check() {
     res FAIL PROGRAM "/usr/bin/rustdesk is missing"
   fi
   if command -v dpkg >/dev/null 2>&1; then
-    _changed=$(dpkg --verify "$PKG" 2>/dev/null | head -n 3 | tr '\n' ' ')
-    if [ -z "$_changed" ]; then
-      res PASS FILES "the files of the package are as they were installed"
-    else
+    # dpkg prints one line for each path that failed a check. "missing", and a 5 in the third place (the contents are not what
+    # the package says), are real problems. An M in the second place is only dpkg's guess that a path should be a plain file and
+    # is not: RustDesk's package lists a link that way (measured in the cloud on 15 December 2026; the contents are right), so
+    # that is noted, and nothing more.
+    _verify=$(dpkg --verify "$PKG" 2>/dev/null || true)
+    _changed=$(printf '%s\n' "$_verify" | grep -E '^(missing |..5)' | head -n 3 | tr '\n' ' ')
+    _noted=$(printf '%s\n' "$_verify" | grep -v -E '^(missing |..5)' | grep -c . || true)
+    if [ -n "$_changed" ]; then
       res FAIL FILES "files of the package were changed or are missing: $_changed"
+    elif [ "$_noted" -gt 0 ]; then
+      res PASS FILES "the files of the package are as they were installed (dpkg also notes $_noted path(s) of another kind than its list says, a link in place of a file for example; none was changed or is missing)"
+    else
+      res PASS FILES "the files of the package are as they were installed"
     fi
   fi
   if command -v systemctl >/dev/null 2>&1; then
