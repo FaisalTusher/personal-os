@@ -2432,6 +2432,17 @@ check wine-hook-check-syntax "" "$(sh -n "$HERE/wine-hook-check.sh" 2>&1)"
 check wine-hook-check-needs-the-layer-file 2 "$(sh "$HERE/wine-hook-check.sh" /nonexistent >/dev/null 2>&1; echo $?)"
 check wine-hook-check-the-layer-lists-packages yes "$(grep -q '^PACKAGES=".\+"$' "$REPO/desktop/modules/exe.module" && echo yes || echo no)"
 check wine-hook-check-reads-the-layer-list yes "$(grep -q 'PACKAGES=\$(sed' "$HERE/wine-hook-check.sh" && echo yes || echo no)"
+# the cloud check of twenty everyday programs (each from the page of its makers: opened as an installer, installed without
+# questions, opened once installed): the script is well formed, knows each of its twenty programs (where it comes from, how it is
+# installed without questions, what is opened afterwards), refuses words it does not know, and the cloud recipe runs it in four
+# jobs that take each program once
+check exe-apps-check-syntax "" "$(sh -n "$HERE/exe-apps-check.sh" 2>&1)"
+check exe-apps-check-knows-twenty-programs 20 "$(sh "$HERE/exe-apps-check.sh" --list | wc -w)"
+check exe-apps-check-each-program-has-its-spec-and-its-source "" "$(for n in $(sh "$HERE/exe-apps-check.sh" --list); do [ "$(grep -c "^    $n)" "$HERE/exe-apps-check.sh")" -ge 2 ] || printf '%s ' "$n"; done)"
+check exe-apps-check-refuses-words-it-does-not-know 2 "$(sh "$HERE/exe-apps-check.sh" --nonsense >/dev/null 2>&1; echo $?)"
+check exe-apps-check-is-run-by-the-cloud-recipe 4 "$(grep -c 'sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps' "$REPO/.github/workflows/desktop-check.yml")"
+check exe-apps-check-the-four-jobs-take-each-program-once "$(sh "$HERE/exe-apps-check.sh" --list | tr ' ' '\n' | sort | tr '\n' ' ')" "$(sed -n 's/.*exe-apps-check.sh --out \/tmp\/exe-apps --apps "\(.*\)"$/\1/p' "$REPO/.github/workflows/desktop-check.yml" | tr ' ' '\n' | sort | tr '\n' ' ')"
+check exe-apps-check-runs-a-downloaded-program-only-as-the-test-user 0 "$(grep -c -E '^[[:space:]]*(wine |exec wine |sh "?\$DL|"?\$DL/)' "$HERE/exe-apps-check.sh")"
 
 # ---- 8f2. the brightness of a laptop's screen: personal-os-brightness -------------------------------
 # (a made-up folder of backlights, made-up helper programs and an ordinary account; the checks are in brightness-test.py)

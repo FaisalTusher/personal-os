@@ -9,7 +9,10 @@
 # the bottom and the right of the screen, when the look tool changes it the way Settings does; and what
 # Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh); and whether well-known
 # .exe programs (a USB writer, a text editor, an SSH client) start in the .exe layer, with and without its sandbox
-# (desktop/tests/exe-check.sh); and whether the file manager's words for the kinds of files, in Debian 13's own list of
+# (desktop/tests/exe-check.sh); and whether twenty everyday PC programs (web browsers, mail, office, video, archives, remote
+# desktop, tools for programmers), got from the pages of their own makers, open as an installer, install without questions
+# and open once they are installed, in the Wine of the .exe layer (desktop/tests/exe-apps-check.sh, four jobs side by side);
+# and whether the file manager's words for the kinds of files, in Debian 13's own list of
 # them with Personal OS's list on top, name no other system (desktop/tests/mime-names-check.py); and whether the whole
 # desktop comes up WITH its taskbar on a computer that is like a laptop (a battery, a screen with a size that gives it a larger
 # scale), in the home folders that older versions made, with the programs of this tree over them (desktop/tests/session-check.sh);
@@ -19,7 +22,8 @@
 #
 # Safety: only someone who may change the repository can start it (with the button, or by pushing to the branch
 # "desktop-check"), it can only read the repository, it uses no secrets, and it uses only actions published by
-# GitHub itself.
+# GitHub itself. The everyday programs of the four jobs "apps1" to "apps4" come from the pages of their makers and are only ever
+# run inside a container that is thrown away, by an ordinary user, never as administrator.
 
 name: Desktop check
 
@@ -230,6 +234,137 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: exe
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Twenty everyday PC programs in four jobs that run side by side (desktop/tests/exe-apps-check.sh): each one is got from the
+  # page of its makers, its installer is opened like a double-click, it is installed without questions, and the installed
+  # program is opened (a picture of each window is kept in the log).
+  apps1:
+    name: Everyday programs 1 - Chrome, Firefox, Thunderbird, VLC, LibreOffice
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get each program from the page of its makers, open its installer, install it without questions, open it
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update >/dev/null
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
+              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "chrome firefox thunderbird vlc libreoffice"
+            ' 2>&1 | tee out/apps1.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: apps1
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  apps2:
+    name: Everyday programs 2 - 7-Zip, WinRAR, Notepad++, SumatraPDF, Telegram
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get each program from the page of its makers, open its installer, install it without questions, open it
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update >/dev/null
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
+              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "7zip winrar notepadpp sumatra telegram"
+            ' 2>&1 | tee out/apps2.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: apps2
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  apps3:
+    name: Everyday programs 3 - AnyDesk, RustDesk, Rufus, Audacity, OBS Studio
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get each program from the page of its makers, open its installer, install it without questions, open it
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update >/dev/null
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
+              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "anydesk rustdesk rufus audacity obs"
+            ' 2>&1 | tee out/apps3.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: apps3
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  apps4:
+    name: Everyday programs 4 - Python, Git, Node.js, VS Code, PuTTY
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get each program from the page of its makers, open its installer, install it without questions, open it
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              apt-get -o Acquire::Retries=5 update >/dev/null
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
+              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "python git node vscode putty"
+            ' 2>&1 | tee out/apps4.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: apps4
           path: out/*.txt
           if-no-files-found: ignore
           retention-days: 14
