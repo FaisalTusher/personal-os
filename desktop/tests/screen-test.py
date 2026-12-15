@@ -88,7 +88,11 @@ elif "--mode" in args or "--custom-mode" in args:
 elif "--preferred" in args:
     for m in out["modes"]:
         m["current"] = bool(m.get("preferred"))
-json.dump(state, open(state_path, "w"))
+# the file is written whole and then put in place, so that a reader (the test, or the next call of this program) never sees half of it
+temporary = state_path + ".new%d" % os.getpid()
+with open(temporary, "w") as handle:
+    json.dump(state, handle)
+os.replace(temporary, state_path)
 '''
 with open(os.path.join(BIN, "wlr-randr"), "w") as handle:
     handle.write(FAKE)

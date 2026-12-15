@@ -1,16 +1,58 @@
+- Changed: when a PC program stops at once, the window now says the reason
+  first. If the program asked for a file that is not there (a .dll), the
+  window names it ("The program needs a file that is missing or cannot be
+  used: ...") and shows the line of the system that says so before the last
+  lines, with the long folder of the program cut down to its name. Before,
+  only the last three lines were shown, and two lines about NTLM, which every
+  run prints and nothing here uses, took their place, so the file that was
+  missing could not be read. A program made with .NET says so (this system
+  does not carry .NET yet). Settings, Apps, "Check PC programs" shows the
+  same lines for the last program that was opened. This does not make more
+  programs run: it makes the reason readable, so that it can be dealt with.
+- New: PowerShell. Open it from the Start menu (typing powershell or pwsh
+  finds it), or type powershell in the Command Prompt. It is a dark blue
+  window with a prompt like PS C:\Users\NAME> that takes the commands people
+  know from other systems: Get-ChildItem, Set-Location, Get-Content,
+  Copy-Item, Where-Object, Select-Object, Sort-Object, ForEach-Object and
+  more, with their short names (ls, cd, cat, cp, ...), variables ($name,
+  $env:NAME, and the list Get-ChildItem Env:), pipes (|), if, foreach,
+  while, function and try. It is a look-alike with the part that is used
+  most, not the real thing: Get-Help lists what is there, and what is not
+  there (Get-Service, for example) says so when it is typed. It has the same
+  drives as the Command Prompt (C:\Users\NAME is your home folder; D:, E:
+  and so on are your USB sticks and disks), every command of the Command
+  Prompt (ipconfig, ping, tasklist, ...) can be typed in it, and the name of
+  a PC program (.exe, .msi, .bat) opens it. powershell -Command TEXT runs TEXT
+  and ends. Start-Process powershell (or cmd) opens one more window in the
+  same folder, Invoke-Item (ii) opens a file or a folder, Test-Connection
+  pings, and Get-History (h) and Tee-Object work too. Script files (.ps1)
+  are not run yet. Terminal stays as it was.
+- Changed: a Command Prompt or PowerShell that you start from the other one
+  (cmd, powershell) begins in the folder you are in, and "start cmd" and
+  "start powershell" open a new window there. The Command Prompt also takes
+  the name of a program of the system in any letters and with .exe behind it.
 - Changed: the Start menu closes when you click outside it, so you do not
-  have to press Escape any more. A click on the empty desktop, on another
-  window, on a button of the taskbar or on an empty part of the taskbar closes
-  it, and the window you clicked gets the keyboard. The round button of the
-  taskbar, Win + D and Alt + F3 open the Start menu and close it again when it
-  is open. Typing still finds a program at once, and the list of Power off
+  have to press Escape any more. A click on the empty desktop, on a window,
+  on a button of the taskbar or on an empty part of the taskbar closes it,
+  and the window you clicked has the keyboard. The round button of the
+  taskbar, Win + D and Alt + F3 open the Start menu and close it again when
+  it is open. Typing still finds a program at once, and the list of Power off
   closes the same way. It was tried with the same window manager, taskbar and
-  launcher as in the image, not on a real computer; a click on the clock or on
-  a small icon at the right end of the taskbar was not tried. The desktop's
-  key file (~/.config/labwc/rc.xml) is changed for this. One that you did not
+  launcher as in the image, not on a real computer; a click on the clock, on
+  a small icon at the right end of the taskbar, or on the title bar or the
+  frame of a window was not tried and may not close it. The desktop's key
+  file (~/.config/labwc/rc.xml) is changed for this. One that you did not
   change is replaced by itself; one that you changed stays, and the new one is
   put next to it, with ".personal-os-new" at the end. A launcher command that
   you set yourself in Settings, Look, is kept.
+- Fixed: the system's own description file (/etc/os-release) was a copy
+  that the image tool had left behind, with the number of the base system
+  ("13") in place of Personal OS and its version. Programs read it first, so
+  the Command Prompt's ver, the version on the login screen and the System
+  line of the About page could show the wrong thing. The update now makes it
+  the link to Personal OS's own file, as the system's rules ask, and takes
+  the tool's note about the old copy away. A file that someone else made
+  there is left as it is.
 - New: Command Prompt. Open it from the Start menu (typing cmd finds it). It
   is a black window with a prompt like C:\Users\NAME> that takes the commands
   people know from other systems: dir, cd, copy, move, del, ren, md, rd, type,

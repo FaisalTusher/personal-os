@@ -133,6 +133,31 @@ bluetooth_now() {
 }
 # bluetooth-end
 
+# osrelease-begin
+# The system's own description (/etc/os-release). The tool that makes the base system's folder, and so the image, leaves there a plain
+# copy of the base system's own file, with a note (a "diversion") that sends the base system's later versions of the file to another
+# name. The copy names the base system and says its version ("13"), and it is the file that programs read first, as the system's
+# rules say: the version on the login screen, the "System" line of the About page, the Command Prompt's ver, the system's own
+# tools. The file of Personal OS is /usr/lib/os-release (it comes with this package), and /etc/os-release has to be the relative
+# link to it. This takes the note away and makes the link, only where /usr/lib/os-release is the one of Personal OS and
+# /etc/os-release is a plain file that names the base system; a link, or a file that anyone else made, is left as it is. A note
+# that cannot be taken away does not stop the link (the base system's later versions then go to the other name, as before).
+# Asking again changes nothing.
+osrelease_now() {
+  _os_etc=${PERSONAL_OS_OSRELEASE_ETC:-/etc/os-release}
+  _os_lib=${PERSONAL_OS_OSRELEASE_LIB:-/usr/lib/os-release}
+  grep -q '^ID=personal-os$' "$_os_lib" 2>/dev/null || return 0
+  [ ! -L "$_os_etc" ] || return 0
+  [ -f "$_os_etc" ] || return 0
+  grep -q '^ID=debian$' "$_os_etc" 2>/dev/null || return 0
+  if command -v dpkg-divert >/dev/null 2>&1 && dpkg-divert --list "$_os_etc" 2>/dev/null | grep -q 'os-release\.debootstrap'; then
+    dpkg-divert --quiet --local --remove --no-rename "$_os_etc" || true
+  fi
+  rm -f "$_os_etc" || return 0
+  ln -s ../usr/lib/os-release "$_os_etc"
+}
+# osrelease-end
+
 case "$1" in
   configure)
     # the settings files: the part that must not fail
@@ -148,6 +173,7 @@ case "$1" in
         quiet systemctl daemon-reload
       fi
       binfmt_now >/dev/null 2>&1 || true
+      osrelease_now >/dev/null 2>&1 || true
       cursor_now >/dev/null 2>&1 || true
       mime_now >/dev/null 2>&1 || true
       schemas_now >/dev/null 2>&1 || true

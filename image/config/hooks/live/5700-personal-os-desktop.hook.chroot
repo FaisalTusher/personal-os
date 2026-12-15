@@ -9,13 +9,17 @@ stop() {
 }
 
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
-         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface personal-os-cmd \
+         personal-os-add-phone-apps phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface personal-os-cmd personal-os-powershell \
          personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery personal-os-bluetooth personal-os-network \
          personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 # the Command Prompt starts and says what system it is
 /usr/local/bin/personal-os-cmd /c ver 2>&1 | grep -q 'Personal OS \[Version ' || stop "the Command Prompt (personal-os-cmd) does not start."
+# the PowerShell window's program starts, works out a sum and lists a folder (the same program that its own tests run)
+[ "$(/usr/local/bin/personal-os-powershell -Command '6 * 7' 2>&1)" = 42 ] || stop "the PowerShell window (personal-os-powershell) does not start."
+# shellcheck disable=SC2016  # the text in single quotes is for PowerShell, not for this shell
+/usr/local/bin/personal-os-powershell -Command 'Get-ChildItem C:\Users | Out-Null; $PSVersionTable.PSEdition' 2>&1 | grep -q '^Personal OS$' || stop "the PowerShell window (personal-os-powershell) does not list C:\\Users."
 # the short list that "Power off" in the Start menu opens, and the program that keeps that entry at the top of the Start menu
 [ -x /usr/local/bin/personal-os-power ] || stop "/usr/local/bin/personal-os-power is missing or cannot run."
 [ -x /usr/local/bin/personal-os-start-order ] || stop "/usr/local/bin/personal-os-start-order is missing or cannot run."
@@ -28,6 +32,7 @@ for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.per
          /usr/share/applications/personal-os-settings.desktop /usr/share/applications/personal-os-wallpaper.desktop \
          /usr/share/applications/personal-os-usb.desktop /usr/share/applications/personal-os-power.desktop \
          /usr/share/applications/personal-os-cmd.desktop /usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png \
+         /usr/share/applications/personal-os-powershell.desktop /usr/share/icons/hicolor/48x48/apps/personal-os-powershell.png \
          /usr/share/personal-os/mark.png /usr/share/personal-os/wallpapers/index.txt; do
   [ -s "$f" ] || stop "$f is not in the image."
 done

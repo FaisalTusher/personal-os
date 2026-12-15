@@ -127,7 +127,7 @@ grep -E '^(Err|W:|E:)' /tmp/apt.log | head -n 6
 @UPDATE_STATIC@echo "--- browser"
 echo "chromium: $(asuser chromium --version 2>&1 | head -n 1)"
 echo "chromium page: $(asuser timeout 120 chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>page-ok</p>' 2>/dev/null | head -c 200)"
-@WEB_LINES@@USB_LINES@@CMD_LINES@@MENU_LINES@echo "--- app sandbox"
+@WEB_LINES@@USB_LINES@@OSREL_LINES@@CMD_LINES@@MENU_LINES@echo "--- app sandbox"
 echo "sandbox: $(asuser personal-os-sandbox --no-network -- sh -c 'echo inside-ok; [ -e /home/user/.config ] && echo sees-home; [ -r /etc/shadow ] && echo sees-shadow; exit 0' 2>&1 | tr '\n' ' ')"
 echo "--- may the administrator open a window? (what the installer needs)"
 echo "before: $(DISPLAY="${X:-:0}" xhost 2>&1 | head -n 1)"
@@ -2251,12 +2251,24 @@ fi
 echo "password action for writing sticks: $(pkaction --action-id org.personal-os.usb-write 2>&1 | head -n 1); the window's program: $(command -v personal-os-usb)"
 """
 
+# The system's own description on the real image: the file that programs read first for the system's name and version
+# (/etc/os-release: the login screen's version, the About page, the Command Prompt's ver) has to be the link to the file of Personal
+# OS. The tool that makes the base system's folder leaves a plain copy of the base system's own file there (it said "13" and named
+# the base system, which an earlier build's Command Prompt showed), together with a note that sends the base system's later versions
+# of it to another name; the update package takes the note away and makes the link.
+OSREL_LINES = r"""echo "--- the system's own description"
+echo "the system's description: link $(readlink /etc/os-release); name $(sed -n 's/^NAME=//p' /etc/os-release | tr -d '"' | head -n 1); version $(sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '"' | head -n 1); notes left: $(dpkg-divert --list /etc/os-release 2>/dev/null | wc -l)"
+"""
+
 # The Command Prompt on the real image (it is a Python program that takes the commands of the prompt of other systems): it starts as the
 # person and says the name and version of the system, lists the person's folder with a drive letter and backslashes, takes two commands
-# put together with &, and its entry of the Start menu, its way of finding it by "cmd" and its picture are there.
+# put together with &, and its entry of the Start menu, its way of finding it by "cmd" and its picture are there. (The listing's line
+# starts with a space, as that of the prompt of other systems does: the space is taken off, so that the line of the report is the same
+# whatever the program puts before it. The security suite runs these lines against the real program and gives what they print to the
+# judge, so a line that the real program prints differently from what the judge reads is found there, not in the cloud.)
 CMD_LINES = r"""echo "--- the Command Prompt"
 echo "the Command Prompt says: $(asuser personal-os-cmd /c ver 2>&1 | grep -v '^$' | head -n 1 | cut -c 1-60)"
-echo "the Command Prompt lists the person's folder: $(asuser personal-os-cmd /c dir 2>&1 | grep 'Directory of' | head -n 1 | cut -c 1-60)"
+echo "the Command Prompt lists the person's folder: $(asuser personal-os-cmd /c dir 2>&1 | grep 'Directory of' | head -n 1 | sed 's/^ *//' | cut -c 1-60)"
 echo "the Command Prompt puts commands together: $(asuser personal-os-cmd /c 'echo one & echo two' 2>&1 | tr '\n' ',' | sed 's/,$//' | cut -c 1-40)"
 echo "the Command Prompt entry: $(grep -c '^Exec=personal-os-cmd --window$' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null) window command; the picture: $([ -s /usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png ] && echo there || echo missing); found by cmd: $(grep -c '^Keywords=cmd;' /usr/share/applications/personal-os-cmd.desktop 2>/dev/null)"
 """
@@ -2436,7 +2448,7 @@ KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "\n": "ret", "\t": "
 
 def guest_script(with_chrome):
     return (GUEST_SCRIPT.replace("@CHROME@", "yes" if with_chrome else "no").replace("@UPDATE_STATIC@", UPDATE_STATIC)
-            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES).replace("@CMD_LINES@", CMD_LINES)
+            .replace("@WEB_LINES@", WEB_LINES).replace("@USB_LINES@", USB_LINES).replace("@OSREL_LINES@", OSREL_LINES).replace("@CMD_LINES@", CMD_LINES)
             .replace("@MENU_LINES@", MENU_LINES))
 
 
@@ -3237,7 +3249,31 @@ def judge(report, uefi, with_chrome, finished):
             problems.append("not seen: add-chrome: exit status 0")
         if not page_shown("chrome"):
             problems.append("Google Chrome did not show a test page")
-    return problems + judge_browser(report) + judge_usb(report) + judge_cmd(report) + judge_menu(report) + judge_updates(report)
+    return problems + judge_browser(report) + judge_usb(report) + judge_osrelease(report) + judge_cmd(report) + judge_menu(report) + judge_updates(report)
+
+
+def judge_osrelease(report):
+    """-> what is wrong with the system's own description on the real image: /etc/os-release is the link to the file of Personal OS (not
+    the base system's plain copy), it names Personal OS and says its version (the one of the installed update package), and the note
+    of the base system about that file is gone"""
+    found = re.search(r"^the system's description: link (\S*); name (.*); version (\S*); notes left: (\d+)$", report, re.M)
+    if not found:
+        return ["system description: not seen"]
+    link, name, version, notes = found.groups()
+    problems = []
+    if link != "../usr/lib/os-release":
+        problems.append("system description: /etc/os-release is not the link to the file of Personal OS (%s)" % (link or "a plain file"))
+    if name != "Personal OS":
+        problems.append("system description: it names %r and not Personal OS" % name)
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", version):
+        problems.append("system description: its version is not a number such as 0.4.5 (%s)" % (version or "none"))
+    else:
+        installed = re.search(r"^update package: installed (\S+)", report, re.M)
+        if installed and installed.group(1) != version:
+            problems.append("system description: it says version %s, the installed update package is %s" % (version, installed.group(1)))
+    if notes != "0":
+        problems.append("system description: the note of the base system about /etc/os-release is still there")
+    return problems
 
 
 def judge_cmd(report):
@@ -3543,12 +3579,14 @@ def is_startup_picture(text):
 # What must not show on the way up (boot menu, start-up picture, login): words that belong to the insides of
 # the system, and a black window in the middle of the picture. A person is to see the name and the picture,
 # nothing else. Not in the image's hands, so said and not judged: the firmware's own screens (its logo, the
-# text of a BIOS) and GRUB's first line, "Welcome to GRUB!", which the boot program prints before it has read
-# any setting.
+# text of a BIOS), GRUB's first line, "Welcome to GRUB!", which the boot program prints before it has read
+# any setting, and the line "GRUB Loading." that the first block of the disk prints in an old-style BIOS start
+# (a computer that has no UEFI), after the BIOS and before any file of the image has been read.
 LEAK_PATTERNS = (r"\blinux\b", r"\bdebian\b", r"\bubuntu\b", r"\bgnu\b", r"\bloading\b", r"\binitramfs\b",
                  r"\binitrd\b", r"\bramdisk\b", r"\bkernel\b", r"\bsystemd\b", r"\bvmlinuz\b", r"\bcasper\b",
                  r"\bfsck\b", r"reached target", r"\[\s*(ok|failed)\s*\]", r"\blogin:", r"\berror:", r"\bgrub\s*(rescue)?>")
-FIRMWARE_SCREENS = ("tianocore", "open platform firmware", "bdsdxe", "seabios", "ipxe", "booting from", "welcome to grub")
+FIRMWARE_SCREENS = ("tianocore", "open platform firmware", "bdsdxe", "seabios", "ipxe", "booting from", "welcome to grub",
+                    "grub loading")
 BRIGHT = bytes(1 if value > 100 else 0 for value in range(256))
 BLACK_WINDOW = (0.12, 0.9)          # a black window: this share of the picture is pure black, but not nearly all of it
 READ_MOST = 12                      # pictures read for words, at most, in one album

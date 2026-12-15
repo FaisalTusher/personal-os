@@ -70,9 +70,12 @@ put(os.path.join(TMP, "osr"), 'NAME="x"\nVERSION_ID="0.4.4"\n')
 LINES = """#!/bin/sh
 echo "$(basename "$0") $*" >> "%s"
 """ % CALLS
-for _name in ("systemctl", "loginctl", "xdg-open", "pcmanfm", "open-app", "personal-os-tasks", "personal-os-settings", "nano", "foot",
-              "personal-os-cmd"):
+for _name in ("systemctl", "loginctl", "xdg-open", "pcmanfm", "open-app", "personal-os-tasks", "personal-os-settings", "nano", "foot"):
     put(os.path.join(BIN, _name), LINES, 0o755)
+# the made-up windows (the prompts that a prompt starts) also write down the folder that they were told to begin in
+FOLDERS = os.path.join(TMP, "folders")
+for _name in ("personal-os-cmd", "personal-os-powershell"):
+    put(os.path.join(BIN, _name), LINES + 'printf \'%%s: %%s\\n\' "$(basename "$0")" "$PERSONAL_OS_START_FOLDER" >> "%s"\n' % FOLDERS, 0o755)
 put(os.path.join(BIN, "ip"), """#!/bin/sh
 [ ! -e "%s/ip-fail" ] || exit 1
 if [ "$2" = addr ]; then cat "%s/ip-addr.json"; else cat "%s/ip-route.json"; fi
@@ -225,8 +228,24 @@ def wait_for_call(prefix, seconds=6):
 
 
 def forget_calls():
-    if os.path.exists(CALLS):
-        os.remove(CALLS)
+    for path in (CALLS, FOLDERS):
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def wait_for_folder(prefix, seconds=6):
+    """-> the line that a made-up window wrote about the folder it was told to begin in (the text after the name and the colon)"""
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            with open(FOLDERS, encoding="utf-8") as handle:
+                for line in handle.read().splitlines():
+                    if line.startswith(prefix + ": "):
+                        return line[len(prefix) + 2:]
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return None
 
 
 def home_path(*parts):
@@ -822,6 +841,119 @@ got = run("where nothing")
 check("where-finds-nothing", (1, "INFO: Could not find files for the given pattern(s).\n"), (got[0], got[2]))
 got = run("where")
 check("where-with-nothing", (2, "ERROR: Invalid syntax. Type \"WHERE /?\" for usage.\n"), (got[0], got[2]))
+# ---- a program of this system by a name in any letters, with .exe or .com behind it ----------------------------------------------------
+ECHOARGS = os.path.join(BIN, "echoargs")
+check("find-program-gives-the-path", ECHOARGS, cmd.find_program(SH, "echoargs"))
+check("find-program-takes-capital-letters", ECHOARGS, cmd.find_program(SH, "ECHOARGS"))
+check("find-program-takes-mixed-letters", ECHOARGS, cmd.find_program(SH, "EchoArgs"))
+check("find-program-leaves-exe-behind", ECHOARGS, cmd.find_program(SH, "echoargs.exe"))
+check("find-program-leaves-exe-in-capitals-behind", ECHOARGS, cmd.find_program(SH, "ECHOARGS.EXE"))
+check("find-program-leaves-com-behind", ECHOARGS, cmd.find_program(SH, "echoargs.com"))
+check("find-program-finds-nothing-for-an-unknown-name", None, cmd.find_program(SH, "nothing-like-this"))
+check("find-program-finds-nothing-for-an-unknown-name-with-exe", None, cmd.find_program(SH, "nothing-like-this.exe"))
+check("find-program-finds-nothing-for-an-empty-name", None, cmd.find_program(SH, ""))
+check("find-program-finds-nothing-for-only-exe", None, cmd.find_program(SH, ".exe"))
+check("find-program-uses-the-search-path-of-the-prompt", None, (lambda: (SH.env.__setitem__("PATH", os.path.join(TMP, "nothing-here")),
+                                                                          cmd.find_program(SH, "echoargs"))[1])())
+SH.env["PATH"] = BIN + ":/usr/bin:/bin"
+check("find-program-finds-it-again-after-the-path-is-back", ECHOARGS, cmd.find_program(SH, "echoargs"))
+got = run("ECHOARGS.EXE capital")
+check("a-program-of-the-system-by-a-name-in-capital-letters", (0, True), (got[0], got[1].startswith("arg:capital\n")))
+got = run("where ECHOARGS.exe")
+check("where-finds-a-program-by-a-name-in-capital-letters", (0, ECHOARGS + "\n"), (got[0], got[1]))
+says("start-a-program-by-a-name-in-capital-letters", "start ECHOARGS one", "", "", 0)
+# ---- a prompt that a prompt starts begins in its folder; start opens the windows of cmd and powershell ------------------------------------
+run("cd Documents")
+got = run("cmd /c cd")
+check("a-new-prompt-begins-in-the-folder-of-the-first", (0, "C:\\Users\\tester\\Documents\n"), (got[0], got[1]))
+got = run('cmd /c "cd .. & cd"')
+check("a-new-prompt-can-leave-its-folder", (0, "C:\\Users\\tester\n"), (got[0], got[1]))
+got = run("cd")
+check("the-first-prompt-stays-in-its-folder", "C:\\Users\\tester\\Documents\n", got[1])
+got = run("cmd /c cmd /c cd")
+check("a-new-prompt-of-a-new-prompt-begins-in-the-same-folder", "C:\\Users\\tester\\Documents\n", got[1])
+got = run("cmd /c set START")
+check("a-new-prompt-does-not-show-the-folder-as-a-variable", 1, got[0])
+run("cd \\")
+run("D:")
+got = run("cmd /c cd")
+check("a-new-prompt-begins-on-the-drive-of-the-first", "D:\\\n", got[1])
+run("C:")
+run("cd \\Users\\tester")
+got = run("cmd /c cd")
+check("a-new-prompt-begins-in-the-home-folder-when-the-first-is-there", "C:\\Users\\tester\n", got[1])
+got = run("powershell -Command $env:PERSONAL_OS_START_FOLDER")
+check("powershell-does-not-show-the-folder-as-a-variable", (0, ""), (got[0], got[1]))
+got = run("powershell -Command (Get-Location).Path")
+check("powershell-begins-in-the-folder-of-the-prompt", (0, "C:\\Users\\tester\n"), (got[0], got[1]))
+check("a-new-prompt-takes-nothing-from-a-wrong-variable", "C:\\Users\\tester\n",
+      (lambda: (SH.env.__setitem__("PERSONAL_OS_START_FOLDER", "Q:\\nowhere"), run("cmd /c cd")[1])[1])())
+SH.env.pop("PERSONAL_OS_START_FOLDER", None)
+# inherit_folder itself
+SH2 = new_shell()
+SH2.env[cmd.START_FOLDER] = "C:\\Users\\tester\\Documents"
+cmd.inherit_folder(SH2)
+check("inherit-takes-the-folder", "C:\\Users\\tester\\Documents", SH2.drives.cwd_show())
+check("inherit-takes-the-variable-out", False, cmd.START_FOLDER in SH2.env)
+SH2 = new_shell()
+SH2.env[cmd.START_FOLDER] = "C:\\Users\\tester\\Documents\\report.txt"
+cmd.inherit_folder(SH2)
+check("inherit-leaves-a-file-alone", "C:\\Users\\tester", SH2.drives.cwd_show())
+SH2 = new_shell()
+SH2.env[cmd.START_FOLDER] = "/etc"
+cmd.inherit_folder(SH2)
+check("inherit-leaves-a-path-outside-the-drives-alone", "C:\\Users\\tester", SH2.drives.cwd_show())
+SH2 = new_shell()
+cmd.inherit_folder(SH2)
+check("inherit-without-a-variable-changes-nothing", "C:\\Users\\tester", SH2.drives.cwd_show())
+check("the-folder-is-given-as-the-prompt-shows-it", {cmd.START_FOLDER: "C:\\Users\\tester"}, cmd.folder_env(SH2))
+check("the-windows-that-start-knows", {"cmd": "personal-os-cmd", "powershell": "personal-os-powershell", "pwsh": "personal-os-powershell"}, cmd.WINDOW_PROGRAMS)
+run("cd Documents")
+forget_calls()
+says("start-with-nothing-gives-the-window-the-folder", "start", "", "", 0)
+check("start-with-nothing-gives-the-window-the-folder-it-is-in", "C:\\Users\\tester\\Documents", wait_for_folder("personal-os-cmd"))
+forget_calls()
+says("start-cmd", "start cmd", "", "", 0)
+check("start-cmd-opens-a-window", "personal-os-cmd --window", wait_for_call("personal-os-cmd "))
+check("start-cmd-gives-the-window-the-folder", "C:\\Users\\tester\\Documents", wait_for_folder("personal-os-cmd"))
+forget_calls()
+says("start-cmd-with-words", "start cmd /k dir", "", "", 0)
+check("start-cmd-with-words-hands-them-on", "personal-os-cmd --window /k dir", wait_for_call("personal-os-cmd "))
+forget_calls()
+says("start-cmd-exe-in-capital-letters", "start CMD.EXE", "", "", 0)
+check("start-cmd-exe-opens-a-window", "personal-os-cmd --window", wait_for_call("personal-os-cmd "))
+forget_calls()
+says("start-powershell", "start powershell", "", "", 0)
+check("start-powershell-opens-a-window", "personal-os-powershell --window", wait_for_call("personal-os-powershell "))
+check("start-powershell-gives-the-window-the-folder", "C:\\Users\\tester\\Documents", wait_for_folder("personal-os-powershell"))
+forget_calls()
+says("start-pwsh-with-words", "start pwsh -NoExit -Command 1", "", "", 0)
+check("start-pwsh-hands-the-words-on", "personal-os-powershell --window -NoExit -Command 1", wait_for_call("personal-os-powershell "))
+forget_calls()
+says("start-with-a-title-and-powershell", 'start "Title" powershell', "", "", 0)
+check("start-with-a-title-and-powershell-opens-a-window", "personal-os-powershell --window", wait_for_call("personal-os-powershell "))
+run("cd ..")
+# ---- the PowerShell window is started from here -----------------------------------------------------------------------------------------
+check("powershell-is-a-command", True, "powershell" in cmd.COMMANDS)
+check("pwsh-is-the-same-command", cmd.COMMANDS["powershell"], cmd.COMMANDS["pwsh"])
+check("powershell-is-in-the-list-of-commands", True, "POWERSHELL" in run("help")[1].upper())
+got = run("powershell -Command 6 * 7")
+check("powershell-runs-a-command-and-ends", (0, "42\n"), (got[0], got[1]))
+got = run("pwsh -c exit 3")
+check("pwsh-gives-the-exit-code", 3, got[0])
+got = run("POWERSHELL -Command $PSVersionTable.PSEdition")
+check("powershell-in-capital-letters", (0, "Personal OS\n"), (got[0], got[1]))
+got = run("powershell -bogus")
+check("powershell-with-a-wrong-option", (2, ""), (got[0], got[1]))
+contains("powershell-with-a-wrong-option-says-so", got[2], "the option '-bogus' is not known")
+got = run("powershell -Command Get-Location")
+check("powershell-starts-in-the-folder-of-the-prompt", True, "C:\\Users\\tester" in got[1])
+run("cd Documents")
+got = run("powershell -Command (Get-Location).Path")
+check("powershell-starts-in-the-folder-the-prompt-is-in", (0, "C:\\Users\\tester\\Documents\n"), (got[0], got[1]))
+run("cd ..")
+got = run("powershell -Command cmd /c ver")
+contains("powershell-can-start-the-command-prompt", got[1], "Personal OS [Version")
 got = run("cmd /c echo nested")
 check("a-new-prompt-runs-a-command-and-ends", (0, "nested\n"), (got[0], got[1]))
 got = run("cmd /c exit 7")

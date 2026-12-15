@@ -864,8 +864,8 @@ stop_runlog() {
   RUNLOG=${RUNLOG%/*}/open-app.log
 }
 
-# run_detail -> the last lines of what the run said, in plain signs and in the words of this system (no names of other systems),
-# for the window that says that a program stopped; nothing when it said nothing
+# run_detail -> what the run said that matters (see file_detail), in plain signs and in the words of this system (no names of
+# other systems), for the window that says that a program stopped; nothing when it said nothing
 run_detail() {
   [ -n "$RUNLOG" ] || return 0
   _rd_n=0
@@ -873,13 +873,44 @@ run_detail() {
   file_detail "$RUNLOG"
 }
 
-# file_detail FILE -> the last lines of what the program said in FILE, in plain signs and in the words of this system (the notes
-# that are only for the people who make the engine are left out); nothing when there is nothing
+# detail_lines FILE -> what the program said in FILE, one line after the other, in plain signs and in the words of this system.
+# Left out: the notes that are only for the people who make the engine; the number of the thread that starts a line; and the
+# two lines about NTLM (a helper of the engine that this system does not carry, and that nothing here uses): they came last
+# in the file and pushed the cause out of the small window. The long place of a program (a quoted path) is cut down to its
+# name, so that what follows it is not cut off.
+detail_lines() {
+  grep -a -v -E '^([0-9a-f]{4}:)?(fixme|warn|trace)(:|$)' "$1" 2>/dev/null | grep -v -E 'ntlm_check_version|ntlm_LsaApInitializePackage' \
+    | tr -d '\r' \
+    | sed -e 's/^[0-9a-f]\{4\}://' -e 's/L"[^"]*\\\([^"\\]*\)"/\1/g' -e 's/L"\([^"]*\)"/\1/g' -e 's/\\\\/\\/g' -e 's/\\/\//g' \
+    | tr -c 'A-Za-z0-9 ._:()/,=+\n-' '?' \
+    | sed -e 's/[Ww][Ii][Nn][Ee]/engine/g' -e 's/[Ww]indows/PC/g' -e 's/^[?]*//' -e '/^[ ?]*$/d'
+}
+
+# file_detail FILE -> what the program said in FILE (see detail_lines), as one line for a window. The lines that say which
+# file the program needed and the engine could not use come first, up to two, wherever they are in the file: they are the cause,
+# and what the engine says after them only says that the program could not be started. Then the last lines (two, or three
+# when there is no such line). Nothing when there is nothing.
 file_detail() {
   [ -s "$1" ] || return 0
-  grep -v -E '^(fixme|warn|trace)(:|$)' "$1" 2>/dev/null | tr -d '\r' | tr -c 'A-Za-z0-9 ._:()/,=+\n-' '?' \
-    | sed -e 's/[Ww][Ii][Nn][Ee]/engine/g' -e 's/[Ww]indows/PC/g' -e 's/^[?]*//' -e '/^[ ?]*$/d' \
-    | tail -n 3 | cut -c1-140 | tr '\n' '|' | sed -e 's/|$//' -e 's/|/ | /g'
+  _fd_all=$(detail_lines "$1")
+  [ -n "$_fd_all" ] || return 0
+  _fd_why=$(printf '%s\n' "$_fd_all" | grep -E 'import_dll' | uniq | head -n 2)
+  if [ -n "$_fd_why" ]; then
+    _fd_rest=$(printf '%s\n' "$_fd_all" | grep -v -E 'import_dll' | uniq | tail -n 2)
+  else
+    _fd_rest=$(printf '%s\n' "$_fd_all" | uniq | tail -n 3)
+  fi
+  printf '%s\n%s\n' "$_fd_why" "$_fd_rest" | sed -e '/^$/d' | cut -c1-160 | tr '\n' '|' | sed -e 's/|$//' -e 's/|/ | /g'
+}
+
+# missing_names FILE -> the files that the program asked for and that the engine could not find or could not use, up to
+# three ("a.dll, b.dll"); nothing when the program did not say so
+missing_names() {
+  [ -s "$1" ] || return 0
+  detail_lines "$1" \
+    | sed -n -e 's/^.*import_dll Library \([A-Za-z0-9_.+-]*\) (which is needed by .*).*$/\1/p' \
+             -e 's/^.*import_dll Loading library \([A-Za-z0-9_.+-]*\) (which is needed by .*).*$/\1/p' \
+    | uniq | head -n 3 | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g'
 }
 
 quick_stop() {
@@ -899,7 +930,20 @@ quick_stop() {
     fi
     return 0
   fi
-  _qs_text="$_qs_name ended after $2 second(s), with the code $1. If you did not close it yourself, it could not work here. Some PC programs cannot: mostly those that need to reach the computer's disks, USB sticks or other devices (a program that writes USB sticks, for example) or that need a driver of their own. A virtual PC (Settings, Virtual PCs) can run a whole other system for them."
+  _qs_text="$_qs_name ended after $2 second(s), with the code $1. If you did not close it yourself, it could not work here."
+  _qs_detail=$(run_detail)
+  # a program that says which file it needed and did not get: that is the reason, and it is said first, in plain words
+  # (the usual words about disks and drivers do not fit it)
+  _qs_need=
+  [ -z "$_qs_detail" ] || _qs_need=$(missing_names "$RUNLOG")
+  case $_qs_need in
+    "")
+      _qs_text="$_qs_text Some PC programs cannot: mostly those that need to reach the computer's disks, USB sticks or other devices (a program that writes USB sticks, for example) or that need a driver of their own. A virtual PC (Settings, Virtual PCs) can run a whole other system for them." ;;
+    *mscoree.dll*)
+      _qs_text="$_qs_text This program is made with .NET, which this system does not carry yet, so it cannot run here." ;;
+    *)
+      _qs_text="$_qs_text The program needs a file that is missing or cannot be used: $_qs_need. If it was installed here before and did not finish, Settings, Apps, \"Reset .exe drive\" gives it a clean start (PC programs must then be installed again)." ;;
+  esac
   # a program that writes USB sticks (the best known ones are named): the menu has one that does work here
   _qs_usb=0
   case $(printf '%s' "$_qs_name" | tr 'A-Z' 'a-z') in
@@ -908,7 +952,6 @@ quick_stop() {
   if [ "$_qs_usb" -eq 1 ]; then
     _qs_text="$_qs_text To put a disk image on a USB stick, use \"Make a USB stick\" from the menu: it is made for this computer."
   fi
-  _qs_detail=$(run_detail)
   if [ -n "$_qs_detail" ]; then
     _qs_text="$_qs_text What the system said: $_qs_detail"
   fi

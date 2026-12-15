@@ -220,6 +220,19 @@ check("log-quick-one-skipped", "skip", found["one"][0])
 check("log-quick-several-skipped", "skip", found["several"][0])
 check("log-quick-says-why", "Left out (--quick).", found["one"][2])
 check("log-quick-is-fast", True, took < 15)
+# a log like the one that a big office program left on a real laptop: the file that it could not get comes first, the long place of
+# the program is cut down to its name, and the two lines about NTLM (nothing here uses it) do not push the cause out
+write(os.path.join(STATE, "open-app.log"),
+      '0358:err:module:import_dll Library kso.dll (which is needed by L"C:\\\\users\\\\u\\\\office6\\\\ksomisc.exe") not found\n'
+      '0358:err:module:loader_init Importing dlls for L"C:\\\\users\\\\u\\\\office6\\\\ksomisc.exe" failed, status c0000135\n'
+      '039c:err:winediag:ntlm_check_version ntlm_auth was not found. Make sure that ntlm_auth is in your path.\n'
+      '039c:err:ntlm:ntlm_LsaApInitializePackage no NTLM support, expect problems\n')
+code, out, err, found, result, took = machine(arguments=["--quick"])
+check("log-the-missing-file-is-told-first",
+      "err:module:import_dll Library kso.dll (which is needed by ksomisc.exe) not found / "
+      "err:module:loader_init Importing dlls for ksomisc.exe failed, status c0000135", found["lastrun"][2])
+check("log-ntlm-is-not-told", False, "ntlm" in found["lastrun"][2].lower())
+check("log-the-thread-number-is-not-told", False, "0358" in found["lastrun"][2])
 os.unlink(os.path.join(STATE, "open-app.log"))
 write(os.path.join(STATE, "open-app.log"), "fixme:only notes\n")
 code, out, err, found, result, took = machine(arguments=["--quick"])
@@ -483,6 +496,20 @@ check("clean-letters-of-other-languages-stay", "পরীক্ষা", pccheck.
 check("clean-a-path-with-the-name-in-it-stays", "/usr/lib/x86_64-linux-gnu/x", pccheck.clean("/usr/lib/x86_64-linux-gnu/x"))
 check("meaningful-drops-notes", ["err:a"], pccheck.meaningful("fixme:x\nwarn:y\ntrace:z\nerr:a\n\n", 50))
 check("meaningful-cuts", [("x" * 20)], pccheck.meaningful("x" * 90, 20))
+check("meaningful-drops-notes-with-a-thread-number", ["err:a"], pccheck.meaningful("0024:fixme:x\n0024:warn:y\n0024:trace:z\n0024:err:a\n", 50))
+check("meaningful-drops-ntlm", ["err:a"], pccheck.meaningful("039c:err:winediag:ntlm_check_version ntlm_auth was not found\n"
+                                                           "039c:err:ntlm:ntlm_LsaApInitializePackage no NTLM support\nerr:a\n", 50))
+check("meaningful-the-place-is-cut-to-the-name", ["err:module:loader_init Importing dlls for ksomisc.exe failed, status c0000135"],
+      pccheck.meaningful('0358:err:module:loader_init Importing dlls for L"C:\\\\users\\\\me\\\\office6\\\\ksomisc.exe" failed, status c0000135\n', 200))
+check("meaningful-a-quoted-word-loses-its-quotes", ["err:x says foo bar"], pccheck.meaningful('err:x says L"foo bar"\n', 200))
+CAUSE = "err:module:import_dll Library x.dll (which is needed by y.exe) not found"
+check("headline-the-cause-comes-first", [CAUSE, "b3", "b4"],
+      pccheck.headline(["a%d" % i for i in range(5)] + [CAUSE] + ["b%d" % i for i in range(5)]))
+check("headline-without-a-cause-the-last-three", ["a2", "a3", "a4"], pccheck.headline(["a%d" % i for i in range(5)]))
+check("headline-two-causes-at-most", [CAUSE + " 1", CAUSE + " 2", "z"],
+      pccheck.headline([CAUSE + " 1", CAUSE + " 2", CAUSE + " 3", "z"]))
+check("headline-the-same-line-twice-in-a-row-once", ["a", "b"], pccheck.headline(["a", "b", "b"]))
+check("headline-nothing", [], pccheck.headline([]))
 check("age-words", ["just now", "10 minutes ago", "3 hours ago", "5 days ago"],
       [pccheck.age_words(10), pccheck.age_words(600), pccheck.age_words(3 * 3600), pccheck.age_words(5 * 86400)])
 check("size-words", ["300 MB", "2.0 GB"], [pccheck.size_words(300), pccheck.size_words(2048)])

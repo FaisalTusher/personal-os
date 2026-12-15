@@ -681,6 +681,109 @@ check bluetooth-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-ov
 check bluetooth-postinst-only-blocks-bluetooth "" "$(grep -n 'rfkill' "$UPD/postinst" | grep -v -e 'rfkill block bluetooth$' -e '^[0-9]*:#' -e 'command -v rfkill')"
 check bluetooth-postinst-asks-once 1 "$(grep -c '^  rfkill block bluetooth$' "$UPD/postinst")"
 check bluetooth-postinst-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
+# ---- 12c. the system's own description is the link to the one of Personal OS (osrelease_now in the postinst) ---------------
+# Cut out of the postinst between its marks and run in made-up roots (the paths are given in the two variables of the function); a
+# stand-in for the diversion tool writes down what it was asked and says whether a note is there, and one test uses the real tool in
+# an admin folder of its own.
+sed -n '/^# osrelease-begin/,/^# osrelease-end/p' "$UPD/postinst" > "$T/osrelease-fn.sh"
+check_has osrelease-function-cut-out "$(cat "$T/osrelease-fn.sh")" '^osrelease_now\(\) \{'
+OR="$T/osrel"
+mkdir -p "$OR/bin" "$OR/nodivert"
+cat > "$OR/bin/dpkg-divert" <<'STUB'
+#!/bin/sh
+echo "dpkg-divert $*" >> "$OR_LOG"
+if [ "$1" = "--list" ] && [ -n "${OR_NOTE:-}" ]; then echo "local diversion of $2 to $2.debootstrap"; fi
+exit "${OR_EXIT:-0}"
+STUB
+chmod +x "$OR/bin/dpkg-divert"
+# (the real programs by their folders: where a stand-in for rm is first on the path, the one that "command -v" finds is not the real one)
+for t in grep rm ln; do
+  for d in /usr/bin /bin; do
+    if [ -x "$d/$t" ]; then ln -sf "$d/$t" "$OR/nodivert/$t"; break; fi
+  done
+done
+or_root() { # KIND OF /etc FILE (base | other | link | none), then KIND OF /usr/lib FILE (ours | base)
+  rm -rf "$OR/root"; mkdir -p "$OR/root/etc" "$OR/root/usr/lib"
+  if [ "${2:-ours}" = "ours" ]; then
+    printf 'PRETTY_NAME="Personal OS 0.4.5"\nNAME="Personal OS"\nVERSION_ID="0.4.5"\nID=personal-os\nID_LIKE=debian\n' > "$OR/root/usr/lib/os-release"
+  else
+    printf 'PRETTY_NAME="Base 13"\nNAME="Base"\nVERSION_ID="13"\nID=debian\n' > "$OR/root/usr/lib/os-release"
+  fi
+  case "$1" in
+    base) printf 'PRETTY_NAME="Base 13"\nNAME="Base"\nVERSION_ID="13"\nID=debian\n' > "$OR/root/etc/os-release" ;;
+    other) printf 'PRETTY_NAME="Made by someone"\nNAME="Someone"\nVERSION_ID="7"\nID=someone\n' > "$OR/root/etc/os-release" ;;
+    link) ln -s ../usr/lib/os-release "$OR/root/etc/os-release" ;;
+  esac
+}
+or_run() { # [PATH]
+  : > "$OR/log"
+  OR_LOG="$OR/log" PATH="${1:-$OR/bin:/usr/bin:/bin}" PERSONAL_OS_OSRELEASE_ETC="$OR/root/etc/os-release" \
+    PERSONAL_OS_OSRELEASE_LIB="$OR/root/usr/lib/os-release" /bin/sh -c '. "$1"; osrelease_now' sh "$T/osrelease-fn.sh"
+}
+# a plain copy of the base system's file, with the note: the note is taken away and the link is made
+or_root base; OR_NOTE=1 or_run; rc=$?
+check osrelease-with-note-exit 0 "$rc"
+check osrelease-with-note-link-target "../usr/lib/os-release" "$(readlink "$OR/root/etc/os-release")"
+check osrelease-with-note-reads-as-ours "Personal OS" "$(sed -n 's/^NAME=//p' "$OR/root/etc/os-release" | tr -d '"')"
+check osrelease-with-note-asked-the-tool "dpkg-divert --list $OR/root/etc/os-release
+dpkg-divert --quiet --local --remove --no-rename $OR/root/etc/os-release" "$(cat "$OR/log")"
+or_run; rc=$?
+check osrelease-again-changes-nothing "" "$(cat "$OR/log")"
+check osrelease-again-exit 0 "$rc"
+check osrelease-again-link-stays "../usr/lib/os-release" "$(readlink "$OR/root/etc/os-release")"
+# the same without a note: the link is made, nothing is taken away
+or_root base; or_run; rc=$?
+check osrelease-without-note-link-target "../usr/lib/os-release" "$(readlink "$OR/root/etc/os-release")"
+check osrelease-without-note-only-looked "dpkg-divert --list $OR/root/etc/os-release" "$(cat "$OR/log")"
+check osrelease-without-note-exit 0 "$rc"
+# a note that cannot be taken away does not stop the link
+or_root base; OR_NOTE=1 OR_EXIT=1 or_run; rc=$?
+check osrelease-note-that-stays-exit 0 "$rc"
+check osrelease-note-that-stays-link-target "../usr/lib/os-release" "$(readlink "$OR/root/etc/os-release")"
+# where the tool for notes is not there at all, the link is still made
+or_root base; or_run "$OR/nodivert"; rc=$?
+check osrelease-no-tool-exit 0 "$rc"
+check osrelease-no-tool-link-target "../usr/lib/os-release" "$(readlink "$OR/root/etc/os-release")"
+# a file that someone else made is left as it is, and nothing is asked
+or_root other; OR_NOTE=1 or_run; rc=$?
+check osrelease-other-file-exit 0 "$rc"
+check osrelease-other-file-stays "Someone" "$(sed -n 's/^NAME=//p' "$OR/root/etc/os-release" | tr -d '"')"
+check osrelease-other-file-is-no-link no "$([ -L "$OR/root/etc/os-release" ] && echo yes || echo no)"
+check osrelease-other-file-asks-nothing "" "$(cat "$OR/log")"
+# a link that is there already is left as it is, and nothing is asked
+or_root link; OR_NOTE=1 or_run; rc=$?
+check osrelease-link-exit 0 "$rc"
+check osrelease-link-asks-nothing "" "$(cat "$OR/log")"
+# where the file of Personal OS is not the one of Personal OS (the package is not in place), nothing is touched
+or_root base base; OR_NOTE=1 or_run; rc=$?
+check osrelease-not-ours-exit 0 "$rc"
+check osrelease-not-ours-file-stays "Base" "$(sed -n 's/^NAME=//p' "$OR/root/etc/os-release" | tr -d '"')"
+check osrelease-not-ours-asks-nothing "" "$(cat "$OR/log")"
+# nothing at /etc/os-release: nothing is made (programs then read the one in /usr/lib)
+or_root none; OR_NOTE=1 or_run; rc=$?
+check osrelease-nothing-there-exit 0 "$rc"
+check osrelease-nothing-there-stays-nothing no "$([ -e "$OR/root/etc/os-release" ] || [ -L "$OR/root/etc/os-release" ] && echo yes || echo no)"
+# with the real tool for notes, in an admin folder of its own: the note is gone from the list afterwards
+if command -v dpkg-divert >/dev/null 2>&1; then
+  or_root base
+  mkdir -p "$OR/admin/updates"; : > "$OR/admin/diversions"
+  ln -s ../usr/lib/os-release "$OR/root/etc/os-release.debootstrap"
+  DPKG_ADMINDIR="$OR/admin" dpkg-divert --quiet --local --divert "$OR/root/etc/os-release.debootstrap" --no-rename --add "$OR/root/etc/os-release" >/dev/null 2>&1
+  check osrelease-real-tool-note-was-made 1 "$(DPKG_ADMINDIR="$OR/admin" dpkg-divert --list "$OR/root/etc/os-release" | grep -c 'os-release\.debootstrap')"
+  DPKG_ADMINDIR="$OR/admin" PERSONAL_OS_OSRELEASE_ETC="$OR/root/etc/os-release" PERSONAL_OS_OSRELEASE_LIB="$OR/root/usr/lib/os-release" \
+    /bin/sh -c '. "$1"; osrelease_now' sh "$T/osrelease-fn.sh"; rc=$?
+  check osrelease-real-tool-exit 0 "$rc"
+  check osrelease-real-tool-note-is-gone 0 "$(DPKG_ADMINDIR="$OR/admin" dpkg-divert --list "$OR/root/etc/os-release" | grep -c 'os-release\.debootstrap')"
+  check osrelease-real-tool-link-target "../usr/lib/os-release" "$(readlink "$OR/root/etc/os-release")"
+  check osrelease-real-tool-reads-as-ours "personal-os" "$(sed -n 's/^ID=//p' "$OR/root/etc/os-release")"
+fi
+# the postinst: asks quietly, in the branch of the real system, after the files are in place, and changes only the one file
+check_has osrelease-postinst-calls-it-quietly "$(cat "$UPD/postinst")" 'osrelease_now >/dev/null 2>&1 \|\| true'
+check osrelease-postinst-calls-it-inside-the-real-system-branch 1 "$(awk '/if \[ -z "\$ROOT" \]; then/ {inside=1} inside && /osrelease_now >/ {n++} /^    fi ;;/ {inside=0} END {print n+0}' "$UPD/postinst")"
+check osrelease-postinst-asks-after-the-files-are-in-place 1 "$(awk '/package-overrides" install/ {put=NR} /osrelease_now >/ {ask=NR} END {print (put && ask > put) ? 1 : 0}' "$UPD/postinst")"
+check osrelease-function-removes-only-the-one-file "rm -f \"\$_os_etc\" || return 0" "$(grep -n 'rm ' "$T/osrelease-fn.sh" | sed 's/^[0-9]*: *//')"
+check osrelease-function-asks-the-tool-about-the-one-file-only 2 "$(grep -c 'dpkg-divert' "$T/osrelease-fn.sh" | tr -d ' ')"
+check osrelease-postinst-syntax-ok "" "$(sh -n "$UPD/postinst" 2>&1)"
 # the rule itself: one rule, for the small device of the virtual PC; the one for the system stays as it comes
 RULE="$UPD/../config/includes.chroot/etc/udev/rules.d/61-personal-os-virtual-pc.rules"
 check udev-rule-is-in-the-tree yes "$([ -f "$RULE" ] && echo yes || echo no)"
