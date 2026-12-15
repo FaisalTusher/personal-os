@@ -913,8 +913,26 @@ missing_names() {
     | uniq | head -n 3 | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g'
 }
 
+# rustdesk_closed SECONDS: RustDesk's PC build does not work here (its background service needs parts of the other system that
+# are not there): its window closes after a second or two, and the run ends with the code 0 or with a failure code. Its makers'
+# version for this system is a layer in Settings, Apps; a person who opened the PC build is told so when it closed within the
+# first seconds, on the terminal or, where there is none, in a small window. Any other program that ended well is left alone.
+rustdesk_closed() {
+  case $(printf '%s' "${ABS##*/}" | tr 'A-Z' 'a-z') in rustdesk*) ;; *) return 0 ;; esac
+  if [ "$1" -lt 0 ]; then set -- 0; fi
+  [ "$1" -le "${PERSONAL_OS_QUICK_STOP_SECONDS:-20}" ] || return 0
+  _rc_text="${ABS##*/} closed after $1 second(s). If you did not close it yourself, this build of RustDesk cannot work here: its background service needs parts of the other system that are not here. RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"."
+  say "$_rc_text"
+  if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
+    personal-os-settings ask --title "RustDesk closed" --text "$_rc_text" --ok OK --cancel "" >/dev/null 2>&1 || true
+  fi
+}
+
 quick_stop() {
-  [ "$1" -ne 0 ] || return 0
+  if [ "$1" -eq 0 ]; then
+    rustdesk_closed "$2"
+    return 0
+  fi
   if [ "$1" -gt 128 ] && [ "$1" -le 159 ]; then return 0; fi
   # the clock can have been set during the run (see up_seconds), and a duration below nothing is nonsense
   if [ "$2" -lt 0 ]; then set -- "$1" 0; fi
@@ -952,6 +970,10 @@ quick_stop() {
   if [ "$_qs_usb" -eq 1 ]; then
     _qs_text="$_qs_text To put a disk image on a USB stick, use \"Make a USB stick\" from the menu: it is made for this computer."
   fi
+  # RustDesk's PC build: its makers' version for this system is a layer in Settings, Apps (see rustdesk_closed)
+  case $(printf '%s' "$_qs_name" | tr 'A-Z' 'a-z') in
+    rustdesk*) _qs_text="$_qs_text RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"." ;;
+  esac
   if [ -n "$_qs_detail" ]; then
     _qs_text="$_qs_text What the system said: $_qs_detail"
   fi

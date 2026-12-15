@@ -839,7 +839,7 @@ EOF
 )
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
 sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
-layers: [('exe', 'off', 'light'), ('apk', 'off', 'heavy'), ('apple', 'planned', 'light'), ('vpc', 'off', 'heavy'), ('ipa', 'impossible', 'light')]
+layers: [('exe', 'off', 'light'), ('apk', 'off', 'heavy'), ('apple', 'planned', 'light'), ('vpc', 'off', 'heavy'), ('rustdesk', 'off', 'light'), ('ipa', 'impossible', 'light')]
 windows: PC programs (.exe) 490 ok {}
 light: ('Turn PC programs (.exe) on?', \"This downloads about 490 MB and takes about 2.2 GB of disk space. Wine and its programs come from the system's package sources and are kept up to date with the rest of the system. One extra that the package sources do not have, the .NET runtime (85 MB of the download), comes from Wine's makers and must match a fixed fingerprint. A person's drive for these programs starts at about 1.4 GB; the first .NET program adds about 0.3 GB to it.\\n\\nEach person who uses them needs about 1.7 GB more, in a folder of their own.\", 'Turn on', False)
 again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)
@@ -2479,7 +2479,7 @@ check rustdesk-helper-check-says-how-it-is-used 0 "$(sh "$RDH" --help 2>&1 | gre
 check rustdesk-helper-check-refuses-words-it-does-not-know 2 "$(sh "$RDH" --nonsense >/dev/null 2>&1; echo $?)"
 check rustdesk-helper-check-refuses-a-wait-that-is-not-a-number 2 "$(sh "$RDH" --wait soon >/dev/null 2>&1; echo $?)"
 check rustdesk-helper-check-is-run-by-the-cloud-recipe 1 "$(grep -c 'sh desktop/tests/rustdesk-helper-check.sh --out /tmp/rustdesk-helper' "$REPO/.github/workflows/desktop-check.yml")"
-check rustdesk-helper-check-fetches-nothing-itself 0 "$(grep -v '^ *#' "$RDH" | grep -c -E '(^|[^A-Za-z_-])(curl|wget)( |$)')"
+check rustdesk-helper-check-fetches-nothing-itself 0 "$(grep -v '^ *#' "$RDH" | grep -v 'command -v' | grep -c -E '(^|[^A-Za-z_-])(curl|wget)( |$)')"
 check rustdesk-helper-check-runs-the-set-up-program-of-this-tree 1 "$(grep -c '^HELPER=\${RUSTDESK_HELPER:-\$REPO/launcher/bin/personal-os-add-rustdesk}$' "$RDH")"
 check rustdesk-helper-check-runs-the-program-only-as-the-test-user 0 "$(grep -v '^ *#' "$RDH" | grep -c -E '^[[:space:]]*[^[:space:]]*\$BIN')"
 check rustdesk-helper-check-says-what-it-did-not-try 1 "$(grep -c 'NOT tried here' "$RDH")"

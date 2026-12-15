@@ -441,6 +441,36 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  rustdesk-session:
+    name: RustDesk - on the desktop's own window manager
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the project files
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Put RustDesk in with the set-up program, then open it on the window manager three ways
+        run: |
+          mkdir -p out
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            sh -ec '
+              sh desktop/tests/rustdesk-session-check.sh --out /tmp/rustdesk-session
+            ' 2>&1 | tee out/rustdesk-session.txt
+
+      - name: Keep what was found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustdesk-session
+          path: out/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
   uninstall:
     name: Taking a PC program away
     runs-on: ubuntu-24.04

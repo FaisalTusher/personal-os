@@ -535,6 +535,32 @@ out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/Et
 case $out in *"use \"Make a USB stick\" from the menu"*) check quick-stop-usb-tool-name-in-any-case ok ok ;; *) check quick-stop-usb-tool-name-in-any-case "the hint" "$out" ;; esac
 out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
 case $out in *"Make a USB stick"*) check quick-stop-other-programs-get-no-usb-hint "no hint" "$out" ;; *) check quick-stop-other-programs-get-no-usb-hint ok ok ;; esac
+# RustDesk's PC build cannot work here (its background service needs parts of the other system); its makers' version for this system
+# is a layer in Settings, Apps, and the window says so, with a failure code and also with the code 0 (its window just closes)
+cp "$T/app.exe" "$T/rustdesk-1.4.1-x86_64.exe"
+cp "$T/app.exe" "$T/RustDesk.exe"
+out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rustdesk-1.4.1-x86_64.exe" 2>&1); rc=$?
+check quick-stop-rustdesk-code-is-passed-on 5 "$rc"
+case $out in *"rustdesk-1.4.1-x86_64.exe ended after "*"with the code 5."*"RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"."*) check quick-stop-rustdesk-points-to-the-layer ok ok ;; *) check quick-stop-rustdesk-points-to-the-layer "the hint" "$out" ;; esac
+case $out in *indows*|*Wine*) check quick-stop-rustdesk-names-no-other-system "no name" "$out" ;; *) check quick-stop-rustdesk-names-no-other-system ok ok ;; esac
+out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" 2>&1)
+case $out in *"turn on \"RustDesk (remote desktop)\""*) check quick-stop-rustdesk-name-in-any-case ok ok ;; *) check quick-stop-rustdesk-name-in-any-case "the hint" "$out" ;; esac
+case $out in *"Make a USB stick"*) check quick-stop-rustdesk-gets-no-usb-hint "no hint" "$out" ;; *) check quick-stop-rustdesk-gets-no-usb-hint ok ok ;; esac
+out=$(FAKE_WINE_EXIT=5 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1)
+case $out in *"RustDesk"*) check quick-stop-other-programs-get-no-rustdesk-hint "no hint" "$out" ;; *) check quick-stop-other-programs-get-no-rustdesk-hint ok ok ;; esac
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/wine"
+out=$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rustdesk-1.4.1-x86_64.exe" 2>&1); rc=$?
+check quick-stop-rustdesk-closed-code-is-passed-on 0 "$rc"
+case $out in *"rustdesk-1.4.1-x86_64.exe closed after "*" second(s)."*"turn on \"RustDesk (remote desktop)\"."*) check quick-stop-rustdesk-closed-points-to-the-layer ok ok ;; *) check quick-stop-rustdesk-closed-points-to-the-layer "the hint" "$out" ;; esac
+case $out in *indows*|*Wine*) check quick-stop-rustdesk-closed-names-no-other-system "no name" "$out" ;; *) check quick-stop-rustdesk-closed-names-no-other-system ok ok ;; esac
+out=$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" 2>&1)
+case $out in *"RustDesk.exe closed after "*) check quick-stop-rustdesk-closed-name-in-any-case ok ok ;; *) check quick-stop-rustdesk-closed-name-in-any-case "the hint" "$out" ;; esac
+out=$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
+check quick-stop-other-programs-closed-well-say-nothing "0|" "$rc|$out"
+printf '#!/bin/sh\nsleep 2\nexit 0\n' > "$FAKE/wine"
+out=$(PERSONAL_OS_QUICK_STOP_SECONDS=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" 2>&1)
+check quick-stop-rustdesk-long-run-says-nothing "" "$out"
+printf '#!/bin/sh\nexit 5\n' > "$FAKE/wine"
 # in a window: the first button opens the stick maker (through personal-os-run), the other only closes. The stand-ins live in
 # a folder of their own: personal-os-run is also what open-app starts programs with, so the stand-in passes those on
 FW=$T/fake-window-usb
@@ -562,6 +588,22 @@ case $(cat "$T/window.log" 2>/dev/null) in
   "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||--extra|Find out why|") check quick-stop-other-programs-keep-their-window ok ok ;;
   *) check quick-stop-other-programs-keep-their-window "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;;
 esac
+# RustDesk's PC build that closed with the code 0: a small window says so (one button), where there is a screen and no terminal;
+# another program that ended well opens no window
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/wine"
+rm -f "$T/window.log" "$T/run.log"
+FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+sleep 1
+case $(cat "$T/window.log" 2>/dev/null) in
+  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*"turn on \"RustDesk (remote desktop)\"."*"|--ok|OK|--cancel||") check quick-stop-rustdesk-closed-window ok ok ;;
+  *) check quick-stop-rustdesk-closed-window "a window with the hint" "$(cat "$T/window.log" 2>/dev/null)" ;;
+esac
+rm -f "$T/window.log" "$T/run.log"
+FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+sleep 0.5
+check quick-stop-other-programs-closed-well-open-no-window no "$([ -e "$T/window.log" ] && echo yes || echo no)"
+printf '#!/bin/sh\nexit 5\n' > "$FAKE/wine"
+rm -f "$T/window.log" "$T/run.log"
 # the third button of that window, "Find out why" (the answer 4), opens the page of Settings that checks PC programs, with the check
 # started; the other answers open nothing
 rm -f "$T/window.log" "$T/run.log"

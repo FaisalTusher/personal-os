@@ -8,9 +8,10 @@
 # the package needs besides itself comes from the system's package archive. The package starts a background
 # service of RustDesk's own; the layer's text says so, and turning the layer off stops it.
 # In a test machine in the cloud (15 December 2026) version 1.5.5 opened its window, showed an ID number and
-# found no library missing. Not tried: the desktop of Personal OS itself, being controlled from another
-# computer (that needs the desktop's screen to be shared through a service the image does not have yet), a
-# real connection between two computers.
+# found no library missing; the set-up program itself (set up, set up again, stopped, removed, set up once more)
+# was run there on a bare system as well (run 49565285084). Not tried: the desktop of Personal OS itself, being
+# controlled from another computer (that needs the desktop's screen to be shared through a service the image
+# does not have yet), a real connection between two computers.
 ORDER="50"
 TITLE="RustDesk (remote desktop)"
 SUMMARY="Shows another computer's screen on this one and lets you work on it, and the other way round (the program RustDesk). The PC-program (.exe) build of RustDesk does not work here, so this is the version its makers publish for this system."
@@ -21,11 +22,13 @@ COMES_FROM="RustDesk comes from its makers' release page, not from the system's 
 PACKAGES=""
 PROBE="rustdesk"
 WEIGHT="light"
-# Not measured yet on the installed system: these are upper estimates from the cloud test (a bare system with
-# 104 packages added, where the installed system already has most of the libraries). The cloud job "rustdesk"
-# of the Desktop check prints the real figures; replace these when they are known.
+# Measured in the cloud on 15 December 2026 (run 49565285084), in a bare system, where all 167 packages were
+# added: 86 MB fetched (8 MB tools to fetch with, 52.6 MB libraries, 25.7 MB RustDesk's own file), 332 MB more
+# disk in use afterwards, and 284 MB of memory for the processes of RustDesk with its window open. The installed
+# system has most of the libraries already, so it needs less; the figures here are those of the bare system,
+# rounded up a little so that nobody is told too little. The memory figure leaves some room for a connection.
 RAM_NEED_MB="350"
 RAM_FLOOR_MB="0"
-DOWNLOAD_MB="130"
-DISK_MB="450"
+DOWNLOAD_MB="90"
+DISK_MB="340"
 PER_USER_MB="0"
