@@ -72,9 +72,12 @@ fresh() { # start over: an empty system with the layers Personal OS comes with
 #!/bin/sh
 echo "apt-get \$*" >> "$T/calls"
 case " \$* " in
-  *" update "*)   [ ! -e "$T/fail/update" ] || exit 100 ;;
+  *" update "*)
+    [ ! -e "$T/fail/update" ] || exit 100
+    if [ -e "$T/fail/update-once" ]; then rm -f "$T/fail/update-once"; exit 100; fi ;;
   *" install "*)
     [ ! -e "$T/fail/install" ] || exit 100
+    if [ -e "$T/fail/install-once" ]; then rm -f "$T/fail/install-once"; exit 100; fi
     # what the real packages bring: the layer's program
     case " \$* " in
       *" wine "*)       printf '#!/bin/sh\nexit 0\n' > "$T/bin/wine"; chmod +x "$T/bin/wine" ;;
@@ -130,6 +133,7 @@ esac
 exit 0
 EOF
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/dpkg-query"
+  printf '#!/bin/sh\necho "sleep $*" >> "%s/calls"\nexit 0\n' "$T" > "$T/bin/sleep"
   printf '#!/bin/sh\necho "pkill $*" >> "%s/calls"\nexit 0\n' "$T" > "$T/bin/pkill"
   # plenty of room on the disk unless a test says otherwise
   printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/sda2 30000000 2000000 $(cat "%s/freekb" 2>/dev/null || echo 28000000) 7%% /"\n' "$T" > "$T/bin/df"
@@ -240,13 +244,32 @@ check on-no-answer-is-no 7 "$RC"
 # things that go wrong
 fresh; : > "$T/fail/update"; run on exe -y
 check on-update-fails 5 "$RC"
-check on-update-fails-undoes-arch "dpkg --add-architecture i386;apt-get update;dpkg --remove-architecture i386;apt-get update" "$(calls)"
+check on-update-fails-undoes-arch "dpkg --add-architecture i386;apt-get update;sleep 15;apt-get update;dpkg --remove-architecture i386;apt-get update" "$(calls)"
+check_has on-update-fails-says-it-tried-again "$OUT" '^STEP: That did not finish; trying once more in a moment$'
 check on-update-fails-state "none|" "$(state_of exe)|$(cat "$T/foreign")"
 check_has on-update-fails-says "$OUT" 'could not read the package lists'
 fresh; : > "$T/fail/install"; run on exe -y
 check on-install-fails 5 "$RC"
 check on-install-fails-state none "$(state_of exe)"
 check_has on-install-fails-undoes-arch "$(calls)" 'dpkg --remove-architecture i386'
+check on-install-fails-was-tried-twice "2 1" "$(grep -c '^apt-get install ' "$T/calls") $(grep -c '^sleep 15$' "$T/calls")"
+check_has on-install-fails-says "$OUT" 'the installation did not finish. Try again later'
+# a step that breaks off once (one download whose connection was reset, the package system held by another program for a
+# moment) is tried a second time after a pause, and the layer is turned on
+fresh; : > "$T/fail/install-once"; run on exe -y
+check on-install-breaks-off-once "0 on" "$RC $(state_of exe)"
+check on-install-breaks-off-once-is-tried-again "2 1" "$(grep -c '^apt-get install -y --no-install-recommends wine ' "$T/calls") $(grep -c '^sleep 15$' "$T/calls")"
+check_has on-install-breaks-off-once-says-so "$OUT" '^STEP: That did not finish; trying once more in a moment$'
+check_lacks on-install-breaks-off-once-undoes-nothing "$(calls)" 'dpkg --remove-architecture'
+check_lacks on-install-breaks-off-once-no-failure-words "$OUT" 'did not finish. Try again later'
+fresh; : > "$T/fail/update-once"; run on exe -y
+check on-update-breaks-off-once "0 on" "$RC $(state_of exe)"
+check on-update-breaks-off-once-is-tried-again "dpkg --add-architecture i386;apt-get update;sleep 15;apt-get update" "$(calls | cut -d ';' -f 1-4)"
+check_lacks on-update-breaks-off-once-undoes-nothing "$(calls)" 'dpkg --remove-architecture'
+# nothing waits and nothing is tried twice when all goes well
+fresh; run on exe -y
+check on-all-well-no-pause "0 0" "$(grep -c '^sleep' "$T/calls") $(printf '%s\n' "$OUT" | grep -c 'trying once more')"
+check on-all-well-one-update-one-install "1 1" "$(grep -c '^apt-get update$' "$T/calls") $(grep -c '^apt-get install ' "$T/calls")"
 fresh; echo 1500000 > "$T/freekb"; run on exe -y
 check on-disk-full 5 "$RC"
 check_has on-disk-full-says "$OUT" 'not enough free space: about 3990 MB is needed on the system drive and 1464 MB is free'

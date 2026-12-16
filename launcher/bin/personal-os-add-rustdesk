@@ -144,6 +144,18 @@ fetch() {
 
 apt_run() { DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
 
+# twice COMMAND...: the command and, when it did not end well, once more after a pause. One download that broke off (a
+# connection that was reset, a server that did not answer for a moment), or another program that held the package system for
+# that moment, must not undo the set-up: what apt fetched the first time is kept, so the second go fetches only the rest. The
+# file of RustDesk is checked after the fetch as before, whichever go brought it.
+RETRY_PAUSE=15
+twice() {
+  "$@" && return 0
+  step "That did not finish; trying once more in a moment"
+  sleep "$RETRY_PAUSE"
+  "$@"
+}
+
 pkg_installed() {
   [ "$(dpkg-query -W -f='${db:Status-Status}' "${1:-$PKG}" 2>/dev/null)" = installed ]
 }
@@ -305,22 +317,22 @@ do_install() {
   confirm || die 7 "stopped; nothing was changed"
 
   step "Reading the package lists"
-  apt_run update || die 5 "could not read the system's package lists (is the network up?); nothing was changed"
+  twice apt_run update || die 5 "could not read the system's package lists (is the network up?); nothing was changed"
   if [ -n "$HELPERS" ]; then
     step "Installing what is needed to fetch the file"
     # shellcheck disable=SC2086  # HELPERS is a list of plain package names
-    apt_run install -y --no-install-recommends $HELPERS || die 5 "could not install$HELPERS; nothing else was changed"
+    twice apt_run install -y --no-install-recommends $HELPERS || die 5 "could not install$HELPERS; nothing else was changed"
   fi
 
   step "Fetching RustDesk (about 26 MB)"
-  fetch "$PINNED_URL" "$WORK/$PINNED_FILE" ||
+  twice fetch "$PINNED_URL" "$WORK/$PINNED_FILE" ||
     die 5 "could not download $PINNED_URL (is the network up?); nothing was changed"
   chmod 644 "$WORK/$PINNED_FILE" || die 5 "cannot prepare the downloaded file"
   step "Checking the file"
   verify_file "$WORK/$PINNED_FILE"
 
   step "Installing RustDesk"
-  apt_run install -y --no-install-recommends "$WORK/$PINNED_FILE" || fail_install "the install of RustDesk failed"
+  twice apt_run install -y --no-install-recommends "$WORK/$PINNED_FILE" || fail_install "the install of RustDesk failed"
   if ! pkg_installed || [ "$(installed_version)" != "$PINNED_VERSION" ]; then
     fail_install "RustDesk did not end up installed in the version that was expected"
   fi

@@ -78,6 +78,9 @@ echo "apt-get $*" >> "$FAKE_LOG"
 case $1 in
   update)
     if [ "${FAKE_FAIL_UPDATE:-0}" = 1 ]; then echo "E: Failed to fetch (made up)" >&2; exit 100; fi
+    if [ "${FAKE_FAIL_UPDATE:-0}" = once ] && [ ! -e "$FAKE_STATE/once-update" ]; then
+      : > "$FAKE_STATE/once-update"; echo "E: Connection reset by peer (made up)" >&2; exit 100
+    fi
     exit 0 ;;
   install)
     deb=
@@ -91,6 +94,9 @@ case $1 in
         echo "E: Sub-process /usr/bin/dpkg returned an error code (made up)" >&2
         exit 100
       fi
+      if [ "${FAKE_FAIL_INSTALL:-0}" = once ] && [ ! -e "$FAKE_STATE/once-install" ]; then
+        : > "$FAKE_STATE/once-install"; echo "E: Failed to fetch a library: Connection reset by peer (made up)" >&2; exit 100
+      fi
       printf '%s' "${FAKE_INSTALL_VERSION:-1.5.5}" > "$FAKE_STATE/version-rustdesk"
       printf 'installed' > "$FAKE_STATE/status-rustdesk"
       if [ "${FAKE_NO_PROGRAM:-0}" != 1 ]; then
@@ -103,6 +109,9 @@ case $1 in
       exit 0
     fi
     if [ "${FAKE_FAIL_HELPERS:-0}" = 1 ]; then echo "E: Unable to locate package (made up)" >&2; exit 100; fi
+    if [ "${FAKE_FAIL_HELPERS:-0}" = once ] && [ ! -e "$FAKE_STATE/once-helpers" ]; then
+      : > "$FAKE_STATE/once-helpers"; echo "E: Connection reset by peer (made up)" >&2; exit 100
+    fi
     for p in "$@"; do
       case $p in
         wget) ln -sf "$FAKE_STAND/wget" "$FAKE_HELPERS/wget" ;;
@@ -184,6 +193,12 @@ echo "pkill $*" >> "$FAKE_SVCLOG"
 exit 0
 EOF
 
+cat > "$T/bin/sleep" <<'EOF'
+#!/bin/sh
+echo "sleep $*" >> "$FAKE_LOG"
+exit 0
+EOF
+
 cat > "$T/stand/rustdesk" <<'EOF'
 #!/bin/sh
 exit 0
@@ -193,6 +208,7 @@ cat > "$T/stand/wget" <<'EOF'
 #!/bin/sh
 echo "wget $*" >> "$FAKE_NETLOG"
 [ "${FAKE_NET_FAIL:-0}" = 1 ] && exit 4
+if [ "${FAKE_NET_FAIL:-0}" = once ] && [ ! -e "$FAKE_STATE/once-net" ]; then : > "$FAKE_STATE/once-net"; exit 4; fi
 for a in "$@"; do
   case $a in --output-document=*) out=${a#--output-document=} ;; esac
 done
@@ -203,6 +219,7 @@ cat > "$T/stand/curl" <<'EOF'
 #!/bin/sh
 echo "curl $*" >> "$FAKE_NETLOG"
 [ "${FAKE_NET_FAIL:-0}" = 1 ] && exit 22
+if [ "${FAKE_NET_FAIL:-0}" = once ] && [ ! -e "$FAKE_STATE/once-net" ]; then : > "$FAKE_STATE/once-net"; exit 22; fi
 out=
 prev=
 for a in "$@"; do
@@ -474,6 +491,52 @@ check download-fails-exit 5 "$rc"
 check_has download-fails-says "$out" 'could not download https://github\.com/.*nothing was changed'
 check download-fails-installs-nothing "no|0" "$(has_log 'install -y --no-install-recommends /')|$(nfiles)"
 check download-fails-leaves-no-work-folder 0 "$(work_left)"
+# each step that reaches out is tried twice before the program gives up, with a pause in between; nothing waits when all is well
+count_log() { grep -c -- "$1" "$FAKE_LOG"; }
+reset; FAKE_FAIL_UPDATE=1; export FAKE_FAIL_UPDATE
+out=$(add --yes </dev/null 2>&1); rc=$?
+check update-fails-was-tried-twice "5|2|1" "$rc|$(count_log '^apt-get update$')|$(count_log '^sleep 15$')"
+check_has update-fails-says-it-tried-again "$out" '^STEP: That did not finish; trying once more in a moment$'
+reset; FAKE_NET_FAIL=1; export FAKE_NET_FAIL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check download-fails-was-tried-twice "5|2|1" "$rc|$(grep -c "$REAL_URL" "$FAKE_NETLOG")|$(count_log '^sleep 15$')"
+reset; FAKE_FAIL_INSTALL=1; export FAKE_FAIL_INSTALL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check install-fails-was-tried-twice "5|2|1" "$rc|$(count_log '^apt-get install -y --no-install-recommends /')|$(count_log '^sleep 15$')"
+reset; FAKE_FAIL_HELPERS=1; export FAKE_FAIL_HELPERS
+rm -f "$FAKE_HELPERS/wget"
+out=$(add --yes </dev/null 2>&1); rc=$?
+check fetcher-install-fails-was-tried-twice "5|2|1" "$rc|$(count_log '^apt-get install -y --no-install-recommends wget$')|$(count_log '^sleep 15$')"
+# a step that breaks off once (a connection that was reset) is tried again, and RustDesk is set up
+reset; FAKE_FAIL_UPDATE=once; export FAKE_FAIL_UPDATE
+out=$(add --yes </dev/null 2>&1); rc=$?
+check update-breaks-off-once "0|installed|1.5.5" "$rc|$(cat "$FAKE_STATE/status-rustdesk" 2>/dev/null)|$(cat "$FAKE_STATE/version-rustdesk" 2>/dev/null)"
+check update-breaks-off-once-is-tried-again "2|1" "$(count_log '^apt-get update$')|$(count_log '^sleep 15$')"
+check_has update-breaks-off-once-says-so "$out" '^STEP: That did not finish; trying once more in a moment$'
+check_has update-breaks-off-once-ends-well "$out" '^STEP: done$'
+reset; FAKE_NET_FAIL=once; export FAKE_NET_FAIL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check download-breaks-off-once "0|installed|1.5.5" "$rc|$(cat "$FAKE_STATE/status-rustdesk" 2>/dev/null)|$(cat "$FAKE_STATE/version-rustdesk" 2>/dev/null)"
+check download-breaks-off-once-is-tried-again "2|1" "$(grep -c "$REAL_URL" "$FAKE_NETLOG")|$(count_log '^sleep 15$')"
+check download-breaks-off-once-leaves-no-work-folder 0 "$(work_left)"
+reset; FAKE_FAIL_INSTALL=once; export FAKE_FAIL_INSTALL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check install-breaks-off-once "0|installed|1.5.5" "$rc|$(cat "$FAKE_STATE/status-rustdesk" 2>/dev/null)|$(cat "$FAKE_STATE/version-rustdesk" 2>/dev/null)"
+check install-breaks-off-once-is-tried-again "2|1|no" "$(count_log '^apt-get install -y --no-install-recommends /')|$(count_log '^sleep 15$')|$(has_log 'apt-get purge')"
+check install-breaks-off-once-fetches-the-file-once 1 "$(grep -c "$REAL_URL" "$FAKE_NETLOG")"
+reset; FAKE_FAIL_HELPERS=once; export FAKE_FAIL_HELPERS
+rm -f "$FAKE_HELPERS/wget"
+out=$(add --yes </dev/null 2>&1); rc=$?
+check fetcher-install-breaks-off-once "0|installed" "$rc|$(cat "$FAKE_STATE/status-rustdesk" 2>/dev/null)"
+check fetcher-install-breaks-off-once-is-tried-again "2|1" "$(count_log '^apt-get install -y --no-install-recommends wget$')|$(count_log '^sleep 15$')"
+# a file that is not the expected one is not fetched a second time: the check of the file is no step that "breaks off"
+reset; FAKE_PKGFILE=$T/same-size.deb; export FAKE_PKGFILE
+out=$(add --yes </dev/null 2>&1); rc=$?
+check wrong-fingerprint-is-not-fetched-again "4|1|0" "$rc|$(grep -c "$REAL_URL" "$FAKE_NETLOG")|$(count_log '^sleep')"
+reset
+out=$(add --yes </dev/null 2>&1); rc=$?
+check all-well-no-pause "0|0|0" "$rc|$(count_log '^sleep')|$(printf '%s\n' "$out" | grep -c 'trying once more')"
+check all-well-each-step-once "1|1|1" "$(count_log '^apt-get update$')|$(count_log '^apt-get install -y --no-install-recommends /')|$(grep -c "$REAL_URL" "$FAKE_NETLOG")"
 # the wrong size
 for pair in short:short empty:empty; do
   what=${pair%%:*}
