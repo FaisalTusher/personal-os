@@ -751,7 +751,7 @@ mkdir -p "$T/hostbin"
 for _d in /usr/bin /bin; do
   for _f in "$_d"/*; do
     case ${_f##*/} in
-      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64) ;;
+      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|rustdesk) ;;
       *) [ -e "$T/hostbin/${_f##*/}" ] || ln -s "$_f" "$T/hostbin/${_f##*/}" ;;
     esac
   done
@@ -1073,7 +1073,7 @@ if [ -n "$GUIPY" ] && command -v xvfb-run >/dev/null 2>&1; then
   for _d in /usr/bin /bin; do
     for _f in "$_d"/*; do
       case ${_f##*/} in
-        wine|wine64|wine32|waydroid|darling|qemu-system-x86_64) ;;
+        wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|rustdesk) ;;
         *) [ -e "$G/hostbin/${_f##*/}" ] || ln -s "$_f" "$G/hostbin/${_f##*/}" ;;
       esac
     done

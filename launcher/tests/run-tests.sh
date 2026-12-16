@@ -588,20 +588,166 @@ case $(cat "$T/window.log" 2>/dev/null) in
   "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||--extra|Find out why|") check quick-stop-other-programs-keep-their-window ok ok ;;
   *) check quick-stop-other-programs-keep-their-window "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;;
 esac
-# RustDesk's PC build that closed with the code 0: a small window says so (one button), where there is a screen and no terminal;
+# RustDesk's PC build that closed with the code 0: a small window says so, where there is a screen and no terminal (the question
+# that comes before the start is answered with "Run this file anyway", the answer 4; it has checks of its own below);
 # another program that ended well opens no window
 printf '#!/bin/sh\nexit 0\n' > "$FAKE/wine"
 rm -f "$T/window.log" "$T/run.log"
-FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+FAKE_ASK_ANSWER=4 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
 sleep 1
 case $(cat "$T/window.log" 2>/dev/null) in
-  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*"turn on \"RustDesk (remote desktop)\"."*"|--ok|OK|--cancel||") check quick-stop-rustdesk-closed-window ok ok ;;
+  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*"turn on \"RustDesk (remote desktop)\".|--ok|Open Settings|--cancel|Close|") check quick-stop-rustdesk-closed-window ok ok ;;
   *) check quick-stop-rustdesk-closed-window "a window with the hint" "$(cat "$T/window.log" 2>/dev/null)" ;;
 esac
 rm -f "$T/window.log" "$T/run.log"
 FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
 sleep 0.5
 check quick-stop-other-programs-closed-well-open-no-window no "$([ -e "$T/window.log" ] && echo yes || echo no)"
+
+# ---- RustDesk's PC build, opened from the desktop: asked before anything is started ---------------------------------------
+# A stand-in for the question window that keeps every call (one line each) and answers the question that comes first and the
+# windows that come later as it is told (FAKE_FIRST_ANSWER, FAKE_LATER_ANSWER; 0 the first button, 4 the one in the middle,
+# 1 the window was closed). The stand-in for Wine writes down that it was started.
+FR=$T/fake-window-rustdesk
+mkdir -p "$FR"
+cat > "$FR/personal-os-settings" <<EOT
+#!/bin/sh
+{ printf '%s|' "\$@"; echo; } >> "$T/rd-window.log"
+case \$1:\$3 in
+  ask:"RustDesk has a version for this system"|ask:"RustDesk is on this computer") exit "\${FAKE_FIRST_ANSWER:-1}" ;;
+  ask:*) exit "\${FAKE_LATER_ANSWER:-1}" ;;
+esac
+exit 0
+EOT
+cp "$FW/personal-os-run" "$FR/personal-os-run"
+chmod +x "$FR/personal-os-settings" "$FR/personal-os-run"
+# RustDesk's version for this system, when it is "here": a stand-in that writes down that it was opened
+FN=$T/fake-rustdesk-here
+mkdir -p "$FN"
+printf '#!/bin/sh\necho "the version for this system" >> "%s/native.log"\n' "$T" > "$FN/rustdesk"
+chmod +x "$FN/rustdesk"
+printf '#!/bin/sh\necho ran >> "%s/wine-ran.log"\nexit 0\n' "$T" > "$FAKE/wine"
+rd_clean() { rm -f "$T/rd-window.log" "$T/run.log" "$T/wine-ran.log" "$T/native.log"; }
+rd_count() { if [ -e "$T/rd-window.log" ]; then grep -c '' "$T/rd-window.log"; else echo 0; fi; }
+rd_line() { sed -n "${1}p" "$T/rd-window.log" 2>/dev/null; }
+rd_wait() { n=0; while [ "$n" -lt 40 ] && [ "$(rd_count)" -lt "$1" ]; do sleep 0.1; n=$((n + 1)); done; }
+rd_ran() { if [ -e "$T/wine-ran.log" ]; then echo yes; else echo no; fi; }
+
+# the first button, where that version is not here: Settings shows its switch, and the file is not started
+rd_clean
+FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rustdesk-1.4.1-x86_64.exe" >/dev/null 2>&1; rc=$?
+rd_wait 2
+check rustdesk-first-open-settings-ends-well 0 "$rc"
+case $(rd_line 1) in
+  "ask|--title|RustDesk has a version for this system|--text|rustdesk-1.4.1-x86_64.exe is RustDesk's build for PCs. It was tried and cannot work here: "*" Its switch is in Settings, Apps: \"RustDesk (remote desktop)\".|--ok|Open Settings|--cancel|Close|--extra|Run this file anyway|") check rustdesk-first-asks-before-the-start ok ok ;;
+  *) check rustdesk-first-asks-before-the-start "the question" "$(rd_line 1)" ;;
+esac
+case $(rd_line 1) in *indows*|*Wine*|*wine*) check rustdesk-first-names-no-other-system "no name" "$(rd_line 1)" ;; *) check rustdesk-first-names-no-other-system ok ok ;; esac
+check rustdesk-first-open-settings-shows-the-switch "apps|--want|rustdesk|" "$(rd_line 2)"
+check rustdesk-first-open-settings-asks-once 2 "$(rd_count)"
+check rustdesk-first-open-settings-starts-nothing no "$(rd_ran)"
+check rustdesk-first-open-settings-opens-no-program no "$([ -e "$T/native.log" ] && echo yes || echo no)"
+# the window was closed: nothing is started and nothing is opened
+rd_clean
+FAKE_FIRST_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1; rc=$?
+sleep 0.5
+check rustdesk-first-closed-ends-well 0 "$rc"
+check rustdesk-first-closed-asks-once 1 "$(rd_count)"
+check rustdesk-first-closed-starts-nothing no "$(rd_ran)"
+# "Run this file anyway": the file is started; it closes at once, and the window that says so has the same first button
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1; rc=$?
+rd_wait 3
+check rustdesk-first-anyway-starts-the-file yes "$(rd_ran)"
+check rustdesk-first-anyway-code-is-passed-on 0 "$rc"
+case $(rd_line 2) in
+  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*" second(s). "*"turn on \"RustDesk (remote desktop)\".|--ok|Open Settings|--cancel|Close|") check rustdesk-closed-window-has-the-button ok ok ;;
+  *) check rustdesk-closed-window-has-the-button "the window with the button" "$(rd_line 2)" ;;
+esac
+check rustdesk-closed-first-button-shows-the-switch "apps|--want|rustdesk|" "$(rd_line 3)"
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+sleep 0.5
+check rustdesk-closed-other-button-opens-nothing 2 "$(rd_count)"
+# ... and when it stops with a failure code: the usual window, with that first button in place of "Find out why"
+printf '#!/bin/sh\necho ran >> "%s/wine-ran.log"\nexit 5\n' "$T" > "$FAKE/wine"
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1; rc=$?
+rd_wait 3
+check rustdesk-stopped-code-is-passed-on 5 "$rc"
+case $(rd_line 2) in
+  "ask|--title|This program stopped|--text|RustDesk.exe ended after "*"with the code 5."*"turn on \"RustDesk (remote desktop)\"."*"|--ok|Open Settings|--cancel|Close|") check rustdesk-stopped-window-has-the-button ok ok ;;
+  *) check rustdesk-stopped-window-has-the-button "the window with the button" "$(rd_line 2)" ;;
+esac
+check rustdesk-stopped-first-button-shows-the-switch "apps|--want|rustdesk|" "$(rd_line 3)"
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+sleep 0.5
+check rustdesk-stopped-other-button-opens-nothing 2 "$(rd_count)"
+printf '#!/bin/sh\necho ran >> "%s/wine-ran.log"\nexit 0\n' "$T" > "$FAKE/wine"
+# the version for this system is here: the first button opens it (as an app of its own), and no PC program is started
+rd_clean
+FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FN:$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rustdesk-1.4.1-x86_64.exe" >/dev/null 2>&1; rc=$?
+n=0; while [ "$n" -lt 40 ] && [ ! -e "$T/native.log" ]; do sleep 0.1; n=$((n + 1)); done
+check rustdesk-first-here-ends-well 0 "$rc"
+check rustdesk-first-here-the-question "ask|--title|RustDesk is on this computer|--text|rustdesk-1.4.1-x86_64.exe is RustDesk's build for PCs, which cannot work here. RustDesk's version for this system is on this computer already. Open that one?|--ok|Open RustDesk|--cancel|Close|--extra|Run this file anyway|" "$(rd_line 1)"
+check rustdesk-first-here-opens-that-version "the version for this system" "$(cat "$T/native.log" 2>/dev/null)"
+check rustdesk-first-here-as-an-app-of-its-own 1 "$(grep -c '^rustdesk$' "$T/run.log" 2>/dev/null)"
+check rustdesk-first-here-asks-once 1 "$(rd_count)"
+check rustdesk-first-here-starts-no-pc-program no "$(rd_ran)"
+# ... the file all the same: when it has closed, the words and the button point at the version that is here
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FN:$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+n=0; while [ "$n" -lt 40 ] && [ ! -e "$T/native.log" ]; do sleep 0.1; n=$((n + 1)); done
+case $(rd_line 2) in
+  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*" RustDesk's version for this system is on this computer already: open RustDesk from the Start menu.|--ok|Open RustDesk|--cancel|Close|") check rustdesk-closed-here-window ok ok ;;
+  *) check rustdesk-closed-here-window "the window with the button" "$(rd_line 2)" ;;
+esac
+check rustdesk-closed-here-first-button-opens-that-version "the version for this system" "$(cat "$T/native.log" 2>/dev/null)"
+check rustdesk-closed-here-opens-no-settings 2 "$(rd_count)"
+# ... its layer is switched off in Settings, Apps (the program is still on the disk): the switch is shown, nothing is opened
+mkdir -p "$T/rd-off/var/lib/personal-os/modules"
+echo off > "$T/rd-off/var/lib/personal-os/modules/rustdesk"
+rd_clean
+FAKE_FIRST_ANSWER=0 PERSONAL_OS_ROOT=$T/rd-off WAYLAND_DISPLAY=wayland-test PATH=$FN:$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+rd_wait 2
+case $(rd_line 1) in
+  "ask|--title|RustDesk has a version for this system|"*"|--ok|Open Settings|--cancel|Close|--extra|Run this file anyway|") check rustdesk-first-switched-off-shows-the-switch ok ok ;;
+  *) check rustdesk-first-switched-off-shows-the-switch "the question with Open Settings" "$(rd_line 1)" ;;
+esac
+check rustdesk-first-switched-off-opens-settings "apps|--want|rustdesk|" "$(rd_line 2)"
+check rustdesk-first-switched-off-opens-no-program no "$([ -e "$T/native.log" ] && echo yes || echo no)"
+echo on > "$T/rd-off/var/lib/personal-os/modules/rustdesk"
+rd_clean
+FAKE_FIRST_ANSWER=1 PERSONAL_OS_ROOT=$T/rd-off WAYLAND_DISPLAY=wayland-test PATH=$FN:$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+check rustdesk-first-switched-on-is-here "RustDesk is on this computer" "$(rd_line 1 | cut -d '|' -f 3)"
+# the layer for .exe files is off: the question comes all the same, and "Run this file anyway" leads to the Apps page of that layer
+mkdir -p "$T/rd-exe-off/var/lib/personal-os/modules"
+echo off > "$T/rd-exe-off/var/lib/personal-os/modules/exe"
+rd_clean
+FAKE_FIRST_ANSWER=4 PERSONAL_OS_ROOT=$T/rd-exe-off WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+rd_wait 2
+check rustdesk-first-exe-layer-off-asks-first "RustDesk has a version for this system" "$(rd_line 1 | cut -d '|' -f 3)"
+check rustdesk-first-exe-layer-off-then-its-page "apps|--want|exe|--file|$T/RustDesk.exe|" "$(rd_line 2)"
+check rustdesk-first-exe-layer-off-starts-nothing no "$(rd_ran)"
+# nothing is asked: without a screen, in a dry run, for another program, and for a file of that name that is no PC program
+rd_clean
+DISPLAY='' WAYLAND_DISPLAY='' PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+check rustdesk-first-without-a-screen-asks-nothing 0 "$(rd_count)"
+check rustdesk-first-without-a-screen-starts-the-file yes "$(rd_ran)"
+rd_clean
+out=$(FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --dry-run "$T/RustDesk.exe" 2>&1)
+check rustdesk-first-dry-run-asks-nothing 0 "$(rd_count)"
+case $out in *"wine "*"RustDesk.exe"*) check rustdesk-first-dry-run-prints-the-plan ok ok ;; *) check rustdesk-first-dry-run-prints-the-plan "the plan" "$out" ;; esac
+rd_clean
+FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check rustdesk-first-other-programs-are-not-asked 0 "$(rd_count)"
+check rustdesk-first-other-programs-are-started yes "$(rd_ran)"
+cp "$T/macprog" "$T/rustdesk-for-another-system"
+rd_clean
+FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rustdesk-for-another-system" >/dev/null 2>&1
+check rustdesk-first-only-pc-programs-are-asked-about 0 "$(cat "$T/rd-window.log" 2>/dev/null | grep -c 'RustDesk has a version\|RustDesk is on this computer')"
+rd_clean
 printf '#!/bin/sh\nexit 5\n' > "$FAKE/wine"
 rm -f "$T/window.log" "$T/run.log"
 # the third button of that window, "Find out why" (the answer 4), opens the page of Settings that checks PC programs, with the check
@@ -1288,6 +1434,17 @@ EOT
   check uninstall-the-sandbox-gets-the-drive-and-the-command "--wineprefix $DRIVE -- wine uninstaller --remove 7-Zip" "$(cat "$T/sandbox.log" 2>/dev/null)"
   check uninstall-the-engine-gets-the-key "uninstaller --remove 7-Zip" "$(cat "$T/uninstall-wine.log" 2>/dev/null)"
   check uninstall-the-menu-is-made-again "update --notify" "$(sed -n 1p "$T/menu.log" 2>/dev/null)"
+  # RustDesk's PC build that was installed here is taken away like any other program, also from the desktop: the question
+  # that leads to its version for this system is for opening that build, not for this
+  cp "$T/installed.list" "$T/installed.list.kept"
+  printf '%s\n' 'RustDesk|RustDesk|1.4.1|Purslane Ltd|60000' >> "$T/installed.list"
+  rm -f "$T/rd-window.log" "$T/uninstall-wine.log"
+  FAKE_FIRST_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FR:$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall RustDesk >/dev/null 2>&1
+  check uninstall-rustdesk-ends-well 0 "$?"
+  check uninstall-rustdesk-is-not-asked-about 0 "$(cat "$T/rd-window.log" 2>/dev/null | grep -c 'RustDesk has a version\|RustDesk is on this computer')"
+  check uninstall-rustdesk-the-engine-gets-the-key "uninstaller --remove RustDesk" "$(cat "$T/uninstall-wine.log" 2>/dev/null)"
+  mv "$T/installed.list.kept" "$T/installed.list"
+  rm -f "$T/rd-window.log" "$T/uninstall-wine.log" "$T/menu.log"
   # and for real, where a program would be given the helper option: the sandbox of the uninstaller is not asked to serve others
   rm -f "$T/sandbox.log"
   PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip >/dev/null 2>&1

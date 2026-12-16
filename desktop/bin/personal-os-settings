@@ -11,8 +11,9 @@ sound (volume, microphone, screen brightness), look (every colour, typeface,
 size, corner, place and text of the desktop), updates (new versions: look, install, how they are handled, go
 back), about (this computer, and a check of its security settings).
 
-  --want LAYER    with the apps page: say that a file needs this kind of app
-  --file FILE     ... and which file it was
+  --want LAYER    with the apps page: point at this kind of app as the one to turn on (a note
+                  above the list, and its row is marked and brought into view)
+  --file FILE     ... because this file needs it (the note then says so)
   ask             no Settings window: one question in a small window, for
                   other programs. Exit status 0 for the first button, 1 else;
                   with --extra, a button of its own in the middle (exit status 4).
@@ -1334,6 +1335,28 @@ class Settings:
 
     # ---- small building blocks ----------------------------------------------
 
+    def bring_into_view(self, line):
+        """Scroll a page so that one of its rows can be seen. The page has to be laid out first, so this is done a
+        moment later (and given up after two seconds when the row never gets a place: the page was left)."""
+        tries = [0]
+
+        def move():
+            tries[0] += 1
+            scroller = line.get_ancestor(self.Gtk.ScrolledWindow)
+            if scroller is None:
+                return False
+            if not line.get_mapped() or line.get_allocated_height() <= 1:
+                return tries[0] < 40
+            inside = scroller.get_child()
+            if isinstance(inside, self.Gtk.Viewport):
+                inside = inside.get_child()
+            place = line.translate_coordinates(inside, 0, 0) if inside is not None else None
+            if place is None:
+                return False
+            scroller.get_vadjustment().clamp_page(max(0, place[1] - 16), place[1] + line.get_allocated_height() + 16)
+            return False
+        self.GLib.timeout_add(50, move)
+
     def picture(self, name, size, folder=None):
         Gtk = self.Gtk
         # the icon in the folder of the look in use, else (an icon that an update brought and the look has not
@@ -1499,13 +1522,24 @@ class Settings:
         self.clear(box)
         self.heading(box, "Apps", "Which kinds of apps this computer can run. Each kind is only on the disk, and only "
                                   "usable, while it is turned on here.")
+        # a kind of app that was asked for (--want) and is not on: a note above the list says so, and its row below is
+        # marked and brought into view. Both go away again when it has been turned on here.
         want = self.wanted.get("want")
+        wanted_off = False
+        wanted_line = None
+        self.wanted_notes = []
         if want:
-            file_name = os.path.basename(self.wanted.get("file", "")) or "that file"
             info = layer(want)
             if info and info.get("state") != "on":
-                note = self.label("To open %s, %s have to be on." % (file_name, info.get("title", want)), "notice")
+                wanted_off = True
+                if self.wanted.get("file"):
+                    words = "To open %s, %s have to be on." % (os.path.basename(self.wanted["file"]) or "that file",
+                                                               info.get("title", want))
+                else:
+                    words = "Turn on \"%s\": its switch is in the list below." % info.get("title", want)
+                note = self.label(words, "notice")
                 box.pack_start(note, False, False, 0)
+                self.wanted_notes.append(note)
         card = self.card(box)
         self.row(card, "Personal OS apps", "Programs made for Personal OS run directly. This is what the system itself is made of.",
                  self.chip("Always on"))
@@ -1529,6 +1563,11 @@ class Settings:
                 right.connect("state-set", self.on_layer_switch, entry["name"])
                 self.switches[entry["name"]] = right
             line, under = self.row(card, entry["title"], below, right)
+            if wanted_off and entry["name"] == want and entry["name"] in self.switches:
+                mark = self.label("This is the switch to turn on.", "heavy")
+                line.words.pack_start(mark, False, False, 0)
+                self.wanted_notes.append(mark)
+                wanted_line = line
             if entry["weight"] == "heavy" and entry["state"] not in ("impossible",):
                 need = size_words(info.get("ram_need_mb"))
                 if need:
@@ -1542,6 +1581,8 @@ class Settings:
         box.pack_start(self.label("From a terminal: personal-os-module list, and sudo personal-os-module on NAME or off NAME. "
                                   "What each kind is made of stands in /usr/share/personal-os/modules; a file of the same "
                                   "name in /etc/personal-os/modules replaces one of them.", "small"), False, False, 0)
+        if wanted_line is not None:
+            self.bring_into_view(wanted_line)
 
     def settle(self, switch, on):
         """Put a switch where the truth is, without that counting as a click."""
@@ -1623,7 +1664,13 @@ class Settings:
             self.busy_layer = None
             switch.set_sensitive(True)
             progress.hide()
-            self.settle(switch, layer(name).get("state") == "on")
+            on_now = layer(name).get("state") == "on"
+            self.settle(switch, on_now)
+            if on_now and self.wanted.get("want") == name:
+                # the kind of app that was asked for is on: nothing points at its switch any more
+                self.wanted["want"] = self.wanted["file"] = ""
+                for note in self.wanted_notes:
+                    note.hide()
             if status in (126, 127) and "dismissed" in text.lower():
                 return                  # the password window was closed: nothing happened, nothing to say
             if status != 0:

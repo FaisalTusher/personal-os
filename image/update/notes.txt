@@ -1,3 +1,17 @@
+- Changed: RustDesk's PC file (.exe or .msi), opened from the desktop, now
+  asks before anything is started. That file cannot work here, and RustDesk
+  has a version made for this system, so the window's first button leads to
+  it. "Open Settings" shows its switch: the Apps page of Settings opens, and
+  the row "RustDesk (remote desktop)" is brought into view and marked "This
+  is the switch to turn on". When that version is turned on, the button is
+  "Open RustDesk" and opens it. "Run this file anyway" starts the file as
+  before, and "Close" starts nothing. No button installs anything: the
+  switch still asks first and shows what it downloads.
+- Changed: the windows "RustDesk closed" and "This program stopped" for that
+  file have the same first button, in place of "OK".
+- Changed: Settings, Apps: when a program sends you there for one kind of
+  app, its row is brought into view and marked, and the note and the mark go
+  away once that kind is turned on.
 - New: RustDesk, as a switch in Settings, Apps ("RustDesk (remote desktop)").
   RustDesk shows another computer's screen on this one and lets you work on
   it. Its PC build (the .exe file) cannot work here: its window opens blank

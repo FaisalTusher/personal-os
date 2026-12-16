@@ -22,6 +22,12 @@
 # here as well: the system hands every .exe program that is started directly to
 # this program (/etc/binfmt.d/personal-os-exe.conf).
 #
+# RustDesk's build for PCs is known not to work here, while its makers' version for
+# this system does (a switch of Settings, Apps). A person who opens that build from
+# the desktop is asked first, in a window whose first button leads to the version for
+# this system: it opens it when it is here, and shows its switch when it is not (see
+# rustdesk_first).
+#
 # .exe programs are started inside personal-os-sandbox, which hides the
 # rest of your files from them (see that program for what it does and does not
 # stop). Use --share DIR to let one use a folder, or --no-sandbox to switch the
@@ -913,18 +919,95 @@ missing_names() {
     | uniq | head -n 3 | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g'
 }
 
-# rustdesk_closed SECONDS: RustDesk's PC build does not work here (its background service needs parts of the other system that
-# are not there): its window closes after a second or two, and the run ends with the code 0 or with a failure code. Its makers'
-# version for this system is a layer in Settings, Apps; a person who opened the PC build is told so when it closed within the
-# first seconds, on the terminal or, where there is none, in a small window. Any other program that ended well is left alone.
+# RustDesk's PC build does not work here (its background service needs parts of the other system that are not there): as an
+# .exe its window stays empty, as an .msi it closes after some seconds, and the run ends with the code 0 or with a failure
+# code (tried in the cloud, desktop/tests/exe-apps-check.sh, and seen on a person's computer). Its makers' version for this
+# system does work, and it is a layer of Settings, Apps ("rustdesk", set up by personal-os-add-rustdesk). So a person who opens
+# the PC build is led to that version: asked before the file is started (rustdesk_first), and told again when the file was
+# started all the same and stopped or closed within its first seconds (quick_stop, rustdesk_closed).
+
+# rustdesk_file -> true when the file that is being opened is RustDesk's PC build, by its name
+rustdesk_file() {
+  case ${ABS##*/} in [Rr][Uu][Ss][Tt][Dd][Ee][Ss][Kk]*) return 0 ;; esac
+  return 1
+}
+
+# rustdesk_here -> true when RustDesk's version for this system can be used now: it is installed, and its layer is not switched
+# off in Settings, Apps
+rustdesk_here() {
+  command -v rustdesk >/dev/null 2>&1 || return 1
+  [ "$(cat "${PERSONAL_OS_ROOT:-}/var/lib/personal-os/modules/rustdesk" 2>/dev/null)" != off ]
+}
+
+# rustdesk_words -> the sentence that leads from the PC build to the version for this system
+rustdesk_words() {
+  if rustdesk_here; then
+    printf '%s' "RustDesk's version for this system is on this computer already: open RustDesk from the Start menu."
+  else
+    printf '%s' "RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"."
+  fi
+}
+
+# rustdesk_button -> the words on the first button of the windows below
+rustdesk_button() {
+  if rustdesk_here; then printf '%s' "Open RustDesk"; else printf '%s' "Open Settings"; fi
+}
+
+# rustdesk_go: what that button does. The version for this system is opened when it is here (as an app of its own, like every
+# program that the desktop starts); when it is not, Settings shows its switch on the Apps page. Nothing is installed by this.
+rustdesk_go() {
+  if rustdesk_here; then
+    if command -v personal-os-run >/dev/null 2>&1; then
+      personal-os-run rustdesk >/dev/null 2>&1 &
+    else
+      rustdesk >/dev/null 2>&1 &
+    fi
+  else
+    personal-os-settings apps --want rustdesk >/dev/null 2>&1 &
+  fi
+}
+
+# rustdesk_window TITLE TEXT: a small window with these words, the button above and one that only closes the window
+rustdesk_window() {
+  if personal-os-settings ask --title "$1" --text "$2" --ok "$(rustdesk_button)" --cancel "Close" >/dev/null 2>&1; then
+    rustdesk_go
+  fi
+}
+
+# rustdesk_first: asked before RustDesk's PC build is started, when it was opened from the desktop (a screen, no terminal, not a
+# dry run). The first button leads to the version for this system and ends this program; "Run this file anyway" goes on with
+# the file; closing the window ends this program, and nothing was started. On a terminal nothing is asked: the words come when
+# the program has stopped. Every other program is left alone.
+rustdesk_first() {
+  rustdesk_file || return 0
+  if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then :; else return 0; fi
+  if rustdesk_here; then
+    _rf_title="RustDesk is on this computer"
+    _rf_text="${ABS##*/} is RustDesk's build for PCs, which cannot work here. RustDesk's version for this system is on this computer already. Open that one?"
+  else
+    _rf_title="RustDesk has a version for this system"
+    _rf_text="${ABS##*/} is RustDesk's build for PCs. It was tried and cannot work here: its background service needs parts of the other system that are not here. RustDesk has a version made for this system. Its switch is in Settings, Apps: \"RustDesk (remote desktop)\"."
+  fi
+  _rf_answer=0
+  personal-os-settings ask --title "$_rf_title" --text "$_rf_text" --ok "$(rustdesk_button)" --cancel "Close" --extra "Run this file anyway" >/dev/null 2>&1 || _rf_answer=$?
+  case $_rf_answer in
+    0) rustdesk_go; exit 0 ;;
+    4) return 0 ;;
+    *) exit 0 ;;
+  esac
+}
+
+# rustdesk_closed SECONDS: RustDesk's PC build that was started all the same and closed within its first seconds with the code
+# 0: the person is told where the version for this system is, on the terminal or, where there is none, in a small window whose
+# first button leads there. Any other program that ended well is left alone.
 rustdesk_closed() {
-  case $(printf '%s' "${ABS##*/}" | tr 'A-Z' 'a-z') in rustdesk*) ;; *) return 0 ;; esac
+  rustdesk_file || return 0
   if [ "$1" -lt 0 ]; then set -- 0; fi
   [ "$1" -le "${PERSONAL_OS_QUICK_STOP_SECONDS:-20}" ] || return 0
-  _rc_text="${ABS##*/} closed after $1 second(s). If you did not close it yourself, this build of RustDesk cannot work here: its background service needs parts of the other system that are not here. RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"."
+  _rc_text="${ABS##*/} closed after $1 second(s). If you did not close it yourself, this build of RustDesk cannot work here: its background service needs parts of the other system that are not here. $(rustdesk_words)"
   say "$_rc_text"
   if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
-    personal-os-settings ask --title "RustDesk closed" --text "$_rc_text" --ok OK --cancel "" >/dev/null 2>&1 || true
+    rustdesk_window "RustDesk closed" "$_rc_text"
   fi
 }
 
@@ -970,10 +1053,12 @@ quick_stop() {
   if [ "$_qs_usb" -eq 1 ]; then
     _qs_text="$_qs_text To put a disk image on a USB stick, use \"Make a USB stick\" from the menu: it is made for this computer."
   fi
-  # RustDesk's PC build: its makers' version for this system is a layer in Settings, Apps (see rustdesk_closed)
-  case $(printf '%s' "$_qs_name" | tr 'A-Z' 'a-z') in
-    rustdesk*) _qs_text="$_qs_text RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"." ;;
-  esac
+  # RustDesk's PC build: its makers' version for this system is a layer in Settings, Apps (see rustdesk_first)
+  _qs_rustdesk=0
+  if rustdesk_file; then
+    _qs_rustdesk=1
+    _qs_text="$_qs_text $(rustdesk_words)"
+  fi
   if [ -n "$_qs_detail" ]; then
     _qs_text="$_qs_text What the system said: $_qs_detail"
   fi
@@ -986,6 +1071,9 @@ quick_stop() {
           personal-os-run personal-os-usb >/dev/null 2>&1 &
         fi
       fi
+    elif [ "$_qs_rustdesk" -eq 1 ]; then
+      # the first button leads to RustDesk's version for this system
+      rustdesk_window "This program stopped" "$_qs_text"
     else
       _qs_answer=0
       personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" --extra "Find out why" >/dev/null 2>&1 || _qs_answer=$?
@@ -1507,6 +1595,12 @@ fi
 
 if ! plan "$KIND" "$ABS"; then
   stop 4 "$NOTE"
+fi
+
+# RustDesk's PC build: its makers' version for this system first (asked in a window, before anything is started and whether
+# the layer for .exe files is on or not; see rustdesk_first)
+if [ "$LAYER" = wine ] && [ "$KIND" != uninstall ]; then
+  rustdesk_first
 fi
 
 if [ -n "$REQCMD" ] && [ "$LAYER" != core ]; then

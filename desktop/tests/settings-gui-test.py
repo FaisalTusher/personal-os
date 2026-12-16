@@ -275,3 +275,119 @@ check("ask-extra-button-exit-4", 4, ask_with("Never", "Never"))
 check("ask-other-button-exit-1", 1, ask_with("Never", "Not now"))
 check("ask-without-extra-still-0", 0, ask_with("", "Yes"))
 check("ask-without-extra-still-1", 1, ask_with("", "Not now"))
+
+
+# ---- the Apps page: a kind of app that was asked for (--want) is pointed at ---------------------------------------------------
+# (the window is made low, so that the row of RustDesk, far down the list, cannot be seen without scrolling)
+def open_apps(want, file_name):
+    app.wanted["want"], app.wanted["file"] = want, file_name
+    for entry in app.menu.get_children():
+        if entry.page == "apps":
+            app.menu.select_row(entry)
+            app.on_page(None, entry)
+    pump(1.2)
+    return app.page_boxes["apps"]
+
+
+def place_of(line):
+    """-> (top of a row within its page, its height, the part of the page that is shown: from, to)"""
+    scroller = line.get_ancestor(Gtk.ScrolledWindow)
+    inside = scroller.get_child()
+    if isinstance(inside, Gtk.Viewport):
+        inside = inside.get_child()
+    top = line.translate_coordinates(inside, 0, 0)[1]
+    turn = scroller.get_vadjustment()
+    return top, line.get_allocated_height(), turn.get_value(), turn.get_value() + turn.get_page_size()
+
+
+def in_view(line):
+    top, height, start, end = place_of(line)
+    return start <= top and top + height <= end
+
+
+NOTE = 'Turn on "RustDesk (remote desktop)": its switch is in the list below.'
+MARK = "This is the switch to turn on."
+app.window.resize(940, 430)
+pump(0.5)
+page = open_apps("", "")
+check("apps-nothing-asked-for-no-note", False, any("its switch is in the list below" in w or "have to be on" in w for w in words(page)))
+check("apps-nothing-asked-for-no-mark", 0, words(page).count(MARK))
+check("apps-the-row-is-there", True, row_of(page, "RustDesk (remote desktop)") is not None)
+check("apps-low-window-the-row-is-out-of-sight", False, in_view(row_of(page, "RustDesk (remote desktop)")))
+check("apps-rustdesk-has-a-switch", True, "rustdesk" in app.switches)
+
+page = open_apps("rustdesk", "")
+check("apps-wanted-note", 1, words(page).count(NOTE))
+check("apps-wanted-note-comes-first", NOTE, words(page)[2])           # after the page's title and the line under it
+row = row_of(page, "RustDesk (remote desktop)")
+check("apps-wanted-row-is-marked", True, MARK in words(row))
+check("apps-wanted-only-that-row-is-marked", 1, words(page).count(MARK))
+check("apps-wanted-row-is-brought-into-view", True, in_view(row))
+check("apps-wanted-the-page-was-scrolled", True, place_of(row)[2] > 0)
+check("apps-wanted-switch-is-off", False, app.switches["rustdesk"].get_active())
+
+# with a file: the note says what the file needs, and the row of that kind is marked
+page = open_apps("vpc", "/home/me/Downloads/disc.iso")
+check("apps-wanted-with-a-file-note", 1, words(page).count("To open disc.iso, Another system, in a virtual PC (.iso) have to be on."))
+check("apps-wanted-with-a-file-row-is-marked", True, MARK in words(row_of(page, "Another system, in a virtual PC (.iso)")))
+check("apps-wanted-with-a-file-only-that-row", 1, words(page).count(MARK))
+check("apps-wanted-with-a-file-no-other-note", 0, words(page).count(NOTE))
+
+# a kind that has no switch (it is not ready, or not possible): the note, and no row that says "turn on"
+page = open_apps("apple", "/home/me/Downloads/Thing.app")
+check("apps-wanted-without-a-switch-note", 1, words(page).count("To open Thing.app, Apple-computer programs (.app) have to be on."))
+check("apps-wanted-without-a-switch-no-mark", 0, words(page).count(MARK))
+
+# a kind that is on already, and a name that is no kind of app: nothing is pointed at
+open(os.path.join(work, "root/var/lib/personal-os/modules/vpc"), "w").write("on\n")
+page = open_apps("vpc", "")
+check("apps-wanted-and-on-no-note", False, any("its switch is in the list below" in w or "have to be on" in w for w in words(page)))
+check("apps-wanted-and-on-no-mark", 0, words(page).count(MARK))
+page = open_apps("no-such-kind", "")
+check("apps-unknown-kind-no-note", False, any("its switch is in the list below" in w or "have to be on" in w for w in words(page)))
+check("apps-unknown-kind-no-mark", 0, words(page).count(MARK))
+
+# turning the wanted kind on, here: the question, the work (a made-up pkexec that does none of it: it writes down how it was
+# called, says two steps and makes the program of the layer "be there"), the words afterwards, and nothing points at the
+# switch any more
+made_up = os.path.join(work, "pkbin")
+os.makedirs(made_up, exist_ok=True)
+with open(os.path.join(made_up, "pkexec"), "w") as out:
+    out.write("#!/bin/sh\n"
+              "echo \"$*\" >> '%s/pkexec.log'\n"
+              "echo 'STEP: Fetching RustDesk'\n"
+              "printf '#!/bin/sh\\nexit 0\\n' > '%s/hostbin/rustdesk'\n"
+              "chmod +x '%s/hostbin/rustdesk'\n"
+              "echo 'STEP: Putting RustDesk in'\n"
+              "exit 0\n" % (work, work, work))
+os.chmod(os.path.join(made_up, "pkexec"), 0o755)
+old_path = os.environ["PATH"]
+os.environ["PATH"] = made_up + os.pathsep + old_path
+page = open_apps("rustdesk", "")
+notes = list(app.wanted_notes)
+check("apps-turn-on-two-things-point-at-the-switch", [True, True], [note.get_visible() for note in notes])
+del questions[:]
+del told[:]
+answer[0] = True                    # the question before the work is answered with its first button ("Turn on")
+app.switches["rustdesk"].set_active(True)
+end = time.time() + 15
+while time.time() < end and not told:
+    pump(0.2)
+pump(0.5)
+check("apps-turn-on-the-question", [("Turn RustDesk (remote desktop) on?", "Turn on")], [(q[0], q[2]) for q in questions])
+check("apps-turn-on-the-question-says-the-sizes", True,
+      any(q[1].startswith("This downloads about 90 MB and takes about 340 MB of disk space.") for q in questions))
+check("apps-turn-on-the-work-is-asked-for", ["%s on rustdesk --yes" % os.environ["PERSONAL_OS_MODULE"]],
+      open(os.path.join(work, "pkexec.log")).read().splitlines() if os.path.exists(os.path.join(work, "pkexec.log")) else [])
+check("apps-turn-on-says-what-comes-next", [("Turned on: RustDesk (remote desktop)", False)], [(line[0], line[2]) for line in told])
+check("apps-turn-on-says-where-rustdesk-is", True, any(line[1].startswith("Open RustDesk from the Start menu.") for line in told))
+check("apps-turn-on-switch-is-on", True, app.switches["rustdesk"].get_active())
+check("apps-turn-on-nothing-points-at-the-switch-any-more", [False, False], [note.get_visible() for note in notes])
+check("apps-turn-on-the-wish-is-used-up", ("", ""), (app.wanted["want"], app.wanted["file"]))
+page = open_apps("", "")
+check("apps-turned-on-page-has-no-note", False, any("its switch is in the list below" in w for w in words(page)))
+check("apps-turned-on-page-has-no-mark", 0, words(page).count(MARK))
+# as it was, for the tests that come after this one
+os.environ["PATH"] = old_path
+os.remove(os.path.join(work, "hostbin", "rustdesk"))
+open(os.path.join(work, "root/var/lib/personal-os/modules/vpc"), "w").write("off\n")
