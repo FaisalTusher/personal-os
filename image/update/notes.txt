@@ -1,3 +1,11 @@
+- Changed: turning a kind of app on in Settings, Apps (PC programs, a
+  virtual PC, RustDesk, phone apps) and adding Chrome no longer give up at
+  the first download that breaks off. A step that did not finish (reading
+  the package lists, fetching, installing) is tried once more after 15
+  seconds, and the line under the switch says so. What was fetched the first
+  time is kept, so the second try fetches only the rest. The files that are
+  checked before they are used (RustDesk's package, the keys of the other
+  sources) are checked exactly as before.
 - Changed: RustDesk's PC file (.exe or .msi), opened from the desktop, now
   asks before anything is started. That file cannot work here, and RustDesk
   has a version made for this system, so the window's first button leads to
