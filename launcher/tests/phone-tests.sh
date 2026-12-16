@@ -95,17 +95,26 @@ echo "apt-get $*" >> "$FAKE_LOG"
 case $1 in
   update)
     if [ "${FAKE_FAIL_UPDATE:-0}" = 1 ]; then echo "E: Failed to fetch (made up)" >&2; exit 100; fi
+    if [ "${FAKE_FAIL_UPDATE:-0}" = once ] && [ ! -e "$FAKE_STATE/once-update" ]; then
+      : > "$FAKE_STATE/once-update"; echo "E: Connection reset by peer (made up)" >&2; exit 100
+    fi
     exit 0 ;;
   install)
     case " $* " in
       *" --only-upgrade "*) exit 0 ;;
       *" waydroid "*)
         if [ "${FAKE_FAIL_INSTALL:-0}" = 1 ]; then echo "E: Unable to install (made up)" >&2; exit 100; fi
+        if [ "${FAKE_FAIL_INSTALL:-0}" = once ] && [ ! -e "$FAKE_STATE/once-install" ]; then
+          : > "$FAKE_STATE/once-install"; echo "E: Connection reset by peer (made up)" >&2; exit 100
+        fi
         for p in waydroid python3-gbinder libgbinder libglibutil dnsmasq-base; do : > "$FAKE_STATE/pkg-$p"; done
         ln -sf "$FAKE_STAND/waydroid" "$FAKE_HELPERS/waydroid"
         exit 0 ;;
     esac
     if [ "${FAKE_FAIL_HELPERS:-0}" = 1 ]; then echo "E: Unable to locate package (made up)" >&2; exit 100; fi
+    if [ "${FAKE_FAIL_HELPERS:-0}" = once ] && [ ! -e "$FAKE_STATE/once-helpers" ]; then
+      : > "$FAKE_STATE/once-helpers"; echo "E: Connection reset by peer (made up)" >&2; exit 100
+    fi
     for p in "$@"; do
       case $p in
         wget) ln -sf "$FAKE_STAND/wget" "$FAKE_HELPERS/wget" ;;
@@ -129,6 +138,12 @@ cand=${FAKE_CANDIDATE:-1.6.3}
 [ "${FAKE_NO_CANDIDATE:-0}" = 1 ] && cand='(none)'
 src=${FAKE_POLICY_SOURCE:-https://repo.waydro.id trixie/main amd64 Packages}
 printf 'waydroid:\n  Installed: (none)\n  Candidate: %s\n  Version table:\n     %s 500\n        500 %s\n' "$cand" "$cand" "$src"
+EOF
+
+cat > "$T/bin/sleep" <<'EOF'
+#!/bin/sh
+echo "sleep $*" >> "$FAKE_LOG"
+exit 0
 EOF
 
 cat > "$T/bin/dpkg" <<'EOF'
@@ -192,6 +207,7 @@ cat > "$T/stand/wget" <<'EOF'
 #!/bin/sh
 echo "wget $*" >> "$FAKE_NETLOG"
 [ "${FAKE_NET_FAIL:-0}" = 1 ] && exit 4
+if [ "${FAKE_NET_FAIL:-0}" = once ] && [ ! -e "$FAKE_STATE/once-net" ]; then : > "$FAKE_STATE/once-net"; exit 4; fi
 for a in "$@"; do
   case $a in --output-document=*) out=${a#--output-document=} ;; esac
 done
@@ -426,6 +442,45 @@ reset; FAKE_FAIL_INSTALL=1; export FAKE_FAIL_INSTALL
 out=$(add --yes </dev/null 2>&1); rc=$?
 check install-fails-exit 5 "$rc"
 check install-fails-files-gone 0 "$(nfiles)"
+# each step that reaches out is tried twice before the program gives up, with a pause in between; nothing waits when all is well
+count_log() { grep -c -- "$1" "$FAKE_LOG"; }
+reset; FAKE_FAIL_UPDATE=1; export FAKE_FAIL_UPDATE
+out=$(add --yes </dev/null 2>&1); rc=$?
+check update-fails-was-tried-twice "5|2|1" "$rc|$(count_log '^apt-get update$')|$(count_log '^sleep 15$')"
+check_has update-fails-says-it-tried-again "$out" '^STEP: That did not finish; trying once more in a moment$'
+reset; FAKE_FAIL_INSTALL=1; export FAKE_FAIL_INSTALL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check install-fails-was-tried-twice "5|2|1" "$rc|$(count_log '^apt-get install -y --no-install-recommends waydroid')|$(count_log '^sleep 15$')"
+reset; FAKE_NET_FAIL=1; export FAKE_NET_FAIL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check key-download-fails-was-tried-twice "5|2|1|0" "$rc|$(grep -c . "$FAKE_NETLOG")|$(count_log '^sleep 15$')|$(nfiles)"
+# a step that breaks off once (a connection that was reset) is tried again, and the set-up goes on to its end
+reset; out=$(add --yes </dev/null 2>&1); well=$?
+reset; FAKE_FAIL_UPDATE=once; export FAKE_FAIL_UPDATE
+out=$(add --yes </dev/null 2>&1); rc=$?
+check update-breaks-off-once "$well|yes" "$rc|$([ -e "$FAKE_STATE/pkg-waydroid" ] && echo yes || echo no)"
+check update-breaks-off-once-is-tried-again "2|1" "$(count_log '^apt-get update$')|$(count_log '^sleep 15$')"
+check_has update-breaks-off-once-says-so "$out" '^STEP: That did not finish; trying once more in a moment$'
+check update-breaks-off-once-keeps-the-source yes "$([ -s "$SRCFILE" ] && echo yes || echo no)"
+reset; FAKE_FAIL_INSTALL=once; export FAKE_FAIL_INSTALL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check install-breaks-off-once "$well|yes" "$rc|$([ -e "$FAKE_STATE/pkg-waydroid" ] && echo yes || echo no)"
+check install-breaks-off-once-is-tried-again "2|1" "$(count_log '^apt-get install -y --no-install-recommends waydroid')|$(count_log '^sleep 15$')"
+reset; FAKE_NET_FAIL=once; export FAKE_NET_FAIL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check key-download-breaks-off-once "$well|yes" "$rc|$([ -e "$FAKE_STATE/pkg-waydroid" ] && echo yes || echo no)"
+check key-download-breaks-off-once-is-tried-again "2|1" "$(grep -c . "$FAKE_NETLOG")|$(count_log '^sleep 15$')"
+reset; rm -f "$FAKE_HELPERS/wget"; FAKE_FAIL_HELPERS=once; export FAKE_FAIL_HELPERS
+out=$(add --yes </dev/null 2>&1); rc=$?
+check fetcher-install-breaks-off-once "$well|yes" "$rc|$([ -e "$FAKE_STATE/pkg-waydroid" ] && echo yes || echo no)"
+check fetcher-install-breaks-off-once-is-tried-again "2|1" "$(count_log '^apt-get install -y --no-install-recommends wget$')|$(count_log '^sleep 15$')"
+# a key that is not the expected one is not fetched a second time
+reset; FAKE_KEY=$T/keyB.gpg; export FAKE_KEY
+out=$(add --yes </dev/null 2>&1); rc=$?
+check wrong-key-is-not-fetched-again "1|0" "$(grep -c . "$FAKE_NETLOG")|$(count_log '^sleep')"
+reset
+out=$(add --yes </dev/null 2>&1); rc=$?
+check all-well-no-pause "$well|0|0" "$rc|$(count_log '^sleep')|$(printf '%s\n' "$out" | grep -c 'trying once more')"
 # an existing file of the same name comes back as it was
 reset; mkdir -p "$R/etc/apt/sources.list.d"; echo "somebody's own" > "$SRCFILE"; FAKE_FAIL_UPDATE=1; export FAKE_FAIL_UPDATE
 add --yes </dev/null >/dev/null 2>&1
