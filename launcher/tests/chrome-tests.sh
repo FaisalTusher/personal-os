@@ -92,11 +92,17 @@ echo "apt-get $*" >> "$FAKE_LOG"
 case $1 in
   update)
     if [ "${FAKE_FAIL_UPDATE:-0}" = 1 ]; then echo "E: Failed to fetch (made up)" >&2; exit 100; fi
+    if [ "${FAKE_FAIL_UPDATE:-0}" = once ] && [ ! -e "$FAKE_STATE/once-update" ]; then
+      : > "$FAKE_STATE/once-update"; echo "E: Connection reset by peer (made up)" >&2; exit 100
+    fi
     exit 0 ;;
   install)
     case " $* " in
       *" google-chrome-stable "*)
         if [ "${FAKE_FAIL_INSTALL:-0}" = 1 ]; then echo "E: Unable to install (made up)" >&2; exit 100; fi
+        if [ "${FAKE_FAIL_INSTALL:-0}" = once ] && [ ! -e "$FAKE_STATE/once-install" ]; then
+          : > "$FAKE_STATE/once-install"; echo "E: Connection reset by peer (made up)" >&2; exit 100
+        fi
         : > "$FAKE_STATE/chrome"
         if [ "${FAKE_BREAK_CONF:-0}" = 1 ]; then
           rm -rf "$PERSONAL_OS_ROOT/etc/apt/apt.conf.d"
@@ -105,6 +111,9 @@ case $1 in
         exit 0 ;;
     esac
     if [ "${FAKE_FAIL_HELPERS:-0}" = 1 ]; then echo "E: Unable to locate package (made up)" >&2; exit 100; fi
+    if [ "${FAKE_FAIL_HELPERS:-0}" = once ] && [ ! -e "$FAKE_STATE/once-helpers" ]; then
+      : > "$FAKE_STATE/once-helpers"; echo "E: Connection reset by peer (made up)" >&2; exit 100
+    fi
     for p in "$@"; do
       case $p in
         wget) ln -sf "$FAKE_STAND/wget" "$FAKE_HELPERS/wget" ;;
@@ -131,6 +140,12 @@ src=${FAKE_POLICY_SOURCE:-https://dl.google.com/linux/chrome-stable/deb stable/m
 printf 'google-chrome-stable:\n  Installed: %s\n  Candidate: %s\n  Version table:\n     %s 500\n        500 %s\n' "$inst" "$cand" "$cand" "$src"
 EOF
 
+cat > "$T/bin/sleep" <<'EOF'
+#!/bin/sh
+echo "sleep $*" >> "$FAKE_LOG"
+exit 0
+EOF
+
 cat > "$T/bin/dpkg" <<'EOF'
 #!/bin/sh
 [ "$1" = --print-architecture ] && { echo "${FAKE_ARCH:-amd64}"; exit 0; }
@@ -150,6 +165,7 @@ cat > "$T/stand/wget" <<'EOF'
 #!/bin/sh
 echo "wget $*" >> "$FAKE_NETLOG"
 [ "${FAKE_NET_FAIL:-0}" = 1 ] && exit 4
+if [ "${FAKE_NET_FAIL:-0}" = once ] && [ ! -e "$FAKE_STATE/once-net" ]; then : > "$FAKE_STATE/once-net"; exit 4; fi
 for a in "$@"; do
   case $a in --output-document=*) out=${a#--output-document=} ;; esac
 done
@@ -410,6 +426,44 @@ reset; FAKE_FAIL_INSTALL=1; export FAKE_FAIL_INSTALL
 out=$(add --yes </dev/null 2>&1); rc=$?
 undone install-fails
 check_has install-fails-says "$out" 'the install of google-chrome-stable failed'
+# each step that reaches out is tried twice before the program gives up, with a pause in between; nothing waits when all is well
+count_log() { grep -c -- "$1" "$FAKE_LOG"; }
+reset; FAKE_FAIL_UPDATE=1; export FAKE_FAIL_UPDATE
+out=$(add --yes </dev/null 2>&1); rc=$?
+check update-fails-was-tried-twice "5|1" "$rc|$(count_log '^sleep 15$')"
+check_has update-fails-says-it-tried-again "$out" 'that did not finish; trying once more in a moment'
+reset; FAKE_FAIL_INSTALL=1; export FAKE_FAIL_INSTALL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check install-fails-was-tried-twice "5|2|1" "$rc|$(count_log '^apt-get install -y --no-install-recommends google-chrome-stable$')|$(count_log '^sleep 15$')"
+reset; FAKE_NET_FAIL=1; export FAKE_NET_FAIL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check key-download-fails-was-tried-twice "5|2|1|0" "$rc|$(grep -c . "$FAKE_NETLOG")|$(count_log '^sleep 15$')|$(nfiles)"
+# a step that breaks off once (a connection that was reset) is tried again, and Chrome is set up
+reset; FAKE_FAIL_UPDATE=once; export FAKE_FAIL_UPDATE
+out=$(add --yes </dev/null 2>&1); rc=$?
+check update-breaks-off-once "0|yes" "$rc|$([ -e "$FAKE_STATE/chrome" ] && echo yes || echo no)"
+check update-breaks-off-once-waits-once 1 "$(count_log '^sleep 15$')"
+check_has update-breaks-off-once-says-so "$out" 'that did not finish; trying once more in a moment'
+check update-breaks-off-once-keeps-the-source yes "$([ -s "$SRCFILE" ] && echo yes || echo no)"
+reset; FAKE_FAIL_INSTALL=once; export FAKE_FAIL_INSTALL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check install-breaks-off-once "0|yes" "$rc|$([ -e "$FAKE_STATE/chrome" ] && echo yes || echo no)"
+check install-breaks-off-once-is-tried-again "2|1" "$(count_log '^apt-get install -y --no-install-recommends google-chrome-stable$')|$(count_log '^sleep 15$')"
+reset; FAKE_NET_FAIL=once; export FAKE_NET_FAIL
+out=$(add --yes </dev/null 2>&1); rc=$?
+check key-download-breaks-off-once "0|yes" "$rc|$([ -e "$FAKE_STATE/chrome" ] && echo yes || echo no)"
+check key-download-breaks-off-once-is-tried-again "2|1" "$(grep -c . "$FAKE_NETLOG")|$(count_log '^sleep 15$')"
+reset; rm -f "$FAKE_HELPERS/wget"; FAKE_FAIL_HELPERS=once; export FAKE_FAIL_HELPERS
+out=$(add --yes </dev/null 2>&1); rc=$?
+check fetcher-install-breaks-off-once "0|yes" "$rc|$([ -e "$FAKE_STATE/chrome" ] && echo yes || echo no)"
+check fetcher-install-breaks-off-once-is-tried-again "2|1" "$(count_log '^apt-get install -y --no-install-recommends wget$')|$(count_log '^sleep 15$')"
+# a key that is not the expected one is not fetched a second time
+reset; FAKE_KEY=$T/keyB.asc; export FAKE_KEY
+out=$(add --yes </dev/null 2>&1); rc=$?
+check wrong-key-is-not-fetched-again "1|0" "$(grep -c . "$FAKE_NETLOG")|$(count_log '^sleep')"
+reset
+out=$(add --yes </dev/null 2>&1); rc=$?
+check all-well-no-pause "0|0|0" "$rc|$(count_log '^sleep')|$(printf '%s\n' "$out" | grep -c 'trying once more')"
 
 # files that were there before come back exactly as they were
 reset

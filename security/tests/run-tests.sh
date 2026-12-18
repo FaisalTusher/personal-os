@@ -1879,7 +1879,24 @@ for t in x-scheme-handler/http x-scheme-handler/https text/html application/xhtm
   check "mimeapps-$t" "personal-os-browser.desktop" "$(sed -n "s#^$t=##p" "$MA")"
   check "browser-entry-lists-$t" 1 "$(grep -c "^MimeType=.*$t;" "$REPO/launcher/data/personal-os-browser.desktop")"
 done
-check mimeapps-nothing-else 9 "$(grep -c '=' "$MA")"
+# pictures, PDF documents, and the films and music that the browser can play go to the viewer (personal-os-view: a
+# window of the browser without tabs), whose own entry lists exactly those types; it gets nothing that can run
+VIEW_TYPES=$(sed -n 's/^MimeType=//p' "$REPO/launcher/data/personal-os-view.desktop" | tr ';' '\n' | sed '/^$/d')
+check viewer-entry-count 24 "$(printf '%s\n' "$VIEW_TYPES" | wc -l | tr -d ' ')"
+for t in $VIEW_TYPES; do
+  check "mimeapps-$t" "personal-os-view.desktop" "$(sed -n "s#^$t=##p" "$MA")"
+done
+check viewer-gets-nothing-else 24 "$(grep -c '=personal-os-view\.desktop$' "$MA")"
+check viewer-gets-no-program "" "$(grep '=personal-os-view\.desktop$' "$MA" | grep -E 'executable|msdownload|x-msi|x-bat|shellscript|x-sh=|package|html|^text/' | head -n 3)"
+check viewer-entry-out-of-the-menu "NoDisplay=true" "$(grep '^NoDisplay=' "$REPO/launcher/data/personal-os-view.desktop")"
+check viewer-entry-starts-the-viewer "Exec=personal-os-view %f" "$(grep '^Exec=' "$REPO/launcher/data/personal-os-view.desktop")"
+check viewer-is-shipped yes "$([ -x "$REPO/launcher/bin/personal-os-view" ] && echo yes || echo no)"
+# text files go to Notepad, whose entry lists that type and is in the menu
+check mimeapps-text/plain "personal-os-notepad.desktop" "$(sed -n 's#^text/plain=##p' "$MA")"
+check notepad-entry-lists-text 1 "$(grep -c '^MimeType=text/plain;$' "$REPO/desktop/data/personal-os-notepad.desktop")"
+check notepad-entry-starts-notepad "Exec=personal-os-notepad %f" "$(grep '^Exec=' "$REPO/desktop/data/personal-os-notepad.desktop")"
+check notepad-is-shipped yes "$([ -x "$REPO/desktop/bin/personal-os-notepad" ] && echo yes || echo no)"
+check mimeapps-nothing-else 34 "$(grep -c '=' "$MA")"
 # the two browsers' own entries stay out of the menu and out of the choice of programs (the Web entry is the way in)
 for hidden in chromium google-chrome; do
   check "mimeapps-hidden-$hidden-no-types" "" "$(sed -n 's/^MimeType=//p' "$OV/usr/local/share/applications/$hidden.desktop")"
@@ -3132,6 +3149,10 @@ sandbox: inside-ok
 web browser program says: chromium
 web addresses open with: personal-os-browser.desktop; web pages: personal-os-browser.desktop
 the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2
+everyday files open with: the viewer and Notepad for 21 of 21; a program still with: personal-os-open.desktop
+Notepad with a text file on the screen: status 124; without a screen: status 3; the bytes of the file after it: 61 20 6e 6f 74 65 0d 0a
+the viewer would start: picture personal-os-run personal-os-browser --app=file:///tmp/viewer-check/A%20picture%20%231%20100%25.png; a kind that it does not show: status 4
+the browser shows what the viewer hands it: picture: shown; document: shown; music: shown
 the Web button of the rail: personal-os-run personal-os-browser
 words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; kinds that name another system: 0 of 971
 adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
@@ -3201,6 +3222,22 @@ for what, report, uefi, with_chrome, finished in (
         ("the browser program finds no browser", good.replace("web browser program says: chromium", "web browser program says: No web browser"), True, False, True),
         ("web pages open with another entry", good.replace("web pages: personal-os-browser.desktop", "web pages: chromium.desktop"), True, False, True),
         ("a browser's own entry stays in the menu", good.replace("out of the menu: 2 of 2", "out of the menu: 1 of 2"), True, False, True),
+        ("a picture has no program", good.replace("the viewer and Notepad for 21 of 21", "the viewer and Notepad for 20 of 21 (x.jpg (image/jpeg): nothing)"), True, False, True),
+        ("a film opens with the browser's own entry", good.replace("the viewer and Notepad for 21 of 21", "the viewer and Notepad for 20 of 21 (x.mp4 (video/mp4): chromium.desktop)"), True, False, True),
+        ("the list of kinds cannot be read", good.replace("the viewer and Notepad for 21 of 21", "unreadable: No module named gi"), True, False, True),
+        ("a text opens with nothing", good.replace("the viewer and Notepad for 21 of 21", "the viewer and Notepad for 20 of 21 (x.txt (text/plain): nothing)"), True, False, True),
+        ("Notepad does not start", good.replace("on the screen: status 124", "on the screen: status 1"), True, False, True),
+        ("Notepad opens without a screen", good.replace("without a screen: status 3", "without a screen: status 124"), True, False, True),
+        ("Notepad changed the file by opening it", good.replace("the bytes of the file after it: 61 20 6e 6f 74 65 0d 0a", "the bytes of the file after it: 61 20 6e 6f 74 65 0a"), True, False, True),
+        ("a program opens with the viewer", good.replace("a program still with: personal-os-open.desktop", "a program still with: personal-os-view.desktop"), True, False, True),
+        ("the viewer hands a name over as it stands", good.replace("A%20picture%20%231%20100%25.png", "A picture #1 100%.png"), True, False, True),
+        ("the viewer hands the file over as a tab", good.replace("personal-os-browser --app=file:///tmp/viewer-check", "personal-os-browser file:///tmp/viewer-check"), True, False, True),
+        ("the viewer starts the browser outside the rules for apps", good.replace("picture personal-os-run personal-os-browser --app=", "picture personal-os-browser --app="), True, False, True),
+        ("the viewer takes a kind that it cannot show", good.replace("a kind that it does not show: status 4", "a kind that it does not show: status 0"), True, False, True),
+        ("the viewer is not there", good.replace("the viewer would start: picture personal-os-run personal-os-browser --app=file:///tmp/viewer-check/A%20picture%20%231%20100%25.png", "the viewer would start: runuser: failed to execute personal-os-view: No such file or directory"), True, False, True),
+        ("the browser does not show the picture", good.replace("picture: shown; document: shown", "picture: NOT SHOWN (0 bytes); document: shown"), True, False, True),
+        ("the browser does not show the document", good.replace("document: shown; music: shown", "document: NOT SHOWN (0 bytes); music: shown"), True, False, True),
+        ("the browser does not play the sound", good.replace("document: shown; music: shown", "document: shown; music: NOT SHOWN (212 bytes)"), True, False, True),
         ("the rail's Web button starts Chromium itself", good.replace("the Web button of the rail: personal-os-run personal-os-browser", "the Web button of the rail: personal-os-run chromium"), True, False, True),
         ("no password action for adding Chrome", good.replace("the password action: org.personal-os.browser-install", "the password action: "), True, False, True),
         ("the offer to add Chrome speaks in the live session", good.replace("after an answer: status 0", "after an answer: status 1"), True, False, True),
@@ -3306,6 +3343,22 @@ a virtual PC that the screen program does not know: the program for the screen's
 the browser program finds no browser: web browser: the web browser program does not find the browser that comes with the system
 web pages open with another entry: web browser: web addresses and web pages do not open with the Web entry
 a browser's own entry stays in the menu: web browser: the Web entry or the hiding of the browsers' own entries is wrong
+a picture has no program: web browser: pictures, PDF documents, films, music or texts do not open with the viewer and Notepad (or a program no longer opens with open-app)
+a film opens with the browser's own entry: web browser: pictures, PDF documents, films, music or texts do not open with the viewer and Notepad (or a program no longer opens with open-app)
+the list of kinds cannot be read: web browser: pictures, PDF documents, films, music or texts do not open with the viewer and Notepad (or a program no longer opens with open-app)
+a text opens with nothing: web browser: pictures, PDF documents, films, music or texts do not open with the viewer and Notepad (or a program no longer opens with open-app)
+Notepad does not start: web browser: Notepad does not stay open with a text file, or opens without a screen, or changed the file by opening it
+Notepad opens without a screen: web browser: Notepad does not stay open with a text file, or opens without a screen, or changed the file by opening it
+Notepad changed the file by opening it: web browser: Notepad does not stay open with a text file, or opens without a screen, or changed the file by opening it
+a program opens with the viewer: web browser: pictures, PDF documents, films, music or texts do not open with the viewer and Notepad (or a program no longer opens with open-app)
+the viewer hands a name over as it stands: web browser: the viewer does not hand a picture to the browser as it should (as an app of its own, in a window without tabs), or takes a kind that it cannot show
+the viewer hands the file over as a tab: web browser: the viewer does not hand a picture to the browser as it should (as an app of its own, in a window without tabs), or takes a kind that it cannot show
+the viewer starts the browser outside the rules for apps: web browser: the viewer does not hand a picture to the browser as it should (as an app of its own, in a window without tabs), or takes a kind that it cannot show
+the viewer takes a kind that it cannot show: web browser: the viewer does not hand a picture to the browser as it should (as an app of its own, in a window without tabs), or takes a kind that it cannot show
+the viewer is not there: web browser: the viewer does not hand a picture to the browser as it should (as an app of its own, in a window without tabs), or takes a kind that it cannot show
+the browser does not show the picture: web browser: the browser of this system does not show a picture, a PDF document or a sound file that the viewer hands it
+the browser does not show the document: web browser: the browser of this system does not show a picture, a PDF document or a sound file that the viewer hands it
+the browser does not play the sound: web browser: the browser of this system does not show a picture, a PDF document or a sound file that the viewer hands it
 the rail's Web button starts Chromium itself: web browser: the rail's Web button does not start the web browser program
 no password action for adding Chrome: web browser: adding Chrome is not set up (password action or add-on missing)
 the offer to add Chrome speaks in the live session: web browser: the offer to add Chrome did not stay quiet
@@ -3639,6 +3692,10 @@ sandbox: inside-ok
 web browser program says: chromium
 web addresses open with: personal-os-browser.desktop; web pages: personal-os-browser.desktop
 the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2
+everyday files open with: the viewer and Notepad for 21 of 21; a program still with: personal-os-open.desktop
+Notepad with a text file on the screen: status 124; without a screen: status 3; the bytes of the file after it: 61 20 6e 6f 74 65 0d 0a
+the viewer would start: picture personal-os-run personal-os-browser --app=file:///tmp/viewer-check/A%20picture%20%231%20100%25.png; a kind that it does not show: status 4
+the browser shows what the viewer hands it: picture: shown; document: shown; music: shown
 the Web button of the rail: personal-os-run personal-os-browser
 words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; kinds that name another system: 0 of 971
 adding Chrome needs the administrator: personal-os-browser-install: this changes the system; it is started with the administrator's pass; the password action: org.personal-os.browser-install; the add-on for Chrome: background.js manifest.json platform.js 
@@ -4086,6 +4143,8 @@ a program in the new drive: Microsoft Windows 10.0.19045
 a 64-bit .exe program says: Microsoft Windows 10.0.19045
 a 32-bit .exe program says: Microsoft Windows 10.0.19045
 a .exe program and a private file: could not read it
+a program in a folder of its own: its file: part-of-the-program; below: part-below; the folder above: hidden; written next to it: no
+a program in a main folder: its part: main-part; another file: hidden
 Notepad running: 1
 the hook for programs started directly: enabled interpreter /usr/local/bin/open-app 
 a program with the execute mark, started directly: running: 1
@@ -4185,6 +4244,13 @@ for what, old, new in (
         ("64-bit does not run", "64-bit .exe program says: Microsoft Windows 10.0.19045", "64-bit .exe program says: "),
         ("32-bit does not run", "32-bit .exe program says: Microsoft Windows 10.0.19045", "32-bit .exe program says: "),
         ("sandbox leaks", "could not read it", "IT READ THE FILE"),
+        ("a program does not get its folder", "its file: part-of-the-program;", "its file: nothing;"),
+        ("a program does not start in its folder", "below: part-below;", "below: nothing;"),
+        ("a program reads the folder above its own", "the folder above: hidden;", "the folder above: IT READ THE FILE;"),
+        ("a program writes next to itself", "written next to it: no", "written next to it: YES"),
+        ("no line about a program's folder", "a program in a folder of its own:", "a programme in a folder of its own:"),
+        ("a program in a main folder does not get its part", "its part: main-part;", "its part: nothing;"),
+        ("a program in a main folder reads another file", "another file: hidden", "another file: IT READ THE FILE"),
         ("no window", "Notepad running: 1", "Notepad running: 0"),
         ("the drive is not marked as set up", "; ours there; fonts done there;", "; ours MISSING; fonts done there;"),
         ("the fonts are not marked as done", "; ours there; fonts done there;", "; ours there; fonts done MISSING;"),
@@ -4489,6 +4555,13 @@ no drive: the .exe drive could not be set up
 64-bit does not run: a 64-bit .exe program did not run
 32-bit does not run: a 32-bit .exe program did not run
 sandbox leaks: not seen: a .exe program and a private file: could not read it
+a program does not get its folder: a PC program in a folder of its own was not given that folder to read, or was given more (a program in a 
+a program does not start in its folder: a PC program in a folder of its own was not given that folder to read, or was given more (a program in a 
+a program reads the folder above its own: a PC program in a folder of its own was not given that folder to read, or was given more (a program in a 
+a program writes next to itself: a PC program in a folder of its own was not given that folder to read, or was given more (a program in a 
+no line about a program's folder: a PC program in a folder of its own was not given that folder to read, or was given more (no line)
+a program in a main folder does not get its part: a PC program in a main folder was not given its part, or was given another file (a program in a main fold
+a program in a main folder reads another file: a PC program in a main folder was not given its part, or was given another file (a program in a main fold
 no window: a .exe program with a window (Notepad) did not start
 the drive is not marked as set up: the .exe drive was not marked as set up to the end, or the fonts were not put on it (the drive's marks: t
 the fonts are not marked as done: the .exe drive was not marked as set up to the end, or the fonts were not put on it (the drive's marks: t
@@ -4672,7 +4745,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 72" "$got"
+nothing: 74" "$got"
 
 # ---- 19b. the boot test's judge of the settings that stay after a restart -------------------
 

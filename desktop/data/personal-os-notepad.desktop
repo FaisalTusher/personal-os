@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Notepad
+GenericName=Text editor
+Comment=Write and change notes and other text files
+Exec=personal-os-notepad %f
+Icon=personal-os-notepad
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;
+Keywords=text;editor;notes;notepad;txt;write;
+StartupWMClass=personal-os-notepad

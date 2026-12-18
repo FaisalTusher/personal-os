@@ -151,6 +151,18 @@ fetch() {
 
 apt_run() { DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
 
+# twice COMMAND...: the command and, when it did not end well, once more after a pause. One download that broke off (a
+# connection that was reset, a server that did not answer for a moment), or another program that held the package system for
+# that moment, must not undo the set-up: what apt fetched the first time is kept, so the second go fetches only the rest. The
+# key is checked after the fetch as before, whichever go brought it.
+RETRY_PAUSE=15
+twice() {
+  "$@" && return 0
+  say "that did not finish; trying once more in a moment"
+  sleep "$RETRY_PAUSE"
+  "$@"
+}
+
 pkg_installed() {
   [ "$(dpkg-query -W -f='${db:Status-Status}' "$PKG" 2>/dev/null)" = installed ]
 }
@@ -302,14 +314,14 @@ do_install() {
 
   if [ -n "$HELPERS" ]; then
     say "installing$HELPERS from the system's package archive (needed to fetch and check the key)"
-    apt_run update || die 5 "could not read the system's package lists (is the network up?); nothing was changed"
+    twice apt_run update || die 5 "could not read the system's package lists (is the network up?); nothing was changed"
     # shellcheck disable=SC2086  # HELPERS is a list of plain package names
-    apt_run install -y --no-install-recommends $HELPERS || die 5 "could not install$HELPERS; nothing else was changed"
+    twice apt_run install -y --no-install-recommends $HELPERS || die 5 "could not install$HELPERS; nothing else was changed"
   fi
 
   # 1. the key: downloaded, then compared with the pin. Apart from the helper
   #    programs above, nothing is changed until the key has passed.
-  fetch "$KEY_URL" "$WORK/key.asc" || die 5 "could not download Google's key from $KEY_URL; nothing was changed"
+  twice fetch "$KEY_URL" "$WORK/key.asc" || die 5 "could not download Google's key from $KEY_URL; nothing was changed"
   _size=$(wc -c < "$WORK/key.asc")
   if [ "${_size:-0}" -lt 100 ] || [ "$_size" -gt 200000 ]; then
     die 4 "the download is not a key file ($_size bytes); nothing was changed"
@@ -331,7 +343,7 @@ do_install() {
   put_file 0644 "$ROOT$KEYRING" "$WORK/keyring.gpg"
   put_file 0644 "$ROOT$SOURCES" "$WORK/google-chrome.sources"
 
-  if ! apt_run update; then
+  if ! twice apt_run update; then
     rollback
     die 5 "apt could not read Google's package list, so the new source and key were removed again. Check the network and try again."
   fi
@@ -344,7 +356,7 @@ do_install() {
   fi
 
   # 3. Chrome itself
-  if ! apt_run install -y --no-install-recommends "$PKG"; then
+  if ! twice apt_run install -y --no-install-recommends "$PKG"; then
     if ! pkg_installed; then
       rollback
       apt_run update >/dev/null 2>&1

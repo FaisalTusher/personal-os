@@ -319,6 +319,19 @@ need_apt() {
 
 apt_run() { DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
 
+# apt_twice WORDS...: apt-get with these words and, when it did not end well, once more after a pause. One download that broke
+# off (a connection that was reset, a server that did not answer for a moment), or another program that held the package system
+# for that moment, must not stop the turning on of a layer that fetches hundreds of files: what was fetched the first time is
+# kept, so the second go fetches only the rest. (Seen on 16 December 2026 in the test of the installed system: one file of
+# 275 broke off after apt's own three tries, and the layer for .exe files was not turned on.)
+RETRY_PAUSE=15
+apt_twice() {
+  apt_run "$@" && return 0
+  step "That did not finish; trying once more in a moment"
+  sleep "$RETRY_PAUSE"
+  apt_run "$@"
+}
+
 confirm() {
   [ "$ASSUME_YES" = 1 ] && return 0
   printf 'Go ahead? [y/N] '
@@ -582,13 +595,13 @@ do_on() {
     [ -z "$_added" ] || apt_run update >/dev/null 2>&1 || true
   }
   step "Reading the package lists"
-  if ! apt_run update; then
+  if ! apt_twice update; then
     undo_arch
     die 5 "could not read the package lists (is the network up?); nothing was installed"
   fi
   step "Downloading and installing (this takes a few minutes)"
   # shellcheck disable=SC2086  # a list of checked package names
-  if ! apt_run install -y --no-install-recommends $M_PACKAGES; then
+  if ! apt_twice install -y --no-install-recommends $M_PACKAGES; then
     undo_arch
     die 5 "the installation did not finish. Try again later; what was installed so far stays until you run: sudo $PROG off $M_NAME --remove"
   fi

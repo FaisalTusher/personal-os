@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Viewer
+GenericName=Viewer for pictures, documents, films and music
+Comment=Shows pictures and PDF documents, and plays films and music
+Exec=personal-os-view %f
+Icon=personal-os-view
+Terminal=false
+NoDisplay=true
+MimeType=application/pdf;image/jpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/vnd.microsoft.icon;image/svg+xml;image/avif;video/mp4;video/webm;video/ogg;video/x-matroska;audio/mpeg;audio/mp4;audio/aac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/flac;audio/x-wav;audio/vnd.wave;audio/webm;
+StartupNotify=true

@@ -5,6 +5,9 @@
 # otherwise be able to take over these file types and start them without either.
 # Web addresses and web pages go to personal-os-browser, which starts Google Chrome when it is here and the
 # browser that comes with Personal OS until then.
+# Pictures, PDF documents, and the films and music that the browser can play go to personal-os-view, which shows
+# them in a window of the browser without tabs and address line. These are the kinds that its menu entry names.
+# Text files go to Notepad (personal-os-notepad), the small editor of Personal OS.
 [Default Applications]
 x-scheme-handler/http=personal-os-browser.desktop
 x-scheme-handler/https=personal-os-browser.desktop
@@ -15,3 +18,28 @@ application/x-msdownload=personal-os-open.desktop
 application/x-ms-dos-executable=personal-os-open.desktop
 application/x-msi=personal-os-open.desktop
 application/x-bat=personal-os-open.desktop
+application/pdf=personal-os-view.desktop
+image/jpeg=personal-os-view.desktop
+image/png=personal-os-view.desktop
+image/apng=personal-os-view.desktop
+image/gif=personal-os-view.desktop
+image/webp=personal-os-view.desktop
+image/bmp=personal-os-view.desktop
+image/vnd.microsoft.icon=personal-os-view.desktop
+image/svg+xml=personal-os-view.desktop
+image/avif=personal-os-view.desktop
+video/mp4=personal-os-view.desktop
+video/webm=personal-os-view.desktop
+video/ogg=personal-os-view.desktop
+video/x-matroska=personal-os-view.desktop
+audio/mpeg=personal-os-view.desktop
+audio/mp4=personal-os-view.desktop
+audio/aac=personal-os-view.desktop
+audio/ogg=personal-os-view.desktop
+audio/x-vorbis+ogg=personal-os-view.desktop
+audio/x-opus+ogg=personal-os-view.desktop
+audio/flac=personal-os-view.desktop
+audio/x-wav=personal-os-view.desktop
+audio/vnd.wave=personal-os-view.desktop
+audio/webm=personal-os-view.desktop
+text/plain=personal-os-notepad.desktop

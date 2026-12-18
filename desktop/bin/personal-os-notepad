@@ -1,0 +1,719 @@
+#!/usr/bin/python3
+# personal-os-notepad - Notepad: a small editor for text files (notes, lists, settings files).
+#
+# Usage: personal-os-notepad [FILE]     open the window with the file in it; a FILE that is not there yet is made
+#                                       when it is saved
+#        personal-os-notepad -h, --help
+#
+# It is what a double click on a text file starts (desktop/data/personal-os-notepad.desktop, /etc/xdg/mimeapps.list).
+#
+# What it keeps as it found it:
+#   - the way the file writes its letters: UTF-8, with or without the mark in front; UTF-16 with its mark; or the
+#     western one-byte letters of older PC programs (taken when the file is not UTF-8). A new file is UTF-8.
+#     When you type a letter that the western way cannot hold, the file is saved as UTF-8 and a window says so.
+#   - the way it ends its lines: CR LF, as PC programs write them, or LF. A new file has LF.
+# Saving writes a new file next to the old one, which then takes its name: after a power cut the file is the old one
+# or the whole new one, never half of each. A link is followed, so the file that it points to is the one written.
+#
+# What it does not open: a file of more than 20 MB, and a file that is not text (one with a zero byte in it). It
+# says so in a small window and stays as it was.
+#
+# Keys: Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save under another name, Ctrl+Z take back, Ctrl+Y do again,
+# Ctrl+F find, F3 the next one, Shift+F3 the one before, Ctrl+H replace, Ctrl+plus and Ctrl+minus the size of the
+# letters, Ctrl+0 the usual size, Ctrl+Q close. Cut, copy, paste and "select all" are the usual Ctrl+X, C, V and A.
+#
+# Exit codes: 0; 2 bad usage; 3 no screen to open a window on.
+
+import os
+import stat
+import sys
+import tempfile
+
+PROG = "personal-os-notepad"
+NAME = "Notepad"
+LIMIT = 20 * 1024 * 1024
+MARK8 = b"\xef\xbb\xbf"
+MARK16 = {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}
+LETTERS_WORDS = {"utf-8": "UTF-8", "utf-8-mark": "UTF-8 with mark", "utf-16-le": "UTF-16 LE", "utf-16-be": "UTF-16 BE",
+                 "cp1252": "Western", "latin-1": "Western"}
+LINES_WORDS = {"\r\n": "CR LF", "\n": "LF"}
+USUAL_SIZE, SMALLEST, BIGGEST = 11, 6, 48
+MERGE_UP_TO = 200
+
+
+class NotText(Exception):
+    """the file is not a text"""
+
+
+class TooBig(Exception):
+    """the file is bigger than LIMIT"""
+
+
+def decode(data):
+    """the bytes of a file -> (the text with \\n at the end of each line, how its letters are written, how its lines
+    end). The letters: "utf-8", "utf-8-mark", "utf-16-le", "utf-16-be", "cp1252" or "latin-1"; the lines: "\\r\\n" or
+    "\\n". Raises NotText for a file that is not text: a zero byte in it, or UTF-16 that does not work out."""
+    if data.startswith(MARK8):
+        letters, body = "utf-8-mark", data[3:]
+    elif data.startswith(MARK16["utf-16-le"]):
+        letters, body = "utf-16-le", data[2:]
+    elif data.startswith(MARK16["utf-16-be"]):
+        letters, body = "utf-16-be", data[2:]
+    else:
+        letters, body = "utf-8", data
+    if letters in MARK16:
+        try:
+            text = body.decode(letters)
+        except UnicodeDecodeError:
+            raise NotText() from None
+    else:
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            if letters == "utf-8-mark":
+                raise NotText() from None
+            try:
+                letters, text = "cp1252", body.decode("cp1252")
+            except UnicodeDecodeError:
+                letters, text = "latin-1", body.decode("latin-1")
+    if "\0" in text:                   # a zero byte, in whichever way the letters are written
+        raise NotText()
+    pairs = text.count("\r\n")
+    alone = text.count("\n") - pairs
+    lines = "\r\n" if pairs and pairs >= alone else "\n"
+    return text.replace("\r\n", "\n").replace("\r", "\n"), letters, lines
+
+
+def encode(text, letters, lines):
+    """-> the bytes to write. Raises UnicodeEncodeError when a letter cannot be written that way (the western ones)."""
+    if lines == "\r\n":
+        text = text.replace("\n", "\r\n")
+    if letters == "utf-8-mark":
+        return MARK8 + text.encode("utf-8")
+    if letters in MARK16:
+        return MARK16[letters] + text.encode(letters)
+    return text.encode(letters)
+
+
+def read_file(path):
+    """-> (text, letters, lines) of the file. Raises OSError, TooBig or NotText."""
+    with open(path, "rb") as handle:
+        if os.fstat(handle.fileno()).st_size > LIMIT:
+            raise TooBig()
+        data = handle.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise TooBig()
+    return decode(data)
+
+
+def write_file(path, data):
+    """Writes the bytes into a new file next to the old one, which then takes its name. Where no file can be made
+    next to it (a folder in which only this one file may be changed) it is written in place. Raises OSError."""
+    target = os.path.realpath(path)
+    folder = os.path.dirname(target) or "."
+    try:
+        mode = stat.S_IMODE(os.stat(target).st_mode)
+    except OSError:
+        mode = None
+    try:
+        handle_number, scrap = tempfile.mkstemp(dir=folder, prefix="." + os.path.basename(target)[:40] + ".", suffix=".part")
+    except OSError:
+        with open(target, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return
+    try:
+        with os.fdopen(handle_number, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is None:
+            mask = os.umask(0)
+            os.umask(mask)
+            mode = 0o666 & ~mask
+        try:
+            os.chmod(scrap, mode)
+        except OSError:
+            pass                        # a stick or disk that keeps no such marks
+        os.replace(scrap, target)
+    except BaseException:
+        try:
+            os.unlink(scrap)
+        except OSError:
+            pass
+        raise
+
+
+class History:
+    """What was put in and taken out, so that it can be taken back and done again. A step is a list of
+    (kind, place, text) with kind "insert" or "delete"; what belongs to one action of the person is one step, and
+    letters typed one after the other (or rubbed out one after the other) grow into one step."""
+
+    def __init__(self):
+        self.steps, self.taken_back, self.current = [], [], None
+
+    def clear(self):
+        self.steps, self.taken_back, self.current = [], [], None
+
+    def begin(self):
+        if self.current is None:
+            self.current = []
+
+    def add(self, kind, place, text):
+        if not text:
+            return
+        if self.current is None:
+            self.steps.append([(kind, place, text)])
+            self.taken_back = []
+        else:
+            self.current.append((kind, place, text))
+
+    def end(self):
+        step, self.current = self.current, None
+        if not step:
+            return
+        self.taken_back = []
+        if len(step) == 1 and self.steps and len(self.steps[-1]) == 1 and len(step[0][2]) == 1 and step[0][2] != "\n":
+            kind, place, text = step[0]
+            before_kind, before_place, before_text = self.steps[-1][0]
+            if kind == before_kind and len(before_text) < MERGE_UP_TO and "\n" not in before_text:
+                if kind == "insert" and before_place + len(before_text) == place \
+                        and not (before_text[-1].isspace() and not text.isspace()):
+                    self.steps[-1] = [(kind, before_place, before_text + text)]
+                    return
+                if kind == "delete" and place + 1 == before_place:           # rubbed out backwards
+                    self.steps[-1] = [(kind, place, text + before_text)]
+                    return
+                if kind == "delete" and place == before_place:               # taken away forwards
+                    self.steps[-1] = [(kind, place, before_text + text)]
+                    return
+        self.steps.append(step)
+
+    def back(self):
+        """-> the step to take back (its parts are to be undone from the last to the first), or None"""
+        self.end()
+        if not self.steps:
+            return None
+        step = self.steps.pop()
+        self.taken_back.append(step)
+        return step
+
+    def again(self):
+        """-> the step to do again (its parts in their order), or None"""
+        self.end()
+        if not self.taken_back:
+            return None
+        step = self.taken_back.pop()
+        self.steps.append(step)
+        return step
+
+
+def title_words(path, changed):
+    """-> what the window's title says: "*" in front while there is something not saved, the file's name, Notepad"""
+    return "%s%s - %s" % ("*" if changed else "", os.path.basename(path) if path else "Untitled", NAME)
+
+
+def kind_words(letters, lines):
+    return "%s   %s" % (LETTERS_WORDS.get(letters, letters), LINES_WORDS.get(lines, "LF"))
+
+
+class Editor:
+    """The window. Everything that asks the person something goes through ask_save, choose and tell, so that a test
+    can answer in their place."""
+
+    def __init__(self, Gtk, Gdk):
+        self.Gtk = Gtk
+        self.clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        self.path = None
+        self.letters, self.lines = "utf-8", "\n"
+        self.history = History()
+        self.replaying = False
+        self.size = USUAL_SIZE
+        self.closed = False
+        self.window = Gtk.Window(title=NAME)
+        self.window.set_default_size(820, 560)
+        self.window.set_icon_name(PROG)
+        self.window.connect("delete-event", self.on_delete_event)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.window.add(box)
+        self.keys = Gtk.AccelGroup()
+        self.window.add_accel_group(self.keys)
+        box.pack_start(self.menu_bar(), False, False, 0)
+        self.view = Gtk.TextView()
+        self.view.set_monospace(True)
+        self.view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        for margin in (self.view.set_left_margin, self.view.set_right_margin, self.view.set_top_margin, self.view.set_bottom_margin):
+            margin(8)
+        self.buffer = self.view.get_buffer()
+        scroll = Gtk.ScrolledWindow()
+        scroll.add(self.view)
+        box.pack_start(scroll, True, True, 0)
+        box.pack_start(self.find_bar(), False, False, 0)
+        box.pack_start(self.status_bar(), False, False, 0)
+        self.buffer.connect("insert-text", self.on_insert)
+        self.buffer.connect("delete-range", self.on_delete)
+        self.buffer.connect("begin-user-action", lambda *_: self.history.begin())
+        self.buffer.connect("end-user-action", lambda *_: self.history.end())
+        self.buffer.connect("modified-changed", lambda *_: self.retitle())
+        self.buffer.connect("notify::cursor-position", lambda *_: self.say_place())
+        self.css = Gtk.CssProvider()
+        self.view.get_style_context().add_provider(self.css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.zoom(0)
+        self.retitle()
+        self.say_place()
+
+    # ---- the parts of the window ------------------------------------------------------------------------------------
+
+    def menu_bar(self):
+        Gtk = self.Gtk
+        bar = Gtk.MenuBar()
+        self.items = {}
+
+        def menu(title, entries):
+            top = Gtk.MenuItem.new_with_mnemonic(title)
+            inside = Gtk.Menu()
+            top.set_submenu(inside)
+            for entry in entries:
+                if entry is None:
+                    inside.append(Gtk.SeparatorMenuItem())
+                    continue
+                label, key, handler = entry
+                item = Gtk.MenuItem.new_with_mnemonic(label)
+                item.connect("activate", lambda _item, run=handler: run())
+                if key:
+                    code, mods = Gtk.accelerator_parse(key)
+                    item.add_accelerator("activate", self.keys, code, mods, Gtk.AccelFlags.VISIBLE)
+                inside.append(item)
+                self.items[label.replace("_", "").replace("...", "")] = item
+            bar.append(top)
+            return inside
+
+        menu("_File", [("_New", "<Control>n", self.new), ("_Open...", "<Control>o", self.open),
+                       ("_Save", "<Control>s", self.save), ("Save _As...", "<Control><Shift>s", self.save_as), None,
+                       ("E_xit", "<Control>q", self.close)])
+        menu("_Edit", [("_Undo", "<Control>z", self.undo), ("_Redo", "<Control>y", self.redo), None,
+                       ("Cu_t", None, self.cut), ("_Copy", None, self.copy), ("_Paste", None, self.paste), None,
+                       ("_Find...", "<Control>f", self.show_find), ("Find _Next", "F3", self.find_next),
+                       ("Find Pre_vious", "<Shift>F3", self.find_previous), ("R_eplace...", "<Control>h", self.show_replace),
+                       None, ("Select _All", None, self.select_all)])
+        style = menu("F_ormat", [])
+        self.wrap_item = Gtk.CheckMenuItem.new_with_mnemonic("_Word Wrap")
+        self.wrap_item.set_active(True)
+        self.wrap_item.connect("toggled", lambda item: self.set_wrap(item.get_active()))
+        style.append(self.wrap_item)
+        menu("_View", [("Zoom _In", "<Control>plus", lambda: self.zoom(1)), ("Zoom _Out", "<Control>minus", lambda: self.zoom(-1)),
+                       ("_Usual Size", "<Control>0", lambda: self.zoom(0))])
+        # Ctrl+= is the same key as Ctrl+plus without Shift on most keyboards
+        code, mods = Gtk.accelerator_parse("<Control>equal")
+        self.keys.connect(code, mods, 0, lambda *_: self.zoom(1) or True)
+        return bar
+
+    def find_bar(self):
+        Gtk = self.Gtk
+        self.bar = Gtk.Box(spacing=6)
+        for margin in (self.bar.set_margin_start, self.bar.set_margin_end, self.bar.set_margin_top, self.bar.set_margin_bottom):
+            margin(6)
+        self.find_entry = Gtk.Entry()
+        self.find_entry.set_placeholder_text("Find")
+        self.find_entry.connect("activate", lambda *_: self.find_next())
+        self.replace_entry = Gtk.Entry()
+        self.replace_entry.set_placeholder_text("Replace with")
+        self.replace_entry.connect("activate", lambda *_: self.replace_one())
+        self.find_note = Gtk.Label()
+        self.bar.pack_start(self.find_entry, True, True, 0)
+        self.bar.pack_start(self.replace_entry, True, True, 0)
+        self.replace_parts = [self.replace_entry]
+        for label, handler, only_replace in (("Next", self.find_next, False), ("Previous", self.find_previous, False),
+                                             ("Replace", self.replace_one, True), ("Replace all", self.replace_all, True),
+                                             ("Close", self.hide_find, False)):
+            button = Gtk.Button(label=label)
+            button.connect("clicked", lambda _button, run=handler: run())
+            self.bar.pack_start(button, False, False, 0)
+            if only_replace:
+                self.replace_parts.append(button)
+        self.bar.pack_start(self.find_note, False, False, 0)
+        self.bar.set_no_show_all(True)
+        return self.bar
+
+    def status_bar(self):
+        Gtk = self.Gtk
+        row = Gtk.Box(spacing=12)
+        for margin in (row.set_margin_start, row.set_margin_end):
+            margin(10)
+        row.set_margin_top(3)
+        row.set_margin_bottom(3)
+        self.place_label = Gtk.Label(xalign=0)
+        self.kind_label = Gtk.Label(xalign=1)
+        row.pack_start(self.place_label, True, True, 0)
+        row.pack_end(self.kind_label, False, False, 0)
+        return row
+
+    # ---- what the window says ---------------------------------------------------------------------------------------
+
+    def retitle(self):
+        self.window.set_title(title_words(self.path, self.buffer.get_modified()))
+        self.kind_label.set_text(kind_words(self.letters, self.lines))
+
+    def say_place(self):
+        cursor = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        self.place_label.set_text("Ln %d, Col %d" % (cursor.get_line() + 1, cursor.get_line_offset() + 1))
+
+    def text(self):
+        return self.buffer.get_text(self.buffer.get_start_iter(), self.buffer.get_end_iter(), True)
+
+    # ---- asking the person (a test puts its own answers in place of these three) ------------------------------------
+
+    def tell(self, title, text):
+        Gtk = self.Gtk
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.INFO,
+                                   buttons=Gtk.ButtonsType.OK, text=title)
+        dialog.format_secondary_text(text)
+        dialog.run()
+        dialog.destroy()
+
+    def ask_save(self):
+        """-> "save", "discard" or "cancel" """
+        Gtk = self.Gtk
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                   text="Save what you changed in %s?" % (os.path.basename(self.path) if self.path else "Untitled"))
+        dialog.format_secondary_text("If you do not save, what you changed is lost.")
+        dialog.add_button("Do not save", Gtk.ResponseType.NO)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Save", Gtk.ResponseType.YES)
+        dialog.set_default_response(Gtk.ResponseType.YES)
+        answer = dialog.run()
+        dialog.destroy()
+        return {Gtk.ResponseType.YES: "save", Gtk.ResponseType.NO: "discard"}.get(answer, "cancel")
+
+    def choose(self, save):
+        """-> the file that the person chose to open (save False) or to save into (save True), or None"""
+        Gtk = self.Gtk
+        dialog = Gtk.FileChooserDialog(title="Save as" if save else "Open", transient_for=self.window,
+                                       action=Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Save" if save else "Open", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.set_local_only(True)
+        start = os.path.dirname(self.path) if self.path else os.path.join(os.path.expanduser("~"), "Documents")
+        if os.path.isdir(start):
+            dialog.set_current_folder(start)
+        if save:
+            dialog.set_do_overwrite_confirmation(True)
+            dialog.set_current_name(os.path.basename(self.path) if self.path else "Untitled.txt")
+        chosen = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        return chosen
+
+    # ---- files --------------------------------------------------------------------------------------------------------
+
+    def fill(self, text, path, letters, lines):
+        """Puts a text into the window as the saved state of a file (or of no file yet)"""
+        self.buffer.set_text(text)
+        self.history.clear()            # putting the text in is nothing to take back
+        self.path, self.letters, self.lines = path, letters, lines
+        self.buffer.place_cursor(self.buffer.get_start_iter())
+        self.buffer.set_modified(False)
+        self.retitle()
+        self.say_place()
+
+    def may_leave(self):
+        """-> True when what is in the window may go: nothing was changed, or it is saved now, or it was given up"""
+        if not self.buffer.get_modified():
+            return True
+        answer = self.ask_save()
+        if answer == "save":
+            return self.save()
+        return answer == "discard"
+
+    def new(self):
+        if self.may_leave():
+            self.fill("", None, "utf-8", "\n")
+
+    def load(self, path):
+        """-> True when the file (or, for a name that is not there yet, an empty text under that name) is in the window"""
+        path = os.path.abspath(path)
+        name = os.path.basename(path)
+        try:
+            text, letters, lines = read_file(path)
+        except FileNotFoundError:
+            if not os.path.isdir(os.path.dirname(path)):
+                self.tell("This could not be opened", "The folder of %s is not there." % name)
+                return False
+            self.fill("", path, "utf-8", "\n")
+            return True
+        except TooBig:
+            self.tell("This file is too big", "%s has more than %d MB. Notepad opens text files up to that size."
+                      % (name, LIMIT // (1024 * 1024)))
+            return False
+        except NotText:
+            self.tell("This is not a text file", "%s is not text, so Notepad cannot show it." % name)
+            return False
+        except OSError as error:
+            self.tell("This could not be opened", "%s could not be read: %s." % (name, error.strerror or error))
+            return False
+        self.fill(text, path, letters, lines)
+        return True
+
+    def open(self):
+        if not self.may_leave():
+            return False
+        path = self.choose(False)
+        return bool(path) and self.load(path)
+
+    def save(self):
+        """-> True when the text is in its file now"""
+        if self.path is None:
+            return self.save_as()
+        return self.write(self.path)
+
+    def save_as(self):
+        path = self.choose(True)
+        return bool(path) and self.write(os.path.abspath(path))
+
+    def write(self, path):
+        text, letters = self.text(), self.letters
+        try:
+            data = encode(text, letters, self.lines)
+        except UnicodeEncodeError:
+            letters = "utf-8"
+            data = encode(text, letters, self.lines)
+        name = os.path.basename(path)
+        try:
+            write_file(path, data)
+        except OSError as error:
+            self.tell("This could not be saved", "%s could not be written: %s." % (name, error.strerror or error))
+            return False
+        changed_letters = letters != self.letters
+        self.path, self.letters = path, letters
+        self.buffer.set_modified(False)
+        self.retitle()
+        if changed_letters:
+            self.tell("Saved as UTF-8", "%s has letters that its old way of writing cannot hold, so it was saved as UTF-8." % name)
+        return True
+
+    def close(self):
+        """-> True when the window is gone"""
+        if not self.may_leave():
+            return False
+        self.closed = True
+        self.window.destroy()
+        if self.Gtk.main_level() > 0:
+            self.Gtk.main_quit()
+        return True
+
+    def on_delete_event(self, *_):
+        return not self.close()
+
+    # ---- changing the text ------------------------------------------------------------------------------------------
+
+    def on_insert(self, _buffer, where, text, _length):
+        if not self.replaying:
+            self.history.add("insert", where.get_offset(), text)
+
+    def on_delete(self, buffer, start, end):
+        if not self.replaying:
+            self.history.add("delete", start.get_offset(), buffer.get_text(start, end, True))
+
+    def put(self, place, text):
+        self.buffer.insert(self.buffer.get_iter_at_offset(place), text)
+
+    def take(self, place, length):
+        self.buffer.delete(self.buffer.get_iter_at_offset(place), self.buffer.get_iter_at_offset(place + length))
+
+    def show_cursor(self, place):
+        self.buffer.place_cursor(self.buffer.get_iter_at_offset(place))
+        self.view.scroll_mark_onscreen(self.buffer.get_insert())
+
+    def undo(self):
+        """-> True when something was taken back"""
+        step = self.history.back()
+        if step is None:
+            return False
+        self.replaying = True
+        for kind, place, text in reversed(step):
+            if kind == "insert":
+                self.take(place, len(text))
+                cursor = place
+            else:
+                self.put(place, text)
+                cursor = place + len(text)
+        self.replaying = False
+        self.show_cursor(cursor)
+        return True
+
+    def redo(self):
+        """-> True when something was done again"""
+        step = self.history.again()
+        if step is None:
+            return False
+        self.replaying = True
+        for kind, place, text in step:
+            if kind == "insert":
+                self.put(place, text)
+                cursor = place + len(text)
+            else:
+                self.take(place, len(text))
+                cursor = place
+        self.replaying = False
+        self.show_cursor(cursor)
+        return True
+
+    def cut(self):
+        self.buffer.cut_clipboard(self.clipboard, True)
+
+    def copy(self):
+        self.buffer.copy_clipboard(self.clipboard)
+
+    def paste(self):
+        self.buffer.paste_clipboard(self.clipboard, None, True)
+
+    def select_all(self):
+        self.buffer.select_range(self.buffer.get_start_iter(), self.buffer.get_end_iter())
+
+    def set_wrap(self, on):
+        self.view.set_wrap_mode(self.Gtk.WrapMode.WORD_CHAR if on else self.Gtk.WrapMode.NONE)
+
+    def zoom(self, step):
+        """step 1 bigger letters, -1 smaller, 0 the usual size"""
+        self.size = USUAL_SIZE if step == 0 else max(SMALLEST, min(BIGGEST, self.size + step))
+        self.css.load_from_data(("textview { font-size: %dpt; }" % self.size).encode())
+
+    # ---- finding ------------------------------------------------------------------------------------------------------
+
+    def show_bar(self, with_replace):
+        self.bar.show()
+        for part in self.bar.get_children():
+            part.show()
+        for part in self.replace_parts:
+            part.set_visible(with_replace)
+        bounds = self.buffer.get_selection_bounds()
+        if bounds and bounds[0].get_line() == bounds[1].get_line():
+            self.find_entry.set_text(self.buffer.get_text(bounds[0], bounds[1], True))
+        self.find_note.set_text("")
+        self.find_entry.grab_focus()
+
+    def show_find(self):
+        self.show_bar(False)
+
+    def show_replace(self):
+        self.show_bar(True)
+
+    def hide_find(self):
+        self.bar.hide()
+        self.view.grab_focus()
+
+    def find(self, forward):
+        """Marks the next place (or the one before) where the words of the find line stand, going round at the end.
+        Big and small letters count as the same. -> True when there is such a place."""
+        what = self.find_entry.get_text()
+        if not what:
+            return False
+        flags = self.Gtk.TextSearchFlags.CASE_INSENSITIVE
+        bounds = self.buffer.get_selection_bounds()
+        cursor = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        if forward:
+            found = (bounds[1] if bounds else cursor).forward_search(what, flags, None) \
+                or self.buffer.get_start_iter().forward_search(what, flags, None)
+        else:
+            found = (bounds[0] if bounds else cursor).backward_search(what, flags, None) \
+                or self.buffer.get_end_iter().backward_search(what, flags, None)
+        if not found:
+            self.find_note.set_text("Not found")
+            return False
+        self.find_note.set_text("")
+        self.buffer.select_range(found[1], found[0])
+        self.view.scroll_mark_onscreen(self.buffer.get_insert())
+        return True
+
+    def find_next(self):
+        if not self.find_entry.get_text():
+            self.show_find()
+            return False
+        return self.find(True)
+
+    def find_previous(self):
+        if not self.find_entry.get_text():
+            self.show_find()
+            return False
+        return self.find(False)
+
+    def replace_one(self):
+        """Puts the words of the replace line in place of the marked ones when those are what is looked for, and
+        goes on to the next place. -> True when something was replaced."""
+        what, new = self.find_entry.get_text(), self.replace_entry.get_text()
+        bounds = self.buffer.get_selection_bounds()
+        done = False
+        if what and bounds and self.buffer.get_text(bounds[0], bounds[1], True).casefold() == what.casefold():
+            place = bounds[0].get_offset()
+            self.buffer.begin_user_action()
+            self.take(place, bounds[1].get_offset() - place)
+            self.put(place, new)
+            self.buffer.end_user_action()
+            self.buffer.place_cursor(self.buffer.get_iter_at_offset(place + len(new)))
+            done = True
+        self.find(True)
+        return done
+
+    def replace_all(self):
+        """-> how many places were replaced (all of them are one step to take back)"""
+        what, new = self.find_entry.get_text(), self.replace_entry.get_text()
+        if not what:
+            return 0
+        flags = self.Gtk.TextSearchFlags.CASE_INSENSITIVE
+        count, place = 0, 0
+        self.buffer.begin_user_action()
+        while True:
+            found = self.buffer.get_iter_at_offset(place).forward_search(what, flags, None)
+            if not found:
+                break
+            place = found[0].get_offset()
+            self.take(place, found[1].get_offset() - place)
+            self.put(place, new)
+            place += len(new)
+            count += 1
+        self.buffer.end_user_action()
+        self.find_note.set_text("%d replaced" % count if count else "Not found")
+        return count
+
+
+def usage():
+    with open(os.path.abspath(__file__), encoding="utf-8") as lines:
+        for line in list(lines)[1:]:
+            if not line.startswith("#"):
+                break
+            sys.stderr.write(line[2:] if line.startswith("# ") else line[1:])
+
+
+def main(arguments):
+    words = list(arguments)
+    if words and words[0] in ("-h", "--help"):
+        usage()
+        return 0
+    if words and words[0] == "--":
+        words.pop(0)
+    elif words and words[0].startswith("-") and len(words[0]) > 1:
+        sys.stderr.write("%s: unknown option: %s\n" % (PROG, words[0]))
+        return 2
+    if len(words) > 1:
+        sys.stderr.write("%s: give one file, or none\n" % PROG)
+        return 2
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+    GLib.set_prgname(PROG)
+    if not Gtk.init_check(None)[0]:
+        sys.stderr.write("%s: there is no screen to open a window on\n" % PROG)
+        return 3
+    editor = Editor(Gtk, Gdk)
+    editor.window.show_all()
+    if words and words[0]:
+        editor.load(words[0])
+    editor.view.grab_focus()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

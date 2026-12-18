@@ -1,36 +1,18 @@
-# Look at the desktop and the web browser with Debian 13's own programs, on GitHub's computers, in minutes
-# instead of the long image build: where windows go beside the rail (desktop/tests/layout-check.sh), and
-# what the web browser says about itself (desktop/tests/chromium-check.sh) and whether its add-on works for an ordinary user
-# (desktop/tests/chromium-addon-check.sh); how the same add-on can reach Google's own Chrome, which no longer
-# takes the add-on from the start-up line (desktop/tests/chrome-addon-check.sh); what the desktop and the browser cost on a computer
-# without a graphics card (desktop/tests/speed-check.sh); with the real wlr-randr, the program that
-# changes the size of the screen; whether the browser draws the window buttons that the look asks for; where the Start menu opens
-# and how big it is, with the real launcher (fuzzel); how the clock of the rail looks in each of its four designs, at the left,
-# the bottom and the right of the screen, when the look tool changes it the way Settings does; and what
-# Debian 13's Wine does about the kernel's hook for .exe files (desktop/tests/wine-hook-check.sh); and whether well-known
-# .exe programs (a USB writer, a text editor, an SSH client) start in the .exe layer, with and without its sandbox
-# (desktop/tests/exe-check.sh); and whether twenty everyday PC programs (web browsers, mail, office, video, archives, remote
-# desktop, tools for programmers), got from the pages of their own makers, open as an installer, install without questions
-# and open once they are installed, in the Wine of the .exe layer (desktop/tests/exe-apps-check.sh, four jobs side by side);
-# and whether RustDesk's own package for this kind of system, which its makers publish, opens and gives an ID
-# (desktop/tests/rustdesk-native-check.sh), and whether the set-up program of the RustDesk layer
-# (launcher/bin/personal-os-add-rustdesk) installs it, runs again, stops, removes and installs it again in a bare system, with
-# the sizes and the memory that the layer's file states (desktop/tests/rustdesk-helper-check.sh);
-# and whether the file manager's words for the kinds of files, in Debian 13's own list of
-# them with Personal OS's list on top, name no other system (desktop/tests/mime-names-check.py); and whether the whole
-# desktop comes up WITH its taskbar on a computer that is like a laptop (a battery, a screen with a size that gives it a larger
-# scale), in the home folders that older versions made, with the programs of this tree over them (desktop/tests/session-check.sh);
-# and whether the Start menu closes when a person clicks outside it, and takes the keyboard when it opens, with Debian 13's own
-# window manager, taskbar and launcher, worked with a pointer and a keyboard that a program sends (desktop/tests/menu-check.sh).
-# It prints what it finds and keeps the pictures; the image is not built here.
+# SCRATCH COMMIT on the branch "desktop-check": two checks only, which the owner of the repository approved on 19 December 2026.
+#   wps:    the small PC installer of WPS Office, fetched from the place of its makers and opened like a double-click under
+#           Debian 13's Wine (nothing in its window is pressed, so nothing is agreed to and nothing is installed); what the
+#           engine says about it is kept (desktop/tests/exe-apps-check.sh --apps wps).
+#   native: seven well-known programs (VLC, LibreOffice, Telegram, OBS Studio, Audacity, GIMP, Thunderbird) installed from
+#           Debian 13's own package archive on top of the image's packages and opened on a virtual screen, with what each one
+#           costs to fetch and to keep; for some more programs the package system is only asked what they would cost, and
+#           none of those is installed (desktop/tests/native-apps-check.sh).
+# The other jobs of this workflow, as they stand on the main branch, are left out of this commit, so that nothing else is
+# fetched by this run.
 #
 # Safety: only someone who may change the repository can start it (with the button, or by pushing to the branch
 # "desktop-check"), it can only read the repository, it uses no secrets, and it uses only actions published by
-# GitHub itself. The everyday programs of the four jobs "apps1" to "apps4", and the package of the jobs "rustdesk" and
-# "rustdesk-helper", come from the pages of their makers and are only ever run inside a container that is thrown away (the
-# package of "rustdesk-helper" is installed there, as administrator, by the set-up program that is being tested; the program
-# itself is opened by an ordinary user), never on a computer of a person.
-
+# GitHub itself. The installer of the job "wps" comes from the place of its makers and is only ever run inside a container
+# that is thrown away, never on a computer of a person. The programs of the job "native" come from Debian 13's own archive.
 name: Desktop check
 
 on:
@@ -43,177 +25,8 @@ permissions:
   contents: read
 
 jobs:
-  layout:
-    name: Rail and windows
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Try the rail and the windows inside Debian 13
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-                labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon cage \
-                python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core fonts-inter-variable adwaita-icon-theme \
-                fuzzel procps ca-certificates chromium librsvg2-common hicolor-icon-theme
-              status=0
-              sh desktop/tests/layout-check.sh --install-share --restart --browser --buttons --screen --launcher --clock --variants "current" \
-                --out /work/out/layout || status=$?
-              chmod -R a+rX /work/out
-              exit $status
-            ' 2>&1 | tee out/layout.txt
-
-      - name: Keep the pictures
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: layout
-          path: out/
-          if-no-files-found: ignore
-          retention-days: 14
-
-  chromium:
-    name: The web browser
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Try the web browser inside Debian 13
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends chromium python3 procps ca-certificates
-              status=0
-              sh desktop/tests/chromium-addon-check.sh --out /work/out/chromium-addon || status=$?
-              sh desktop/tests/chromium-check.sh --out /work/out/chromium
-              exit $status
-            ' 2>&1 | tee out/chromium.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: chromium
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  chrome:
-    name: Google Chrome and the add-on
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Put Google Chrome on Debian 13 the way Personal OS does, and try the ways to load the add-on
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends python3 procps ca-certificates openssl util-linux
-              sh desktop/tests/chrome-addon-check.sh --out /work/out/chrome
-            ' 2>&1 | tee out/chrome.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: chrome
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  speed:
-    name: Speed without a graphics card
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Measure what the desktop and Google Chrome cost on a computer without a graphics card
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-                labwc grim dbus-bin dbus-daemon python3 procps ca-certificates util-linux fonts-dejavu-core
-              sh desktop/tests/speed-check.sh --out /work/out/speed
-            ' 2>&1 | tee out/speed.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: speed
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  wine:
-    name: Wine and the hook for .exe files
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Look at what Debian 13's Wine does about the kernel's hook
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              sh desktop/tests/wine-hook-check.sh
-            ' 2>&1 | tee out/wine.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: wine
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  exe:
-    name: Well-known .exe programs
+  wps:
+    name: WPS Office - its PC installer, opened
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -222,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Start well-known .exe programs the way the .exe layer does (the sandbox is tried too, where the container lets it)
+      - name: Get the small installer from the place of its makers and open it like a double-click (nothing in it is pressed)
         run: |
           mkdir -p out
           docker run --rm \
@@ -232,23 +45,20 @@ jobs:
             sh -ec '
               apt-get -o Acquire::Retries=5 update >/dev/null
               apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
-              sh desktop/tests/exe-check.sh --out /tmp/exe-check
-            ' 2>&1 | tee out/exe.txt
+              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "wps"
+            ' 2>&1 | tee out/wps.txt
 
       - name: Keep what was found
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: exe
+          name: wps
           path: out/*.txt
           if-no-files-found: ignore
           retention-days: 14
 
-  # Twenty everyday PC programs in four jobs that run side by side (desktop/tests/exe-apps-check.sh): each one is got from the
-  # page of its makers, its installer is opened like a double-click, it is installed without questions, and the installed
-  # program is opened (a picture of each window is kept in the log).
-  apps1:
-    name: Everyday programs 1 - Chrome, Firefox, Thunderbird, VLC, LibreOffice
+  native:
+    name: Programs made for this system, from the system's own archive
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -257,7 +67,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Get each program from the page of its makers, open its installer, install it without questions, open it
+      - name: Install seven well-known programs from Debian 13's archive on top of the image's packages, open each one, and ask what some more would cost
         run: |
           mkdir -p out
           docker run --rm \
@@ -265,398 +75,14 @@ jobs:
             --env DEBIAN_FRONTEND=noninteractive \
             debian:trixie \
             sh -ec '
-              apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
-              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "chrome firefox thunderbird vlc libreoffice"
-            ' 2>&1 | tee out/apps1.txt
+              sh desktop/tests/native-apps-check.sh --out /tmp/native-apps --apps "vlc libreoffice telegram obs audacity gimp thunderbird"
+            ' 2>&1 | tee out/native.txt
 
       - name: Keep what was found
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: apps1
+          name: native
           path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  apps2:
-    name: Everyday programs 2 - 7-Zip, WinRAR, Notepad++, SumatraPDF, Telegram
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Get each program from the page of its makers, open its installer, install it without questions, open it
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
-              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "7zip winrar notepadpp sumatra telegram"
-            ' 2>&1 | tee out/apps2.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: apps2
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  apps3:
-    name: Everyday programs 3 - AnyDesk, RustDesk, Rufus, Audacity, OBS Studio
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Get each program from the page of its makers, open its installer, install it without questions, open it
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
-              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "anydesk rustdesk rufus audacity obs"
-            ' 2>&1 | tee out/apps3.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: apps3
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  apps4:
-    name: Everyday programs 4 - Python, Git, Node.js, VS Code, PuTTY
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Get each program from the page of its makers, open its installer, install it without questions, open it
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
-              sh desktop/tests/exe-apps-check.sh --out /tmp/exe-apps --apps "python git node vscode putty"
-            ' 2>&1 | tee out/apps4.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: apps4
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # RustDesk's own package for this kind of system (a .deb that its makers publish on their release page) is got, read without
-  # running anything of it, unpacked, and opened by an ordinary user on a virtual screen: what it needs, what its scripts would
-  # do, whether it opens a window and gives an ID (desktop/tests/rustdesk-native-check.sh). Its Windows build does not work in
-  # the engine for PC programs.
-  rustdesk:
-    name: RustDesk - the package of its makers for this system
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Get the package from the page of its makers, read it, unpack it, open it
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
-              sh desktop/tests/rustdesk-native-check.sh --out /tmp/rustdesk-native
-            ' 2>&1 | tee out/rustdesk.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: rustdesk
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  rustdesk-helper:
-    name: RustDesk - the set-up program, in a bare system
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Run the set-up program of the RustDesk layer and look at what it did
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              sh desktop/tests/rustdesk-helper-check.sh --out /tmp/rustdesk-helper
-            ' 2>&1 | tee out/rustdesk-helper.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: rustdesk-helper
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  rustdesk-session:
-    name: RustDesk - on the desktop's own window manager
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Put RustDesk in with the set-up program, then open it on the window manager three ways
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              sh desktop/tests/rustdesk-session-check.sh --out /tmp/rustdesk-session
-            ' 2>&1 | tee out/rustdesk-session.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: rustdesk-session
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  uninstall:
-    name: Taking a PC program away
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Register a program the way an installer does, take it away with the launcher, and read the list of programs
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates >/dev/null
-              sh desktop/tests/uninstall-check.sh --out /tmp/uninstall-check
-            ' 2>&1 | tee out/uninstall.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: uninstall
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  mime:
-    name: File type names
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Read every kind of file that Debian 13 knows, with Personal OS's own words on top
-        run: |
-          set -o pipefail
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends shared-mime-info python3 python3-gi gir1.2-glib-2.0 >/dev/null
-              python3 desktop/tests/mime-names-check.py image/config/includes.chroot/usr/local/share/mime/packages/personal-os.xml
-            ' 2>&1 | tee out/mime.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: mime
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  installer:
-    name: The installer's pieces
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: The installer's page about drives and its disk step, in Debian 13's real installer
-        run: |
-          set -o pipefail
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update >/dev/null
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends calamares calamares-settings-debian python3 python3-yaml binutils fdisk dosfstools e2fsprogs util-linux \
-                qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtcore xvfb xdotool x11-utils imagemagick fonts-dejavu-core libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libxcb-xinerama0 libxcb-randr0 libxkbcommon-x11-0 libgl1 libegl1 >/dev/null
-              sh desktop/tests/installer-check.sh
-            ' 2>&1 | tee out/installer.txt
-
-      - name: Keep what was found
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: installer
-          path: out/*.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-  session:
-    name: The desktop of a laptop that was updated
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Start the whole desktop on a laptop-like computer, over the home folders of older versions
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-                labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon \
-                python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core fonts-inter-variable adwaita-icon-theme \
-                procps ca-certificates librsvg2-common
-              status=0
-              sh desktop/tests/session-check.sh --install-share --out /work/out/session || status=$?
-              chmod -R a+rX /work/out
-              exit $status
-            ' 2>&1 | tee out/session.txt
-
-      - name: Keep the pictures
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: session
-          path: out/
-          if-no-files-found: ignore
-          retention-days: 14
-
-  menu:
-    name: Closing the Start menu
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Get the project files
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Open and close the Start menu with the window manager, the taskbar and the launcher of Debian 13
-        run: |
-          mkdir -p out
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env DEBIAN_FRONTEND=noninteractive \
-            debian:trixie \
-            sh -ec '
-              apt-get -o Acquire::Retries=5 update
-              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-                labwc waybar xwayland grim wlr-randr dbus-bin dbus-daemon \
-                python3 python3-gi gir1.2-gtk-3.0 python3-pil fonts-dejavu-core fonts-inter-variable adwaita-icon-theme \
-                fuzzel foot wlrctl swaybg procps ca-certificates librsvg2-common hicolor-icon-theme
-              status=0
-              echo "=== the settings of this tree (with the picture on the wall, as a person has it) ==="
-              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu || status=$?
-              echo "=== the same, with the old setting of the keyboard (exclusive), only to compare ==="
-              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-exclusive \
-                --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" || true
-              echo "=== the desktop before 0.4.5 (the old keyboard setting, and the mouse does nothing for the empty desktop), only to compare ==="
-              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-before \
-                --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" \
-                --rc-filter "s/personal-os-menu --close/true/g" || true
-              echo "=== the new keyboard setting alone (the mouse does nothing for the empty desktop), only to compare ==="
-              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-keyboard-only \
-                --rc-filter "s/personal-os-menu --close/true/g" || true
-              echo "=== the desktop before 0.4.5, with no picture on the wall, only to compare ==="
-              sh desktop/tests/menu-check.sh --install-share --out /work/out/menu-before-no-wall --no-wallpaper \
-                --ini-filter "s/^keyboard-focus=.*/keyboard-focus=exclusive/" \
-                --rc-filter "s/personal-os-menu --close/true/g" || true
-              chmod -R a+rX /work/out
-              exit $status
-            ' 2>&1 | tee out/menu.txt
-
-      - name: Keep the pictures
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: menu
-          path: out/
           if-no-files-found: ignore
           retention-days: 14

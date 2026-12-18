@@ -159,5 +159,6 @@ done
 section "result"
 # shellcheck disable=SC2154
 say "wayland: $R_wayland; x11: $R_x11; x11-soft: $R_x11_soft  (runs|colours of the picture)"
+say "NOT tried here: the background service (a container has no init system), being controlled from another computer, a real connection."
 say "RUSTDESK-SESSION: done - look at the pictures"
 exit 0

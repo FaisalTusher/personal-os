@@ -11,6 +11,7 @@ stop() {
 for f in personal-os-desktop personal-os-settings personal-os-look personal-os-module open-app personal-os-sandbox \
          personal-os-add-phone-apps personal-os-add-rustdesk phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface personal-os-cmd personal-os-powershell \
          personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery personal-os-bluetooth personal-os-network \
+         personal-os-view personal-os-notepad \
          personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
@@ -33,6 +34,8 @@ for f in /usr/share/personal-os/settings.css /usr/share/polkit-1/actions/org.per
          /usr/share/applications/personal-os-usb.desktop /usr/share/applications/personal-os-power.desktop \
          /usr/share/applications/personal-os-cmd.desktop /usr/share/icons/hicolor/48x48/apps/personal-os-cmd.png \
          /usr/share/applications/personal-os-powershell.desktop /usr/share/icons/hicolor/48x48/apps/personal-os-powershell.png \
+         /usr/share/applications/personal-os-view.desktop /usr/share/icons/hicolor/48x48/apps/personal-os-view.png \
+         /usr/share/applications/personal-os-notepad.desktop /usr/share/icons/hicolor/48x48/apps/personal-os-notepad.png \
          /usr/share/personal-os/mark.png /usr/share/personal-os/wallpapers/index.txt; do
   [ -s "$f" ] || stop "$f is not in the image."
 done

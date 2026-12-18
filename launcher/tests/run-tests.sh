@@ -29,6 +29,10 @@ export PERSONAL_OS_FONTS
 # that a drive that is held on purpose is turned away from at once, and the tests of the waiting switch it on
 PERSONAL_OS_SETTLE=0
 export PERSONAL_OS_SETTLE
+# a PC program is given its folder (or its parts) to read and starts in it: off here, so that the checks below keep the one file
+# that they name, and the checks of the folder (near the end) switch it on for themselves
+PERSONAL_OS_PROGRAM_FOLDER=0
+export PERSONAL_OS_PROGRAM_FOLDER
 # the tests read the programs of this tree: no compiled copy may be made next to them (a folder of such copies in launcher/bin would
 # stop the image build, which copies everything in that folder)
 PYTHONDONTWRITEBYTECODE=1
@@ -588,20 +592,166 @@ case $(cat "$T/window.log" 2>/dev/null) in
   "ask|--title|This program stopped|--text|app.exe ended after "*"|--ok|OK|--cancel||--extra|Find out why|") check quick-stop-other-programs-keep-their-window ok ok ;;
   *) check quick-stop-other-programs-keep-their-window "the usual window" "$(cat "$T/window.log" 2>/dev/null)" ;;
 esac
-# RustDesk's PC build that closed with the code 0: a small window says so (one button), where there is a screen and no terminal;
+# RustDesk's PC build that closed with the code 0: a small window says so, where there is a screen and no terminal (the question
+# that comes before the start is answered with "Run this file anyway", the answer 4; it has checks of its own below);
 # another program that ended well opens no window
 printf '#!/bin/sh\nexit 0\n' > "$FAKE/wine"
 rm -f "$T/window.log" "$T/run.log"
-FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+FAKE_ASK_ANSWER=4 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
 sleep 1
 case $(cat "$T/window.log" 2>/dev/null) in
-  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*"turn on \"RustDesk (remote desktop)\"."*"|--ok|OK|--cancel||") check quick-stop-rustdesk-closed-window ok ok ;;
+  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*"turn on \"RustDesk (remote desktop)\".|--ok|Open Settings|--cancel|Close|") check quick-stop-rustdesk-closed-window ok ok ;;
   *) check quick-stop-rustdesk-closed-window "a window with the hint" "$(cat "$T/window.log" 2>/dev/null)" ;;
 esac
 rm -f "$T/window.log" "$T/run.log"
 FAKE_ASK_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FW:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
 sleep 0.5
 check quick-stop-other-programs-closed-well-open-no-window no "$([ -e "$T/window.log" ] && echo yes || echo no)"
+
+# ---- RustDesk's PC build, opened from the desktop: asked before anything is started ---------------------------------------
+# A stand-in for the question window that keeps every call (one line each) and answers the question that comes first and the
+# windows that come later as it is told (FAKE_FIRST_ANSWER, FAKE_LATER_ANSWER; 0 the first button, 4 the one in the middle,
+# 1 the window was closed). The stand-in for Wine writes down that it was started.
+FR=$T/fake-window-rustdesk
+mkdir -p "$FR"
+cat > "$FR/personal-os-settings" <<EOT
+#!/bin/sh
+{ printf '%s|' "\$@"; echo; } >> "$T/rd-window.log"
+case \$1:\$3 in
+  ask:"RustDesk has a version for this system"|ask:"RustDesk is on this computer") exit "\${FAKE_FIRST_ANSWER:-1}" ;;
+  ask:*) exit "\${FAKE_LATER_ANSWER:-1}" ;;
+esac
+exit 0
+EOT
+cp "$FW/personal-os-run" "$FR/personal-os-run"
+chmod +x "$FR/personal-os-settings" "$FR/personal-os-run"
+# RustDesk's version for this system, when it is "here": a stand-in that writes down that it was opened
+FN=$T/fake-rustdesk-here
+mkdir -p "$FN"
+printf '#!/bin/sh\necho "the version for this system" >> "%s/native.log"\n' "$T" > "$FN/rustdesk"
+chmod +x "$FN/rustdesk"
+printf '#!/bin/sh\necho ran >> "%s/wine-ran.log"\nexit 0\n' "$T" > "$FAKE/wine"
+rd_clean() { rm -f "$T/rd-window.log" "$T/run.log" "$T/wine-ran.log" "$T/native.log"; }
+rd_count() { if [ -e "$T/rd-window.log" ]; then grep -c '' "$T/rd-window.log"; else echo 0; fi; }
+rd_line() { sed -n "${1}p" "$T/rd-window.log" 2>/dev/null; }
+rd_wait() { n=0; while [ "$n" -lt 40 ] && [ "$(rd_count)" -lt "$1" ]; do sleep 0.1; n=$((n + 1)); done; }
+rd_ran() { if [ -e "$T/wine-ran.log" ]; then echo yes; else echo no; fi; }
+
+# the first button, where that version is not here: Settings shows its switch, and the file is not started
+rd_clean
+FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rustdesk-1.4.1-x86_64.exe" >/dev/null 2>&1; rc=$?
+rd_wait 2
+check rustdesk-first-open-settings-ends-well 0 "$rc"
+case $(rd_line 1) in
+  "ask|--title|RustDesk has a version for this system|--text|rustdesk-1.4.1-x86_64.exe is RustDesk's build for PCs. It was tried and cannot work here: "*" Its switch is in Settings, Apps: \"RustDesk (remote desktop)\".|--ok|Open Settings|--cancel|Close|--extra|Run this file anyway|") check rustdesk-first-asks-before-the-start ok ok ;;
+  *) check rustdesk-first-asks-before-the-start "the question" "$(rd_line 1)" ;;
+esac
+case $(rd_line 1) in *indows*|*Wine*|*wine*) check rustdesk-first-names-no-other-system "no name" "$(rd_line 1)" ;; *) check rustdesk-first-names-no-other-system ok ok ;; esac
+check rustdesk-first-open-settings-shows-the-switch "apps|--want|rustdesk|" "$(rd_line 2)"
+check rustdesk-first-open-settings-asks-once 2 "$(rd_count)"
+check rustdesk-first-open-settings-starts-nothing no "$(rd_ran)"
+check rustdesk-first-open-settings-opens-no-program no "$([ -e "$T/native.log" ] && echo yes || echo no)"
+# the window was closed: nothing is started and nothing is opened
+rd_clean
+FAKE_FIRST_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1; rc=$?
+sleep 0.5
+check rustdesk-first-closed-ends-well 0 "$rc"
+check rustdesk-first-closed-asks-once 1 "$(rd_count)"
+check rustdesk-first-closed-starts-nothing no "$(rd_ran)"
+# "Run this file anyway": the file is started; it closes at once, and the window that says so has the same first button
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1; rc=$?
+rd_wait 3
+check rustdesk-first-anyway-starts-the-file yes "$(rd_ran)"
+check rustdesk-first-anyway-code-is-passed-on 0 "$rc"
+case $(rd_line 2) in
+  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*" second(s). "*"turn on \"RustDesk (remote desktop)\".|--ok|Open Settings|--cancel|Close|") check rustdesk-closed-window-has-the-button ok ok ;;
+  *) check rustdesk-closed-window-has-the-button "the window with the button" "$(rd_line 2)" ;;
+esac
+check rustdesk-closed-first-button-shows-the-switch "apps|--want|rustdesk|" "$(rd_line 3)"
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+sleep 0.5
+check rustdesk-closed-other-button-opens-nothing 2 "$(rd_count)"
+# ... and when it stops with a failure code: the usual window, with that first button in place of "Find out why"
+printf '#!/bin/sh\necho ran >> "%s/wine-ran.log"\nexit 5\n' "$T" > "$FAKE/wine"
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1; rc=$?
+rd_wait 3
+check rustdesk-stopped-code-is-passed-on 5 "$rc"
+case $(rd_line 2) in
+  "ask|--title|This program stopped|--text|RustDesk.exe ended after "*"with the code 5."*"turn on \"RustDesk (remote desktop)\"."*"|--ok|Open Settings|--cancel|Close|") check rustdesk-stopped-window-has-the-button ok ok ;;
+  *) check rustdesk-stopped-window-has-the-button "the window with the button" "$(rd_line 2)" ;;
+esac
+check rustdesk-stopped-first-button-shows-the-switch "apps|--want|rustdesk|" "$(rd_line 3)"
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+sleep 0.5
+check rustdesk-stopped-other-button-opens-nothing 2 "$(rd_count)"
+printf '#!/bin/sh\necho ran >> "%s/wine-ran.log"\nexit 0\n' "$T" > "$FAKE/wine"
+# the version for this system is here: the first button opens it (as an app of its own), and no PC program is started
+rd_clean
+FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FN:$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rustdesk-1.4.1-x86_64.exe" >/dev/null 2>&1; rc=$?
+n=0; while [ "$n" -lt 40 ] && [ ! -e "$T/native.log" ]; do sleep 0.1; n=$((n + 1)); done
+check rustdesk-first-here-ends-well 0 "$rc"
+check rustdesk-first-here-the-question "ask|--title|RustDesk is on this computer|--text|rustdesk-1.4.1-x86_64.exe is RustDesk's build for PCs, which cannot work here. RustDesk's version for this system is on this computer already. Open that one?|--ok|Open RustDesk|--cancel|Close|--extra|Run this file anyway|" "$(rd_line 1)"
+check rustdesk-first-here-opens-that-version "the version for this system" "$(cat "$T/native.log" 2>/dev/null)"
+check rustdesk-first-here-as-an-app-of-its-own 1 "$(grep -c '^rustdesk$' "$T/run.log" 2>/dev/null)"
+check rustdesk-first-here-asks-once 1 "$(rd_count)"
+check rustdesk-first-here-starts-no-pc-program no "$(rd_ran)"
+# ... the file all the same: when it has closed, the words and the button point at the version that is here
+rd_clean
+FAKE_FIRST_ANSWER=4 FAKE_LATER_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FN:$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+n=0; while [ "$n" -lt 40 ] && [ ! -e "$T/native.log" ]; do sleep 0.1; n=$((n + 1)); done
+case $(rd_line 2) in
+  "ask|--title|RustDesk closed|--text|RustDesk.exe closed after "*" RustDesk's version for this system is on this computer already: open RustDesk from the Start menu.|--ok|Open RustDesk|--cancel|Close|") check rustdesk-closed-here-window ok ok ;;
+  *) check rustdesk-closed-here-window "the window with the button" "$(rd_line 2)" ;;
+esac
+check rustdesk-closed-here-first-button-opens-that-version "the version for this system" "$(cat "$T/native.log" 2>/dev/null)"
+check rustdesk-closed-here-opens-no-settings 2 "$(rd_count)"
+# ... its layer is switched off in Settings, Apps (the program is still on the disk): the switch is shown, nothing is opened
+mkdir -p "$T/rd-off/var/lib/personal-os/modules"
+echo off > "$T/rd-off/var/lib/personal-os/modules/rustdesk"
+rd_clean
+FAKE_FIRST_ANSWER=0 PERSONAL_OS_ROOT=$T/rd-off WAYLAND_DISPLAY=wayland-test PATH=$FN:$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+rd_wait 2
+case $(rd_line 1) in
+  "ask|--title|RustDesk has a version for this system|"*"|--ok|Open Settings|--cancel|Close|--extra|Run this file anyway|") check rustdesk-first-switched-off-shows-the-switch ok ok ;;
+  *) check rustdesk-first-switched-off-shows-the-switch "the question with Open Settings" "$(rd_line 1)" ;;
+esac
+check rustdesk-first-switched-off-opens-settings "apps|--want|rustdesk|" "$(rd_line 2)"
+check rustdesk-first-switched-off-opens-no-program no "$([ -e "$T/native.log" ] && echo yes || echo no)"
+echo on > "$T/rd-off/var/lib/personal-os/modules/rustdesk"
+rd_clean
+FAKE_FIRST_ANSWER=1 PERSONAL_OS_ROOT=$T/rd-off WAYLAND_DISPLAY=wayland-test PATH=$FN:$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+check rustdesk-first-switched-on-is-here "RustDesk is on this computer" "$(rd_line 1 | cut -d '|' -f 3)"
+# the layer for .exe files is off: the question comes all the same, and "Run this file anyway" leads to the Apps page of that layer
+mkdir -p "$T/rd-exe-off/var/lib/personal-os/modules"
+echo off > "$T/rd-exe-off/var/lib/personal-os/modules/exe"
+rd_clean
+FAKE_FIRST_ANSWER=4 PERSONAL_OS_ROOT=$T/rd-exe-off WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+rd_wait 2
+check rustdesk-first-exe-layer-off-asks-first "RustDesk has a version for this system" "$(rd_line 1 | cut -d '|' -f 3)"
+check rustdesk-first-exe-layer-off-then-its-page "apps|--want|exe|--file|$T/RustDesk.exe|" "$(rd_line 2)"
+check rustdesk-first-exe-layer-off-starts-nothing no "$(rd_ran)"
+# nothing is asked: without a screen, in a dry run, for another program, and for a file of that name that is no PC program
+rd_clean
+DISPLAY='' WAYLAND_DISPLAY='' PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/RustDesk.exe" >/dev/null 2>&1
+check rustdesk-first-without-a-screen-asks-nothing 0 "$(rd_count)"
+check rustdesk-first-without-a-screen-starts-the-file yes "$(rd_ran)"
+rd_clean
+out=$(FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --dry-run "$T/RustDesk.exe" 2>&1)
+check rustdesk-first-dry-run-asks-nothing 0 "$(rd_count)"
+case $out in *"wine "*"RustDesk.exe"*) check rustdesk-first-dry-run-prints-the-plan ok ok ;; *) check rustdesk-first-dry-run-prints-the-plan "the plan" "$out" ;; esac
+rd_clean
+FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" >/dev/null 2>&1
+check rustdesk-first-other-programs-are-not-asked 0 "$(rd_count)"
+check rustdesk-first-other-programs-are-started yes "$(rd_ran)"
+cp "$T/macprog" "$T/rustdesk-for-another-system"
+rd_clean
+FAKE_FIRST_ANSWER=0 WAYLAND_DISPLAY=wayland-test PATH=$FR:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/rustdesk-for-another-system" >/dev/null 2>&1
+check rustdesk-first-only-pc-programs-are-asked-about 0 "$(cat "$T/rd-window.log" 2>/dev/null | grep -c 'RustDesk has a version\|RustDesk is on this computer')"
+rd_clean
 printf '#!/bin/sh\nexit 5\n' > "$FAKE/wine"
 rm -f "$T/window.log" "$T/run.log"
 # the third button of that window, "Find out why" (the answer 4), opens the page of Settings that checks PC programs, with the check
@@ -948,6 +1098,24 @@ EOT
   case $out in *"app.exe ended after"*"with the code 3"*"What the system said: err:module:it did not work"*) check join-busy-says-why-it-stopped ok ok ;; *) check join-busy-says-why-it-stopped "the words with the reason" "$out" ;; esac
   rm -f "$T/join-code" "$T/join-detail"
 
+  # a program that needs what lies next to it is not handed to the sandbox that runs (that one cannot be given the folder, and
+  # the copy in the drive would be the one file): the person is told what runs, as before the hand-over was there
+  mkdir -p "$T/pf-join" "$T/pf-join-alone"
+  cp "$T/app.exe" "$T/pf-join/tool.exe"; echo lib > "$T/pf-join/helper.dll"
+  cp "$T/app.exe" "$T/pf-join-alone/solo.exe"
+  rm -f "$T/join.log" "$T/wine.log"
+  out=$(PERSONAL_OS_PROGRAM_FOLDER=1 PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/pf-join/tool.exe" 2>&1); rc=$?
+  check join-folder-program-is-not-handed-over "" "$(cat "$T/join.log" 2>/dev/null)"
+  check join-folder-program-is-turned-away 5 "$rc"
+  case $out in *"Another PC program is still running in your .exe drive"*"Running now: tray.exe."*) check join-folder-program-says-what-runs ok ok ;; *) check join-folder-program-says-what-runs "what runs" "$out" ;; esac
+  check join-folder-program-starts-no-second-sandbox no "$([ -e "$T/wine.log" ] && echo yes || echo no)"
+  # ... and one that is alone in its folder is handed over as before
+  rm -f "$T/join.log" "$T/wine.log"
+  out=$(PERSONAL_OS_PROGRAM_FOLDER=1 PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/pf-join-alone/solo.exe" 2>&1); rc=$?
+  check join-program-alone-in-its-folder-is-handed-over "join --status F --drive $DRIVE exe $T/pf-join-alone/solo.exe" "$(sed 's/ --status [^ ]* / --status F /' "$T/join.log" 2>/dev/null)"
+  check join-program-alone-in-its-folder-exit 0 "$rc"
+  rm -f "$T/join.log" "$T/wine.log"
+
   # it is as it was where the sandbox cannot take the program: the helper is not there (the number 7), more words, --replace
   rm -f "$T/join-ok" "$T/join.log" "$T/wine.log" "$T/window.log" "$T/pcdrive.log"
   out=$(PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$T/app.exe" 2>&1); rc=$?
@@ -1288,6 +1456,17 @@ EOT
   check uninstall-the-sandbox-gets-the-drive-and-the-command "--wineprefix $DRIVE -- wine uninstaller --remove 7-Zip" "$(cat "$T/sandbox.log" 2>/dev/null)"
   check uninstall-the-engine-gets-the-key "uninstaller --remove 7-Zip" "$(cat "$T/uninstall-wine.log" 2>/dev/null)"
   check uninstall-the-menu-is-made-again "update --notify" "$(sed -n 1p "$T/menu.log" 2>/dev/null)"
+  # RustDesk's PC build that was installed here is taken away like any other program, also from the desktop: the question
+  # that leads to its version for this system is for opening that build, not for this
+  cp "$T/installed.list" "$T/installed.list.kept"
+  printf '%s\n' 'RustDesk|RustDesk|1.4.1|Purslane Ltd|60000' >> "$T/installed.list"
+  rm -f "$T/rd-window.log" "$T/uninstall-wine.log"
+  FAKE_FIRST_ANSWER=1 WAYLAND_DISPLAY=wayland-test PATH=$FR:$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall RustDesk >/dev/null 2>&1
+  check uninstall-rustdesk-ends-well 0 "$?"
+  check uninstall-rustdesk-is-not-asked-about 0 "$(cat "$T/rd-window.log" 2>/dev/null | grep -c 'RustDesk has a version\|RustDesk is on this computer')"
+  check uninstall-rustdesk-the-engine-gets-the-key "uninstaller --remove RustDesk" "$(cat "$T/uninstall-wine.log" 2>/dev/null)"
+  mv "$T/installed.list.kept" "$T/installed.list"
+  rm -f "$T/rd-window.log" "$T/uninstall-wine.log" "$T/menu.log"
   # and for real, where a program would be given the helper option: the sandbox of the uninstaller is not asked to serve others
   rm -f "$T/sandbox.log"
   PERSONAL_OS_JOIN=1 PATH=$PD:$PS:$UPATH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --uninstall 7-Zip >/dev/null 2>&1
@@ -2441,6 +2620,143 @@ if command -v python3 >/dev/null 2>&1; then
 else
   echo "the programs that start a PC program next to a running one were not tried: python3 is not installed"
 fi
+
+# ---- the folder of a PC program ---------------------------------------------------------------------------------------------
+# A PC program from outside the drive is given its own folder to read and starts in it; in a main folder (the home folder,
+# Downloads and the like, the top folder of a stick) it is given only what looks like its parts. (The plan is looked at here; that a
+# real program finds its library that way was tried with the real engine and the real sandbox, and is tried in the image test.)
+PFT=$T/pf
+PSB="personal-os-sandbox --wineprefix '$DRIVE'"
+mkdir -p "$PFT/own/sub" "$PFT/alone" "$PFT/dotted" "$PFT/stick/prog" "$PFT/absdocs" "$HOME/Downloads/Game_Data" "$HOME/Downloads/other folder" \
+  "$HOME/.hidden/prog" "$HOME/Stuff" "$HOME/Desktop"
+printf '#!/bin/sh\n[ "$1" = -q ] && [ "$2" = "%s" ]\n' "$PFT/stick" > "$T/fake-mountpoint"
+chmod +x "$T/fake-mountpoint"
+cp "$T/app.exe" "$PFT/own/tool.exe"; echo lib > "$PFT/own/helper.dll"; echo more > "$PFT/own/sub/more.txt"
+cp "$T/app.exe" "$PFT/alone/solo.exe"
+cp "$T/app.exe" "$PFT/dotted/tool.exe"; echo x > "$PFT/dotted/.settings"
+pf_plan() { PERSONAL_OS_PROGRAM_FOLDER=1 PERSONAL_OS_MOUNTPOINT=$T/fake-mountpoint PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --dry-run "$@" 2>&1; }
+pf_given() { printf '%s\n' "$1" | grep -o -- "--ro '[^']*'" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
+pf_cwd() { printf '%s\n' "$1" | grep -o -- "--cwd '[^']*'"; }
+
+# its own folder: the whole folder, to read, and the program starts in it
+check folder-own-is-given-whole "$PSB --ro '$PFT/own/tool.exe' --ro '$PFT/own' --cwd '$PFT/own' -- wine '$PFT/own/tool.exe'" "$(pf_plan "$PFT/own/tool.exe")"
+check folder-own-words-after-the-file-stay "$PSB --ro '$PFT/own/tool.exe' --ro '$PFT/own' --cwd '$PFT/own' -- wine '$PFT/own/tool.exe' '/S' 'two words'" "$(pf_plan "$PFT/own/tool.exe" /S "two words")"
+# alone in its folder: nothing more to give, it starts in its folder all the same
+check folder-alone-gets-the-file-only "$PSB --ro '$PFT/alone/solo.exe' --cwd '$PFT/alone' -- wine '$PFT/alone/solo.exe'" "$(pf_plan "$PFT/alone/solo.exe")"
+# a hidden file next to it is something that lies next to it
+check folder-own-with-a-hidden-file "$PSB --ro '$PFT/dotted/tool.exe' --ro '$PFT/dotted' --cwd '$PFT/dotted' -- wine '$PFT/dotted/tool.exe'" "$(pf_plan "$PFT/dotted/tool.exe")"
+# the other kinds of PC files: an installer package and a batch file
+printf '\320\317\021\340\241\261\032\341 a package' > "$PFT/own/setup.msi"
+printf '@echo off\r\n' > "$PFT/own/run.bat"
+check folder-own-package "$PSB --ro '$PFT/own/setup.msi' --ro '$PFT/own' --cwd '$PFT/own' -- wine msiexec /i '$PFT/own/setup.msi'" "$(pf_plan "$PFT/own/setup.msi")"
+check folder-own-batch-file "$PSB --ro '$PFT/own/run.bat' --ro '$PFT/own' --cwd '$PFT/own' -- wine cmd /c '$PFT/own/run.bat'" "$(pf_plan "$PFT/own/run.bat")"
+rm -f "$PFT/own/setup.msi" "$PFT/own/run.bat"
+# switched off (as this suite has it everywhere else): the one file, as before
+check folder-switched-off "$PSB --ro '$PFT/own/tool.exe' -- wine '$PFT/own/tool.exe'" "$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --dry-run "$PFT/own/tool.exe" 2>&1)"
+# a way to it through a link: the program is opened by its real place (the sandbox shows it there)
+ln -s "$PFT/own" "$PFT/link-to-own"
+check folder-through-a-link-real-place "$PSB --ro '$PFT/own/tool.exe' --ro '$PFT/own' --cwd '$PFT/own' -- wine '$PFT/own/tool.exe'" "$(pf_plan "$PFT/link-to-own/tool.exe")"
+check folder-through-a-link-real-place-switched-off "$PSB --ro '$PFT/own/tool.exe' -- wine '$PFT/own/tool.exe'" "$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --dry-run "$PFT/link-to-own/tool.exe" 2>&1)"
+
+# a main folder (Downloads): the program, and what looks like its parts; nothing else of the folder
+DLF=$HOME/Downloads
+cp "$T/app.exe" "$DLF/Game.exe"
+for f in Game.ini Game-1.bin Game_notes.txt UnityPlayer.dll extra.OCX data1.cab readme.txt photo.jpg layout.dat "Game notes.txt" Gamer.txt; do echo x > "$DLF/$f"; done
+cp "$T/app.exe" "$DLF/other.exe"
+printf '\320\317\021\340\241\261\032\341 a package' > "$DLF/Other.msi"
+echo y > "$DLF/Game_Data/level0"
+echo z > "$DLF/other folder/file.dll"
+ln -s "$HOME/Stuff" "$DLF/Game_link"
+ln -s "$T/app.exe" "$DLF/linked.dll"
+# a folder that only has the name of a library is not a part
+mkdir -p "$DLF/folder.dll"
+echo x > "$DLF/folder.dll/inside.txt"
+out=$(pf_plan "$DLF/Game.exe")
+check folder-main-gives-the-parts "--ro '$DLF/Game-1.bin' --ro '$DLF/Game.exe' --ro '$DLF/Game.ini' --ro '$DLF/Game_Data' --ro '$DLF/Game_notes.txt' --ro '$DLF/UnityPlayer.dll' --ro '$DLF/data1.cab' --ro '$DLF/extra.OCX'" "$(pf_given "$out")"
+check folder-main-starts-in-the-folder "--cwd '$DLF'" "$(pf_cwd "$out")"
+check folder-main-is-not-given-whole 0 "$(printf '%s\n' "$out" | grep -c -- "--ro '$DLF' ")"
+case $out in "$PSB --ro '$DLF/Game.exe' --ro "*" --cwd '$DLF' -- wine '$DLF/Game.exe'") check folder-main-plan-shape ok ok ;; *) check folder-main-plan-shape "the file first, the folder to start in last" "$out" ;; esac
+# another program there gets its own parts, not those of the first one
+out=$(pf_plan "$DLF/other.exe")
+check folder-main-other-program "--ro '$DLF/UnityPlayer.dll' --ro '$DLF/data1.cab' --ro '$DLF/extra.OCX' --ro '$DLF/other.exe'" "$(pf_given "$out")"
+# a package there: the cabinets and libraries next to it
+out=$(pf_plan "$DLF/Other.msi")
+check folder-main-package "--ro '$DLF/Other.msi' --ro '$DLF/UnityPlayer.dll' --ro '$DLF/data1.cab' --ro '$DLF/extra.OCX'" "$(pf_given "$out")"
+# the home folder itself, and a hidden folder of it
+cp "$T/app.exe" "$HOME/prog.exe"; echo l > "$HOME/prog.dll"; echo n > "$HOME/notes.txt"
+check folder-home-is-a-main-folder "--ro '$HOME/prog.dll' --ro '$HOME/prog.exe'" "$(pf_given "$(pf_plan "$HOME/prog.exe")")"
+cp "$T/app.exe" "$HOME/.hidden/prog/x.exe"; echo l > "$HOME/.hidden/prog/y.dll"; echo n > "$HOME/.hidden/prog/z.txt"
+check folder-hidden-is-a-main-folder "--ro '$HOME/.hidden/prog/x.exe' --ro '$HOME/.hidden/prog/y.dll'" "$(pf_given "$(pf_plan "$HOME/.hidden/prog/x.exe")")"
+rm -f "$HOME/prog.exe" "$HOME/prog.dll" "$HOME/notes.txt"
+# a folder below a main folder is the program's own again
+mkdir -p "$DLF/Tools/MyTool"
+cp "$T/app.exe" "$DLF/Tools/MyTool/t.exe"; echo l > "$DLF/Tools/MyTool/t.dat"
+check folder-below-a-main-folder-is-own "$PSB --ro '$DLF/Tools/MyTool/t.exe' --ro '$DLF/Tools/MyTool' --cwd '$DLF/Tools/MyTool' -- wine '$DLF/Tools/MyTool/t.exe'" "$(pf_plan "$DLF/Tools/MyTool/t.exe")"
+# the desktop's own list of the main folders: one that was renamed, and one that lies somewhere else
+cp "$T/app.exe" "$HOME/Stuff/s.exe"; echo l > "$HOME/Stuff/s.dll"; echo n > "$HOME/Stuff/letter.txt"
+cp "$T/app.exe" "$PFT/absdocs/d.exe"; echo l > "$PFT/absdocs/d.dll"; echo n > "$PFT/absdocs/letter.txt"
+check folder-not-in-the-list-is-own "--ro '$HOME/Stuff' --ro '$HOME/Stuff/s.exe'" "$(pf_given "$(pf_plan "$HOME/Stuff/s.exe")")"
+mkdir -p "$HOME/.config"
+printf '# made by the desktop\nXDG_DOWNLOAD_DIR="$HOME/Stuff"\nXDG_DOCUMENTS_DIR="%s"\nXDG_MUSIC_DIR="$HOME/"\nNOT_A_DIR="/"\n' "$PFT/absdocs" > "$HOME/.config/user-dirs.dirs"
+check folder-renamed-main-folder "--ro '$HOME/Stuff/s.dll' --ro '$HOME/Stuff/s.exe'" "$(pf_given "$(pf_plan "$HOME/Stuff/s.exe")")"
+check folder-main-folder-somewhere-else "--ro '$PFT/absdocs/d.dll' --ro '$PFT/absdocs/d.exe'" "$(pf_given "$(pf_plan "$PFT/absdocs/d.exe")")"
+check folder-the-list-does-not-make-others-main "$PSB --ro '$PFT/own/tool.exe' --ro '$PFT/own' --cwd '$PFT/own' -- wine '$PFT/own/tool.exe'" "$(pf_plan "$PFT/own/tool.exe")"
+rm -f "$HOME/.config/user-dirs.dirs"
+# the top folder of a stick or disk is a main folder; a folder on it is the program's own
+cp "$T/app.exe" "$PFT/stick/setup.exe"; echo b > "$PFT/stick/setup-1.bin"; echo a > "$PFT/stick/autorun.inf"; echo p > "$PFT/stick/holiday.jpg"
+cp "$T/app.exe" "$PFT/stick/prog/p.exe"; echo q > "$PFT/stick/prog/q.dat"
+check folder-top-of-a-stick-is-a-main-folder "--ro '$PFT/stick/setup-1.bin' --ro '$PFT/stick/setup.exe'" "$(pf_given "$(pf_plan "$PFT/stick/setup.exe")")"
+check folder-on-a-stick-is-own "--ro '$PFT/stick/prog' --ro '$PFT/stick/prog/p.exe'" "$(pf_given "$(pf_plan "$PFT/stick/prog/p.exe")")"
+# no more than 64 parts are given in a main folder
+cp "$T/app.exe" "$HOME/Desktop/m.exe"
+i=0; while [ "$i" -lt 70 ]; do echo l > "$HOME/Desktop/part$i.dll"; i=$((i + 1)); done
+check folder-main-at-most-64-parts 65 "$(pf_plan "$HOME/Desktop/m.exe" | grep -o -- "--ro '[^']*'" | grep -c .)"
+# a program of the drive starts in its own folder, and is given nothing
+mkdir -p "$DRIVE/drive_c/Program Files/App"
+cp "$T/app.exe" "$DRIVE/drive_c/Program Files/App/app.exe"
+echo lib > "$DRIVE/drive_c/Program Files/App/helper.dll"       # (the drive is the program's already: nothing of it is given a second time)
+check folder-program-of-the-drive-starts-in-its-folder "$PSB --cwd '$DRIVE/drive_c/Program Files/App' -- wine '$DRIVE/drive_c/Program Files/App/app.exe'" "$(pf_plan "$DRIVE/drive_c/Program Files/App/app.exe")"
+check folder-program-of-the-drive-switched-off "$PSB -- wine '$DRIVE/drive_c/Program Files/App/app.exe'" "$(PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" --dry-run "$DRIVE/drive_c/Program Files/App/app.exe" 2>&1)"
+rm -rf "$DRIVE/drive_c/Program Files/App"
+# names with signs in them reach the sandbox as they are
+mkdir -p "$PFT/it's a \$tool"
+cp "$T/app.exe" "$PFT/it's a \$tool/t.exe"; echo l > "$PFT/it's a \$tool/t.dll"
+rm -f "$T/sandbox.log"
+PERSONAL_OS_PROGRAM_FOLDER=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$PFT/it's a \$tool/t.exe" >/dev/null 2>&1
+check folder-names-with-signs "--wineprefix $DRIVE --ro $PFT/it's a \$tool/t.exe --ro $PFT/it's a \$tool --cwd $PFT/it's a \$tool -- wine $PFT/it's a \$tool/t.exe" "$(cat "$T/sandbox.log" 2>/dev/null)"
+
+# a program in a main folder that stops at once because a file is missing: the window says why its other files were not seen
+cat > "$FAKE/wine" <<'EOT'
+#!/bin/sh
+echo '002c:err:wineboot:process_run_key Error running cmd L"C:\\windows\\system32\\winemenubuilder.exe -a -r" (126).' >&2
+echo '0024:err:module:import_dll Library engine.dll (which is needed by L"Z:\\home\\x\\Downloads\\Game.exe") not found' >&2
+echo '0024:err:module:loader_init Importing dlls for L"Z:\\home\\x\\Downloads\\Game.exe" failed, status c0000135' >&2
+exit 53
+EOT
+chmod +x "$FAKE/wine"
+out=$(PERSONAL_OS_PROGRAM_FOLDER=1 PERSONAL_OS_RUNLOG=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$DLF/Game.exe" 2>&1); rc=$?
+check folder-main-missing-file-code 53 "$rc"
+case $out in
+  *"The program needs a file that is missing or cannot be used: engine.dll. It lies in one of your main folders ($DLF), where a PC program is shown only itself and the files that look like its parts, not your other files. If its other files lie next to it, put the program and all its files into a folder of their own and open it there."*) check folder-main-missing-file-says-why ok ok ;;
+  *) check folder-main-missing-file-says-why "the words about the main folder" "$out" ;;
+esac
+case $out in *"Reset .exe drive"*) check folder-main-missing-file-not-the-other-advice "no word about a new drive" "$out" ;; *) check folder-main-missing-file-not-the-other-advice ok ok ;; esac
+# the engine's line about its menu maker (switched off here on purpose, for every run) is not shown as something the program said
+case $out in *menubuilder*|*process_run_key*) check stop-words-leave-out-the-menu-maker "no word about the menu maker" "$out" ;; *"What the system said: err:module:import_dll Library engine.dll"*) check stop-words-leave-out-the-menu-maker ok ok ;; *) check stop-words-leave-out-the-menu-maker "the cause, without the menu maker" "$out" ;; esac
+case $out in *indows*|*"Wine"*|*" wine "*) check folder-main-missing-file-names-no-other-system "no name" "$out" ;; *) check folder-main-missing-file-names-no-other-system ok ok ;; esac
+# ... in its own folder (it was given everything there): the usual words
+out=$(PERSONAL_OS_PROGRAM_FOLDER=1 PERSONAL_OS_RUNLOG=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$PFT/own/tool.exe" 2>&1)
+case $out in
+  *"The program needs a file that is missing or cannot be used: engine.dll. If it was installed here before"*"Reset .exe drive"*) check folder-own-missing-file-usual-words ok ok ;;
+  *) check folder-own-missing-file-usual-words "the usual words" "$out" ;;
+esac
+case $out in *"main folders"*) check folder-own-missing-file-no-word-about-main-folders "none" "$out" ;; *) check folder-own-missing-file-no-word-about-main-folders ok ok ;; esac
+# ... and alone in a main folder (nothing lies next to it that it was not given): the usual words too
+mkdir -p "$HOME/Documents"
+cp "$T/app.exe" "$HOME/Documents/only.exe"
+out=$(PERSONAL_OS_PROGRAM_FOLDER=1 PERSONAL_OS_RUNLOG=1 PATH=$WITH PERSONAL_OS_MEMINFO=$T/ok-meminfo "$OA" "$HOME/Documents/only.exe" 2>&1)
+case $out in *"main folders"*) check folder-alone-in-a-main-folder-usual-words "the usual words" "$out" ;; *"Reset .exe drive"*) check folder-alone-in-a-main-folder-usual-words ok ok ;; *) check folder-alone-in-a-main-folder-usual-words "the usual words" "$out" ;; esac
+printf '#!/bin/sh\nexit 5\n' > "$FAKE/wine"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

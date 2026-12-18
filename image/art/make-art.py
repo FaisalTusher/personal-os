@@ -184,6 +184,16 @@ APPS = {
                             '<circle cx="64" cy="64" r="30" fill="none" stroke="#fff" stroke-width="6"/><path d="M34 64h60M64 34'
                             'c11 9 11 51 0 60M64 34c-11 9-11 51 0 60" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>'),
     "personal-os-settings": tile("#8fa0bd", "#566383", SLIDERS),
+    # the viewer: a framed picture, a sun over two hills
+    "personal-os-view": tile("#55e0d0", "#1c97b0",
+                             '<rect x="30" y="38" width="68" height="52" rx="9" fill="none" stroke="#fff" stroke-width="6"/>'
+                             '<circle cx="50" cy="56" r="6" fill="#fff"/>'
+                             '<path d="M37 84l17-17 11 11 10-10 16 16" fill="none" stroke="#fff" stroke-width="6" '
+                             'stroke-linecap="round" stroke-linejoin="round"/>'),
+    # Notepad: a light sheet with written lines, the last one short
+    "personal-os-notepad": tile("#f4f7fb", "#b9c6dc",
+                                '<path d="M40 44h48M40 60h48M40 76h48M40 92h28" fill="none" stroke="#3a5a8c" stroke-width="7" '
+                                'stroke-linecap="round"/>'),
     "personal-os-tasks": tile("#3ccf91", "#1f8f6b",
                               '<path d="M34 84a34 34 0 1 1 60 0" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'
                               '<path d="M64 76l15-19" stroke="#fff" stroke-width="8" stroke-linecap="round"/>'

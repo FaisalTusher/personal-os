@@ -7,6 +7,13 @@
 #                      it does not exist). Sets WINEPREFIX for the program.
 #   --share DIR        a folder the program may read and change (repeat for more)
 #   --ro PATH          a file or folder the program may read but not change
+#   --cwd DIR          the folder the program starts in (a PC program expects
+#                      to start in its own folder). It has to be a folder that
+#                      the program can see: one given with --share or --ro, a
+#                      folder below one, the folder of a file given with --ro,
+#                      or a folder of the .exe drive. Any other folder is not
+#                      used, with a warning, and the program starts where it
+#                      always did.
 #   --no-network       cut the program off from the network
 #   --rw FILE          one file of Personal OS's own data (a virtual PC's disk,
 #                      say) that the program may read and change. Only a plain
@@ -109,6 +116,7 @@ RWS=
 RUNDIRS=
 PCSERVE=
 INFO=
+CWD=
 
 HOMEC=
 if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then HOMEC=$(canon_dir "$HOME"); fi
@@ -224,6 +232,10 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { say "--info-file needs a file name"; exit 2; }
       INFO=$2
       shift ;;
+    --cwd)
+      [ $# -ge 2 ] || { say "--cwd needs a folder"; exit 2; }
+      CWD=$2
+      shift ;;
     --kvm)        KVM=1 ;;
     --no-gpu)     NOGPU=1 ;;
     --no-network) NONET=1 ;;
@@ -328,6 +340,29 @@ add_rundirs() {
 add_binds --bind "$SHARES"
 add_binds --ro-bind "$ROS"
 add_binds --bind "$RWS"
+
+# cwd_ok DIR -> true when the program can start in DIR (a real place, no links): a folder of its .exe drive, a folder it was
+# given or one below such a folder, or the folder of a file it was given (which is there, with that one file in it)
+cwd_ok() {
+  _cw=$1
+  if [ -n "$PREFIX" ]; then
+    case $_cw in "$PREFIX"|"$PREFIX"/*) return 0 ;; esac
+  fi
+  eval "set -- $SHARES $ROS"
+  for _d in "$@"; do
+    case $_cw in "$_d"|"$_d"/*) if [ -d "$_d" ]; then return 0; fi ;; esac
+    if [ ! -d "$_d" ] && [ "${_d%/*}" = "$_cw" ]; then return 0; fi
+  done
+  return 1
+}
+if [ -n "$CWD" ]; then
+  _c=$(canon_dir "$CWD") || _c=
+  if [ -n "$_c" ] && cwd_ok "$_c"; then
+    add --chdir "$_c"
+  else
+    say "warning: the program cannot start in $CWD (it is not a folder that the program was given), so it starts where it always did."
+  fi
+fi
 
 # The screen: one way to it, not both. X11 where there is one (its socket),
 # the desktop's own Wayland connection only when asked for, or when there is

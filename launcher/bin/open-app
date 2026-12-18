@@ -22,10 +22,23 @@
 # here as well: the system hands every .exe program that is started directly to
 # this program (/etc/binfmt.d/personal-os-exe.conf).
 #
+# RustDesk's build for PCs is known not to work here, while its makers' version for
+# this system does (a switch of Settings, Apps). A person who opens that build from
+# the desktop is asked first, in a window whose first button leads to the version for
+# this system: it opens it when it is here, and shows its switch when it is not (see
+# rustdesk_first).
+#
 # .exe programs are started inside personal-os-sandbox, which hides the
 # rest of your files from them (see that program for what it does and does not
 # stop). Use --share DIR to let one use a folder, or --no-sandbox to switch the
 # protection off.
+#
+# A PC program is rarely one file: its libraries, its data and the parts of an
+# installer lie next to it. So a program from outside the .exe drive is given
+# its own folder to read (not to change) and starts in it, as on a PC. In one
+# of your main folders (the home folder, Downloads, Documents and the like,
+# the top folder of a stick) it is given only the files next to it that look
+# like its parts, and none of your other files (see program_folder).
 #
 # --uninstall NAME takes a PC program that was installed in the .exe drive away again, with the program's own
 # uninstaller: the command that the program put in the drive's list of programs (the list that a real PC shows for its "uninstall"
@@ -586,9 +599,138 @@ join_ok() {
   [ "$LAYER" = wine ] && [ "$NOSANDBOX" -eq 0 ] || return 1
   [ -z "$EXTRA" ] || return 1
   case $KIND in exe|msi|lnk|bat) ;; *) return 1 ;; esac
+  # a program that needs what lies next to it: the sandbox that runs cannot be given more than it has, and the copy that
+  # "join" makes in the drive is the one file
+  [ -z "$FOLDERARG" ] || return 1
   command -v personal-os-pc-drive >/dev/null 2>&1 || return 1
   if [ -n "$NETFILE" ] && needs_dotnet "$NETFILE" && ! mono_in_drive; then return 1; fi
   return 0
+}
+
+# ---- the folder of a PC program -----------------------------------------------------------------------------------------
+# A PC program is rarely one file. Next to it lie its libraries (.dll), its data and, for an installer, the parts that it
+# unpacks (setup-1.bin, data1.cab). The sandbox shows a program only what it was given, and that used to be the one file: a
+# program with a library next to it stopped at once ("Library helper.dll not found", status c0000135; tried with the real
+# engine and the real sandbox on 18 December 2026). So a program from outside the drive is given, to read and not to change:
+#   - its whole folder, when that folder is its own: not a main folder (see main_folder), and something else lies in it;
+#   - in a main folder, where other things of the person lie: the files next to it that look like its parts (libraries,
+#     the cabinets of an installer, and what is named like the program itself), up to PARTS_MAX of them, and nothing else.
+# It starts in its folder, as it does on a PC (a program that opens "data.pak" means the one next to it).
+# What this gives away: a PC program can read what lies in the folder that it is in, below it too, unless that is a main
+# folder. It still cannot change it, and it sees nothing of the folders around it.
+PARTS_MAX=64
+FOLDERARG=; CWDARG=; FOLDER_KIND=none; FOLDER_OTHERS=0
+
+# user_folders HOME -> the person's main folders below the home folder, one a line: the usual names, and what the desktop's
+# own list (user-dirs.dirs) names, where they are kept when they were renamed or moved
+user_folders() {
+  for _uf_n in Desktop Downloads Documents Music Pictures Videos Templates Public; do printf '%s\n' "$1/$_uf_n"; done
+  _uf_file=${XDG_CONFIG_HOME:-$1/.config}/user-dirs.dirs
+  [ -r "$_uf_file" ] || return 0
+  while IFS= read -r _uf_line || [ -n "$_uf_line" ]; do
+    case $_uf_line in
+      XDG_*_DIR=\"*\")
+        _uf_v=${_uf_line#*=\"}; _uf_v=${_uf_v%\"}
+        # shellcheck disable=SC2016  # the list writes the home folder as these letters
+        case $_uf_v in
+          '$HOME'/*) printf '%s\n' "$1/${_uf_v#\$HOME/}" ;;
+          /*) printf '%s\n' "$_uf_v" ;;
+        esac ;;
+    esac
+  done < "$_uf_file"
+}
+
+# main_folder DIR -> true when DIR (a real place, no links) is a folder that no PC program is given whole: a place of the
+# system, the home folder and what leads to it, a hidden folder of the home folder, one of the person's main folders
+# (Downloads, Documents and the like), the list of sticks and disks, or the top folder of a stick or disk
+main_folder() {
+  case $1 in
+    /|/home|/root|/tmp|/var/tmp|/media|/mnt|/opt|/srv|/usr|/etc|/var|/boot|/bin|/sbin|/lib|/lib32|/lib64|/libx32|/run|/run/media|/proc|/sys|/dev)
+      return 0 ;;
+    /proc/*|/sys/*|/dev/*|/etc/*|/boot/*) return 0 ;;
+    /run/media/*) ;;
+    /run/*) return 0 ;;
+  esac
+  # the folder that lists a person's sticks and disks (/media/NAME, /run/media/NAME)
+  case $1 in
+    /media/*) case ${1#/media/} in */*) ;; *) return 0 ;; esac ;;
+    /run/media/*) case ${1#/run/media/} in */*) ;; *) return 0 ;; esac ;;
+  esac
+  if [ -n "${HOME:-}" ]; then
+    _mf_home=$(cd "$HOME" 2>/dev/null && pwd -P) || _mf_home=
+    if [ -n "$_mf_home" ]; then
+      case $_mf_home/ in "$1"/*) return 0 ;; esac                 # the home folder itself, and every folder that leads to it
+      case $1 in "$_mf_home"/.*) return 0 ;; esac                  # a hidden folder of the home folder, and what is in it
+      _mf_list=$(user_folders "$_mf_home")
+      _mf_old=$IFS
+      IFS='
+'
+      for _mf_u in $_mf_list; do
+        IFS=$_mf_old
+        if [ "$_mf_u" = "$1" ]; then return 0; fi
+        _mf_c=$(cd "$_mf_u" 2>/dev/null && pwd -P) || _mf_c=
+        if [ -n "$_mf_c" ] && [ "$_mf_c" = "$1" ]; then return 0; fi
+      done
+      IFS=$_mf_old
+    fi
+  fi
+  # the top folder of a stick or disk
+  if "${PERSONAL_OS_MOUNTPOINT:-mountpoint}" -q "$1" 2>/dev/null; then return 0; fi
+  return 1
+}
+
+# part_name NAME STEM PATH -> true when the file or folder NAME (at PATH), next to a program whose name without its ending is
+# STEM, looks like a part of that program: it is named like the program (setup-1.bin and setup.ini next to setup.exe,
+# Game_Data next to Game.exe), or it is a library (.dll, .ocx) or the cabinet of an installer (.cab). A link is never one
+# (it could lead anywhere), and another program or installer only when it is named like this one.
+part_name() {
+  if [ -L "$3" ]; then return 1; fi
+  if [ -n "$2" ]; then
+    case $1 in "$2".*|"$2"-*|"$2"_*) if [ -f "$3" ] || [ -d "$3" ]; then return 0; fi ;; esac
+  fi
+  [ -f "$3" ] || return 1
+  case $1 in
+    *.[Dd][Ll][Ll]|*.[Oo][Cc][Xx]|*.[Cc][Aa][Bb]) return 0 ;;
+  esac
+  return 1
+}
+
+# program_folder -> for the PC file ABS, which lies outside the drive, sets FOLDERARG (what the sandbox shows the program of
+# its folder, to read), CWDARG (the folder it starts in), FOLDER_KIND (own: its whole folder; main: parts only; none) and
+# FOLDER_OTHERS (in a main folder: how many things next to it the program was not given)
+program_folder() {
+  FOLDERARG=; CWDARG=; FOLDER_KIND=none; FOLDER_OTHERS=0
+  [ "${PERSONAL_OS_PROGRAM_FOLDER:-1}" = 1 ] || return 0
+  case $KIND in exe|msi|bat) ;; *) return 0 ;; esac
+  _pf_dir=${ABS%/*}
+  [ -n "$_pf_dir" ] && [ -d "$_pf_dir" ] || return 0
+  _pf_name=${ABS##*/}
+  CWDARG=" --cwd $(quote "$_pf_dir")"
+  if ! main_folder "$_pf_dir"; then
+    # its own folder: given whole, when anything else lies in it
+    for _pf_e in "$_pf_dir"/* "$_pf_dir"/.[!.]* "$_pf_dir"/..?*; do
+      if [ ! -e "$_pf_e" ] && [ ! -L "$_pf_e" ]; then continue; fi
+      if [ "${_pf_e##*/}" = "$_pf_name" ]; then continue; fi
+      FOLDERARG=" --ro $(quote "$_pf_dir")"
+      FOLDER_KIND=own
+      return 0
+    done
+    return 0
+  fi
+  FOLDER_KIND=main
+  _pf_stem=${_pf_name%.*}
+  _pf_n=0
+  for _pf_e in "$_pf_dir"/*; do
+    if [ ! -e "$_pf_e" ] && [ ! -L "$_pf_e" ]; then continue; fi
+    _pf_b=${_pf_e##*/}
+    if [ "$_pf_b" = "$_pf_name" ]; then continue; fi
+    if [ "$_pf_n" -lt "$PARTS_MAX" ] && part_name "$_pf_b" "$_pf_stem" "$_pf_e"; then
+      FOLDERARG="$FOLDERARG --ro $(quote "$_pf_e")"
+      _pf_n=$((_pf_n + 1))
+    else
+      FOLDER_OTHERS=$((FOLDER_OTHERS + 1))
+    fi
+  done
 }
 
 # serve_arg -> sets SERVEARG: the words that make the sandbox of this program take the next PC program from outside
@@ -876,10 +1018,13 @@ run_detail() {
 # detail_lines FILE -> what the program said in FILE, one line after the other, in plain signs and in the words of this system.
 # Left out: the notes that are only for the people who make the engine; the number of the thread that starts a line; and the
 # two lines about NTLM (a helper of the engine that this system does not carry, and that nothing here uses): they came last
-# in the file and pushed the cause out of the small window. The long place of a program (a quoted path) is cut down to its
-# name, so that what follows it is not cut off.
+# in the file and pushed the cause out of the small window; and the line about the engine's menu maker, which this program
+# switches off on purpose for every run (the engine calls that an error each time; seen with the real engine on 18 December
+# 2026, in the window of a program that stopped for another reason). The long place of a program (a quoted path) is cut
+# down to its name, so that what follows it is not cut off.
 detail_lines() {
-  grep -a -v -E '^([0-9a-f]{4}:)?(fixme|warn|trace)(:|$)' "$1" 2>/dev/null | grep -v -E 'ntlm_check_version|ntlm_LsaApInitializePackage' \
+  grep -a -v -E '^([0-9a-f]{4}:)?(fixme|warn|trace)(:|$)' "$1" 2>/dev/null \
+    | grep -v -E 'ntlm_check_version|ntlm_LsaApInitializePackage|process_run_key.*menubuilder' \
     | tr -d '\r' \
     | sed -e 's/^[0-9a-f]\{4\}://' -e 's/L"[^"]*\\\([^"\\]*\)"/\1/g' -e 's/L"\([^"]*\)"/\1/g' -e 's/\\\\/\\/g' -e 's/\\/\//g' \
     | tr -c 'A-Za-z0-9 ._:()/,=+\n-' '?' \
@@ -913,18 +1058,95 @@ missing_names() {
     | uniq | head -n 3 | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g'
 }
 
-# rustdesk_closed SECONDS: RustDesk's PC build does not work here (its background service needs parts of the other system that
-# are not there): its window closes after a second or two, and the run ends with the code 0 or with a failure code. Its makers'
-# version for this system is a layer in Settings, Apps; a person who opened the PC build is told so when it closed within the
-# first seconds, on the terminal or, where there is none, in a small window. Any other program that ended well is left alone.
+# RustDesk's PC build does not work here (its background service needs parts of the other system that are not there): as an
+# .exe its window stays empty, as an .msi it closes after some seconds, and the run ends with the code 0 or with a failure
+# code (tried in the cloud, desktop/tests/exe-apps-check.sh, and seen on a person's computer). Its makers' version for this
+# system does work, and it is a layer of Settings, Apps ("rustdesk", set up by personal-os-add-rustdesk). So a person who opens
+# the PC build is led to that version: asked before the file is started (rustdesk_first), and told again when the file was
+# started all the same and stopped or closed within its first seconds (quick_stop, rustdesk_closed).
+
+# rustdesk_file -> true when the file that is being opened is RustDesk's PC build, by its name
+rustdesk_file() {
+  case ${ABS##*/} in [Rr][Uu][Ss][Tt][Dd][Ee][Ss][Kk]*) return 0 ;; esac
+  return 1
+}
+
+# rustdesk_here -> true when RustDesk's version for this system can be used now: it is installed, and its layer is not switched
+# off in Settings, Apps
+rustdesk_here() {
+  command -v rustdesk >/dev/null 2>&1 || return 1
+  [ "$(cat "${PERSONAL_OS_ROOT:-}/var/lib/personal-os/modules/rustdesk" 2>/dev/null)" != off ]
+}
+
+# rustdesk_words -> the sentence that leads from the PC build to the version for this system
+rustdesk_words() {
+  if rustdesk_here; then
+    printf '%s' "RustDesk's version for this system is on this computer already: open RustDesk from the Start menu."
+  else
+    printf '%s' "RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"."
+  fi
+}
+
+# rustdesk_button -> the words on the first button of the windows below
+rustdesk_button() {
+  if rustdesk_here; then printf '%s' "Open RustDesk"; else printf '%s' "Open Settings"; fi
+}
+
+# rustdesk_go: what that button does. The version for this system is opened when it is here (as an app of its own, like every
+# program that the desktop starts); when it is not, Settings shows its switch on the Apps page. Nothing is installed by this.
+rustdesk_go() {
+  if rustdesk_here; then
+    if command -v personal-os-run >/dev/null 2>&1; then
+      personal-os-run rustdesk >/dev/null 2>&1 &
+    else
+      rustdesk >/dev/null 2>&1 &
+    fi
+  else
+    personal-os-settings apps --want rustdesk >/dev/null 2>&1 &
+  fi
+}
+
+# rustdesk_window TITLE TEXT: a small window with these words, the button above and one that only closes the window
+rustdesk_window() {
+  if personal-os-settings ask --title "$1" --text "$2" --ok "$(rustdesk_button)" --cancel "Close" >/dev/null 2>&1; then
+    rustdesk_go
+  fi
+}
+
+# rustdesk_first: asked before RustDesk's PC build is started, when it was opened from the desktop (a screen, no terminal, not a
+# dry run). The first button leads to the version for this system and ends this program; "Run this file anyway" goes on with
+# the file; closing the window ends this program, and nothing was started. On a terminal nothing is asked: the words come when
+# the program has stopped. Every other program is left alone.
+rustdesk_first() {
+  rustdesk_file || return 0
+  if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then :; else return 0; fi
+  if rustdesk_here; then
+    _rf_title="RustDesk is on this computer"
+    _rf_text="${ABS##*/} is RustDesk's build for PCs, which cannot work here. RustDesk's version for this system is on this computer already. Open that one?"
+  else
+    _rf_title="RustDesk has a version for this system"
+    _rf_text="${ABS##*/} is RustDesk's build for PCs. It was tried and cannot work here: its background service needs parts of the other system that are not here. RustDesk has a version made for this system. Its switch is in Settings, Apps: \"RustDesk (remote desktop)\"."
+  fi
+  _rf_answer=0
+  personal-os-settings ask --title "$_rf_title" --text "$_rf_text" --ok "$(rustdesk_button)" --cancel "Close" --extra "Run this file anyway" >/dev/null 2>&1 || _rf_answer=$?
+  case $_rf_answer in
+    0) rustdesk_go; exit 0 ;;
+    4) return 0 ;;
+    *) exit 0 ;;
+  esac
+}
+
+# rustdesk_closed SECONDS: RustDesk's PC build that was started all the same and closed within its first seconds with the code
+# 0: the person is told where the version for this system is, on the terminal or, where there is none, in a small window whose
+# first button leads there. Any other program that ended well is left alone.
 rustdesk_closed() {
-  case $(printf '%s' "${ABS##*/}" | tr 'A-Z' 'a-z') in rustdesk*) ;; *) return 0 ;; esac
+  rustdesk_file || return 0
   if [ "$1" -lt 0 ]; then set -- 0; fi
   [ "$1" -le "${PERSONAL_OS_QUICK_STOP_SECONDS:-20}" ] || return 0
-  _rc_text="${ABS##*/} closed after $1 second(s). If you did not close it yourself, this build of RustDesk cannot work here: its background service needs parts of the other system that are not here. RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"."
+  _rc_text="${ABS##*/} closed after $1 second(s). If you did not close it yourself, this build of RustDesk cannot work here: its background service needs parts of the other system that are not here. $(rustdesk_words)"
   say "$_rc_text"
   if [ ! -t 2 ] && [ "$DRY" -eq 0 ] && has_window; then
-    personal-os-settings ask --title "RustDesk closed" --text "$_rc_text" --ok OK --cancel "" >/dev/null 2>&1 || true
+    rustdesk_window "RustDesk closed" "$_rc_text"
   fi
 }
 
@@ -960,7 +1182,12 @@ quick_stop() {
     *mscoree.dll*)
       _qs_text="$_qs_text This program is made with .NET, which this system does not carry yet, so it cannot run here." ;;
     *)
-      _qs_text="$_qs_text The program needs a file that is missing or cannot be used: $_qs_need. If it was installed here before and did not finish, Settings, Apps, \"Reset .exe drive\" gives it a clean start (PC programs must then be installed again)." ;;
+      if [ "$FOLDER_KIND" = main ] && [ "$FOLDER_OTHERS" -gt 0 ]; then
+        # the program lies in a main folder, where it was given only what looks like its parts
+        _qs_text="$_qs_text The program needs a file that is missing or cannot be used: $_qs_need. It lies in one of your main folders (${ABS%/*}), where a PC program is shown only itself and the files that look like its parts, not your other files. If its other files lie next to it, put the program and all its files into a folder of their own and open it there."
+      else
+        _qs_text="$_qs_text The program needs a file that is missing or cannot be used: $_qs_need. If it was installed here before and did not finish, Settings, Apps, \"Reset .exe drive\" gives it a clean start (PC programs must then be installed again)."
+      fi ;;
   esac
   # a program that writes USB sticks (the best known ones are named): the menu has one that does work here
   _qs_usb=0
@@ -970,10 +1197,12 @@ quick_stop() {
   if [ "$_qs_usb" -eq 1 ]; then
     _qs_text="$_qs_text To put a disk image on a USB stick, use \"Make a USB stick\" from the menu: it is made for this computer."
   fi
-  # RustDesk's PC build: its makers' version for this system is a layer in Settings, Apps (see rustdesk_closed)
-  case $(printf '%s' "$_qs_name" | tr 'A-Z' 'a-z') in
-    rustdesk*) _qs_text="$_qs_text RustDesk has a version made for this system: in Settings, Apps, turn on \"RustDesk (remote desktop)\"." ;;
-  esac
+  # RustDesk's PC build: its makers' version for this system is a layer in Settings, Apps (see rustdesk_first)
+  _qs_rustdesk=0
+  if rustdesk_file; then
+    _qs_rustdesk=1
+    _qs_text="$_qs_text $(rustdesk_words)"
+  fi
   if [ -n "$_qs_detail" ]; then
     _qs_text="$_qs_text What the system said: $_qs_detail"
   fi
@@ -986,6 +1215,9 @@ quick_stop() {
           personal-os-run personal-os-usb >/dev/null 2>&1 &
         fi
       fi
+    elif [ "$_qs_rustdesk" -eq 1 ]; then
+      # the first button leads to RustDesk's version for this system
+      rustdesk_window "This program stopped" "$_qs_text"
     else
       _qs_answer=0
       personal-os-settings ask --title "This program stopped" --text "$_qs_text" --ok OK --cancel "" --extra "Find out why" >/dev/null 2>&1 || _qs_answer=$?
@@ -1477,6 +1709,13 @@ else
   esac
 
   KIND=$(detect "$ABS")
+  # A PC file is opened by its real place (no links in the folders that lead to it): the sandbox shows a file at its real
+  # place, and the engine would not find it under another name.
+  case $KIND in
+    exe|msi|bat|lnk)
+      _real=$(cd "$(dirname -- "$ABS")" 2>/dev/null && pwd -P) || _real=
+      if [ -n "$_real" ]; then ABS=${_real%/}/$(basename -- "$ABS"); fi ;;
+  esac
 fi
 
 if [ "$DETECT_ONLY" -eq 1 ]; then
@@ -1507,6 +1746,12 @@ fi
 
 if ! plan "$KIND" "$ABS"; then
   stop 4 "$NOTE"
+fi
+
+# RustDesk's PC build: its makers' version for this system first (asked in a window, before anything is started and whether
+# the layer for .exe files is on or not; see rustdesk_first)
+if [ "$LAYER" = wine ] && [ "$KIND" != uninstall ]; then
+  rustdesk_first
 fi
 
 if [ -n "$REQCMD" ] && [ "$LAYER" != core ]; then
@@ -1542,8 +1787,15 @@ if [ "$SANDBOX" -eq 1 ]; then
     # its file a second time, read-only, would only stop it from updating or
     # removing itself.
     case $KIND:$ABS in
-      uninstall:*|*:"$WINEDRIVE"/*) ROARG= ;;
-      *)              ROARG=" --ro $(quote "$ABS")" ;;
+      uninstall:*) ROARG= ;;
+      *:"$WINEDRIVE"/*)
+        # a program of the drive starts in its own folder, as it does on a PC
+        ROARG=
+        case $KIND in exe|bat) if [ "${PERSONAL_OS_PROGRAM_FOLDER:-1}" = 1 ]; then ROARG=" --cwd $(quote "${ABS%/*}")"; fi ;; esac ;;
+      *)
+        # a program from outside: the file itself and, to read, its folder or its parts (see program_folder)
+        program_folder
+        ROARG=" --ro $(quote "$ABS")$FOLDERARG$CWDARG" ;;
     esac
     # nothing is started next to an uninstaller: the sandbox ends with it
     if [ "$KIND" = uninstall ]; then SERVEARG=; else serve_arg; fi

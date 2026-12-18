@@ -1,3 +1,86 @@
+- New: pictures, PDF documents, films and music open with a double click.
+  Until now there was no program for them, and the file manager only asked
+  which program to use. They open in the viewer: a window of the web
+  browser without tabs and address line. It shows .jpg, .png, .gif, .webp,
+  .bmp, .svg and .pdf files and plays .mp4, .webm, .mp3, .m4a, .ogg, .flac
+  and .wav files. Of the .mkv films some play without their sound or not
+  at all; .avi, .mov and .wmv films still have no program.
+- New: Notepad, a small editor for text files. A double click on a .txt
+  file (and on other text: .log, .csv, .md, .ini) opens it, and it is in
+  the Start menu. It keeps the letters and the line ends of a file as it
+  found them, so a file from a PC stays a file for a PC.
+- Still missing: programs for office documents (.docx, .xlsx, .pptx) and
+  for packed folders (.zip, .rar).
+- Fixed: PC programs that are more than one file. Most programs have their
+  libraries (.dll), their data or the parts of an installer (setup-1.bin,
+  data1.cab) next to them. Until now a PC program was shown only its own
+  file, so such a program stopped at once ("This program stopped", often
+  with the code 53): a program copied over with its folder, a portable
+  program, an installer of several files. Now a program in a folder of its
+  own is given that folder to read, and it starts in it, as on a PC. It
+  still cannot change the folder, and it sees nothing around it.
+- In your main folders (the home folder, Downloads, Documents, Desktop and
+  the like, the top folder of a stick) a PC program is given only the files
+  next to it that look like its parts: libraries, the cabinets of an
+  installer, and what is named like the program. If it needs more, put the
+  program and all its files into a folder of their own and open it there;
+  the window that says that a program stopped now says so too.
+- Known limit: a program that needs its folder cannot be started next to a
+  PC program that is already running. The window asks which one to keep.
+- Corrected: the list of 0.4.8 said that VLC, Chrome and Visual Studio Code
+  "do not work". What was tried is their install without questions, which
+  ends at once under the engine. Their installer windows do open; an install
+  by hand, with the buttons, has not been tried yet.
+- Changed: turning a kind of app on in Settings, Apps (PC programs, a
+  virtual PC, RustDesk, phone apps) and adding Chrome no longer give up at
+  the first download that breaks off. A step that did not finish (reading
+  the package lists, fetching, installing) is tried once more after 15
+  seconds, and the line under the switch says so. What was fetched the first
+  time is kept, so the second try fetches only the rest. The files that are
+  checked before they are used (RustDesk's package, the keys of the other
+  sources) are checked exactly as before.
+- Changed: RustDesk's PC file (.exe or .msi), opened from the desktop, now
+  asks before anything is started. That file cannot work here, and RustDesk
+  has a version made for this system, so the window's first button leads to
+  it. "Open Settings" shows its switch: the Apps page of Settings opens, and
+  the row "RustDesk (remote desktop)" is brought into view and marked "This
+  is the switch to turn on". When that version is turned on, the button is
+  "Open RustDesk" and opens it. "Run this file anyway" starts the file as
+  before, and "Close" starts nothing. No button installs anything: the
+  switch still asks first and shows what it downloads.
+- Changed: the windows "RustDesk closed" and "This program stopped" for that
+  file have the same first button, in place of "OK".
+- Changed: Settings, Apps: when a program sends you there for one kind of
+  app, its row is brought into view and marked, and the note and the mark go
+  away once that kind is turned on.
+- New: RustDesk, as a switch in Settings, Apps ("RustDesk (remote desktop)").
+  RustDesk shows another computer's screen on this one and lets you work on
+  it. Its PC build (the .exe file) cannot work here: its window opens blank
+  or closes at once, because its background service needs parts of another
+  system that are not in this one. Its makers also publish a package for this
+  kind of system, so the switch fetches that one file from their release page
+  (about 26 MB) and installs it, with the libraries it needs from the system's
+  own package sources (up to about 90 MB in all, about 340 MB of disk, about
+  350 MB of memory while it is open). The file is used only if its size and
+  its SHA-256 fingerprint are exactly the ones written into Personal OS. It
+  does not update itself: a newer version comes with an update of Personal
+  OS, after it was tried. It starts a background service with administrator
+  rights, which is what lets another computer reach this one with its ID
+  number and password; turning the switch off stops it, and RustDesk can be
+  taken away again. Tried in a test machine in the cloud, on a bare system:
+  set up, window open with its ID number, set up again, stop, take away, set
+  up once more. Not tried: letting another computer see and control this
+  desktop, and a real connection between two computers.
+- Changed: when the PC build of RustDesk is opened and stops or closes within
+  a moment, the window now says that its version for this system is in
+  Settings, Apps.
+- Tried, nothing changed by it: twenty well-known PC programs were
+  downloaded from their makers and run with the engine in a test machine in
+  the cloud. Ten open and work: Firefox, Thunderbird, 7-Zip, WinRAR,
+  Notepad++, SumatraPDF, AnyDesk, Python, Git, PuTTY. LibreOffice opens a
+  window with an empty body. Seven do not work: Chrome (use the Chrome
+  add-on), VLC, Telegram, OBS Studio, Rufus (use "Make a USB stick"),
+  Node.js and Visual Studio Code.
 - Changed: when a PC program stops at once, the window now says the reason
   first. If the program asked for a file that is not there (a .dll), the
   window names it ("The program needs a file that is missing or cannot be

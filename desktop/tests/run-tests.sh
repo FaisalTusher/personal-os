@@ -751,7 +751,7 @@ mkdir -p "$T/hostbin"
 for _d in /usr/bin /bin; do
   for _f in "$_d"/*; do
     case ${_f##*/} in
-      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64) ;;
+      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|rustdesk) ;;
       *) [ -e "$T/hostbin/${_f##*/}" ] || ln -s "$_f" "$T/hostbin/${_f##*/}" ;;
     esac
   done
@@ -1073,7 +1073,7 @@ if [ -n "$GUIPY" ] && command -v xvfb-run >/dev/null 2>&1; then
   for _d in /usr/bin /bin; do
     for _f in "$_d"/*; do
       case ${_f##*/} in
-        wine|wine64|wine32|waydroid|darling|qemu-system-x86_64) ;;
+        wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|rustdesk) ;;
         *) [ -e "$G/hostbin/${_f##*/}" ] || ln -s "$_f" "$G/hostbin/${_f##*/}" ;;
       esac
     done
@@ -1112,6 +1112,18 @@ MADEUP
     printf 'FAIL settings-gui-virtual-pcs\n%s\n' "$gui_bad"
   fi
   check settings-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
+
+  # ---- 7a2. Notepad: reading and writing text files, taking back and doing again, finding, and its window on a virtual
+  # screen with made-up answers in place of the person's ----
+  mkdir -p "$G/notepad-work"
+  notepad=$(timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/notepad-test.py" "$BIN/personal-os-notepad" "$G/notepad-work" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$notepad" | grep -c '^ok ')))
+  notepad_bad=$(printf '%s\n' "$notepad" | grep -v '^ok ' | head -n 30)
+  if [ -n "$notepad_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL notepad-window\n%s\n' "$notepad_bad"
+  fi
+  check notepad-ran-all-its-checks yes "$([ "$(printf '%s\n' "$notepad" | grep -c '^ok ')" -ge 220 ] && echo yes || echo no)"
 
   # ---- 7b. Settings: the Installed apps page; a made-up list of PC programs, a made-up uninstaller and a made-up .exe drive ----
   mkdir -p "$G/inst/bin"
@@ -1421,6 +1433,25 @@ if [ -n "$cmd_bad" ]; then
 fi
 check cmd-prompt-ran-all-its-checks yes "$([ "$(printf '%s\n' "$cmd_out" | grep -c '^ok ')" -ge 1000 ] && echo yes || echo no)"
 check cmd-prompt-is-executable yes "$([ -x "$BIN/personal-os-cmd" ] && echo yes || echo no)"
+# Notepad runs as the person and starts no other program, asks nothing of the network, and is written in plain letters
+NOTEPAD=$BIN/personal-os-notepad
+NPENTRY=$REPO/desktop/data/personal-os-notepad.desktop
+check notepad-program-is-executable yes "$([ -x "$NOTEPAD" ] && echo yes || echo no)"
+check notepad-program-is-only-ascii "" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' "$NOTEPAD" | head -n 3)"
+check notepad-program-starts-nothing "" "$(grep -n -E 'pkexec|sudo|setuid|seteuid|shell=True|os\.system|eval\(|exec\(|subprocess|popen|socket|urllib|http' "$NOTEPAD" | head -n 3)"
+check notepad-program-compiles 0 "$(python3 -B -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$NOTEPAD" >/dev/null 2>&1; echo $?)"
+check_has notepad-entry-exec "$(cat "$NPENTRY")" '^Exec=personal-os-notepad %f$'
+check_has notepad-entry-icon-is-ours "$(cat "$NPENTRY")" '^Icon=personal-os-notepad$'
+check_has notepad-entry-window-class "$(cat "$NPENTRY")" '^StartupWMClass=personal-os-notepad$'
+check notepad-entry-is-copied 1 "$(grep -c 'personal-os-notepad.desktop' "$REPO/image/build.sh")"
+for size in 48 64 128; do
+  check "notepad-entry-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-notepad.png" ] && echo yes || echo no)"
+  check "viewer-entry-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-view.png" ] && echo yes || echo no)"
+done
+check notepad-entry-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$NPENTRY")"
+check notepad-hook-checks-the-programs yes "$(grep -q '^         personal-os-view personal-os-notepad .$' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+  grep -q 'personal-os-notepad.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check notepad-icon-is-drawn-by-the-art-program 2 "$(grep -c '^    "personal-os-\(notepad\|view\)": tile(' "$REPO/image/art/make-art.py")"
 CMDENTRY=$REPO/desktop/data/personal-os-cmd.desktop
 check_has cmd-entry-exec "$(cat "$CMDENTRY")" '^Exec=personal-os-cmd --window$'
 check_has cmd-entry-name "$(cat "$CMDENTRY")" '^Name=Command Prompt$'
@@ -2484,6 +2515,21 @@ check rustdesk-helper-check-runs-the-set-up-program-of-this-tree 1 "$(grep -c '^
 check rustdesk-helper-check-runs-the-program-only-as-the-test-user 0 "$(grep -v '^ *#' "$RDH" | grep -c -E '^[[:space:]]*[^[:space:]]*\$BIN')"
 check rustdesk-helper-check-says-what-it-did-not-try 1 "$(grep -c 'NOT tried here' "$RDH")"
 check rustdesk-helper-check-tries-every-mode-of-the-set-up-program "yes|yes|yes|yes|yes" "$(for m in --plan --yes --check --stop --remove; do grep -q -e "run_helper [a-z0-9-]* $m" -e '"\$HELPER" '"$m" "$RDH" && printf yes || printf no; printf '|'; done | sed 's/|$//')"
+
+# ---- 8e4. RustDesk on the desktop's own window manager, tried in a cloud container (rustdesk-session-check.sh) -------------
+# (the script is run for real by the Desktop check; here only what can be told without labwc and without RustDesk)
+RDS=$HERE/rustdesk-session-check.sh
+check rustdesk-session-check-syntax "" "$(sh -n "$RDS" 2>&1)"
+check rustdesk-session-check-says-how-it-is-used 0 "$(sh "$RDS" --help 2>&1 | grep -q -e '--no-apt' && echo 0 || echo 1)"
+check rustdesk-session-check-refuses-words-it-does-not-know 2 "$(sh "$RDS" --nonsense >/dev/null 2>&1; echo $?)"
+check rustdesk-session-check-refuses-a-wait-that-is-not-a-number 2 "$(sh "$RDS" --wait soon >/dev/null 2>&1; echo $?)"
+check rustdesk-session-check-is-run-by-the-cloud-recipe 1 "$(grep -c 'sh desktop/tests/rustdesk-session-check.sh --out /tmp/rustdesk-session' "$REPO/.github/workflows/desktop-check.yml")"
+check rustdesk-session-check-fetches-nothing-itself 0 "$(grep -v '^ *#' "$RDS" | grep -v 'command -v' | grep -c -E '(^|[^A-Za-z_-])(curl|wget)( |$)')"
+check rustdesk-session-check-runs-the-set-up-program-of-this-tree 1 "$(grep -c '^HELPER=\${RUSTDESK_HELPER:-\$REPO/launcher/bin/personal-os-add-rustdesk}$' "$RDS")"
+check rustdesk-session-check-never-runs-the-program-itself 0 "$(grep -v '^ *#' "$RDS" | grep -c -E '^[[:space:]]*[^[:space:]]*\$BIN')"
+check rustdesk-session-check-has-no-screen-of-its-own 1 "$(grep -v '^ *#' "$RDS" | grep -c 'WLR_BACKENDS=headless')"
+check rustdesk-session-check-tries-three-ways "yes|yes|yes" "$(for w in 'wayland|' 'x11|GDK_BACKEND=x11' 'x11-soft|GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1'; do grep -q -F "\"$w\"" "$RDS" && printf yes || printf no; printf '|'; done | sed 's/|$//')"
+check rustdesk-session-check-says-what-it-did-not-try 1 "$(grep -c '^say "NOT tried here' "$RDS")"
 
 # ---- 8f2. the brightness of a laptop's screen: personal-os-brightness -------------------------------
 # (a made-up folder of backlights, made-up helper programs and an ordinary account; the checks are in brightness-test.py)
