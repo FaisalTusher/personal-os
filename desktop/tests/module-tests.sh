@@ -183,9 +183,9 @@ fresh
 run as-user list
 check list-exit 0 "$RC"
 check list "exe|off|light|PC programs (.exe)
+apk|off|heavy|Phone apps (.apk)
 films|off|light|Films and music (VLC)
 office|off|light|Office documents (LibreOffice)
-apk|off|heavy|Phone apps (.apk)
 apple|planned|light|Apple-computer programs (.app)
 vpc|off|heavy|Another system, in a virtual PC (.iso)
 rustdesk|off|light|RustDesk (remote desktop)

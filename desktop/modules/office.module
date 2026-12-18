@@ -5,7 +5,7 @@
 #
 # What it costs was measured on top of the image's own packages (19 December 2026): 92 packages, 120 MB to fetch,
 # 427 MB on the disk; the office program took 172 MB of memory with its first window open.
-ORDER="14"
+ORDER="24"
 TITLE="Office documents (LibreOffice)"
 SUMMARY="Opens and writes text documents, spreadsheets and presentations, also the ones made with Word, Excel and PowerPoint: .docx, .xlsx, .pptx, .doc, .xls, .ppt, .odt, .rtf (the programs LibreOffice Writer, Calc and Impress)."
 STATE="ready"

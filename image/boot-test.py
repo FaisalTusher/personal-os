@@ -1370,6 +1370,8 @@ sleep 7
 echo "Settings opened at the switch for that film: $(pgrep -c -f 'bin/personal-os-settings apps --want films')"
 shot apps-9-the-switch-for-a-film
 pkill -f bin/personal-os-settings
+# (were the switch on by mistake, the film would have gone to the player: it must not stay on the screen for what follows)
+pkill -u "${U:-user}" -x vlc >/dev/null 2>&1
 # (the look for updates, fifteen minutes after the start, is kept out of the way of the package work here)
 systemctl stop personal-os-update.timer personal-os-update.service >/dev/null 2>&1 || true
 t0=$(date +%s)
@@ -2334,10 +2336,10 @@ sound.setsampwidth(2)
 sound.setframerate(8000)
 sound.writeframes(b"\x00\x10" * 8000)
 sound.close()' /tmp/viewer-check 2>&1 | head -n 2
-printf 'words\n' > /tmp/viewer-check/letter.docx
+printf 'words\n' > /tmp/viewer-check/pack.zip
 printf 'a note\r\n' > /tmp/viewer-check/note.txt
 chmod -R a+rX /tmp/viewer-check
-echo "the viewer would start: $(asuser personal-os-view --plan "/tmp/viewer-check/A picture #1 100%.png" 2>&1 | tr '\n' ' ' | sed 's/ $//' | cut -c 1-200); a kind that it does not show: status $(asuser env PERSONAL_OS_NO_WINDOW=1 personal-os-view /tmp/viewer-check/letter.docx >/dev/null 2>&1; echo $?)"
+echo "the viewer would start: $(asuser personal-os-view --plan "/tmp/viewer-check/A picture #1 100%.png" 2>&1 | tr '\n' ' ' | sed 's/ $//' | cut -c 1-200); a kind that it does not show: status $(asuser env PERSONAL_OS_NO_WINDOW=1 personal-os-view /tmp/viewer-check/pack.zip >/dev/null 2>&1; echo $?)"
 # the browser of this system is asked to show what the viewer hands it (without a window: it prints the page that it made)
 viewer_shows() { # FILE PATTERN -> shown, or NOT SHOWN and how much the browser printed
   _vs_address=$(asuser personal-os-view --plan "$1" 2>/dev/null | sed -n 's/^--app=//p')
@@ -4035,8 +4037,8 @@ def connect_wifi(machine, name, password, slow):
 
 # The headings of the rows on Settings' Apps page, as people read them there (the first words of each module's
 # title, desktop/modules/*.module), top to bottom.
-ROW_TITLES = ("Personal OS apps", "PC programs", "Phone apps", "Apple-computer programs", "Another system",
-              "Apple phone apps")
+ROW_TITLES = ("Personal OS apps", "PC programs", "Phone apps", "Films and music", "Office documents", "Apple-computer programs",
+              "Another system", "RustDesk", "Apple phone apps")
 
 
 def switch_spot(machine, title):

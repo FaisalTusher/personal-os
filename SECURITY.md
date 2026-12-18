@@ -207,7 +207,7 @@ Limits of the cage: item 2f below.
 
 ```sh
 # On the build computer (no ISO needed). Each ends with "N passed, 0 failed".
-sh security/tests/run-tests.sh        # 1408 checks (a few less for a normal user: the firewall-syntax check needs administrator rights)
+sh security/tests/run-tests.sh        # 1410 checks (a few less for a normal user: the firewall-syntax check needs administrator rights)
 sh launcher/tests/run-tests.sh        # 1916 checks
 sh launcher/tests/sandbox-tests.sh    # 235 checks, needs bubblewrap
 sh launcher/tests/vm-tests.sh         # 444 checks (a few less without bubblewrap)

@@ -839,7 +839,7 @@ EOF
 )
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
 sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
-layers: [('exe', 'off', 'light'), ('films', 'off', 'light'), ('office', 'off', 'light'), ('apk', 'off', 'heavy'), ('apple', 'planned', 'light'), ('vpc', 'off', 'heavy'), ('rustdesk', 'off', 'light'), ('ipa', 'impossible', 'light')]
+layers: [('exe', 'off', 'light'), ('apk', 'off', 'heavy'), ('films', 'off', 'light'), ('office', 'off', 'light'), ('apple', 'planned', 'light'), ('vpc', 'off', 'heavy'), ('rustdesk', 'off', 'light'), ('ipa', 'impossible', 'light')]
 windows: PC programs (.exe) 490 ok {}
 light: ('Turn PC programs (.exe) on?', \"This downloads about 490 MB and takes about 2.2 GB of disk space. Wine and its programs come from the system's package sources and are kept up to date with the rest of the system. One extra that the package sources do not have, the .NET runtime (85 MB of the download), comes from Wine's makers and must match a fixed fingerprint. A person's drive for these programs starts at about 1.4 GB; the first .NET program adds about 0.3 GB to it.\\n\\nEach person who uses them needs about 1.7 GB more, in a folder of their own.\", 'Turn on', False)
 again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)

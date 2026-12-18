@@ -1898,6 +1898,14 @@ check notepad-entry-lists-text 1 "$(grep -c '^MimeType=text/plain;$' "$REPO/desk
 check notepad-entry-starts-notepad "Exec=personal-os-notepad %f" "$(grep '^Exec=' "$REPO/desktop/data/personal-os-notepad.desktop")"
 check notepad-is-shipped yes "$([ -x "$REPO/desktop/bin/personal-os-notepad" ] && echo yes || echo no)"
 check mimeapps-nothing-else 72 "$(grep -c '=' "$MA")"
+# The image test clicks switches on the Apps page of Settings. It finds a switch between the title of its row and the title
+# of the next row, so it has to know every row by its title: a row that it does not know moves its click onto another switch
+# (0.5.3: two new rows above "Phone apps" made it turn on the film player in place of PC programs).
+check boot-test-knows-every-row-of-the-apps-page "" "$(for f in "$REPO"/desktop/modules/*.module; do
+  t=$(sed -n 's/^TITLE="\([^"(,]*\).*/\1/p' "$f" | sed 's/ *$//')
+  grep -q "\"$t\"" "$REPO/image/boot-test.py" || echo "$t"
+done)"
+check boot-test-row-titles-count 8 "$(ls "$REPO"/desktop/modules/*.module | wc -l | tr -d ' ')"
 # the two browsers' own entries stay out of the menu and out of the choice of programs (the Web entry is the way in)
 for hidden in chromium google-chrome; do
   check "mimeapps-hidden-$hidden-no-types" "" "$(sed -n 's/^MimeType=//p' "$OV/usr/local/share/applications/$hidden.desktop")"

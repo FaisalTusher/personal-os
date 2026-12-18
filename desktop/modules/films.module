@@ -5,7 +5,7 @@
 #
 # What it costs was measured on top of the image's own packages (19 December 2026): 103 packages, 50 MB to fetch,
 # 168 MB on the disk; the player took 109 MB of memory with its window open.
-ORDER="12"
+ORDER="22"
 TITLE="Films and music (VLC)"
 SUMMARY="Plays films and music of nearly every kind, also the ones that the web browser cannot play: .avi, .mov, .wmv, .flv, .mpg, .mkv, .wma and more (the program VLC)."
 STATE="ready"
