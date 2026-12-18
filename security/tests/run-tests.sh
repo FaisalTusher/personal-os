@@ -4086,6 +4086,8 @@ a program in the new drive: Microsoft Windows 10.0.19045
 a 64-bit .exe program says: Microsoft Windows 10.0.19045
 a 32-bit .exe program says: Microsoft Windows 10.0.19045
 a .exe program and a private file: could not read it
+a program in a folder of its own: its file: part-of-the-program; below: part-below; the folder above: hidden; written next to it: no
+a program in a main folder: its part: main-part; another file: hidden
 Notepad running: 1
 the hook for programs started directly: enabled interpreter /usr/local/bin/open-app 
 a program with the execute mark, started directly: running: 1
@@ -4185,6 +4187,13 @@ for what, old, new in (
         ("64-bit does not run", "64-bit .exe program says: Microsoft Windows 10.0.19045", "64-bit .exe program says: "),
         ("32-bit does not run", "32-bit .exe program says: Microsoft Windows 10.0.19045", "32-bit .exe program says: "),
         ("sandbox leaks", "could not read it", "IT READ THE FILE"),
+        ("a program does not get its folder", "its file: part-of-the-program;", "its file: nothing;"),
+        ("a program does not start in its folder", "below: part-below;", "below: nothing;"),
+        ("a program reads the folder above its own", "the folder above: hidden;", "the folder above: IT READ THE FILE;"),
+        ("a program writes next to itself", "written next to it: no", "written next to it: YES"),
+        ("no line about a program's folder", "a program in a folder of its own:", "a programme in a folder of its own:"),
+        ("a program in a main folder does not get its part", "its part: main-part;", "its part: nothing;"),
+        ("a program in a main folder reads another file", "another file: hidden", "another file: IT READ THE FILE"),
         ("no window", "Notepad running: 1", "Notepad running: 0"),
         ("the drive is not marked as set up", "; ours there; fonts done there;", "; ours MISSING; fonts done there;"),
         ("the fonts are not marked as done", "; ours there; fonts done there;", "; ours there; fonts done MISSING;"),
@@ -4489,6 +4498,13 @@ no drive: the .exe drive could not be set up
 64-bit does not run: a 64-bit .exe program did not run
 32-bit does not run: a 32-bit .exe program did not run
 sandbox leaks: not seen: a .exe program and a private file: could not read it
+a program does not get its folder: a PC program in a folder of its own was not given that folder to read, or was given more (a program in a 
+a program does not start in its folder: a PC program in a folder of its own was not given that folder to read, or was given more (a program in a 
+a program reads the folder above its own: a PC program in a folder of its own was not given that folder to read, or was given more (a program in a 
+a program writes next to itself: a PC program in a folder of its own was not given that folder to read, or was given more (a program in a 
+no line about a program's folder: a PC program in a folder of its own was not given that folder to read, or was given more (no line)
+a program in a main folder does not get its part: a PC program in a main folder was not given its part, or was given another file (a program in a main fold
+a program in a main folder reads another file: a PC program in a main folder was not given its part, or was given another file (a program in a main fold
 no window: a .exe program with a window (Notepad) did not start
 the drive is not marked as set up: the .exe drive was not marked as set up to the end, or the fonts were not put on it (the drive's marks: t
 the fonts are not marked as done: the .exe drive was not marked as set up to the end, or the fonts were not put on it (the drive's marks: t
@@ -4672,7 +4688,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 72" "$got"
+nothing: 74" "$got"
 
 # ---- 19b. the boot test's judge of the settings that stay after a restart -------------------
 

@@ -1,3 +1,23 @@
+- Fixed: PC programs that are more than one file. Most programs have their
+  libraries (.dll), their data or the parts of an installer (setup-1.bin,
+  data1.cab) next to them. Until now a PC program was shown only its own
+  file, so such a program stopped at once ("This program stopped", often
+  with the code 53): a program copied over with its folder, a portable
+  program, an installer of several files. Now a program in a folder of its
+  own is given that folder to read, and it starts in it, as on a PC. It
+  still cannot change the folder, and it sees nothing around it.
+- In your main folders (the home folder, Downloads, Documents, Desktop and
+  the like, the top folder of a stick) a PC program is given only the files
+  next to it that look like its parts: libraries, the cabinets of an
+  installer, and what is named like the program. If it needs more, put the
+  program and all its files into a folder of their own and open it there;
+  the window that says that a program stopped now says so too.
+- Known limit: a program that needs its folder cannot be started next to a
+  PC program that is already running. The window asks which one to keep.
+- Corrected: the list of 0.4.8 said that VLC, Chrome and Visual Studio Code
+  "do not work". What was tried is their install without questions, which
+  ends at once under the engine. Their installer windows do open; an install
+  by hand, with the buttons, has not been tried yet.
 - Changed: turning a kind of app on in Settings, Apps (PC programs, a
   virtual PC, RustDesk, phone apps) and adding Chrome no longer give up at
   the first download that breaks off. A step that did not finish (reading

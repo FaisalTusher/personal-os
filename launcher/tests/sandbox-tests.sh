@@ -642,5 +642,54 @@ case $("$SB" --info-file "$T/no/such/folder/info" -- true 2>&1) in
   *) check info-unwritable-says-why yes no ;;
 esac
 
+# ---- --cwd: the folder that a program starts in ------------------------------
+# (a PC program expects to start in its own folder; open-app names it)
+mkdir -p "$HOME/progs/tool/sub" "$HOME/progs/lonely" "$HOME/elsewhere"
+echo x > "$HOME/progs/tool/tool.bin"
+echo y > "$HOME/progs/lonely/one.bin"
+echo z > "$HOME/progs/lonely/two.bin"
+check cwd-a-folder-given-to-read "$HOME/progs/tool" "$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME/progs/tool" -- pwd)"
+check cwd-a-folder-below-one-given "$HOME/progs/tool/sub" "$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME/progs/tool/sub" -- pwd)"
+check cwd-the-folder-of-a-file-given "$HOME/progs/lonely" "$("$SB" --ro "$HOME/progs/lonely/one.bin" --cwd "$HOME/progs/lonely" -- pwd)"
+check cwd-the-folder-of-a-file-holds-only-that-file "one.bin" "$("$SB" --ro "$HOME/progs/lonely/one.bin" --cwd "$HOME/progs/lonely" -- sh -c 'ls -A | tr "\n" " " | sed "s/ $//"')"
+check cwd-a-shared-folder "$HOME/progs/tool" "$("$SB" --share "$HOME/progs/tool" --cwd "$HOME/progs/tool" -- pwd)"
+check cwd-named-before-the-folder "$HOME/progs/tool" "$("$SB" --cwd "$HOME/progs/tool" --ro "$HOME/progs/tool" -- pwd)"
+check cwd-a-file-by-its-own-name "x" "$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME/progs/tool" -- cat tool.bin)"
+check cwd-gives-no-more-to-read "hidden" "$("$SB" --ro "$HOME/progs/lonely/one.bin" --cwd "$HOME/progs/lonely" -- sh -c '[ -e two.bin ] && echo visible || echo hidden')"
+check cwd-gives-no-right-to-change "blocked" "$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME/progs/tool" -- sh -c '{ echo x > new.bin; } 2>/dev/null && echo wrote || echo blocked')"
+check cwd-nothing-was-written "no" "$([ -e "$HOME/progs/tool/new.bin" ] && echo yes || echo no)"
+# a folder that the program was not given: it is not used, that is said, and the program starts all the same
+out=$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME/elsewhere" -- sh -c 'pwd; echo started' 2>&1)
+case $out in
+  *"warning: the program cannot start in $HOME/elsewhere"*) check cwd-not-given-says-so yes yes ;;
+  *) check cwd-not-given-says-so yes "$out" ;;
+esac
+check cwd-not-given-still-starts started "$(printf '%s\n' "$out" | tail -n 1)"
+check cwd-not-given-is-not-used no "$(printf '%s\n' "$out" | grep -q -x "$HOME/elsewhere" && echo yes || echo no)"
+check cwd-not-given-exit 0 "$(code "$SB" --ro "$HOME/progs/tool" --cwd "$HOME/elsewhere" -- true)"
+check cwd-no-such-folder-still-starts started "$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME/no-such-folder" -- echo started 2>/dev/null)"
+check cwd-the-home-folder-is-not-given no "$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME" -- sh -c 'ls -A' 2>/dev/null | grep -q secret && echo yes || echo no)"
+check cwd-needs-a-folder 2 "$(code "$SB" --cwd)"
+case $("$SB" --cwd 2>&1) in *"--cwd needs a folder"*) check cwd-needs-a-folder-says-so yes yes ;; *) check cwd-needs-a-folder-says-so yes no ;; esac
+# through a link to a folder that was given: the real place is the one that is used
+ln -s "$HOME/progs/tool" "$HOME/progs/link"
+check cwd-through-a-link "$HOME/progs/tool" "$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME/progs/link" -- pwd)"
+# a link inside a given folder that leads out of it is not a way out
+ln -s "$HOME/elsewhere" "$HOME/progs/tool/out"
+check cwd-a-link-that-leads-out no "$("$SB" --ro "$HOME/progs/tool" --cwd "$HOME/progs/tool/out" -- pwd 2>/dev/null | grep -q -x "$HOME/elsewhere" && echo yes || echo no)"
+rm -f "$HOME/progs/tool/out"
+# a folder of the .exe drive (a program that is installed there starts in its own folder)
+mkdir -p "$T/drive-cwd/drive_c/Program Files/App"
+check cwd-in-the-drive "$T/drive-cwd/drive_c/Program Files/App" "$(PERSONAL_OS_WINESERVER=true "$SB" --wineprefix "$T/drive-cwd" --cwd "$T/drive-cwd/drive_c/Program Files/App" -- pwd)"
+# the plan names it, and without --cwd nothing about it is in the plan
+case $("$SB" --dry-run --ro "$HOME/progs/tool" --cwd "$HOME/progs/tool" -- true) in
+  *"'--chdir' '$HOME/progs/tool'"*) check cwd-the-plan-names-it yes yes ;;
+  *) check cwd-the-plan-names-it yes no ;;
+esac
+case $("$SB" --dry-run --ro "$HOME/progs/tool" -- true) in
+  *--chdir*) check cwd-not-asked-for-not-in-the-plan no yes ;;
+  *) check cwd-not-asked-for-not-in-the-plan no no ;;
+esac
+
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

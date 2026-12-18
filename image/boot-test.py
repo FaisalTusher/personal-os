@@ -521,6 +521,33 @@ case $seen in
   *) echo "a .exe program and a private file: could not read it" ;;
 esac
 calm
+# 0.5.1: a PC program is rarely one file. One that lies in a folder of its own, outside the drive, is given that folder to read and
+# starts in it; in a main folder (Downloads) it is given what looks like its parts and nothing else of the folder. The drive's own
+# command program stands for the program: it is asked for files by names that only lead somewhere when it starts in its folder.
+echo "--- a PC program with its files next to it"
+PF="/home/$U/Downloads/Folder Tool"
+asuser mkdir -p "$PF/below"
+asuser cp "$D/drive_c/windows/system32/cmd.exe" "$PF/tool.exe"
+asuser cp "$D/drive_c/windows/system32/cmd.exe" "/home/$U/Downloads/maintool.exe"
+asuser sh -c "echo part-of-the-program > '$PF/data.txt'; echo part-below > '$PF/below/more.txt'; echo main-part > '/home/$U/Downloads/maintool.dat'; echo not-a-part > '/home/$U/Downloads/letter.txt'"
+pfrun() { asuser env PERSONAL_OS_NO_WINDOW=1 timeout 120 open-app "$@" 2>/dev/null | tr -d '\r' | grep -v '^$' | head -n 1 | cut -c 1-60; }
+own=$(pfrun "$PF/tool.exe" /c type data.txt)
+calm
+below=$(pfrun "$PF/tool.exe" /c type 'below\more.txt')
+calm
+above=$(pfrun "$PF/tool.exe" /c type '..\letter.txt')
+calm
+pfrun "$PF/tool.exe" /c 'echo written> written.txt' >/dev/null
+calm
+case $above in *not-a-part*) above="IT READ THE FILE" ;; *) above="hidden" ;; esac
+echo "a program in a folder of its own: its file: ${own:-nothing}; below: ${below:-nothing}; the folder above: $above; written next to it: $([ -e "$PF/written.txt" ] && echo YES || echo no)"
+part=$(pfrun "/home/$U/Downloads/maintool.exe" /c type maintool.dat)
+calm
+other=$(pfrun "/home/$U/Downloads/maintool.exe" /c type letter.txt)
+calm
+case $other in *not-a-part*) other="IT READ THE FILE" ;; *) other="hidden" ;; esac
+echo "a program in a main folder: its part: ${part:-nothing}; another file: $other"
+echo "the plan for the program in its folder: $(asuser open-app --dry-run "$PF/tool.exe" 2>&1 | sed -e "s|/home/$U|HOME|g" -e 's/personal-os-pc\/[0-9a-f]*/personal-os-pc\/N/' | cut -c 1-330)"
 # a .exe program with a window, opened like a double-click (there is a terminal here, so say so)
 asuser env PERSONAL_OS_NO_WINDOW=1 open-app "$D/drive_c/windows/notepad.exe" >/tmp/notepad.log 2>&1 &
 i=0
@@ -4088,6 +4115,15 @@ def judge_apps(report, finished):
     for bits in ("64-bit", "32-bit"):
         if not re.search(r"Microsoft Windows \d+\.\d+", line_of("a %s .exe program says:" % bits)):
             problems.append("a %s .exe program did not run" % bits)
+    # 0.5.1: a program from outside the drive is given its own folder to read and starts in it; in a main folder it is given what
+    # looks like its parts and nothing else
+    own = line_of("a program in a folder of its own:")
+    if own != ("a program in a folder of its own: its file: part-of-the-program; below: part-below; the folder above: hidden; "
+               "written next to it: no"):
+        problems.append("a PC program in a folder of its own was not given that folder to read, or was given more (%s)" % (own or "no line"))
+    main = line_of("a program in a main folder:")
+    if main != "a program in a main folder: its part: main-part; another file: hidden":
+        problems.append("a PC program in a main folder was not given its part, or was given another file (%s)" % (main or "no line"))
     # 0.4.3: the drive is marked as set up to the end, the fonts are put on, a drive that lacks the marks is finished, a package
     # (.msi) is installed through the launcher, and a drive that is made new works
     marks = line_of("the drive's marks:")
