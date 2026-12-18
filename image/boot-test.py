@@ -2253,6 +2253,52 @@ try:
     print(Gio.Settings.new("org.gnome.desktop.wm.preferences").get_string("button-layout") if shown else "no schema")
 except Exception as error:
     print("unreadable:", error)' 2>&1 | head -n 1 | cut -c 1-120)"
+echo "everyday files open with: $(asuser python3 -c 'try:
+    from gi.repository import Gio
+    names = ("x.jpg", "x.jpeg", "x.png", "x.gif", "x.webp", "x.bmp", "x.svg", "x.ico", "x.pdf", "x.mp4", "x.webm", "x.mkv",
+             "x.mp3", "x.m4a", "x.ogg", "x.flac", "x.wav")
+    texts = ("x.txt", "x.log", "x.md", "x.csv")
+    other = []
+    for name in names + texts:
+        kind = Gio.content_type_guess(name, None)[0]
+        app = Gio.AppInfo.get_default_for_type(kind, False)
+        if app is None or app.get_id() != ("personal-os-notepad.desktop" if name in texts else "personal-os-view.desktop"):
+            other.append("%s (%s): %s" % (name, kind, app.get_id() if app else "nothing"))
+    print("the viewer and Notepad for %d of %d" % (len(names) + len(texts) - len(other), len(names) + len(texts))
+          + ((" (" + ", ".join(other[:4]) + ")") if other else ""))
+except Exception as error:
+    print("unreadable:", error)' 2>&1 | head -n 1 | cut -c 1-300); a program still with: $(asuser xdg-mime query default application/x-msdownload 2>&1 | head -n 1)"
+mkdir -p /tmp/viewer-check
+python3 -c 'import struct, sys, wave, zlib
+folder = sys.argv[1]
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+rows = b"".join(b"\x00" + b"\x30\x80\xd0" * 40 for _ in range(30))
+with open(folder + "/A picture #1 100%.png", "wb") as out:
+    out.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 40, 30, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+with open(folder + "/paper.pdf", "wb") as out:
+    out.write(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+              b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+sound = wave.open(folder + "/sound.wav", "wb")
+sound.setnchannels(1)
+sound.setsampwidth(2)
+sound.setframerate(8000)
+sound.writeframes(b"\x00\x10" * 8000)
+sound.close()' /tmp/viewer-check 2>&1 | head -n 2
+printf 'words\n' > /tmp/viewer-check/letter.docx
+printf 'a note\r\n' > /tmp/viewer-check/note.txt
+chmod -R a+rX /tmp/viewer-check
+echo "the viewer would start: $(asuser personal-os-view --plan "/tmp/viewer-check/A picture #1 100%.png" 2>&1 | tr '\n' ' ' | sed 's/ $//' | cut -c 1-200); a kind that it does not show: status $(asuser env PERSONAL_OS_NO_WINDOW=1 personal-os-view /tmp/viewer-check/letter.docx >/dev/null 2>&1; echo $?)"
+# the browser of this system is asked to show what the viewer hands it (without a window: it prints the page that it made)
+viewer_shows() { # FILE PATTERN -> shown, or NOT SHOWN and how much the browser printed
+  _vs_address=$(asuser personal-os-view --plan "$1" 2>/dev/null | sed -n 's/^--app=//p')
+  # (with a folder of its own for the browser's notes, so that one start cannot wait for the one before it)
+  # shellcheck disable=SC2016  # the inner shell reads these words itself
+  _vs_page=$(asuser sh -c 'd=$(mktemp -d) || exit 1; timeout -k 5 90 chromium --headless --disable-gpu --user-data-dir="$d" --dump-dom "$1" 2>/dev/null; rm -rf "$d"' sh "$_vs_address" | tr '\n' ' ')
+  if [ -n "$_vs_address" ] && printf '%s' "$_vs_page" | grep -q "$2"; then echo shown; else echo "NOT SHOWN ($(printf '%s' "$_vs_page" | wc -c) bytes)"; fi
+}
+echo "Notepad with a text file on the screen: $(asuser timeout 8 personal-os-notepad /tmp/viewer-check/note.txt >/dev/null 2>&1; echo "status $?"); without a screen: $(runuser -u "${U:-user}" -- env -i PATH=/usr/local/bin:/usr/bin:/bin personal-os-notepad /tmp/viewer-check/note.txt >/dev/null 2>&1; echo "status $?"); the bytes of the file after it: $(od -An -tx1 /tmp/viewer-check/note.txt | tr -s ' ' | sed 's/^ //' | head -n 1)"
+echo "the browser shows what the viewer hands it: picture: $(viewer_shows "/tmp/viewer-check/A picture #1 100%.png" '<title>A picture #1 100%.png (40[^<]*30)</title>.*<img '); document: $(viewer_shows /tmp/viewer-check/paper.pdf '<body'); music: $(viewer_shows /tmp/viewer-check/sound.wav '<video[^>]*name="media"')"
 """
 
 # The stick maker (Make a USB stick) on the real kernel: QEMU gives the live PC a USB stick of 128 MB (a file of the test), the
@@ -3365,6 +3411,15 @@ def judge_browser(report):
              "web addresses and web pages do not open with the Web entry"),
             (r"^the Web entry starts: personal-os-browser %U; the browsers' own entries are out of the menu: 2 of 2$",
              "the Web entry or the hiding of the browsers' own entries is wrong"),
+            (r"^everyday files open with: the viewer and Notepad for 21 of 21; a program still with: personal-os-open\.desktop$",
+             "pictures, PDF documents, films, music or texts do not open with the viewer and Notepad (or a program no longer opens with open-app)"),
+            (r"^Notepad with a text file on the screen: status 124; without a screen: status 3; the bytes of the file after it: 61 20 6e 6f 74 65 0d 0a$",
+             "Notepad does not stay open with a text file, or opens without a screen, or changed the file by opening it"),
+            (r"^the viewer would start: picture personal-os-run personal-os-browser --app=file:///tmp/viewer-check/A%20picture%20%231%20100%25\.png; "
+             r"a kind that it does not show: status 4$",
+             "the viewer does not hand a picture to the browser as it should (as an app of its own, in a window without tabs), or takes a kind that it cannot show"),
+            (r"^the browser shows what the viewer hands it: picture: shown; document: shown; music: shown$",
+             "the browser of this system does not show a picture, a PDF document or a sound file that the viewer hands it"),
             (r"^the Web button of the rail: personal-os-run personal-os-browser\s*$", "the rail's Web button does not start the web browser program"),
             (r"^words for kinds of files: PC program / PC installer package / Phone app package / Software package / PC shortcut; "
              r"kinds that name another system: 0 of [1-9][0-9]*$",

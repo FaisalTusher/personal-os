@@ -1,0 +1,165 @@
+#!/bin/sh
+# personal-os-view - show an everyday file: a picture, a PDF document, a film or a piece of music.
+#
+# Personal OS brings no separate programs for these. Its web browser can show all of them, so this opens the file in
+# a window of the browser that has no tabs and no address line: a viewer. It is what a double click on such a file
+# starts (/usr/share/applications/personal-os-view.desktop, and /etc/xdg/mimeapps.list makes it the first choice).
+#
+# Usage: personal-os-view FILE          show the file
+#        personal-os-view --plan FILE   only say what would be started (the kind of file, then one word of the
+#                                       command on each line), and start nothing
+#        personal-os-view --kinds       list the endings that it shows, by kind
+#        personal-os-view -h, --help
+#
+# What it shows is decided by the ending of the file's name, big or small letters:
+#   pictures   jpg jpeg jpe jfif png apng gif webp bmp ico svg avif
+#   documents  pdf
+#   films      mp4 m4v webm ogv mkv
+#   music      mp3 m4a aac ogg oga opus flac wav weba
+# A film or a piece of music plays only when the browser knows how its picture and its sound are packed. Most .mp4
+# and .mp3 files are fine; of the .mkv files, some play without their sound or not at all.
+#
+# A file of any other kind is not handed to the browser, which would only "download" it, that is, put a copy of it
+# into Downloads and show nothing. A small window says that there is no program here for that kind of file, and the
+# exit code is 4.
+#
+# The file is handed over as an address (file://...). Every byte of its name that is not a letter, a digit or one of
+# / . _ - ~ is written as %XX, so that a name with a #, a ?, a % or a space in it is still that file and nothing else.
+#
+# The browser is started through personal-os-run when that is here, like every program that the desktop starts: as an
+# app of its own, with the memory rules of every app. (When a browser is open already, it only takes the address.)
+#
+# Exit codes: the browser's own; 2 bad usage, 3 no such file, or it cannot be read, 4 a kind that it does not show.
+#
+# PERSONAL_OS_BROWSER, PERSONAL_OS_SETTINGS and PERSONAL_OS_RUNNER name other programs for the three that this one
+# starts, for the tests (an empty PERSONAL_OS_RUNNER: none). They are only read when PERSONAL_OS_ROOT is set, so that
+# a run on the real computer takes nothing from the environment. PERSONAL_OS_NO_WINDOW=1 keeps the small window away
+# (what it would say goes to the terminal).
+
+set -u
+
+PROG=personal-os-view
+BROWSER=personal-os-browser
+SETTINGS=personal-os-settings
+RUNNER=personal-os-run
+if [ -n "${PERSONAL_OS_ROOT:-}" ]; then
+  BROWSER=${PERSONAL_OS_BROWSER:-$BROWSER}
+  SETTINGS=${PERSONAL_OS_SETTINGS:-$SETTINGS}
+  RUNNER=${PERSONAL_OS_RUNNER-$RUNNER}
+fi
+
+PICTURES="jpg jpeg jpe jfif png apng gif webp bmp ico svg avif"
+DOCUMENTS="pdf"
+FILMS="mp4 m4v webm ogv mkv"
+MUSIC="mp3 m4a aac ogg oga opus flac wav weba"
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+# tell TITLE TEXT: a small window with one button when there is a screen, the same words on the terminal always
+tell() {
+  say "$2"
+  if [ "${PERSONAL_OS_NO_WINDOW:-0}" != 1 ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] \
+     && command -v "$SETTINGS" >/dev/null 2>&1; then
+    "$SETTINGS" ask --title "$1" --text "$2" --ok "OK" --cancel "" >/dev/null 2>&1 || true
+  fi
+}
+
+# ending NAME -> the letters after the last dot of the name, small; nothing when there is no dot, or only one in front
+ending() {
+  _name=${1##*/}
+  case $_name in
+    ?*.*) ;;
+    *) return 0 ;;
+  esac
+  _end=${_name##*.}
+  case $_end in
+    ''|*[!A-Za-z0-9]*) return 0 ;;
+  esac
+  printf '%s\n' "$_end" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz'
+}
+
+# kind ENDING -> picture, document, film, music, or other
+kind() {
+  for _e in $PICTURES; do if [ "$_e" = "$1" ]; then echo picture; return 0; fi; done
+  for _e in $DOCUMENTS; do if [ "$_e" = "$1" ]; then echo document; return 0; fi; done
+  for _e in $FILMS; do if [ "$_e" = "$1" ]; then echo film; return 0; fi; done
+  for _e in $MUSIC; do if [ "$_e" = "$1" ]; then echo music; return 0; fi; done
+  echo other
+}
+
+# url_path PATH -> the path as it stands in an address: letters, digits and / . _ - ~ as they are, every other
+# byte as %XX. Call it as $(url_path ...): it changes how the shell reads bytes, which must not reach the browser.
+url_path() {
+  LC_ALL=C
+  _rest=$1
+  while [ -n "$_rest" ]; do
+    _tail=${_rest#?}
+    _c=${_rest%"$_tail"}
+    _rest=$_tail
+    case $_c in
+      [A-Za-z0-9/._~-]) printf '%s' "$_c" ;;
+      *) printf '%%%02X' "'$_c" ;;
+    esac
+  done
+}
+
+PLAN=0
+case ${1-} in
+  -h|--help) usage; exit 0 ;;
+  --kinds)
+    [ $# -eq 1 ] || { say "--kinds takes nothing after it"; exit 2; }
+    printf 'pictures: %s\ndocuments: %s\nfilms: %s\nmusic: %s\n' "$PICTURES" "$DOCUMENTS" "$FILMS" "$MUSIC"
+    exit 0 ;;
+  --plan) PLAN=1; shift ;;
+esac
+case ${1-} in
+  --) shift ;;
+  -*) say "unknown option: $1"; usage; exit 2 ;;
+esac
+if [ $# -ne 1 ] || [ -z "$1" ]; then
+  say "give one file"
+  usage
+  exit 2
+fi
+
+FILE=$1
+if [ ! -f "$FILE" ] || [ ! -r "$FILE" ]; then
+  tell "That file cannot be shown" "${FILE##*/} is not there, or it cannot be read."
+  exit 3
+fi
+# the whole path, with the real place of its folder (a link to a folder is followed, the name of the file is kept)
+case $FILE in
+  */*) _dir=${FILE%/*}; [ -n "$_dir" ] || _dir=/ ;;
+  *) _dir=. ;;
+esac
+_real=$(cd "$_dir" 2>/dev/null && pwd -P) || _real=
+if [ -z "$_real" ]; then
+  tell "That file cannot be shown" "The folder of ${FILE##*/} cannot be opened."
+  exit 3
+fi
+ABS=${_real%/}/${FILE##*/}
+
+END=$(ending "$ABS")
+KIND=$(kind "$END")
+if [ "$KIND" = other ]; then
+  if [ -n "$END" ]; then
+    _what="a .$END file"
+  else
+    _what="a file of this kind"
+  fi
+  tell "No program for this file" "${ABS##*/} cannot be shown: there is no program on this computer yet that opens $_what. The viewer shows pictures, PDF documents, and the films and music that the web browser can play."
+  exit 4
+fi
+
+URL=file://$(url_path "$ABS")
+if [ -n "$RUNNER" ] && command -v "$RUNNER" >/dev/null 2>&1; then
+  set -- "$RUNNER" "$BROWSER" "--app=$URL"
+else
+  set -- "$BROWSER" "--app=$URL"
+fi
+if [ "$PLAN" = 1 ]; then
+  printf '%s\n' "$KIND" "$@"
+  exit 0
+fi
+exec "$@"

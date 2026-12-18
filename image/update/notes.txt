@@ -1,3 +1,16 @@
+- New: pictures, PDF documents, films and music open with a double click.
+  Until now there was no program for them, and the file manager only asked
+  which program to use. They open in the viewer: a window of the web
+  browser without tabs and address line. It shows .jpg, .png, .gif, .webp,
+  .bmp, .svg and .pdf files and plays .mp4, .webm, .mp3, .m4a, .ogg, .flac
+  and .wav files. Of the .mkv films some play without their sound or not
+  at all; .avi, .mov and .wmv films still have no program.
+- New: Notepad, a small editor for text files. A double click on a .txt
+  file (and on other text: .log, .csv, .md, .ini) opens it, and it is in
+  the Start menu. It keeps the letters and the line ends of a file as it
+  found them, so a file from a PC stays a file for a PC.
+- Still missing: programs for office documents (.docx, .xlsx, .pptx) and
+  for packed folders (.zip, .rar).
 - Fixed: PC programs that are more than one file. Most programs have their
   libraries (.dll), their data or the parts of an installer (setup-1.bin,
   data1.cab) next to them. Until now a PC program was shown only its own

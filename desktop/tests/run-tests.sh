@@ -1113,6 +1113,18 @@ MADEUP
   fi
   check settings-gui-ran-all-its-checks yes "$([ "$(printf '%s\n' "$gui" | grep -c '^ok ')" -ge 30 ] && echo yes || echo no)"
 
+  # ---- 7a2. Notepad: reading and writing text files, taking back and doing again, finding, and its window on a virtual
+  # screen with made-up answers in place of the person's ----
+  mkdir -p "$G/notepad-work"
+  notepad=$(timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" "$GUIPY" "$HERE/notepad-test.py" "$BIN/personal-os-notepad" "$G/notepad-work" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$notepad" | grep -c '^ok ')))
+  notepad_bad=$(printf '%s\n' "$notepad" | grep -v '^ok ' | head -n 30)
+  if [ -n "$notepad_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL notepad-window\n%s\n' "$notepad_bad"
+  fi
+  check notepad-ran-all-its-checks yes "$([ "$(printf '%s\n' "$notepad" | grep -c '^ok ')" -ge 220 ] && echo yes || echo no)"
+
   # ---- 7b. Settings: the Installed apps page; a made-up list of PC programs, a made-up uninstaller and a made-up .exe drive ----
   mkdir -p "$G/inst/bin"
   cat > "$G/inst/bin/personal-os-pc-menu" <<'MADEUP'
@@ -1421,6 +1433,25 @@ if [ -n "$cmd_bad" ]; then
 fi
 check cmd-prompt-ran-all-its-checks yes "$([ "$(printf '%s\n' "$cmd_out" | grep -c '^ok ')" -ge 1000 ] && echo yes || echo no)"
 check cmd-prompt-is-executable yes "$([ -x "$BIN/personal-os-cmd" ] && echo yes || echo no)"
+# Notepad runs as the person and starts no other program, asks nothing of the network, and is written in plain letters
+NOTEPAD=$BIN/personal-os-notepad
+NPENTRY=$REPO/desktop/data/personal-os-notepad.desktop
+check notepad-program-is-executable yes "$([ -x "$NOTEPAD" ] && echo yes || echo no)"
+check notepad-program-is-only-ascii "" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' "$NOTEPAD" | head -n 3)"
+check notepad-program-starts-nothing "" "$(grep -n -E 'pkexec|sudo|setuid|seteuid|shell=True|os\.system|eval\(|exec\(|subprocess|popen|socket|urllib|http' "$NOTEPAD" | head -n 3)"
+check notepad-program-compiles 0 "$(python3 -B -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$NOTEPAD" >/dev/null 2>&1; echo $?)"
+check_has notepad-entry-exec "$(cat "$NPENTRY")" '^Exec=personal-os-notepad %f$'
+check_has notepad-entry-icon-is-ours "$(cat "$NPENTRY")" '^Icon=personal-os-notepad$'
+check_has notepad-entry-window-class "$(cat "$NPENTRY")" '^StartupWMClass=personal-os-notepad$'
+check notepad-entry-is-copied 1 "$(grep -c 'personal-os-notepad.desktop' "$REPO/image/build.sh")"
+for size in 48 64 128; do
+  check "notepad-entry-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-notepad.png" ] && echo yes || echo no)"
+  check "viewer-entry-icon-$size-exists" yes "$([ -s "$INC/usr/share/icons/hicolor/${size}x${size}/apps/personal-os-view.png" ] && echo yes || echo no)"
+done
+check notepad-entry-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora|Chrome OS)([^A-Za-z0-9_]|$)' "$NPENTRY")"
+check notepad-hook-checks-the-programs yes "$(grep -q '^         personal-os-view personal-os-notepad .$' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
+  grep -q 'personal-os-notepad.desktop' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
+check notepad-icon-is-drawn-by-the-art-program 2 "$(grep -c '^    "personal-os-\(notepad\|view\)": tile(' "$REPO/image/art/make-art.py")"
 CMDENTRY=$REPO/desktop/data/personal-os-cmd.desktop
 check_has cmd-entry-exec "$(cat "$CMDENTRY")" '^Exec=personal-os-cmd --window$'
 check_has cmd-entry-name "$(cat "$CMDENTRY")" '^Name=Command Prompt$'

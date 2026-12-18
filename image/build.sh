@@ -265,7 +265,8 @@ stage() {
   cp "$REPO/desktop/data/personal-os-settings.desktop" "$REPO/desktop/data/personal-os-tasks.desktop" \
     "$REPO/desktop/data/personal-os-wallpaper.desktop" "$REPO/desktop/data/personal-os-usb.desktop" \
     "$REPO/desktop/data/personal-os-power.desktop" "$REPO/desktop/data/personal-os-cmd.desktop" \
-    "$REPO/desktop/data/personal-os-powershell.desktop" "$inc/usr/share/applications/"
+    "$REPO/desktop/data/personal-os-powershell.desktop" "$REPO/desktop/data/personal-os-notepad.desktop" \
+    "$inc/usr/share/applications/"
   mkdir -p "$inc/usr/share/polkit-1/actions"
   cp "$REPO/desktop/data/org.personal-os.policy" "$inc/usr/share/polkit-1/actions/org.personal-os.policy"
   mkdir -p "$inc/etc/personal-os"
