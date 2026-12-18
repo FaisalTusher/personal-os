@@ -1,40 +1,52 @@
 #!/bin/sh
-# personal-os-view - show an everyday file: a picture, a PDF document, a film or a piece of music.
+# personal-os-view - open an everyday file: a picture, a PDF document, a film, a piece of music, an office document.
 #
-# Personal OS brings no separate programs for these. Its web browser can show all of them, so this opens the file in
-# a window of the browser that has no tabs and no address line: a viewer. It is what a double click on such a file
-# starts (/usr/share/applications/personal-os-view.desktop, and /etc/xdg/mimeapps.list makes it the first choice).
+# It is what a double click on such a file starts (/usr/share/applications/personal-os-view.desktop, and
+# /etc/xdg/mimeapps.list makes it the first choice).
 #
-# Usage: personal-os-view FILE          show the file
+# Usage: personal-os-view FILE          open the file
 #        personal-os-view --plan FILE   only say what would be started (the kind of file, then one word of the
 #                                       command on each line), and start nothing
-#        personal-os-view --kinds       list the endings that it shows, by kind
+#        personal-os-view --kinds       list the endings that it knows, by kind
 #        personal-os-view -h, --help
 #
-# What it shows is decided by the ending of the file's name, big or small letters:
+# What it does with a file is decided by the ending of the file's name, big or small letters, and by two switches of
+# Settings, Apps ("Films and music" and "Office documents"):
 #   pictures   jpg jpeg jpe jfif png apng gif webp bmp ico svg avif
 #   documents  pdf
+#       Personal OS brings no separate programs for these. Its web browser can show them, so the file opens in a
+#       window of the browser that has no tabs and no address line: a viewer.
 #   films      mp4 m4v webm ogv mkv
 #   music      mp3 m4a aac ogg oga opus flac wav weba
-# A film or a piece of music plays only when the browser knows how its picture and its sound are packed. Most .mp4
-# and .mp3 files are fine; of the .mkv files, some play without their sound or not at all.
+#       With the switch "Films and music" on, the player (VLC) plays them. Without it they play in the viewer, as far
+#       as the browser knows how their picture and their sound are packed: most .mp4 and .mp3 files are fine; of the
+#       .mkv files, some play without their sound or not at all.
+#   more films   avi divx mov qt wmv asf flv f4v mpg mpeg mpe vob ts m2ts mts 3gp 3g2 rm rmvb
+#   more music   wma amr ac3 dts mka aif aiff ape
+#       The browser cannot play these. With the switch "Films and music" on, the player plays them. Without it,
+#       Settings opens at that switch and says that this file needs it.
+#   office     docx doc docm dotx odt ott rtf xlsx xls xlsm xltx ods ots pptx ppt pptm ppsx pps potx odp otp
+#       With the switch "Office documents" on, the office programs (LibreOffice) open them. Without it, Settings
+#       opens at that switch and says that this file needs it.
 #
 # A file of any other kind is not handed to the browser, which would only "download" it, that is, put a copy of it
 # into Downloads and show nothing. A small window says that there is no program here for that kind of file, and the
 # exit code is 4.
 #
-# The file is handed over as an address (file://...). Every byte of its name that is not a letter, a digit or one of
-# / . _ - ~ is written as %XX, so that a name with a #, a ?, a % or a space in it is still that file and nothing else.
+# The browser gets the file as an address (file://...). Every byte of its name that is not a letter, a digit or one
+# of / . _ - ~ is written as %XX, so that a name with a #, a ?, a % or a space in it is still that file and nothing
+# else. The player and the office programs get the whole path of the file as one word.
 #
-# The browser is started through personal-os-run when that is here, like every program that the desktop starts: as an
-# app of its own, with the memory rules of every app. (When a browser is open already, it only takes the address.)
+# Whichever program it is, it is started through personal-os-run when that is here, like every program that the
+# desktop starts: as an app of its own, with the memory rules of every app.
 #
-# Exit codes: the browser's own; 2 bad usage, 3 no such file, or it cannot be read, 4 a kind that it does not show.
+# Exit codes: those of the program that it starts; 2 bad usage, 3 no such file, or it cannot be read, 4 a kind that
+# nothing here opens, 5 a kind whose switch is off, when there is no screen to show the switch on.
 #
-# PERSONAL_OS_BROWSER, PERSONAL_OS_SETTINGS and PERSONAL_OS_RUNNER name other programs for the three that this one
-# starts, for the tests (an empty PERSONAL_OS_RUNNER: none). They are only read when PERSONAL_OS_ROOT is set, so that
-# a run on the real computer takes nothing from the environment. PERSONAL_OS_NO_WINDOW=1 keeps the small window away
-# (what it would say goes to the terminal).
+# PERSONAL_OS_BROWSER, PERSONAL_OS_SETTINGS, PERSONAL_OS_RUNNER and PERSONAL_OS_MODULE name other programs for the
+# four of Personal OS that this one starts or asks, for the tests (an empty PERSONAL_OS_RUNNER: none). They are only
+# read when PERSONAL_OS_ROOT is set, so that a run on the real computer takes nothing from the environment.
+# PERSONAL_OS_NO_WINDOW=1 keeps the windows away (what they would say goes to the terminal).
 
 set -u
 
@@ -42,7 +54,9 @@ PROG=personal-os-view
 BROWSER=personal-os-browser
 SETTINGS=personal-os-settings
 RUNNER=personal-os-run
+MODULE=personal-os-module
 if [ -n "${PERSONAL_OS_ROOT:-}" ]; then
+  MODULE=${PERSONAL_OS_MODULE:-$MODULE}
   BROWSER=${PERSONAL_OS_BROWSER:-$BROWSER}
   SETTINGS=${PERSONAL_OS_SETTINGS:-$SETTINGS}
   RUNNER=${PERSONAL_OS_RUNNER-$RUNNER}
@@ -52,6 +66,9 @@ PICTURES="jpg jpeg jpe jfif png apng gif webp bmp ico svg avif"
 DOCUMENTS="pdf"
 FILMS="mp4 m4v webm ogv mkv"
 MUSIC="mp3 m4a aac ogg oga opus flac wav weba"
+MOREFILMS="avi divx mov qt wmv asf flv f4v mpg mpeg mpe vob ts m2ts mts 3gp 3g2 rm rmvb"
+MOREMUSIC="wma amr ac3 dts mka aif aiff ape"
+OFFICE="docx doc docm dotx odt ott rtf xlsx xls xlsm xltx ods ots pptx ppt pptm ppsx pps potx odp otp"
 
 say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
@@ -59,8 +76,7 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 # tell TITLE TEXT: a small window with one button when there is a screen, the same words on the terminal always
 tell() {
   say "$2"
-  if [ "${PERSONAL_OS_NO_WINDOW:-0}" != 1 ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] \
-     && command -v "$SETTINGS" >/dev/null 2>&1; then
+  if has_screen && command -v "$SETTINGS" >/dev/null 2>&1; then
     "$SETTINGS" ask --title "$1" --text "$2" --ok "OK" --cancel "" >/dev/null 2>&1 || true
   fi
 }
@@ -79,14 +95,28 @@ ending() {
   printf '%s\n' "$_end" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz'
 }
 
-# kind ENDING -> picture, document, film, music, or other
+# kind ENDING -> picture, document, film, music, office, or other
 kind() {
   for _e in $PICTURES; do if [ "$_e" = "$1" ]; then echo picture; return 0; fi; done
   for _e in $DOCUMENTS; do if [ "$_e" = "$1" ]; then echo document; return 0; fi; done
-  for _e in $FILMS; do if [ "$_e" = "$1" ]; then echo film; return 0; fi; done
-  for _e in $MUSIC; do if [ "$_e" = "$1" ]; then echo music; return 0; fi; done
+  for _e in $FILMS $MOREFILMS; do if [ "$_e" = "$1" ]; then echo film; return 0; fi; done
+  for _e in $MUSIC $MOREMUSIC; do if [ "$_e" = "$1" ]; then echo music; return 0; fi; done
+  for _e in $OFFICE; do if [ "$_e" = "$1" ]; then echo office; return 0; fi; done
   echo other
 }
+
+# in_browser ENDING -> true for the kinds that the web browser shows or plays
+in_browser() {
+  for _e in $PICTURES $DOCUMENTS $FILMS $MUSIC; do if [ "$_e" = "$1" ]; then return 0; fi; done
+  return 1
+}
+
+# switch_line NAME -> the line of personal-os-module's list for that switch of Settings, Apps: name|on or off|weight|title
+# (nothing when there is no such switch, or the list cannot be had)
+switch_line() { "$MODULE" list 2>/dev/null | awk -F'|' -v name="$1" '$1 == name { print; exit }'; }
+
+# has_screen -> true when a window can be shown
+has_screen() { [ "${PERSONAL_OS_NO_WINDOW:-0}" != 1 ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; }
 
 # url_path PATH -> the path as it stands in an address: letters, digits and / . _ - ~ as they are, every other
 # byte as %XX. Call it as $(url_path ...): it changes how the shell reads bytes, which must not reach the browser.
@@ -110,6 +140,7 @@ case ${1-} in
   --kinds)
     [ $# -eq 1 ] || { say "--kinds takes nothing after it"; exit 2; }
     printf 'pictures: %s\ndocuments: %s\nfilms: %s\nmusic: %s\n' "$PICTURES" "$DOCUMENTS" "$FILMS" "$MUSIC"
+    printf 'more films: %s\nmore music: %s\noffice: %s\n' "$MOREFILMS" "$MOREMUSIC" "$OFFICE"
     exit 0 ;;
   --plan) PLAN=1; shift ;;
 esac
@@ -125,7 +156,7 @@ fi
 
 FILE=$1
 if [ ! -f "$FILE" ] || [ ! -r "$FILE" ]; then
-  tell "That file cannot be shown" "${FILE##*/} is not there, or it cannot be read."
+  tell "That file cannot be opened" "${FILE##*/} is not there, or it cannot be read."
   exit 3
 fi
 # the whole path, with the real place of its folder (a link to a folder is followed, the name of the file is kept)
@@ -135,7 +166,7 @@ case $FILE in
 esac
 _real=$(cd "$_dir" 2>/dev/null && pwd -P) || _real=
 if [ -z "$_real" ]; then
-  tell "That file cannot be shown" "The folder of ${FILE##*/} cannot be opened."
+  tell "That file cannot be opened" "The folder of ${FILE##*/} cannot be opened."
   exit 3
 fi
 ABS=${_real%/}/${FILE##*/}
@@ -148,15 +179,49 @@ if [ "$KIND" = other ]; then
   else
     _what="a file of this kind"
   fi
-  tell "No program for this file" "${ABS##*/} cannot be shown: there is no program on this computer yet that opens $_what. The viewer shows pictures, PDF documents, and the films and music that the web browser can play."
+  tell "No program for this file" "${ABS##*/} cannot be opened: there is no program on this computer yet that opens $_what."
   exit 4
 fi
 
-URL=file://$(url_path "$ABS")
+# films, music and office documents have a program of their own when its switch in Settings, Apps, is on
+SWITCH=
+PROGRAM=
+case $KIND in
+  film|music) SWITCH=films; PROGRAM=vlc ;;
+  office) SWITCH=office; PROGRAM=libreoffice ;;
+esac
+HOW=browser
+LINE=
+if [ -n "$SWITCH" ]; then
+  LINE=$(switch_line "$SWITCH")
+  if [ "$(printf '%s\n' "$LINE" | cut -d'|' -f2)" = on ] && command -v "$PROGRAM" >/dev/null 2>&1; then
+    HOW=program
+  elif ! in_browser "$END"; then
+    HOW=switch
+  fi
+fi
+
+if [ "$HOW" = switch ]; then
+  # nothing here opens it until the switch is on: Settings shows the switch and says which file needs it
+  if [ "$PLAN" = 1 ]; then
+    printf '%s\n' "$KIND" "$SETTINGS" apps --want "$SWITCH" --file "$ABS"
+    exit 0
+  fi
+  if has_screen && command -v "$SETTINGS" >/dev/null 2>&1; then
+    exec "$SETTINGS" apps --want "$SWITCH" --file "$ABS"
+  fi
+  TITLE=$(printf '%s\n' "$LINE" | cut -d'|' -f4-)
+  say "${ABS##*/} needs a program that is not on this computer yet. Turn on \"${TITLE:-$SWITCH}\" in Settings, under Apps (or: sudo personal-os-module on $SWITCH)."
+  exit 5
+fi
+
+case $HOW:$PROGRAM in
+  program:vlc) set -- vlc --started-from-file "$ABS" ;;
+  program:*) set -- "$PROGRAM" "$ABS" ;;
+  *) set -- "$BROWSER" "--app=file://$(url_path "$ABS")" ;;
+esac
 if [ -n "$RUNNER" ] && command -v "$RUNNER" >/dev/null 2>&1; then
-  set -- "$RUNNER" "$BROWSER" "--app=$URL"
-else
-  set -- "$BROWSER" "--app=$URL"
+  set -- "$RUNNER" "$@"
 fi
 if [ "$PLAN" = 1 ]; then
   printf '%s\n' "$KIND" "$@"

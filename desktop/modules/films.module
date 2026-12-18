@@ -1,0 +1,21 @@
+# Films and music: the player VLC, from the system's own package sources.
+#
+# With this switch on, personal-os-view hands every film and every piece of music to the player; without it, the web
+# browser plays the kinds that it can, and for the others Settings opens at this switch.
+#
+# What it costs was measured on top of the image's own packages (19 December 2026): 103 packages, 50 MB to fetch,
+# 168 MB on the disk; the player took 109 MB of memory with its window open.
+ORDER="12"
+TITLE="Films and music (VLC)"
+SUMMARY="Plays films and music of nearly every kind, also the ones that the web browser cannot play: .avi, .mov, .wmv, .flv, .mpg, .mkv, .wma and more (the program VLC)."
+STATE="ready"
+PACKAGES="vlc"
+PROBE="vlc"
+WEIGHT="light"
+RAM_NEED_MB="250"
+RAM_FLOOR_MB="0"
+DOWNLOAD_MB="50"
+DISK_MB="170"
+PER_USER_MB="0"
+AFTER_ON="Open a film or a piece of music from the file manager and it plays in VLC, which is in the Start menu too. The first time it starts, VLC asks whether it may look up covers and titles on the internet: take the tick away if you do not want that."
+COMES_FROM="VLC comes from the system's package sources and is kept up to date with the rest of the system."

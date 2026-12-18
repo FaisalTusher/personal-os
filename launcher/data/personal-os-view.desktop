@@ -2,11 +2,11 @@
 Type=Application
 Version=1.0
 Name=Viewer
-GenericName=Viewer for pictures, documents, films and music
-Comment=Shows pictures and PDF documents, and plays films and music
+GenericName=Viewer for pictures, documents, films and music; the way to the player and the office programs
+Comment=Shows pictures and PDF documents, plays films and music, and hands office documents to the office programs
 Exec=personal-os-view %f
 Icon=personal-os-view
 Terminal=false
 NoDisplay=true
-MimeType=application/pdf;image/jpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/vnd.microsoft.icon;image/svg+xml;image/avif;video/mp4;video/webm;video/ogg;video/x-matroska;audio/mpeg;audio/mp4;audio/aac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/flac;audio/x-wav;audio/vnd.wave;audio/webm;
+MimeType=application/pdf;image/jpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/vnd.microsoft.icon;image/svg+xml;image/avif;video/mp4;video/webm;video/ogg;video/x-matroska;audio/mpeg;audio/mp4;audio/aac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/flac;audio/x-wav;audio/vnd.wave;audio/webm;video/vnd.avi;video/x-msvideo;video/quicktime;video/x-ms-wmv;application/vnd.ms-asf;video/x-flv;video/mpeg;video/mp2t;video/3gpp;video/3gpp2;application/vnd.rn-realmedia;audio/x-ms-wma;audio/AMR;audio/ac3;audio/vnd.dts;audio/x-matroska;audio/x-aiff;audio/x-ape;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/vnd.ms-word.document.macroEnabled.12;application/vnd.openxmlformats-officedocument.wordprocessingml.template;application/vnd.oasis.opendocument.text;application/vnd.oasis.opendocument.text-template;application/rtf;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.openxmlformats-officedocument.spreadsheetml.template;application/vnd.oasis.opendocument.spreadsheet;application/vnd.oasis.opendocument.spreadsheet-template;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-powerpoint;application/vnd.ms-powerpoint.presentation.macroEnabled.12;application/vnd.openxmlformats-officedocument.presentationml.slideshow;application/vnd.openxmlformats-officedocument.presentationml.template;application/vnd.oasis.opendocument.presentation;application/vnd.oasis.opendocument.presentation-template;
 StartupNotify=true

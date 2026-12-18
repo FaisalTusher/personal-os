@@ -1334,6 +1334,55 @@ if modprobe mac80211_hwsim radios=2 2>/dev/null; then
 else
   echo "Wi-Fi: the kernel's test driver (mac80211_hwsim) could not be loaded, so this part was not tried"
 fi
+echo "--- films, music and office documents: the switches of Settings, Apps"
+mkdir -p /tmp/switch-check
+printf 'x' > "/tmp/switch-check/A film #1.avi"
+printf 'x' > /tmp/switch-check/clip.mp4
+printf 'x' > /tmp/switch-check/letter.docx
+python3 -c 'import sys, wave
+sound = wave.open(sys.argv[1], "wb")
+sound.setnchannels(1)
+sound.setsampwidth(2)
+sound.setframerate(8000)
+sound.writeframes(b"\x00\x10" * 4000)
+sound.close()' /tmp/switch-check/half-a-second.wav 2>&1 | head -n 2
+chmod -R a+rX /tmp/switch-check
+swplan() { asuser personal-os-view --plan "$1" 2>&1 | tr '\n' ' ' | sed 's/ $//' | cut -c 1-200; }
+echo "the two switches at first: $(personal-os-module list 2>&1 | grep -E '^(films|office)[|]' | tr '\n' ';')"
+echo "files that need a switch open with: $(asuser python3 -c 'try:
+    from gi.repository import Gio
+    names = ("x.avi", "x.mov", "x.wmv", "x.mpg", "x.flv", "x.3gp", "x.wma", "x.docx", "x.doc", "x.xlsx", "x.xls", "x.pptx", "x.ppt", "x.odt",
+             "x.ods", "x.rtf")
+    other = []
+    for name in names:
+        kind = Gio.content_type_guess(name, None)[0]
+        app = Gio.AppInfo.get_default_for_type(kind, False)
+        if app is None or app.get_id() != "personal-os-view.desktop":
+            other.append("%s (%s): %s" % (name, kind, app.get_id() if app else "nothing"))
+    print("the viewer for %d of %d" % (len(names) - len(other), len(names)) + ((" (" + ", ".join(other[:4]) + ")") if other else ""))
+except Exception as error:
+    print("unreadable:", error)' 2>&1 | head -n 1 | cut -c 1-300)"
+echo "with the switches off: a film that the browser cannot play: $(swplan "/tmp/switch-check/A film #1.avi"); one that it can: $(swplan /tmp/switch-check/clip.mp4 | cut -d' ' -f1-3); a letter: $(swplan /tmp/switch-check/letter.docx)"
+pkill -f bin/personal-os-settings >/dev/null 2>&1
+sleep 1
+asuser personal-os-view "/tmp/switch-check/A film #1.avi" >/dev/null 2>&1 &
+sleep 7
+echo "Settings opened at the switch for that film: $(pgrep -c -f 'bin/personal-os-settings apps --want films')"
+shot apps-9-the-switch-for-a-film
+pkill -f bin/personal-os-settings
+# (the look for updates, fifteen minutes after the start, is kept out of the way of the package work here)
+systemctl stop personal-os-update.timer personal-os-update.service >/dev/null 2>&1 || true
+t0=$(date +%s)
+timeout 900 personal-os-module on films --yes >/tmp/films-on.log 2>&1
+echo "turning films and music on: status $? after $(($(date +%s) - t0)) seconds; the player: $(command -v vlc || echo not there); it says: $(asuser vlc --version 2>/dev/null | head -n 1 | cut -c 1-30)"
+grep -E '^personal-os-module: |^E: ' /tmp/films-on.log | cut -c 1-200 | head -n 6 | sed 's/^/the switch program says: /'
+grep -E 'newly installed|Need to get|After this operation' /tmp/films-on.log | head -n 3 | sed 's/^/apt says for the player: /'
+echo "with films and music on: the switch: $(personal-os-module list 2>&1 | grep '^films|'); the film: $(swplan "/tmp/switch-check/A film #1.avi"); the one that the browser can play: $(swplan /tmp/switch-check/clip.mp4); a letter: $(swplan /tmp/switch-check/letter.docx | cut -d' ' -f1-5)"
+echo "the player plays a sound file to the end: status $(asuser timeout 60 vlc -I dummy --aout dummy --play-and-exit /tmp/switch-check/half-a-second.wav vlc://quit >/dev/null 2>&1; echo $?)"
+timeout 900 personal-os-module off films --yes --remove >/tmp/films-off.log 2>&1
+echo "turning films and music off, with its programs: status $?; the player: $(command -v vlc || echo gone); the switch: $(personal-os-module list 2>&1 | grep '^films|'); the film again: $(swplan "/tmp/switch-check/A film #1.avi" | cut -d' ' -f1-5)"
+grep -E '^personal-os-module: |^E: ' /tmp/films-off.log | cut -c 1-200 | head -n 6 | sed 's/^/the switch program says, turning off: /'
+systemctl start personal-os-update.timer >/dev/null 2>&1 || true
 echo "the apps part took $(($(date +%s) - abegan)) seconds"
 echo PERSONAL-OS-APPS-END
 # phone apps, the way a person gets them: the switch program that Settings
@@ -1384,7 +1433,7 @@ else
 fi
 pkill -f bin/personal-os-settings
 tr '\r' '\n' </var/log/personal-os-phone.log 2>/dev/null | grep -v -E '^[[:space:]]*$|Downloading' | tail -n 4 | cut -c 1-200 | sed 's/^/fetching the phone system: /'
-echo "kinds of apps now: $(personal-os-module list 2>&1 | sed -n 2p)"
+echo "kinds of apps now: $(personal-os-module list 2>&1 | grep '^apk|' | head -n 1)"
 echo "waydroid: $(waydroid --version 2>&1 | head -n 1); packages now: $(dpkg-query -W 2>/dev/null | wc -l)"
 df -m / | tail -n 1 | awk '{print "disk used after (MB): " $3}'
 echo "the phone system on the disk: $(du -sm /var/lib/waydroid 2>/dev/null | cut -f1) MB; downloads: $(tr '\r' '\n' </var/log/personal-os-phone.log 2>/dev/null | grep -o 'MB/[0-9.]* MB' | sort -u | tr '\n' ' ')"
@@ -4179,6 +4228,31 @@ def judge_apps(report, finished):
     main = line_of("a program in a main folder:")
     if main != "a program in a main folder: its part: main-part; another file: hidden":
         problems.append("a PC program in a main folder was not given its part, or was given another file (%s)" % (main or "no line"))
+    # 0.5.3: films, music and office documents have switches of their own in Settings, Apps. Off: the viewer plays what the
+    # browser can and sends the rest to the switch. On: the player gets every film. Off again with its programs: as before.
+    for start, wanted, problem in (
+            ("the two switches at first:", r"films\|off\|light\|Films and music \(VLC\);office\|off\|light\|Office documents \(LibreOffice\);$",
+             "the switches for films and music and for office documents are not there, or not off, at first"),
+            ("files that need a switch open with:", r"the viewer for 16 of 16$",
+             "films or office documents that need a switch do not open with the viewer, which knows the switch"),
+            ("with the switches off:", r"a film that the browser cannot play: film personal-os-settings apps --want films --file "
+             r"/tmp/switch-check/A film #1\.avi; one that it can: film personal-os-run personal-os-browser; a letter: office "
+             r"personal-os-settings apps --want office --file /tmp/switch-check/letter\.docx$",
+             "with the switches off, a film or a letter is not sent to its switch, or a film that the browser can play is not played there"),
+            ("Settings opened at the switch for that film:", r"1$", "Settings did not open at the switch when a film needed it"),
+            ("turning films and music on:", r"status 0 after [0-9]+ seconds; the player: /usr/bin/vlc; it says: VLC (media player|version) [0-9]",
+             "the switch for films and music could not be turned on, or the player is not there afterwards"),
+            ("with films and music on:", r"the switch: films\|on\|light\|Films and music \(VLC\); the film: film personal-os-run vlc "
+             r"--started-from-file /tmp/switch-check/A film #1\.avi; the one that the browser can play: film personal-os-run vlc "
+             r"--started-from-file /tmp/switch-check/clip\.mp4; a letter: office personal-os-settings apps --want office$",
+             "with films and music on, a film does not go to the player (or a letter no longer goes to its own switch)"),
+            ("the player plays a sound file to the end:", r"status 0$", "the player does not play a sound file to the end"),
+            ("turning films and music off, with its programs:", r"status 0; the player: gone; the switch: films\|off\|light\|Films and "
+             r"music \(VLC\); the film again: film personal-os-settings apps --want films$",
+             "the switch for films and music could not be turned off with its programs, or a film is not sent to the switch again")):
+        line = line_of(start)
+        if not re.match(re.escape(start) + " " + wanted, line):
+            problems.append("%s (%s)" % (problem, line or "no line"))
     # 0.4.3: the drive is marked as set up to the end, the fonts are put on, a drive that lacks the marks is finished, a package
     # (.msi) is installed through the launcher, and a drive that is made new works
     marks = line_of("the drive's marks:")

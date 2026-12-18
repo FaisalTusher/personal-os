@@ -5,8 +5,11 @@
 # otherwise be able to take over these file types and start them without either.
 # Web addresses and web pages go to personal-os-browser, which starts Google Chrome when it is here and the
 # browser that comes with Personal OS until then.
-# Pictures, PDF documents, and the films and music that the browser can play go to personal-os-view, which shows
-# them in a window of the browser without tabs and address line. These are the kinds that its menu entry names.
+# Pictures, PDF documents, films, music and office documents go to personal-os-view. It shows pictures and PDF
+# documents in a window of the browser without tabs and address line; films and music play there too, or in the
+# player when the switch "Films and music" of Settings, Apps, is on; office documents open in the office programs
+# when the switch "Office documents" is on. For a kind whose switch is off and that the browser cannot show,
+# Settings opens at that switch. These are the kinds that its menu entry names.
 # Text files go to Notepad (personal-os-notepad), the small editor of Personal OS.
 [Default Applications]
 x-scheme-handler/http=personal-os-browser.desktop
@@ -42,4 +45,42 @@ audio/flac=personal-os-view.desktop
 audio/x-wav=personal-os-view.desktop
 audio/vnd.wave=personal-os-view.desktop
 audio/webm=personal-os-view.desktop
+video/vnd.avi=personal-os-view.desktop
+video/x-msvideo=personal-os-view.desktop
+video/quicktime=personal-os-view.desktop
+video/x-ms-wmv=personal-os-view.desktop
+application/vnd.ms-asf=personal-os-view.desktop
+video/x-flv=personal-os-view.desktop
+video/mpeg=personal-os-view.desktop
+video/mp2t=personal-os-view.desktop
+video/3gpp=personal-os-view.desktop
+video/3gpp2=personal-os-view.desktop
+application/vnd.rn-realmedia=personal-os-view.desktop
+audio/x-ms-wma=personal-os-view.desktop
+audio/AMR=personal-os-view.desktop
+audio/ac3=personal-os-view.desktop
+audio/vnd.dts=personal-os-view.desktop
+audio/x-matroska=personal-os-view.desktop
+audio/x-aiff=personal-os-view.desktop
+audio/x-ape=personal-os-view.desktop
+application/vnd.openxmlformats-officedocument.wordprocessingml.document=personal-os-view.desktop
+application/msword=personal-os-view.desktop
+application/vnd.ms-word.document.macroEnabled.12=personal-os-view.desktop
+application/vnd.openxmlformats-officedocument.wordprocessingml.template=personal-os-view.desktop
+application/vnd.oasis.opendocument.text=personal-os-view.desktop
+application/vnd.oasis.opendocument.text-template=personal-os-view.desktop
+application/rtf=personal-os-view.desktop
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=personal-os-view.desktop
+application/vnd.ms-excel=personal-os-view.desktop
+application/vnd.ms-excel.sheet.macroEnabled.12=personal-os-view.desktop
+application/vnd.openxmlformats-officedocument.spreadsheetml.template=personal-os-view.desktop
+application/vnd.oasis.opendocument.spreadsheet=personal-os-view.desktop
+application/vnd.oasis.opendocument.spreadsheet-template=personal-os-view.desktop
+application/vnd.openxmlformats-officedocument.presentationml.presentation=personal-os-view.desktop
+application/vnd.ms-powerpoint=personal-os-view.desktop
+application/vnd.ms-powerpoint.presentation.macroEnabled.12=personal-os-view.desktop
+application/vnd.openxmlformats-officedocument.presentationml.slideshow=personal-os-view.desktop
+application/vnd.openxmlformats-officedocument.presentationml.template=personal-os-view.desktop
+application/vnd.oasis.opendocument.presentation=personal-os-view.desktop
+application/vnd.oasis.opendocument.presentation-template=personal-os-view.desktop
 text/plain=personal-os-notepad.desktop

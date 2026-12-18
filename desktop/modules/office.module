@@ -1,0 +1,21 @@
+# Office documents: LibreOffice Writer, Calc and Impress, from the system's own package sources.
+#
+# With this switch on, personal-os-view hands text documents, spreadsheets and presentations to LibreOffice; without
+# it, Settings opens at this switch for such a file.
+#
+# What it costs was measured on top of the image's own packages (19 December 2026): 92 packages, 120 MB to fetch,
+# 427 MB on the disk; the office program took 172 MB of memory with its first window open.
+ORDER="14"
+TITLE="Office documents (LibreOffice)"
+SUMMARY="Opens and writes text documents, spreadsheets and presentations, also the ones made with Word, Excel and PowerPoint: .docx, .xlsx, .pptx, .doc, .xls, .ppt, .odt, .rtf (the programs LibreOffice Writer, Calc and Impress)."
+STATE="ready"
+PACKAGES="libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3"
+PROBE="libreoffice"
+WEIGHT="light"
+RAM_NEED_MB="400"
+RAM_FLOOR_MB="0"
+DOWNLOAD_MB="120"
+DISK_MB="430"
+PER_USER_MB="0"
+AFTER_ON="Open a document, a spreadsheet or a presentation from the file manager and it opens in LibreOffice; Writer, Calc and Impress are in the Start menu too. A file that was made with Word, Excel or PowerPoint can look a little different here."
+COMES_FROM="LibreOffice comes from the system's package sources and is kept up to date with the rest of the system."

@@ -1,3 +1,14 @@
+- New: two switches in Settings, Apps, for programs made for this system.
+  "Films and music (VLC)" plays nearly every film and piece of music,
+  also .avi, .mov, .wmv, .flv, .mpg and .wma (50 MB to fetch). "Office
+  documents (LibreOffice)" opens and writes .docx, .xlsx, .pptx, .doc,
+  .xls, .ppt, .odt and .rtf files (120 MB to fetch). Both come from the
+  system's own package sources and are fetched only when you turn the
+  switch on.
+- A double click on such a film or document, while its switch is off,
+  opens Settings at that switch and says which file needs it. With the
+  switch on, the file opens in the player or in the office program.
+- Still missing: a program for packed folders (.zip, .rar, .7z).
 - New: pictures, PDF documents, films and music open with a double click.
   Until now there was no program for them, and the file manager only asked
   which program to use. They open in the viewer: a window of the web

@@ -45,13 +45,13 @@ check_lacks() { # name text regex
 
 # ---- a made-up computer ------------------------------------------------------
 
-# The programs of this computer, but not the ones the layers look for: a computer that has Wine or
-# QEMU would otherwise show a layer as installed before the test has turned it on.
+# The programs of this computer, but not the ones the layers look for: a computer that has Wine,
+# QEMU, a film player or an office suite would otherwise show a layer as installed before the test has turned it on.
 mkdir -p "$T/hostbin"
 for _d in /usr/bin /bin; do
   for _f in "$_d"/*; do
     case ${_f##*/} in
-      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64) ;;
+      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|vlc|libreoffice|rustdesk) ;;
       *) [ -e "$T/hostbin/${_f##*/}" ] || ln -s "$_f" "$T/hostbin/${_f##*/}" ;;
     esac
   done
@@ -83,6 +83,8 @@ case " \$* " in
       *" wine "*)       printf '#!/bin/sh\nexit 0\n' > "$T/bin/wine"; chmod +x "$T/bin/wine" ;;
       *" bigthing "*)   printf '#!/bin/sh\nexit 0\n' > "$T/bin/bigthing"; chmod +x "$T/bin/bigthing" ;;
       *" qemu-system-x86 "*) printf '#!/bin/sh\nexit 0\n' > "$T/bin/qemu-system-x86_64"; chmod +x "$T/bin/qemu-system-x86_64" ;;
+      *" vlc "*)        printf '#!/bin/sh\nexit 0\n' > "$T/bin/vlc"; chmod +x "$T/bin/vlc" ;;
+      *" libreoffice-writer "*) printf '#!/bin/sh\nexit 0\n' > "$T/bin/libreoffice"; chmod +x "$T/bin/libreoffice" ;;
     esac
     case " \$* " in
       *" wget "*)
@@ -96,6 +98,8 @@ case " \$* " in
     [ ! -e "$T/fail/purge" ] || exit 100
     case " \$* " in
       *" wget "*)       rm -f "$T/bin/wget" ;;
+      *" vlc "*)        rm -f "$T/bin/vlc" ;;
+      *" libreoffice-writer "*) rm -f "$T/bin/libreoffice" ;;
       *)                rm -f "$T/bin/wine" "$T/bin/bigthing" "$T/bin/qemu-system-x86_64" ;;
     esac ;;
 esac
@@ -179,6 +183,8 @@ fresh
 run as-user list
 check list-exit 0 "$RC"
 check list "exe|off|light|PC programs (.exe)
+films|off|light|Films and music (VLC)
+office|off|light|Office documents (LibreOffice)
 apk|off|heavy|Phone apps (.apk)
 apple|planned|light|Apple-computer programs (.app)
 vpc|off|heavy|Another system, in a virtual PC (.iso)
@@ -808,6 +814,54 @@ check rustdesk-on-steps "Installing RustDesk|done" "$(printf '%s\n' "$OUT" | sed
 check rustdesk-off "0 off|rustdesk-helper --stop" "$RC $(state_of rustdesk)|$(calls)"
 : > "$T/calls"; run off rustdesk -y --remove
 check rustdesk-remove "0 off|rustdesk-helper --stop;rustdesk-helper --remove --yes" "$RC $(state_of rustdesk)|$(calls)"
+
+# ---- the two switches for everyday files: the player for films and music, and the office programs -------------------
+# They are layers like the others: packages of the system's own sources, a program that is there when they are on.
+fresh; run on films -y
+check films-on "0 on" "$RC $(state_of films)"
+check films-on-calls "apt-get update;apt-get install -y --no-install-recommends vlc;apt-get clean" "$(calls)"
+check_has films-on-says-so "$OUT" '^Films and music \(VLC\) are on\.$'
+run as-user list
+check_has films-on-list "$OUT" '^films\|on\|light\|Films and music \(VLC\)$'
+check_has films-on-leaves-the-office-off "$OUT" '^office\|off\|light\|Office documents \(LibreOffice\)$'
+run as-user show films
+check films-show "on yes 50 170 vlc" "$(field state) $(field installed) $(field download_mb) $(field disk_mb) $(field packages)"
+check_has films-show-what-next "$(field after_on)" '^Open a film or a piece of music from the file manager and it plays in VLC'
+check_has films-show-where-from "$(field comes_from)" "^VLC comes from the system's package sources"
+: > "$T/calls"; run off films -y
+check films-off "0 off|" "$RC $(state_of films)|$(calls)"
+check films-off-keeps-the-player yes "$([ -x "$T/bin/vlc" ] && echo yes || echo no)"
+run as-user list
+check_has films-off-list "$OUT" '^films\|off\|light\|Films and music \(VLC\)$'
+run on films -y; : > "$T/calls"; run off films -y --remove
+check films-remove "0 off|apt-get purge -y vlc;apt-get autoremove -y --purge" "$RC $(state_of films)|$(calls)"
+check films-remove-takes-the-player no "$([ -x "$T/bin/vlc" ] && echo yes || echo no)"
+fresh; run on office -y
+check office-on "0 on" "$RC $(state_of office)"
+check office-on-calls "apt-get update;apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3;apt-get clean" "$(calls)"
+check_has office-on-says-so "$OUT" '^Office documents \(LibreOffice\) are on\.$'
+run as-user show office
+check office-show "on yes 120 430" "$(field state) $(field installed) $(field download_mb) $(field disk_mb)"
+check_has office-show-what-next "$(field after_on)" '^Open a document, a spreadsheet or a presentation from the file manager and it opens in LibreOffice'
+run as-user list
+check_has office-on-leaves-the-player-off "$OUT" '^films\|off\|light\|Films and music \(VLC\)$'
+: > "$T/calls"; run off office -y --remove
+check office-remove "0 off|apt-get purge -y libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3;apt-get autoremove -y --purge" "$RC $(state_of office)|$(calls)"
+check office-remove-takes-the-program no "$([ -x "$T/bin/libreoffice" ] && echo yes || echo no)"
+# a download that broke: tried once more, as for every layer
+fresh; : > "$T/fail/install-once"; run on films -y
+check films-on-after-one-broken-download "0 on" "$RC $(state_of films)"
+# not as an ordinary user, and nothing is changed by trying
+fresh; run as-user on office -y
+check office-on-not-root "6|none" "$RC|$(state_of office)"
+# the two files name nothing that the switch program does not accept, and no other system
+for name in films office; do
+  f=$REPO/desktop/modules/$name.module
+  check "$name-file-lines" "" "$(grep -v -E '^(#.*)?$' "$f" | grep -v -E '^[A-Z][A-Z0-9_]*="[^"$`\\]*"$' | head -n 2)"
+  check "$name-file-ready" 'STATE="ready"' "$(grep '^STATE=' "$f")"
+  check "$name-file-no-helper-no-extras" "" "$(grep -E '^(HELPER|ADDONS|ARCHITECTURES)=' "$f" | grep -v '=""$')"
+  check "$name-file-names-no-other-system" 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubuntu|Linux|GNU|Windows|Android|macOS|iOS|Fedora)([^A-Za-z0-9_]|$)' "$f")"
+done
 
 check syntax "" "$(sh -n "$MOD" 2>&1 | head -n 2)"
 if command -v shellcheck >/dev/null 2>&1; then
