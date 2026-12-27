@@ -12,9 +12,15 @@ for f in personal-os-desktop personal-os-settings personal-os-look personal-os-m
          personal-os-add-phone-apps personal-os-add-rustdesk phone-system personal-os-run personal-os-tasks personal-os-vm personal-os-clockface personal-os-cmd personal-os-powershell \
          personal-os-usb personal-os-usb-write personal-os-brightness personal-os-battery personal-os-bluetooth personal-os-network \
          personal-os-view personal-os-notepad \
+         personal-os-terminal-menu \
          personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
+# the menu of a right click in a terminal (Copy, Paste): the terminal's settings start it, the program that presses the
+# terminal's key is there, and so is the piece that lets it draw the menu where the pointer is
+grep -q '^pipe-visible=\[personal-os-terminal-menu\] BTN_RIGHT$' /etc/xdg/foot/foot.ini || stop "the terminal's settings (/etc/xdg/foot/foot.ini) do not start the menu of a right click."
+command -v wtype >/dev/null 2>&1 || stop "wtype is missing: Copy and Paste in the menu of a terminal would do nothing."
+python3 -c 'import gi; gi.require_version("GtkLayerShell", "0.1"); from gi.repository import GtkLayerShell' || stop "the menu of a terminal (personal-os-terminal-menu) cannot be drawn: gir1.2-gtklayershell-0.1 is missing."
 # the Command Prompt starts and says what system it is
 /usr/local/bin/personal-os-cmd /c ver 2>&1 | grep -q 'Personal OS \[Version ' || stop "the Command Prompt (personal-os-cmd) does not start."
 # the PowerShell window's program starts, works out a sum and lists a folder (the same program that its own tests run)

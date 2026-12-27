@@ -1,3 +1,11 @@
+- Fixed: copying and pasting in Terminal, Command Prompt and PowerShell.
+  A click of the right mouse button now brings a menu with Copy and Paste
+  (it showed nothing before). Text that you mark with the mouse is on the
+  clipboard at once, so it can be pasted into any program, and Ctrl+V
+  pastes in a terminal as it does everywhere else. Ctrl+Shift+C and
+  Ctrl+Shift+V work as before; Ctrl+C alone still stops the program that
+  is running. Windows that are open keep the old way until they are
+  closed and opened again after you have signed in once more.
 - New: two switches in Settings, Apps, for programs made for this system.
   "Films and music (VLC)" plays nearly every film and piece of music,
   also .avi, .mov, .wmv, .flv, .mpg and .wma (50 MB to fetch). "Office

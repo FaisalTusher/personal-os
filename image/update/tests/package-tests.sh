@@ -126,7 +126,7 @@ _needs=$(sed -e 's/#.*//' "$UPD/needs.list")
 _want="apt, dpkg"
 for _n in $_needs; do _want="$_want, $_n"; done
 check build-depends-default "$_want" "$(dpkg-deb -f "$DEB1" Depends)"
-check build-depends-the-tools "apt, dpkg, grim, slurp, wl-clipboard, wlr-randr, pulseaudio-utils, bluez, libspa-0.2-bluetooth" "$(dpkg-deb -f "$DEB1" Depends)"
+check build-depends-the-tools "apt, dpkg, grim, slurp, wl-clipboard, wlr-randr, pulseaudio-utils, bluez, libspa-0.2-bluetooth, gir1.2-gtklayershell-0.1, wtype" "$(dpkg-deb -f "$DEB1" Depends)"
 $BUILD --root "$T/tree" --version 1.0.7 --out "$T/out" --needs none >/dev/null 2>&1
 check build-depends-none "apt, dpkg" "$(dpkg-deb -f "$T/out/personal-os_1.0.7_all.deb" Depends)"
 $BUILD --root "$T/tree" --version 1.0.8 --out "$T/out" --needs "foo, bar baz,qux.2+x" >/dev/null 2>&1
@@ -147,6 +147,8 @@ check needs-wl-clipboard-is-called yes "$(grep -q 'wl-copy' "$_bin/personal-os-s
 check needs-wlr-randr-is-called yes "$(grep -q 'wlr-randr' "$_bin/personal-os-screen" && echo yes || echo no)"
 check needs-pulseaudio-utils-is-called yes "$(grep -q 'pactl' "$_bin/personal-os-idle" && echo yes || echo no)"
 check needs-bluez-is-called yes "$(grep -q 'org.bluez' "$_bin/personal-os-bluetooth" && echo yes || echo no)"
+check needs-gtklayershell-is-called yes "$(grep -q 'gi.require_version("GtkLayerShell", "0.1")' "$_bin/personal-os-terminal-menu" && echo yes || echo no)"
+check needs-wtype-is-called yes "$(grep -q '"wtype"' "$_bin/personal-os-terminal-menu" && echo yes || echo no)"
 # the plug-in is not called by name: it is what carries the sound of headphones, and the program says so
 check needs-libspa-bluetooth-is-named yes "$(grep -q 'libspa-0.2-bluetooth' "$_bin/personal-os-bluetooth" && echo yes || echo no)"
 

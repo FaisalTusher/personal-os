@@ -70,6 +70,12 @@ slurp
 wl-clipboard
 wlr-randr
 pulseaudio-utils
+# The menu of a right click in a terminal window (Copy, Paste: personal-os-terminal-menu). The terminal program has no
+# menu of its own. The menu is drawn on a sheet over the screen, which this small package lets a Python program make
+# (the library itself is there already, for the rail); and the terminal is told to copy or to paste by a key that
+# wtype presses for it. About 60 kB together.
+gir1.2-gtklayershell-0.1
+wtype
 pcmanfm
 udisks2
 gvfs
