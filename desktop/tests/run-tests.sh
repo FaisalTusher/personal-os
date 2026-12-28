@@ -2920,6 +2920,38 @@ check tmenu-check-is-in-the-cloud-recipe 1 "$(grep -c '^              sh desktop
 check tmenu-check-recipe-installs-what-it-needs 1 "$(grep -c '^                labwc foot xvfb xdotool grim wl-clipboard wtype dbus-bin dbus-daemon .$' "$REPO/.github/workflows/desktop-check.yml")"
 check tmenu-check-recipe-installs-the-sheet 1 "$(grep -c '^                python3 python3-gi gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 ' "$REPO/.github/workflows/desktop-check.yml")"
 
+# ---- 8k. packed folders (.zip, .rar, .7z): personal-os-unpack is in the image, with the program that it needs ----------
+# A person said again that .exe files and other files from a PC do not run. The engine for .exe files was tried with real
+# installers and worked; what the image did not have at all was a program for packed folders, and much of what comes from a PC
+# comes packed. personal-os-unpack (launcher/bin, with its own tests in launcher/tests/unpack-tests.sh) unpacks one into a new
+# folder on a double click. Here: that it reaches the image and an installed computer whole.
+UNPACK=$REPO/launcher/bin/personal-os-unpack
+HOOK57=$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot
+check unpack-program-is-executable yes "$([ -x "$UNPACK" ] && echo yes || echo no)"
+check unpack-program-syntax 0 "$(sh -n "$UNPACK" >/dev/null 2>&1; echo $?)"
+check unpack-tests-syntax 0 "$(sh -n "$REPO/launcher/tests/unpack-tests.sh" >/dev/null 2>&1; echo $?)"
+check unpack-entry-is-there yes "$([ -s "$REPO/launcher/data/personal-os-unpack.desktop" ] && echo yes || echo no)"
+check unpack-entry-goes-into-the-image 1 "$(grep -c 'cp "\$REPO"/launcher/data/\*.desktop "\$inc/usr/share/applications/"' "$REPO/image/build.sh")"
+check unpack-program-goes-into-the-image 1 "$(grep -c 'cp "\$REPO"/launcher/bin/\* "\$inc/usr/local/bin/"' "$REPO/image/build.sh")"
+check unpack-tool-in-the-package-list 1 "$(grep -c '^libarchive-tools$' "$REPO/image/config/package-lists/personal-os.list.chroot")"
+check unpack-tool-in-the-needs-of-the-update 1 "$(grep -c '^libarchive-tools$' "$REPO/image/update/needs.list")"
+check unpack-tool-is-the-one-the-program-calls 1 "$(grep -c '^UNPACKER=bsdtar$' "$UNPACK")"
+check unpack-hook-insists-on-the-program 1 "$(grep -c '^         personal-os-unpack .$' "$HOOK57")"
+check unpack-hook-insists-on-the-tool 1 "$(grep -c '^command -v bsdtar >/dev/null 2>&1 || stop ' "$HOOK57")"
+check unpack-hook-insists-on-the-entry 1 "$(grep -c '^\[ -s /usr/share/applications/personal-os-unpack.desktop \] || stop ' "$HOOK57")"
+check unpack-hook-insists-on-the-kind 1 "$(grep -c "^grep -q '\^application/zip=personal-os-unpack.desktop\$' /etc/xdg/mimeapps.list || stop " "$HOOK57")"
+check unpack-hook-unpacks-for-real 1 "$(grep -c 'PERSONAL_OS_NO_WINDOW=1 /usr/local/bin/personal-os-unpack "\$_up/Tool.zip"' "$HOOK57")"
+check unpack-hook-looks-at-what-came-out 1 "$(grep -c '"\$(cat "\$_up/Tool/read me.txt" 2>/dev/null)" = works' "$HOOK57")"
+check unpack-kinds-in-the-list-of-programs 10 "$(grep -c '=personal-os-unpack\.desktop$' "$INC/etc/xdg/mimeapps.list")"
+# the hook's own trial, done here the way the hook does it (where the unpacking program is installed)
+if command -v bsdtar >/dev/null 2>&1; then
+  _up=$T/unpack-hook
+  mkdir -p "$_up/Tool" && echo works > "$_up/Tool/read me.txt"
+  ( cd "$_up" && bsdtar -c --format zip -f Tool.zip Tool && rm -r Tool )
+  check unpack-hook-trial-exit 0 "$(HOME="$_up" PERSONAL_OS_NO_WINDOW=1 sh "$UNPACK" "$_up/Tool.zip" >/dev/null 2>&1; echo $?)"
+  check unpack-hook-trial-content works "$(cat "$_up/Tool/read me.txt" 2>/dev/null)"
+fi
+
 # ---- 9. everything is well-formed ------------------------------------------------
 
 for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-tty1-login" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$REPO"/image/config/hooks/live/5610-*.hook.chroot; do

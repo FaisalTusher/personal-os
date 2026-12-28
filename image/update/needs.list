@@ -19,3 +19,4 @@ bluez
 libspa-0.2-bluetooth
 gir1.2-gtklayershell-0.1
 wtype
+libarchive-tools

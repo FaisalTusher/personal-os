@@ -1,3 +1,12 @@
+- New: packed folders open by a double click. A .zip, .rar, .7z, .cab or
+  .tar file is unpacked into a new folder next to it, with the name of
+  the file, and the file manager shows that folder. Much of what comes
+  from a PC comes packed: until now nothing here could open such a file,
+  so a program inside it could not be reached at all. A PC program in
+  the new folder opens by a double click, as before. Nothing that is
+  there is written over (a second time gives "Name (2)"), and the packed
+  file stays. A packed folder that is locked with a password cannot be
+  opened yet; a window says so.
 - Fixed: copying and pasting in Terminal, Command Prompt and PowerShell.
   A click of the right mouse button now brings a menu with Copy and Paste
   (it showed nothing before). Text that you mark with the mouse is on the

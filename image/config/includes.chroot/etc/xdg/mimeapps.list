@@ -11,6 +11,8 @@
 # when the switch "Office documents" is on. For a kind whose switch is off and that the browser cannot show,
 # Settings opens at that switch. These are the kinds that its menu entry names.
 # Text files go to Notepad (personal-os-notepad), the small editor of Personal OS.
+# Packed folders (.zip, .rar, .7z, .cab, .tar and its packed forms) go to personal-os-unpack: it unpacks one into a new
+# folder next to it and shows that folder. Much of what comes from a PC comes packed.
 [Default Applications]
 x-scheme-handler/http=personal-os-browser.desktop
 x-scheme-handler/https=personal-os-browser.desktop
@@ -84,3 +86,13 @@ application/vnd.openxmlformats-officedocument.presentationml.template=personal-o
 application/vnd.oasis.opendocument.presentation=personal-os-view.desktop
 application/vnd.oasis.opendocument.presentation-template=personal-os-view.desktop
 text/plain=personal-os-notepad.desktop
+application/zip=personal-os-unpack.desktop
+application/vnd.rar=personal-os-unpack.desktop
+application/x-7z-compressed=personal-os-unpack.desktop
+application/vnd.ms-cab-compressed=personal-os-unpack.desktop
+application/x-tar=personal-os-unpack.desktop
+application/x-compressed-tar=personal-os-unpack.desktop
+application/x-bzip2-compressed-tar=personal-os-unpack.desktop
+application/x-bzip-compressed-tar=personal-os-unpack.desktop
+application/x-xz-compressed-tar=personal-os-unpack.desktop
+application/x-zstd-compressed-tar=personal-os-unpack.desktop

@@ -1897,7 +1897,25 @@ check mimeapps-text/plain "personal-os-notepad.desktop" "$(sed -n 's#^text/plain
 check notepad-entry-lists-text 1 "$(grep -c '^MimeType=text/plain;$' "$REPO/desktop/data/personal-os-notepad.desktop")"
 check notepad-entry-starts-notepad "Exec=personal-os-notepad %f" "$(grep '^Exec=' "$REPO/desktop/data/personal-os-notepad.desktop")"
 check notepad-is-shipped yes "$([ -x "$REPO/desktop/bin/personal-os-notepad" ] && echo yes || echo no)"
-check mimeapps-nothing-else 72 "$(grep -c '=' "$MA")"
+# packed folders (.zip, .rar, .7z and the like) go to personal-os-unpack, which unpacks one into a new folder and starts
+# nothing that is in it; its entry lists exactly those kinds and is not in the menu
+UNPACK_TYPES=$(sed -n 's/^MimeType=//p' "$REPO/launcher/data/personal-os-unpack.desktop" | tr ';' '\n' | sed '/^$/d')
+for t in $UNPACK_TYPES; do
+  check "mimeapps-$t" "personal-os-unpack.desktop" "$(sed -n "s#^$t=##p" "$MA")"
+done
+check unpack-gets-nothing-else 10 "$(grep -c '=personal-os-unpack\.desktop$' "$MA")"
+check unpack-gets-no-program "" "$(grep '=personal-os-unpack\.desktop$' "$MA" | grep -E 'executable|msdownload|x-msi|x-bat|shellscript|x-sh=|debian|android|java-archive|iso9660|html|^text/' | head -n 3)"
+check unpack-entry-out-of-the-menu "NoDisplay=true" "$(grep '^NoDisplay=' "$REPO/launcher/data/personal-os-unpack.desktop")"
+check unpack-entry-starts-it "Exec=personal-os-unpack %f" "$(grep '^Exec=' "$REPO/launcher/data/personal-os-unpack.desktop")"
+check unpack-is-shipped yes "$([ -x "$REPO/launcher/bin/personal-os-unpack" ] && echo yes || echo no)"
+# it never lets a name lead out of the new folder (bsdtar's -P), never keeps the owner or the special rights of the packed
+# folder, asks for no password on a terminal, and starts nothing but the window program and the file manager
+check unpack-never-the-way-out "" "$(grep -n -E '"\$UNPACKER" [^|]*-(P|-absolute-paths|-insecure)' "$REPO/launcher/bin/personal-os-unpack")"
+check unpack-without-the-owner 1 "$(grep -c '"\$UNPACKER" -x --no-same-owner -f "\$ABS"' "$REPO/launcher/bin/personal-os-unpack")"
+check unpack-takes-special-rights-off 1 "$(grep -c 'chmod u+rwX,go-w,ug-s,a-t' "$REPO/launcher/bin/personal-os-unpack")"
+check unpack-asks-on-no-terminal 2 "$(grep -c 'quiet env LC_ALL=C.UTF-8 "\$UNPACKER"' "$REPO/launcher/bin/personal-os-unpack")"
+check unpack-starts-nothing-of-the-folder "" "$(grep -n -E 'open-app|wine|eval |curl|wget' "$REPO/launcher/bin/personal-os-unpack" | grep -v '^[0-9]*:#')"
+check mimeapps-nothing-else 82 "$(grep -c '=' "$MA")"
 # The image test clicks switches on the Apps page of Settings. It finds a switch between the title of its row and the title
 # of the next row, so it has to know every row by its title: a row that it does not know moves its click onto another switch
 # (0.5.3: two new rows above "Phone apps" made it turn on the film player in place of PC programs).

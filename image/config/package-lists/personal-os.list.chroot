@@ -76,6 +76,9 @@ pulseaudio-utils
 # wtype presses for it. About 60 kB together.
 gir1.2-gtklayershell-0.1
 wtype
+# Packed folders (.zip, .rar, .7z, .cab, .tar): bsdtar reads them all, and personal-os-unpack unpacks one into a
+# new folder on a double click. Until this there was no program in the image that opened such a file. About 1 MB.
+libarchive-tools
 pcmanfm
 udisks2
 gvfs
