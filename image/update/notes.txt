@@ -1,3 +1,31 @@
+- New: packed folders open by a double click. A .zip, .rar, .7z, .cab or
+  .tar file is unpacked into a new folder next to it, with the name of
+  the file, and the file manager shows that folder. Much of what comes
+  from a PC comes packed: until now nothing here could open such a file,
+  so a program inside it could not be reached at all. A PC program in
+  the new folder opens by a double click, as before. Nothing that is
+  there is written over (a second time gives "Name (2)"), and the packed
+  file stays. A packed folder that is locked with a password cannot be
+  opened yet; a window says so.
+- Fixed: copying and pasting in Terminal, Command Prompt and PowerShell.
+  A click of the right mouse button now brings a menu with Copy and Paste
+  (it showed nothing before). Text that you mark with the mouse is on the
+  clipboard at once, so it can be pasted into any program, and Ctrl+V
+  pastes in a terminal as it does everywhere else. Ctrl+Shift+C and
+  Ctrl+Shift+V work as before; Ctrl+C alone still stops the program that
+  is running. Windows that are open keep the old way until they are
+  closed and opened again after you have signed in once more.
+- New: two switches in Settings, Apps, for programs made for this system.
+  "Films and music (VLC)" plays nearly every film and piece of music,
+  also .avi, .mov, .wmv, .flv, .mpg and .wma (50 MB to fetch). "Office
+  documents (LibreOffice)" opens and writes .docx, .xlsx, .pptx, .doc,
+  .xls, .ppt, .odt and .rtf files (120 MB to fetch). Both come from the
+  system's own package sources and are fetched only when you turn the
+  switch on.
+- A double click on such a film or document, while its switch is off,
+  opens Settings at that switch and says which file needs it. With the
+  switch on, the file opens in the player or in the office program.
+- Still missing: a program for packed folders (.zip, .rar, .7z).
 - New: pictures, PDF documents, films and music open with a double click.
   Until now there was no program for them, and the file manager only asked
   which program to use. They open in the viewer: a window of the web

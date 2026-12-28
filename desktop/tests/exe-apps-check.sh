@@ -135,15 +135,11 @@ gh_file() { # PROJECT-PAGE REGEX... -> the address of the first file of the late
 # to open after the install), A_CONSOLE (yes: it has no window, ask it for its version), A_ALT (what to add the second time), A_WAIT
 # (seconds to watch the window of the program), A_INSTALL (seconds the install may take), A_ALT_ENV (a setting to add, as NAME=value, the
 # second time: for a program whose window opens but stays empty), A_MSILOG (yes: the install package writes a full log of its own),
-# A_RETRY_MENU (yes: when the install without questions fails, try once more with Wine's menu maker left on), A_SAID (how many of the
-# lines that Wine called an error are shown)
+# A_RETRY_MENU (yes: when the install without questions fails, try once more with Wine's menu maker left on)
 app_spec() {
   A_TITLE=$1; A_FILE=$1.exe; A_KIND=exe; A_QUIET=; A_MAIN=; A_CONSOLE=no; A_ALT=; A_ALT_ENV=; A_WAIT=25; A_INSTALL=420
-  A_MSILOG=no; A_RETRY_MENU=no; A_SAID=6
+  A_MSILOG=no; A_RETRY_MENU=no
   case $1 in
-    # not one of the twenty: the office suite whose installer a person could not get to work; asked for by name (--apps wps). Only
-    # opened, as a double-click does: nothing in its window is pressed, so nothing is agreed to and nothing is installed
-    wps)         A_TITLE="WPS Office (its small installer)"; A_KIND=portable; A_WAIT=75; A_SAID=40 ;;
     chrome)      A_TITLE="Google Chrome"; A_QUIET="/silent /install"; A_MAIN=chrome.exe; A_ALT="--no-sandbox --disable-gpu"; A_WAIT=35 ;;
     firefox)     A_TITLE="Mozilla Firefox"; A_QUIET="/S"; A_MAIN=firefox.exe; A_WAIT=35 ;;
     thunderbird) A_TITLE="Mozilla Thunderbird"; A_QUIET="/S"; A_MAIN=thunderbird.exe; A_WAIT=35 ;;
@@ -175,15 +171,6 @@ app_spec() {
 app_get() { # NAME -> the installer in $DL/$A_FILE, or a failure
   if [ -n "$LOCAL" ]; then get "$A_FILE" "the folder $LOCAL"; return; fi
   case $1 in
-    wps)
-      # the small installer that the makers' page hands out (it fetches the rest itself). The page builds the address in the browser
-      # (with a number for each visitor in the name), so the places where the same file is known to lie are tried one after the other
-      for _u in https://wdl1.pcfg.cache.wpscdn.com/wpsdl/wpsoffice/onlinesetup/distsrc/200.1092/wpsinst/wps_office_inst.exe \
-                https://wdl1.pcfg.cache.wpscdn.com/wpsdl/wpsoffice/onlinesetup/distsrc/200.1087/wpsinst/wps_office_inst.exe \
-                https://wdl1.pcfg.cache.wpscdn.com/wpsdl/wpsoffice/onlinesetup/distsrc/100.1001/wpsinst/wps_office_inst.exe; do
-        get "$A_FILE" "$_u" && return 0
-      done
-      return 1 ;;
     chrome) get "$A_FILE" https://dl.google.com/chrome/install/ChromeStandaloneSetup64.exe ;;
     firefox) get "$A_FILE" "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" ;;
     thunderbird)
@@ -344,7 +331,7 @@ finish_look() { # DRIVE -> the program is stopped
   wait "${LOOK_RUNNER:-0}" 2>/dev/null
 }
 wine_said() { # LOG -> the first lines of what Wine called an error
-  grep -E 'err:|Unhandled|page fault|exception' "$1" 2>/dev/null | grep -v -E 'winemenubuilder|winedbg' | cut -c 1-400 | head -n "${A_SAID:-6}" | sed 's/^/      wine said: /'
+  grep -E 'err:|Unhandled|page fault|exception' "$1" 2>/dev/null | grep -v -E 'winemenubuilder|winedbg' | cut -c 1-400 | head -n 6 | sed 's/^/      wine said: /'
 }
 
 # one quiet run: run SCRIPT to its end (or the seconds) -> Q_CODE, Q_SECS
@@ -444,13 +431,6 @@ try_app() {
     echo "  the installer, opened: ended by itself with the status $R_CODE after $R_SECS s; no window"
   fi
   wine_said "$work/a.log"
-  if [ "$name" = wps ]; then
-    # what it put into the drive while it was open (the programs it unpacked or fetched), to see how far it came
-    echo "  programs that it put into the drive: $(find "$work/drive-a/drive_c" -newer "$work/go-a.sh" -type f -iname '*.exe' 2>/dev/null | grep -v -i '/drive_c/windows/' | sed 's|.*/||' | sort | head -n 20 | tr '\n' ' ')"
-    echo "  libraries that it put into the drive: $(find "$work/drive-a/drive_c" -newer "$work/go-a.sh" -type f -iname '*.dll' 2>/dev/null | grep -c -v -i '/drive_c/windows/'); all that it wrote there: $(find "$work/drive-a/drive_c" -newer "$work/go-a.sh" -type f 2>/dev/null | grep -v -i '/drive_c/windows/' | tr '\n' '\0' | xargs -0 -r du -cm 2>/dev/null | tail -n 1 | cut -f 1) MB"
-    echo "  the last lines of what was said:"
-    grep -v -E 'winemenubuilder|^$' "$work/a.log" 2>/dev/null | tail -n 14 | cut -c 1-400 | sed 's/^/      log: /'
-  fi
   finish_look "$work/drive-a"
   rm -rf "$work/drive-a" "$work/home-a"
   if [ "$A_KIND" = portable ]; then

@@ -5,10 +5,24 @@
 font=@terminal.font@:size=@terminal.size@
 pad=@terminal.pad.x@x@terminal.pad.y@
 title=@terminal.title@
+# Text that is marked with the mouse is on the clipboard at once: it can be pasted here or in any other program.
+selection-target=both
 
 [cursor]
 style=@terminal.cursor@
 blink=@terminal.blink@
+
+# Ctrl+V pastes, as it does in other programs (Ctrl+Shift+V does too, and Ctrl+Shift+C copies what is marked; Ctrl+C
+# alone still stops the program that is running).
+[key-bindings]
+clipboard-paste=Control+Shift+v Control+v XF86Paste
+
+# A click of the right mouse button brings a menu with Copy and Paste (personal-os-terminal-menu). The terminal
+# program has no menu of its own; left to itself the right button stretches the marked text to where the pointer is,
+# which Ctrl and the right button still do.
+[mouse-bindings]
+select-extend=none
+pipe-visible=[personal-os-terminal-menu] BTN_RIGHT
 
 [colors]
 background=@terminal.bg:hex@

@@ -751,7 +751,7 @@ mkdir -p "$T/hostbin"
 for _d in /usr/bin /bin; do
   for _f in "$_d"/*; do
     case ${_f##*/} in
-      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|rustdesk) ;;
+      wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|rustdesk|vlc|libreoffice) ;;
       *) [ -e "$T/hostbin/${_f##*/}" ] || ln -s "$_f" "$T/hostbin/${_f##*/}" ;;
     esac
   done
@@ -839,7 +839,7 @@ EOF
 )
 check settings-logic "fields: {'a': '1', 'b': 'x=y', 'note': ['one', 'two']}
 sizes: ['350 MB', '1.9 GB', '999 MB', '1.0 GB', '', '', '']
-layers: [('exe', 'off', 'light'), ('apk', 'off', 'heavy'), ('apple', 'planned', 'light'), ('vpc', 'off', 'heavy'), ('rustdesk', 'off', 'light'), ('ipa', 'impossible', 'light')]
+layers: [('exe', 'off', 'light'), ('apk', 'off', 'heavy'), ('films', 'off', 'light'), ('office', 'off', 'light'), ('apple', 'planned', 'light'), ('vpc', 'off', 'heavy'), ('rustdesk', 'off', 'light'), ('ipa', 'impossible', 'light')]
 windows: PC programs (.exe) 490 ok {}
 light: ('Turn PC programs (.exe) on?', \"This downloads about 490 MB and takes about 2.2 GB of disk space. Wine and its programs come from the system's package sources and are kept up to date with the rest of the system. One extra that the package sources do not have, the .NET runtime (85 MB of the download), comes from Wine's makers and must match a fixed fingerprint. A person's drive for these programs starts at about 1.4 GB; the first .NET program adds about 0.3 GB to it.\\n\\nEach person who uses them needs about 1.7 GB more, in a folder of their own.\", 'Turn on', False)
 again: ('Their programs are still on the disk, so nothing has to be downloaded.', 'Turn on', False)
@@ -1073,7 +1073,7 @@ if [ -n "$GUIPY" ] && command -v xvfb-run >/dev/null 2>&1; then
   for _d in /usr/bin /bin; do
     for _f in "$_d"/*; do
       case ${_f##*/} in
-        wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|rustdesk) ;;
+        wine|wine64|wine32|waydroid|darling|qemu-system-x86_64|rustdesk|vlc|libreoffice) ;;
         *) [ -e "$G/hostbin/${_f##*/}" ] || ln -s "$_f" "$G/hostbin/${_f##*/}" ;;
       esac
     done
@@ -2793,6 +2793,165 @@ check start-order-unknown-word-exit 2 "$?"
 # no half-made file is left behind anywhere
 check start-order-leaves-no-temporary-file 0 "$(find "$T/order" -name '.fuzzel.*' | wc -l | tr -d ' ')"
 
+# ---- 8j. the menu of a right click in a terminal window: personal-os-terminal-menu ---------------------------------
+# A person said that the right mouse button shows nothing in a terminal and that nothing can be copied or pasted there. The terminal
+# program has no menu of its own and its keys for the clipboard are Ctrl+Shift+C and Ctrl+Shift+V only. Its settings (made by the look
+# tool) now put marked text on the clipboard, let Ctrl+V paste, and start personal-os-terminal-menu on a right click. Here: the settings,
+# and what the program does without its window. The window itself, on the real window manager with the real terminal, is
+# terminal-menu-check.sh, which the Desktop check runs in the cloud.
+TMENU=$BIN/personal-os-terminal-menu
+check tmenu-program-is-executable yes "$([ -x "$TMENU" ] && echo yes || echo no)"
+check tmenu-program-is-only-ascii "" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' "$TMENU" | head -n 3)"
+check tmenu-program-compiles 0 "$(python3 -B -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$TMENU" >/dev/null 2>&1; echo $?)"
+check tmenu-program-uses-no-shell-and-no-network "" "$(grep -n -E 'pkexec|sudo|setuid|seteuid|shell=True|os\.system|eval\(|exec\(|socket|urllib|http' "$TMENU" | head -n 3)"
+check tmenu-program-never-reads-the-clipboard-itself "" "$(grep -n -E 'wl-paste|wl-copy|Gtk\.Clipboard|get_clipboard' "$TMENU" | head -n 3)"
+# the settings: in the template, in the file that comes with the system, and in what the look tool makes for a new account
+tmenu_sections() { # FILE -> "section: line" for every setting line (what is in which part of the file)
+  awk '/^\[/ { part = $0; next } /^[a-z]/ { print part ": " $0 }' "$1"
+}
+for _f in "$REPO/desktop/data/look/foot.ini.in" "$INC/etc/xdg/foot/foot.ini" "$T/made/.config/foot/foot.ini"; do
+  case $_f in *.in) _n=template ;; "$INC"/*) _n=shipped ;; *) _n=made ;; esac
+  _lines=$(tmenu_sections "$_f")
+  check_has "tmenu-settings-$_n-right-click-starts-the-menu" "$_lines" '^\[mouse-bindings\]: pipe-visible=\[personal-os-terminal-menu\] BTN_RIGHT$'
+  check_has "tmenu-settings-$_n-right-click-is-taken-from-stretching" "$_lines" '^\[mouse-bindings\]: select-extend=none$'
+  # (the terminal refuses its whole settings file when a button is given to two things: the old use must go first)
+  check "tmenu-settings-$_n-taken-away-before-it-is-given" yes "$([ "$(grep -n '^select-extend=none$' "$_f" | cut -d: -f1)" -lt "$(grep -n '^pipe-visible=' "$_f" | cut -d: -f1)" ] && echo yes || echo no)"
+  check_has "tmenu-settings-$_n-ctrl-v-pastes" "$_lines" '^\[key-bindings\]: clipboard-paste=Control\+Shift\+v Control\+v XF86Paste$'
+  check_has "tmenu-settings-$_n-marked-text-goes-to-the-clipboard" "$_lines" '^\[main\]: selection-target=both$'
+  check "tmenu-settings-$_n-ctrl-c-is-left-alone" 0 "$(grep -c '^clipboard-copy=' "$_f")"
+  # the colours stay the last part: a line of your own without a part of its own (custom/terminal.ini) lands there, as before
+  check "tmenu-settings-$_n-colours-are-the-last-part" "[colors]" "$(grep '^\[' "$_f" | tail -n 1)"
+  check "tmenu-settings-$_n-each-part-once" "" "$(grep '^\[' "$_f" | sort | uniq -d)"
+done
+if command -v foot >/dev/null 2>&1; then
+  check tmenu-settings-the-terminal-accepts-them 0 "$(foot --config="$T/made/.config/foot/foot.ini" --check-config >/dev/null 2>&1; echo $?)"
+fi
+# what the program does without its window (a made-up key presser writes down what it was asked)
+TM=$T/tmenu
+mkdir -p "$TM/bin"
+cat > "$TM/bin/keys" <<MADEUP
+#!/bin/sh
+echo "keys \$*" >> "$TM/log"
+readlink "/proc/\$PPID/fd/0" > "$TM/stdin" 2>/dev/null
+[ -z "\${KEYS_FAIL:-}" ] || { echo "Compositor does not support the virtual keyboard protocol" >&2; exit 1; }
+MADEUP
+chmod +x "$TM/bin/keys"
+tmenu() { env -i PATH="/usr/bin:/bin" HOME="$TM" PERSONAL_OS_TERMINAL_MENU_KEYS="$TM/bin/keys" "$@"; }
+out=$(tmenu "$PY" "$TMENU" --help 2>&1); rc=$?
+check tmenu-help-exit 0 "$rc"
+check_has tmenu-help-says "$out" '^Usage: personal-os-terminal-menu '
+check tmenu-help-presses-nothing no "$([ -e "$TM/log" ] && echo yes || echo no)"
+out=$(tmenu "$PY" "$TMENU" --paste </dev/null 2>&1); rc=$?
+check tmenu-paste-exit "0|" "$rc|$out"
+check tmenu-paste-presses-the-paste-key "keys -k XF86Paste" "$(cat "$TM/log" 2>/dev/null)"
+rm -f "$TM/log"
+out=$(tmenu "$PY" "$TMENU" --copy </dev/null 2>&1); rc=$?
+check tmenu-copy-exit "0|" "$rc|$out"
+check tmenu-copy-presses-the-copy-key "keys -k XF86Copy" "$(cat "$TM/log" 2>/dev/null)"
+rm -f "$TM/log"
+# the terminal hands the text of its window to the program: it is not read, and the pipe is let go before the key is pressed
+out=$(yes 'a line of the terminal window' 2>/dev/null | head -c 400000 | tmenu timeout 20 "$PY" "$TMENU" --paste 2>&1); rc=$?
+check tmenu-the-text-of-the-window-is-left "0||keys -k XF86Paste" "$rc|$out|$(cat "$TM/log" 2>/dev/null)"
+check tmenu-the-text-of-the-window-is-let-go /dev/null "$(cat "$TM/stdin" 2>/dev/null)"
+rm -f "$TM/log"
+out=$(tmenu KEYS_FAIL=1 "$PY" "$TMENU" --paste </dev/null 2>&1); rc=$?
+check tmenu-key-presser-fails-exit 4 "$rc"
+check_has tmenu-key-presser-fails-says-why "$out" '^personal-os-terminal-menu: the key could not be pressed \(.*/keys\): Compositor does not support the virtual keyboard protocol$'
+out=$(env -i PATH="/usr/bin:/bin" HOME="$TM" PERSONAL_OS_TERMINAL_MENU_KEYS="$TM/bin/not-there" "$PY" "$TMENU" --copy </dev/null 2>&1); rc=$?
+check tmenu-key-presser-missing-exit 4 "$rc"
+check_has tmenu-key-presser-missing-says "$out" '^personal-os-terminal-menu: the key could not be pressed '
+rm -f "$TM/log"
+for _words in "bogus" "--copy --paste" "--paste now" "-x"; do
+  # shellcheck disable=SC2086
+  out=$(tmenu "$PY" "$TMENU" $_words </dev/null 2>&1); rc=$?
+  check "tmenu-unknown-words-exit-$(printf '%s' "$_words" | tr ' ' '_')" 2 "$rc"
+  check_has "tmenu-unknown-words-says-$(printf '%s' "$_words" | tr ' ' '_')" "$out" '^personal-os-terminal-menu: unknown words: .* \(see --help\)$'
+done
+check tmenu-unknown-words-press-nothing no "$([ -e "$TM/log" ] && echo yes || echo no)"
+# no screen (or no window toolkit): no menu, a plain word, and nothing is pressed
+out=$(tmenu "$PY" "$TMENU" </dev/null 2>&1); rc=$?
+check tmenu-no-screen-exit 3 "$rc"
+check_has tmenu-no-screen-says "$out" '^personal-os-terminal-menu: (there is no screen that a menu can be put on|the window toolkit is missing: )'
+check tmenu-no-screen-presses-nothing no "$([ -e "$TM/log" ] && echo yes || echo no)"
+# one menu at a time: while one program holds the session's lock, a second one ends at once and presses nothing
+mkdir -p "$TM/run"
+check tmenu-one-at-a-time "first: taken|second: refused|third: taken" "$(XDG_RUNTIME_DIR="$TM/run" python3 -B -c '
+import importlib.machinery, importlib.util, os, subprocess, sys
+loader = importlib.machinery.SourceFileLoader("tmenu", sys.argv[1])
+spec = importlib.util.spec_from_loader("tmenu", loader)
+tmenu = importlib.util.module_from_spec(spec)
+loader.exec_module(tmenu)
+ask = "import importlib.machinery, importlib.util, sys\nloader = importlib.machinery.SourceFileLoader(\"tmenu\", sys.argv[1])\nspec = importlib.util.spec_from_loader(\"tmenu\", loader)\ntmenu = importlib.util.module_from_spec(spec)\nloader.exec_module(tmenu)\nprint(\"refused\" if tmenu.the_only_one() is None else \"taken\")"
+def other():
+    return subprocess.run([sys.executable, "-B", "-c", ask, sys.argv[1]], capture_output=True, text=True).stdout.strip()
+lock = tmenu.the_only_one()
+first = "refused" if lock is None else "taken"
+second = other()
+os.close(lock)
+print("first: " + first, "second: " + second, "third: " + other(), sep="|")' "$TMENU" 2>&1)"
+check tmenu-one-at-a-time-lock-is-the-sessions-own "600 personal-os-terminal-menu.lock" "$(stat -c '%a %n' "$TM/run"/* 2>/dev/null | sed 's|/.*/||')"
+# where the menu goes (at the pointer, and wholly on the screen), and the entries with the keys they stand for
+check tmenu-place-and-entries "(100, 100)|(1126, 656)|(4, 4)|(1126, 300)|(640, 656)|(0, 0)|(30, 0)|Copy:Ctrl+Shift+C:XF86Copy|Paste:Ctrl+V:XF86Paste" "$(python3 -B -c '
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("tmenu", sys.argv[1])
+spec = importlib.util.spec_from_loader("tmenu", loader)
+tmenu = importlib.util.module_from_spec(spec)
+loader.exec_module(tmenu)
+size, room = (150, 60), (1280, 720)
+print(tmenu.place((100, 100), size, room), tmenu.place((1279, 719), size, room), tmenu.place((0, 0), size, room),
+      tmenu.place((5000, 300), size, room), tmenu.place((640.7, 5000), size, room),
+      tmenu.place((30, 30), size, (100, 40)), tmenu.place((30, 30), size, (400, 40)),
+      "|".join(":".join(entry) for entry in tmenu.ENTRIES), sep="|")' "$TMENU" 2>&1)"
+# the image has what the program needs, an update brings it to an older computer, and the build stops when a piece is missing
+for _pkg in gir1.2-gtklayershell-0.1 wtype; do
+  check "tmenu-package-in-the-image-$_pkg" 1 "$(grep -cx "$_pkg" "$REPO/image/config/package-lists/personal-os.list.chroot")"
+  check "tmenu-package-comes-with-an-update-$_pkg" 1 "$(grep -cx "$_pkg" "$REPO/image/update/needs.list")"
+done
+TMHOOK=$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot
+check tmenu-hook-checks-the-program yes "$(grep -q '^         personal-os-terminal-menu .$' "$TMHOOK" && echo yes || echo no)"
+check tmenu-hook-checks-the-key-presser 1 "$(grep -c '^command -v wtype >/dev/null 2>&1 || stop ' "$TMHOOK")"
+check tmenu-hook-checks-the-sheet 1 "$(grep -c '^python3 -c .import gi; gi.require_version("GtkLayerShell", "0.1"); from gi.repository import GtkLayerShell. || stop ' "$TMHOOK")"
+check tmenu-hook-checks-the-settings 1 "$(grep -c '^grep -q .*pipe-visible=.*personal-os-terminal-menu.* BTN_RIGHT.* /etc/xdg/foot/foot.ini || stop ' "$TMHOOK")"
+# the cloud's look at the real thing
+TMCHECK=$HERE/terminal-menu-check.sh
+check tmenu-check-syntax "" "$(sh -n "$TMCHECK" 2>&1 | head -n 2)"
+check tmenu-check-goes-through-every-scene 12 "$(grep -c '^if wanted \(settings\|marked\|menu\|again\|keyboard\|paste\|copy\|beside\|twice\|held\|keys\|prompt\); then$' "$TMCHECK")"
+check tmenu-check-is-in-the-cloud-recipe 1 "$(grep -c '^              sh desktop/tests/terminal-menu-check.sh --out /work/out/terminal || status=\$?$' "$REPO/.github/workflows/desktop-check.yml")"
+check tmenu-check-recipe-installs-what-it-needs 1 "$(grep -c '^                labwc foot xvfb xdotool grim wl-clipboard wtype dbus-bin dbus-daemon .$' "$REPO/.github/workflows/desktop-check.yml")"
+check tmenu-check-recipe-installs-the-sheet 1 "$(grep -c '^                python3 python3-gi gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 ' "$REPO/.github/workflows/desktop-check.yml")"
+
+# ---- 8k. packed folders (.zip, .rar, .7z): personal-os-unpack is in the image, with the program that it needs ----------
+# A person said again that .exe files and other files from a PC do not run. The engine for .exe files was tried with real
+# installers and worked; what the image did not have at all was a program for packed folders, and much of what comes from a PC
+# comes packed. personal-os-unpack (launcher/bin, with its own tests in launcher/tests/unpack-tests.sh) unpacks one into a new
+# folder on a double click. Here: that it reaches the image and an installed computer whole.
+UNPACK=$REPO/launcher/bin/personal-os-unpack
+HOOK57=$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot
+check unpack-program-is-executable yes "$([ -x "$UNPACK" ] && echo yes || echo no)"
+check unpack-program-syntax 0 "$(sh -n "$UNPACK" >/dev/null 2>&1; echo $?)"
+check unpack-tests-syntax 0 "$(sh -n "$REPO/launcher/tests/unpack-tests.sh" >/dev/null 2>&1; echo $?)"
+check unpack-entry-is-there yes "$([ -s "$REPO/launcher/data/personal-os-unpack.desktop" ] && echo yes || echo no)"
+check unpack-entry-goes-into-the-image 1 "$(grep -c 'cp "\$REPO"/launcher/data/\*.desktop "\$inc/usr/share/applications/"' "$REPO/image/build.sh")"
+check unpack-program-goes-into-the-image 1 "$(grep -c 'cp "\$REPO"/launcher/bin/\* "\$inc/usr/local/bin/"' "$REPO/image/build.sh")"
+check unpack-tool-in-the-package-list 1 "$(grep -c '^libarchive-tools$' "$REPO/image/config/package-lists/personal-os.list.chroot")"
+check unpack-tool-in-the-needs-of-the-update 1 "$(grep -c '^libarchive-tools$' "$REPO/image/update/needs.list")"
+check unpack-tool-is-the-one-the-program-calls 1 "$(grep -c '^UNPACKER=bsdtar$' "$UNPACK")"
+check unpack-hook-insists-on-the-program 1 "$(grep -c '^         personal-os-unpack .$' "$HOOK57")"
+check unpack-hook-insists-on-the-tool 1 "$(grep -c '^command -v bsdtar >/dev/null 2>&1 || stop ' "$HOOK57")"
+check unpack-hook-insists-on-the-entry 1 "$(grep -c '^\[ -s /usr/share/applications/personal-os-unpack.desktop \] || stop ' "$HOOK57")"
+check unpack-hook-insists-on-the-kind 1 "$(grep -c "^grep -q '\^application/zip=personal-os-unpack.desktop\$' /etc/xdg/mimeapps.list || stop " "$HOOK57")"
+check unpack-hook-unpacks-for-real 1 "$(grep -c 'PERSONAL_OS_NO_WINDOW=1 /usr/local/bin/personal-os-unpack "\$_up/Tool.zip"' "$HOOK57")"
+check unpack-hook-looks-at-what-came-out 1 "$(grep -c '"\$(cat "\$_up/Tool/read me.txt" 2>/dev/null)" = works' "$HOOK57")"
+check unpack-kinds-in-the-list-of-programs 10 "$(grep -c '=personal-os-unpack\.desktop$' "$INC/etc/xdg/mimeapps.list")"
+# the hook's own trial, done here the way the hook does it (where the unpacking program is installed)
+if command -v bsdtar >/dev/null 2>&1; then
+  _up=$T/unpack-hook
+  mkdir -p "$_up/Tool" && echo works > "$_up/Tool/read me.txt"
+  ( cd "$_up" && bsdtar -c --format zip -f Tool.zip Tool && rm -r Tool )
+  check unpack-hook-trial-exit 0 "$(HOME="$_up" PERSONAL_OS_NO_WINDOW=1 sh "$UNPACK" "$_up/Tool.zip" >/dev/null 2>&1; echo $?)"
+  check unpack-hook-trial-content works "$(cat "$_up/Tool/read me.txt" 2>/dev/null)"
+fi
+
 # ---- 9. everything is well-formed ------------------------------------------------
 
 for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-tty1-login" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" "$M" "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$REPO"/image/config/hooks/live/5610-*.hook.chroot; do
@@ -2800,7 +2959,7 @@ for f in "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/per
 done
 if command -v shellcheck >/dev/null 2>&1; then
   check shellcheck-desktop "" "$(shellcheck "$BIN/personal-os-desktop" "$BIN/personal-os-greeter-session" "$BIN/personal-os-tty1-login" "$BIN/personal-os-run" "$BIN/personal-os-clockface" "$BIN/personal-os-start-order" "$H" \
-    "$BIN/personal-os-idle" "$BIN/personal-os-shot" "$HERE/wine-hook-check.sh" \
+    "$BIN/personal-os-idle" "$BIN/personal-os-shot" "$HERE/wine-hook-check.sh" "$HERE/terminal-menu-check.sh" \
     "$REPO"/image/config/hooks/live/5[567]00-*.hook.chroot "$REPO"/image/config/hooks/live/5610-*.hook.chroot "$HERE/run-tests.sh" 2>&1 | head -n 12)"
 fi
 check python-compiles "" "$(python3 -c 'import ast, sys

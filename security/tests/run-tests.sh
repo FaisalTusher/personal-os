@@ -1879,14 +1879,15 @@ for t in x-scheme-handler/http x-scheme-handler/https text/html application/xhtm
   check "mimeapps-$t" "personal-os-browser.desktop" "$(sed -n "s#^$t=##p" "$MA")"
   check "browser-entry-lists-$t" 1 "$(grep -c "^MimeType=.*$t;" "$REPO/launcher/data/personal-os-browser.desktop")"
 done
-# pictures, PDF documents, and the films and music that the browser can play go to the viewer (personal-os-view: a
-# window of the browser without tabs), whose own entry lists exactly those types; it gets nothing that can run
+# pictures, PDF documents, films, music and office documents go to personal-os-view (the viewer: a window of the
+# browser without tabs; the player and the office programs when their switches are on; else the way to the switch),
+# whose own entry lists exactly those types; it gets nothing that can run
 VIEW_TYPES=$(sed -n 's/^MimeType=//p' "$REPO/launcher/data/personal-os-view.desktop" | tr ';' '\n' | sed '/^$/d')
-check viewer-entry-count 24 "$(printf '%s\n' "$VIEW_TYPES" | wc -l | tr -d ' ')"
+check viewer-entry-count 62 "$(printf '%s\n' "$VIEW_TYPES" | wc -l | tr -d ' ')"
 for t in $VIEW_TYPES; do
   check "mimeapps-$t" "personal-os-view.desktop" "$(sed -n "s#^$t=##p" "$MA")"
 done
-check viewer-gets-nothing-else 24 "$(grep -c '=personal-os-view\.desktop$' "$MA")"
+check viewer-gets-nothing-else 62 "$(grep -c '=personal-os-view\.desktop$' "$MA")"
 check viewer-gets-no-program "" "$(grep '=personal-os-view\.desktop$' "$MA" | grep -E 'executable|msdownload|x-msi|x-bat|shellscript|x-sh=|package|html|^text/' | head -n 3)"
 check viewer-entry-out-of-the-menu "NoDisplay=true" "$(grep '^NoDisplay=' "$REPO/launcher/data/personal-os-view.desktop")"
 check viewer-entry-starts-the-viewer "Exec=personal-os-view %f" "$(grep '^Exec=' "$REPO/launcher/data/personal-os-view.desktop")"
@@ -1896,7 +1897,33 @@ check mimeapps-text/plain "personal-os-notepad.desktop" "$(sed -n 's#^text/plain
 check notepad-entry-lists-text 1 "$(grep -c '^MimeType=text/plain;$' "$REPO/desktop/data/personal-os-notepad.desktop")"
 check notepad-entry-starts-notepad "Exec=personal-os-notepad %f" "$(grep '^Exec=' "$REPO/desktop/data/personal-os-notepad.desktop")"
 check notepad-is-shipped yes "$([ -x "$REPO/desktop/bin/personal-os-notepad" ] && echo yes || echo no)"
-check mimeapps-nothing-else 34 "$(grep -c '=' "$MA")"
+# packed folders (.zip, .rar, .7z and the like) go to personal-os-unpack, which unpacks one into a new folder and starts
+# nothing that is in it; its entry lists exactly those kinds and is not in the menu
+UNPACK_TYPES=$(sed -n 's/^MimeType=//p' "$REPO/launcher/data/personal-os-unpack.desktop" | tr ';' '\n' | sed '/^$/d')
+for t in $UNPACK_TYPES; do
+  check "mimeapps-$t" "personal-os-unpack.desktop" "$(sed -n "s#^$t=##p" "$MA")"
+done
+check unpack-gets-nothing-else 10 "$(grep -c '=personal-os-unpack\.desktop$' "$MA")"
+check unpack-gets-no-program "" "$(grep '=personal-os-unpack\.desktop$' "$MA" | grep -E 'executable|msdownload|x-msi|x-bat|shellscript|x-sh=|debian|android|java-archive|iso9660|html|^text/' | head -n 3)"
+check unpack-entry-out-of-the-menu "NoDisplay=true" "$(grep '^NoDisplay=' "$REPO/launcher/data/personal-os-unpack.desktop")"
+check unpack-entry-starts-it "Exec=personal-os-unpack %f" "$(grep '^Exec=' "$REPO/launcher/data/personal-os-unpack.desktop")"
+check unpack-is-shipped yes "$([ -x "$REPO/launcher/bin/personal-os-unpack" ] && echo yes || echo no)"
+# it never lets a name lead out of the new folder (bsdtar's -P), never keeps the owner or the special rights of the packed
+# folder, asks for no password on a terminal, and starts nothing but the window program and the file manager
+check unpack-never-the-way-out "" "$(grep -n -E '"\$UNPACKER" [^|]*-(P|-absolute-paths|-insecure)' "$REPO/launcher/bin/personal-os-unpack")"
+check unpack-without-the-owner 1 "$(grep -c '"\$UNPACKER" -x --no-same-owner -f "\$ABS"' "$REPO/launcher/bin/personal-os-unpack")"
+check unpack-takes-special-rights-off 1 "$(grep -c 'chmod u+rwX,go-w,ug-s,a-t' "$REPO/launcher/bin/personal-os-unpack")"
+check unpack-asks-on-no-terminal 2 "$(grep -c 'quiet env LC_ALL=C.UTF-8 "\$UNPACKER"' "$REPO/launcher/bin/personal-os-unpack")"
+check unpack-starts-nothing-of-the-folder "" "$(grep -n -E 'open-app|wine|eval |curl|wget' "$REPO/launcher/bin/personal-os-unpack" | grep -v '^[0-9]*:#')"
+check mimeapps-nothing-else 82 "$(grep -c '=' "$MA")"
+# The image test clicks switches on the Apps page of Settings. It finds a switch between the title of its row and the title
+# of the next row, so it has to know every row by its title: a row that it does not know moves its click onto another switch
+# (0.5.3: two new rows above "Phone apps" made it turn on the film player in place of PC programs).
+check boot-test-knows-every-row-of-the-apps-page "" "$(for f in "$REPO"/desktop/modules/*.module; do
+  t=$(sed -n 's/^TITLE="\([^"(,]*\).*/\1/p' "$f" | sed 's/ *$//')
+  grep -q "\"$t\"" "$REPO/image/boot-test.py" || echo "$t"
+done)"
+check boot-test-row-titles-count 8 "$(ls "$REPO"/desktop/modules/*.module | wc -l | tr -d ' ')"
 # the two browsers' own entries stay out of the menu and out of the choice of programs (the Web entry is the way in)
 for hidden in chromium google-chrome; do
   check "mimeapps-hidden-$hidden-no-types" "" "$(sed -n 's/^MimeType=//p' "$OV/usr/local/share/applications/$hidden.desktop")"
@@ -4145,6 +4172,14 @@ a 32-bit .exe program says: Microsoft Windows 10.0.19045
 a .exe program and a private file: could not read it
 a program in a folder of its own: its file: part-of-the-program; below: part-below; the folder above: hidden; written next to it: no
 a program in a main folder: its part: main-part; another file: hidden
+the two switches at first: films|off|light|Films and music (VLC);office|off|light|Office documents (LibreOffice);
+files that need a switch open with: the viewer for 16 of 16
+with the switches off: a film that the browser cannot play: film personal-os-settings apps --want films --file /tmp/switch-check/A film #1.avi; one that it can: film personal-os-run personal-os-browser; a letter: office personal-os-settings apps --want office --file /tmp/switch-check/letter.docx
+Settings opened at the switch for that film: 1
+turning films and music on: status 0 after 41 seconds; the player: /usr/bin/vlc; it says: VLC version 3.0.24 Vetinari (3.
+with films and music on: the switch: films|on|light|Films and music (VLC); the film: film personal-os-run vlc --started-from-file /tmp/switch-check/A film #1.avi; the one that the browser can play: film personal-os-run vlc --started-from-file /tmp/switch-check/clip.mp4; a letter: office personal-os-settings apps --want office
+the player plays a sound file to the end: status 0
+turning films and music off, with its programs: status 0; the player: gone; the switch: films|off|light|Films and music (VLC); the film again: film personal-os-settings apps --want films
 Notepad running: 1
 the hook for programs started directly: enabled interpreter /usr/local/bin/open-app 
 a program with the execute mark, started directly: running: 1
@@ -4251,6 +4286,18 @@ for what, old, new in (
         ("no line about a program's folder", "a program in a folder of its own:", "a programme in a folder of its own:"),
         ("a program in a main folder does not get its part", "its part: main-part;", "its part: nothing;"),
         ("a program in a main folder reads another file", "another file: hidden", "another file: IT READ THE FILE"),
+        ("the two switches are missing", "the two switches at first: films|off|light|Films and music (VLC);office|off|light|Office documents (LibreOffice);", "the two switches at first: "),
+        ("the switch for films is on at first", "the two switches at first: films|off|light|Films and music (VLC);office|off|light|Office documents (LibreOffice);", "the two switches at first: films|on|light|Films and music (VLC);office|off|light|Office documents (LibreOffice);"),
+        ("an office document opens with nothing", "files that need a switch open with: the viewer for 16 of 16", "files that need a switch open with: the viewer for 15 of 16 (x.docx (application/vnd.openxmlformats-officedocument.wordprocessingml.document): nothing)"),
+        ("a film is not sent to its switch", "with the switches off: a film that the browser cannot play: film personal-os-settings apps --want films --file /tmp/switch-check/A film #1.avi; one that it can: film personal-os-run personal-os-browser; a letter: office personal-os-settings apps --want office --file /tmp/switch-check/letter.docx", "with the switches off: a film that the browser cannot play: film personal-os-run personal-os-browser --app=file /tmp/switch-check/A film #1.avi; one that it can: film personal-os-run personal-os-browser; a letter: office personal-os-settings apps --want office --file /tmp/switch-check/letter.docx"),
+        ("a letter is sent to the switch for films", "with the switches off: a film that the browser cannot play: film personal-os-settings apps --want films --file /tmp/switch-check/A film #1.avi; one that it can: film personal-os-run personal-os-browser; a letter: office personal-os-settings apps --want office --file /tmp/switch-check/letter.docx", "with the switches off: a film that the browser cannot play: film personal-os-settings apps --want films --file /tmp/switch-check/A film #1.avi; one that it can: film personal-os-run personal-os-browser; a letter: office personal-os-settings apps --want films --file /tmp/switch-check/letter.docx"),
+        ("Settings does not open at the switch", "Settings opened at the switch for that film: 1", "Settings opened at the switch for that film: 0"),
+        ("the switch for films cannot be turned on", "turning films and music on: status 0 after 41 seconds; the player: /usr/bin/vlc; it says: VLC version 3.0.24 Vetinari (3.", "turning films and music on: status 5 after 41 seconds; the player: /usr/bin/vlc; it says: VLC version 3.0.24 Vetinari (3."),
+        ("the player is not there after turning on", "turning films and music on: status 0 after 41 seconds; the player: /usr/bin/vlc; it says: VLC version 3.0.24 Vetinari (3.", "turning films and music on: status 0 after 41 seconds; the player: not there; it says: "),
+        ("a film stays away from the player that is on", "with films and music on: the switch: films|on|light|Films and music (VLC); the film: film personal-os-run vlc --started-from-file /tmp/switch-check/A film #1.avi; the one that the browser can play: film personal-os-run vlc --started-from-file /tmp/switch-check/clip.mp4; a letter: office personal-os-settings apps --want office", "with films and music on: the switch: films|on|light|Films and music (VLC); the film: film personal-os-settings apps --want films --file /tmp/switch-check/A film #1.avi; the one that the browser can play: film personal-os-run vlc --started-from-file /tmp/switch-check/clip.mp4; a letter: office personal-os-settings apps --want office"),
+        ("the player does not play", "the player plays a sound file to the end: status 0", "the player plays a sound file to the end: status 124"),
+        ("the player stays after turning off with its programs", "turning films and music off, with its programs: status 0; the player: gone; the switch: films|off|light|Films and music (VLC); the film again: film personal-os-settings apps --want films", "turning films and music off, with its programs: status 0; the player: /usr/bin/vlc; the switch: films|off|light|Films and music (VLC); the film again: film personal-os-settings apps --want films"),
+        ("the switch stays on after turning off", "turning films and music off, with its programs: status 0; the player: gone; the switch: films|off|light|Films and music (VLC); the film again: film personal-os-settings apps --want films", "turning films and music off, with its programs: status 0; the player: gone; the switch: films|on|light|Films and music (VLC); the film again: film personal-os-settings apps --want films"),
         ("no window", "Notepad running: 1", "Notepad running: 0"),
         ("the drive is not marked as set up", "; ours there; fonts done there;", "; ours MISSING; fonts done there;"),
         ("the fonts are not marked as done", "; ours there; fonts done there;", "; ours there; fonts done MISSING;"),
@@ -4562,6 +4609,18 @@ a program writes next to itself: a PC program in a folder of its own was not giv
 no line about a program's folder: a PC program in a folder of its own was not given that folder to read, or was given more (no line)
 a program in a main folder does not get its part: a PC program in a main folder was not given its part, or was given another file (a program in a main fold
 a program in a main folder reads another file: a PC program in a main folder was not given its part, or was given another file (a program in a main fold
+the two switches are missing: the switches for films and music and for office documents are not there, or not off, at first (the two sw
+the switch for films is on at first: the switches for films and music and for office documents are not there, or not off, at first (the two sw
+an office document opens with nothing: films or office documents that need a switch do not open with the viewer, which knows the switch (files t
+a film is not sent to its switch: with the switches off, a film or a letter is not sent to its switch, or a film that the browser can play 
+a letter is sent to the switch for films: with the switches off, a film or a letter is not sent to its switch, or a film that the browser can play 
+Settings does not open at the switch: Settings did not open at the switch when a film needed it (Settings opened at the switch for that film: 0
+the switch for films cannot be turned on: the switch for films and music could not be turned on, or the player is not there afterwards (turning fil
+the player is not there after turning on: the switch for films and music could not be turned on, or the player is not there afterwards (turning fil
+a film stays away from the player that is on: with films and music on, a film does not go to the player (or a letter no longer goes to its own switch) 
+the player does not play: the player does not play a sound file to the end (the player plays a sound file to the end: status 124)
+the player stays after turning off with its programs: the switch for films and music could not be turned off with its programs, or a film is not sent to the sw
+the switch stays on after turning off: the switch for films and music could not be turned off with its programs, or a film is not sent to the sw
 no window: a .exe program with a window (Notepad) did not start
 the drive is not marked as set up: the .exe drive was not marked as set up to the end, or the fonts were not put on it (the drive's marks: t
 the fonts are not marked as done: the .exe drive was not marked as set up to the end, or the fonts were not put on it (the drive's marks: t
@@ -4745,7 +4804,7 @@ login screen: True False False False
 start-up picture: True False False False False
 offline: []
 unfinished: ['the part about the kinds of apps did not finish']
-nothing: 74" "$got"
+nothing: 82" "$got"
 
 # ---- 19b. the boot test's judge of the settings that stay after a restart -------------------
 

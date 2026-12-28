@@ -1,0 +1,320 @@
+#!/usr/bin/python3
+"""personal-os-terminal-menu - the menu of a right click in a terminal window: Copy and Paste.
+
+Usage: personal-os-terminal-menu             the menu, where the pointer is
+       personal-os-terminal-menu --copy      no menu: tell the terminal that has the keyboard to copy what is marked
+       personal-os-terminal-menu --paste     no menu: tell it to paste what is on the clipboard
+       personal-os-terminal-menu -h | --help
+
+The terminal program (foot) has no menu of its own. Its settings, which personal-os-look makes (desktop/data/look/
+foot.ini.in), start this program on a click of the right mouse button in Terminal, Command Prompt and PowerShell.
+
+The menu is drawn on a sheet that covers the whole screen and that nothing can be seen of (the window manager only tells
+a program where the pointer is when the pointer is over something of that program). A click on "Copy" or "Paste", or
+Enter on the one that is lit, does it; a click anywhere else, or Escape, takes the menu away and does nothing. The sheet
+takes the keyboard while the menu is open. When the menu goes, the sheet first gives the keyboard back and makes itself
+one dot small in a corner, and only then ends: the window manager looks again at what is under the pointer when a sheet
+changes, not when it is taken away, and without that look the next click would reach nothing until the mouse moved.
+
+Copying and pasting are the terminal's own work: this program only presses the key for it (the "Copy" and the "Paste" key
+that some keyboards have and that the terminal listens for), with wtype, once the terminal has the keyboard again. What
+was copied is on the clipboard of the whole desktop, so it can be pasted into any other program, and the other way round.
+
+There is one menu at a time: a second right click that comes before the first menu is on the screen starts this
+program a second time, which sees the first one (a lock on a file of the session's own folder) and ends at once.
+
+Exit codes: 0 done or closed (or another menu is open already), 2 bad usage, 3 the window toolkit is missing or there
+is no screen, 4 the program that presses the key (wtype) is missing or failed.
+
+Where the pointer is: the window manager says it as soon as the sheet is there, unless the mouse button is still held
+down (the pointer then belongs to the terminal until the button is let go, and after that the window manager says
+nothing until the mouse moves or a sheet changes). So, until the pointer is known, the sheet changes a little a few
+times a second (one dot of room at its lower edge, on and off), which makes the window manager look. If nothing is heard
+for two seconds the menu is shown in the middle of the screen, and goes to the pointer when it is heard of after all.
+
+For the tests: PERSONAL_OS_TERMINAL_MENU_KEYS names another program in the place of wtype,
+PERSONAL_OS_TERMINAL_MENU_WAIT the milliseconds to wait for the pointer before the menu is put in the middle of the
+screen, and PERSONAL_OS_TERMINAL_MENU_PLAN a file in which the program writes where on the screen the menu and its
+entries are, each time it has put them somewhere ("menu X Y WIDTH HEIGHT pointer|middle", "entry NAME X Y WIDTH HEIGHT").
+"""
+import fcntl
+import os
+import subprocess
+import sys
+
+PROG = "personal-os-terminal-menu"
+KEYS = os.environ.get("PERSONAL_OS_TERMINAL_MENU_KEYS", "wtype")
+try:
+    WAIT = max(0, int(os.environ.get("PERSONAL_OS_TERMINAL_MENU_WAIT", "2000")))
+except ValueError:
+    WAIT = 2000
+PLAN = os.environ.get("PERSONAL_OS_TERMINAL_MENU_PLAN", "")
+LOOK_AGAIN = 120                            # how often the sheet makes the window manager look for the pointer (ms)
+ASIDE = 500                                 # the longest that the sheet waits to be made small before it ends (ms)
+# (what the menu says, the keys that do the same, the key that is pressed for the terminal)
+ENTRIES = (("Copy", "Ctrl+Shift+C", "XF86Copy"),
+           ("Paste", "Ctrl+V", "XF86Paste"))
+ACTIONS = {"--copy": "XF86Copy", "--paste": "XF86Paste"}
+EDGE = 4                                    # the room that is kept between the menu and the edge of the screen (px)
+
+CSS = b"""
+.terminal-menu-sheet { background-color: transparent; }
+.terminal-menu { background-color: @theme_base_color; color: @theme_text_color; border: 1px solid @borders;
+                 border-radius: 8px; padding: 5px; }
+.terminal-menu button { background-image: none; background-color: transparent; color: @theme_text_color; border: none;
+                        box-shadow: none; outline: none; border-radius: 5px; padding: 6px 10px; min-height: 0; }
+.terminal-menu button label { color: inherit; }
+.terminal-menu button:hover, .terminal-menu button:focus { background-color: @theme_selected_bg_color;
+                                                            color: @theme_selected_fg_color; }
+.terminal-menu button .terminal-menu-keys { opacity: 0.7; font-size: smaller; }
+"""
+
+
+def press(key):
+    """presses one key for the program that has the keyboard; -> 0, or 4 when that could not be done"""
+    try:
+        done = subprocess.run([KEYS, "-k", key], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError) as problem:
+        sys.stderr.write("%s: the key could not be pressed (%s): %s\n" % (PROG, KEYS, problem))
+        return 4
+    if done.returncode != 0:
+        words = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        sys.stderr.write("%s: the key could not be pressed (%s): %s\n"
+                         % (PROG, KEYS, words[-1] if words else "status %d" % done.returncode))
+        return 4
+    return 0
+
+
+def place(pointer, size, room):
+    """-> where the menu's top left corner goes: at the pointer, moved as far as it must be to stay on the screen.
+    pointer is (x, y), size the menu's (width, height), room the screen's (width, height)."""
+    spot = []
+    for at, need, have in zip(pointer, size, room):
+        most = have - need - EDGE
+        spot.append(max(min(int(at), most), min(EDGE, max(most, 0))))
+    return tuple(spot)
+
+
+def leave_the_text():
+    """The terminal hands the text of its window to the program that it starts on a click. Nothing is done with it;
+    the pipe is closed, so that the terminal does not wait for a reader."""
+    try:
+        if not os.isatty(0):
+            nothing = os.open(os.devnull, os.O_RDONLY)
+            os.dup2(nothing, 0)
+            os.close(nothing)
+    except OSError:
+        pass
+
+
+def the_only_one():
+    """-> the open lock file when no other menu of this session is open (it is kept open as long as this program
+    runs), None when there is one. Without a folder of the session there is nothing to ask, and the menu is shown."""
+    folder = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not folder:
+        return -1
+    try:
+        lock = os.open(os.path.join(folder, PROG + ".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return -1
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(lock)
+        return None
+    return lock
+
+
+def menu():
+    """shows the menu; -> the exit code"""
+    if the_only_one() is None:
+        return 0
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
+    except (ImportError, ValueError) as problem:
+        sys.stderr.write("%s: the window toolkit is missing: %s\n" % (PROG, problem))
+        return 3
+    if not Gtk.init_check([])[0] or not GtkLayerShell.is_supported():
+        sys.stderr.write("%s: there is no screen that a menu can be put on\n" % PROG)
+        return 3
+
+    state = {"key": None, "placed": None, "aside": False, "nudge": 0}      # placed: None, "middle" or "pointer"
+    screen = Gdk.Screen.get_default()
+    style = Gtk.CssProvider()
+    style.load_from_data(CSS)
+    # (above the person's own look for buttons, which would make each entry look like a button of a window; the
+    # colours are the look's all the same: the ones it has for a list and for what is chosen in it)
+    Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
+
+    sheet = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+    sheet.set_title("Terminal menu")
+    sheet.set_decorated(False)
+    sheet.set_app_paintable(True)
+    sheet.get_style_context().add_class("terminal-menu-sheet")
+    visual = screen.get_rgba_visual()
+    if visual is not None:
+        sheet.set_visual(visual)
+    GtkLayerShell.init_for_window(sheet)
+    GtkLayerShell.set_namespace(sheet, PROG)
+    GtkLayerShell.set_layer(sheet, GtkLayerShell.Layer.OVERLAY)
+    for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM, GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+        GtkLayerShell.set_anchor(sheet, edge, True)
+    GtkLayerShell.set_exclusive_zone(sheet, -1)             # over the taskbar as well: the pointer may be anywhere
+    if hasattr(GtkLayerShell, "set_keyboard_mode"):
+        GtkLayerShell.set_keyboard_mode(sheet, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+    else:
+        GtkLayerShell.set_keyboard_interactivity(sheet, True)
+
+    fixed = Gtk.Fixed()
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    box.get_style_context().add_class("terminal-menu")
+    buttons = []
+
+    def choose(_button, key):
+        state["key"] = key
+        Gtk.main_quit()
+
+    for words, keys, key in ENTRIES:
+        button = Gtk.Button()
+        button.set_relief(Gtk.ReliefStyle.NONE)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=28)
+        name = Gtk.Label(label=words, xalign=0)
+        hint = Gtk.Label(label=keys, xalign=1)
+        hint.get_style_context().add_class("terminal-menu-keys")
+        row.pack_start(name, True, True, 0)
+        row.pack_end(hint, False, False, 0)
+        button.add(row)
+        button.connect("clicked", choose, key)
+        box.pack_start(button, False, False, 0)
+        buttons.append(button)
+    fixed.put(box, 0, 0)
+    sheet.add(fixed)
+    box.set_no_show_all(True)
+
+    def say_plan():
+        if not PLAN or state["aside"]:
+            return False
+        lines = []
+        for name, widget in [("menu", box)] + [("entry " + entry[0], button) for entry, button in zip(ENTRIES, buttons)]:
+            spot = widget.translate_coordinates(sheet, 0, 0)
+            room = widget.get_allocation()
+            if spot is None or room.width <= 1:
+                return True                                 # (not laid out yet: asked again a moment later)
+            lines.append("%s %d %d %d %d" % (name, spot[-2], spot[-1], room.width, room.height))
+        lines[0] += " " + state["placed"]
+        try:
+            with open(PLAN + ".new", "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            os.replace(PLAN + ".new", PLAN)
+        except OSError:
+            pass
+        return False
+
+    def show_at(x, y, how):
+        if state["aside"] or state["placed"] == "pointer" or state["placed"] == how:
+            return
+        first = state["placed"] is None
+        state["placed"] = how
+        box.set_no_show_all(False)
+        box.show_all()
+        need = box.get_preferred_size()[1]
+        spot = place((x, y), (need.width, need.height), (sheet.get_allocated_width(), sheet.get_allocated_height()))
+        fixed.move(box, spot[0], spot[1])
+        if first:
+            buttons[0].grab_focus()
+        if PLAN:
+            GLib.timeout_add(30, say_plan)
+
+    def pointer_seen(_widget, event):
+        show_at(event.x, event.y, "pointer")
+        return False
+
+    def no_pointer():
+        # the window manager has said nothing about the pointer yet (it does when the pointer comes over the sheet,
+        # which waits for the mouse button to be let go, or moves): the menu is shown all the same
+        show_at(sheet.get_allocated_width() / 2, sheet.get_allocated_height() / 2, "middle")
+        return False
+
+    def look_again():
+        if state["aside"] or state["placed"] == "pointer":
+            return False
+        state["nudge"] = 1 - state["nudge"]
+        GtkLayerShell.set_margin(sheet, GtkLayerShell.Edge.BOTTOM, state["nudge"])
+        return True
+
+    def clicked_beside(_widget, _event):
+        Gtk.main_quit()                                     # (a click on an entry goes to its button and not here)
+        return True
+
+    def key_pressed(_widget, event):
+        if event.keyval == Gdk.KEY_Escape:
+            Gtk.main_quit()
+            return True
+        return False
+
+    sheet.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK
+                     | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+    sheet.connect("enter-notify-event", pointer_seen)
+    sheet.connect("motion-notify-event", pointer_seen)
+    sheet.connect("button-press-event", clicked_beside)
+    sheet.connect("key-press-event", key_pressed)
+    GLib.timeout_add(WAIT, no_pointer)
+    GLib.timeout_add(LOOK_AGAIN, look_again)
+    sheet.show_all()
+    Gtk.main()
+
+    # The menu goes. The sheet gives the keyboard back and makes itself one dot small in the bottom right corner; the
+    # window manager then gives the terminal the keyboard and the pointer again. It is waited for (the sheet is told
+    # its new size), so that the terminal has the keyboard before the key is pressed.
+    state["aside"] = True
+    width, height = sheet.get_allocated_width(), sheet.get_allocated_height()
+    box.hide()
+    if hasattr(GtkLayerShell, "set_keyboard_mode"):
+        GtkLayerShell.set_keyboard_mode(sheet, GtkLayerShell.KeyboardMode.NONE)
+    else:
+        GtkLayerShell.set_keyboard_interactivity(sheet, False)
+    GtkLayerShell.set_margin(sheet, GtkLayerShell.Edge.BOTTOM, 0)
+    GtkLayerShell.set_margin(sheet, GtkLayerShell.Edge.LEFT, max(width - 1, 0))
+    GtkLayerShell.set_margin(sheet, GtkLayerShell.Edge.TOP, max(height - 1, 0))
+
+    def small_now(_widget, room):
+        if room.width <= 1 and room.height <= 1:
+            Gtk.main_quit()
+
+    def waited_enough():
+        Gtk.main_quit()
+        return False
+
+    sheet.connect("size-allocate", small_now)
+    sheet.queue_draw()
+    GLib.timeout_add(ASIDE, waited_enough)
+    Gtk.main()
+    display = Gdk.Display.get_default()
+    if display is not None:
+        display.sync()
+    status = 0 if state["key"] is None else press(state["key"])
+    sheet.destroy()
+    return status
+
+
+def main(argv):
+    if len(argv) == 1 and argv[0] in ("-h", "--help"):
+        sys.stdout.write(__doc__)
+        return 0
+    if len(argv) == 1 and argv[0] in ACTIONS:
+        leave_the_text()
+        return press(ACTIONS[argv[0]])
+    if argv:
+        sys.stderr.write("%s: unknown words: %s (see --help)\n" % (PROG, " ".join(argv)))
+        return 2
+    leave_the_text()
+    return menu()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

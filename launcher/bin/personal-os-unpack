@@ -1,0 +1,366 @@
+#!/bin/sh
+# personal-os-unpack - unpack a packed folder (.zip, .rar, .7z and the like) into a folder next to it, and show it.
+#
+# Much of what comes from a PC comes packed: a program with its libraries in a .zip, an installer in a .rar, a
+# portable tool in a .7z. Until this program there was nothing on Personal OS that opened such a file, so what was
+# inside could not be reached at all, a PC program least of all. It is what a double click on such a file starts
+# (/usr/share/applications/personal-os-unpack.desktop, and /etc/xdg/mimeapps.list makes it the first choice).
+#
+# Usage: personal-os-unpack FILE          unpack FILE and show the new folder in the file manager
+#        personal-os-unpack --plan FILE   only say what would be done (the kind, then the folder that would be
+#                                         made), and unpack nothing
+#        personal-os-unpack --kinds       list the endings that it knows
+#        personal-os-unpack -h, --help
+#
+# What it does:
+#   - The file is unpacked into a NEW folder that has the name of the file without its ending ("Tool.zip" gives
+#     "Tool"), in the folder that the file lies in. When a folder or file of that name is there already, the new one
+#     is "Tool (2)", "Tool (3)" and so on: nothing that is there is ever written over or added to. When the folder
+#     of the file cannot be written to (a disc, a stick that is read-only), the new folder is made in Downloads.
+#   - A packed folder that holds exactly one folder gives that folder (not a folder in a folder).
+#   - The packed file itself stays as it is.
+#   - Then the file manager shows the new folder. A PC program in it is opened by a double click as always, and is
+#     given the rest of its folder to read (see open-app).
+#
+# The kinds, by the ending of the name (big or small letters): zip, rar, 7z, cab, tar, and tar packed once more
+# (tar.gz tgz tar.bz2 tbz2 tbz tar.xz txz tar.zst tzst). A file with another ending is tried too, since the file
+# manager goes by what is in a file; its folder is named "NAME unpacked". The work is done by bsdtar (the package
+# libarchive-tools), which reads all of these.
+#
+# What it takes care of, because a packed folder can come from anywhere:
+#   - Everything lands inside the new folder. A name in the packed folder that points out of it ("../x", "/etc/x")
+#     is refused by bsdtar itself (it is run without -P), and so is writing through a link.
+#   - Links are not kept when they point out of the new folder or nowhere, and neither is anything that is not a
+#     file or a folder (a pipe, a device). Rights that make a program run as somebody else (setuid, setgid) are taken off.
+#   - It is unpacked in a hidden folder first (".personal-os-unpacking.LETTERS") and gets its name only when everything
+#     went well. When something fails, that folder is taken away again: nothing half unpacked is left behind.
+#   - Before it starts it adds up what the packed folder says its files need, and refuses when the disk has not
+#     that much room and 64 MB more.
+#   - It never asks for a password on a terminal, and it cannot open a packed folder that is locked with one: it
+#     says so. (bsdtar cannot open locked .rar and .7z files at all; a way to type a password is not built yet.)
+#   - It runs as the person, starts nothing from the packed folder, and takes nothing from the network.
+#
+# Exit codes: 0 unpacked (or, with --plan, it could be); 2 bad usage; 3 no such file, or it cannot be read; 4 not a
+# packed folder that this program can read, damaged, or locked with a password; 5 no room, or no place to put the
+# folder; 7 the program that does the unpacking (bsdtar) is not on this computer.
+#
+# PERSONAL_OS_UNPACKER, PERSONAL_OS_SETTINGS, PERSONAL_OS_RUNNER and PERSONAL_OS_FILES name other programs for
+# bsdtar, the window program, the starter of apps and the file manager, for the tests (an empty PERSONAL_OS_RUNNER:
+# none); PERSONAL_OS_FREE_KB says how much room there is. They are only read when PERSONAL_OS_ROOT is set, so that
+# a run on the real computer takes nothing from the environment. PERSONAL_OS_NO_WINDOW=1 keeps the windows away
+# (what they would say goes to the terminal) and the file manager closed.
+
+set -u
+
+PROG=personal-os-unpack
+UNPACKER=bsdtar
+SETTINGS=personal-os-settings
+RUNNER=personal-os-run
+FILES=pcmanfm
+FREE_KB=
+if [ -n "${PERSONAL_OS_ROOT:-}" ]; then
+  UNPACKER=${PERSONAL_OS_UNPACKER:-$UNPACKER}
+  SETTINGS=${PERSONAL_OS_SETTINGS:-$SETTINGS}
+  RUNNER=${PERSONAL_OS_RUNNER-$RUNNER}
+  FILES=${PERSONAL_OS_FILES:-$FILES}
+  FREE_KB=${PERSONAL_OS_FREE_KB:-}
+fi
+
+# the endings, longest first where one is the end of another
+TWICE="tar.gz tar.bz2 tar.xz tar.zst"
+ONCE="zip rar 7z cab tar tgz tbz2 tbz txz tzst"
+# room that must stay free on the disk after the unpacking, in KB
+SPARE_KB=65536
+# a window that says "unpacking" comes only for something big: more than this many KB, or this many files and folders
+BIG_KB=20480
+BIG_COUNT=400
+
+say() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+
+# has_screen -> true when a window can be shown
+has_screen() { [ "${PERSONAL_OS_NO_WINDOW:-0}" != 1 ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; }
+
+# tell TITLE TEXT: a small window with one button when there is a screen, the same words on the terminal always
+tell() {
+  say "$2"
+  if has_screen && command -v "$SETTINGS" >/dev/null 2>&1; then
+    "$SETTINGS" ask --title "$1" --text "$2" --ok "OK" --cancel "" >/dev/null 2>&1 || true
+  fi
+}
+
+lower() { printf '%s' "$1" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz'; }
+
+# ending NAME -> the ending of the name that this program knows (small letters), or nothing
+ending() {
+  _en_name=$(lower "${1##*/}")
+  for _en_e in $TWICE $ONCE; do
+    case $_en_name in
+      ?*."$_en_e") printf '%s\n' "$_en_e"; return 0 ;;
+    esac
+  done
+  return 0
+}
+
+# folder_name NAME ENDING -> the name of the folder for the file NAME: the name without its ending; with no ending
+# that is known, the name and " unpacked". Dots and blanks at its end go (a PC cannot have them, and a name of dots
+# alone would be another folder), and a name that would be hidden or empty becomes "unpacked".
+folder_name() {
+  _fn=${1##*/}
+  if [ -n "$2" ]; then
+    # the ending and its dot are plain letters: one sign each, whatever the rest of the name is written in
+    _fn_left=$(( ${#2} + 1 ))
+    while [ "$_fn_left" -gt 0 ]; do _fn=${_fn%?}; _fn_left=$((_fn_left - 1)); done
+  else
+    _fn="$_fn unpacked"
+  fi
+  while :; do
+    case $_fn in
+      *.|*" ") _fn=${_fn%?} ;;
+      *) break ;;
+    esac
+  done
+  case $_fn in
+    ''|.*) _fn=unpacked ;;
+  esac
+  printf '%s\n' "$_fn"
+}
+
+# free_kb DIR -> the room on the disk of DIR, in KB (nothing when it cannot be asked)
+free_kb() {
+  if [ -n "$FREE_KB" ]; then printf '%s\n' "$FREE_KB"; return 0; fi
+  df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print $4 }'
+}
+
+# mb KB -> the same in MB, rounded up
+mb() { echo $(( ($1 + 1023) / 1024 )); }
+
+# quiet COMMAND...: run it with no terminal to ask on (bsdtar asks for a password on the terminal when it has one)
+quiet() {
+  if command -v setsid >/dev/null 2>&1; then
+    setsid -w "$@" </dev/null
+  else
+    "$@" </dev/null
+  fi
+}
+
+# locked FILE-WITH-WHAT-BSDTAR-SAID -> true when it spoke of a password
+locked() { grep -Eq 'Enter passphrase|Passphrase required|[Ee]ncrypted|[Ee]ncryption' "$1" 2>/dev/null; }
+
+# tidy DIR: of what was unpacked into DIR, keep files, folders and the links that stay inside DIR; take the special
+# rights off. DROPPED is the number of things that were not kept.
+tidy() {
+  _ti_root=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  # nothing but files, folders and links
+  _ti_a=$(find "$_ti_root" ! -type f ! -type d ! -type l -exec sh -c 'for f do rm -f -- "$f" && echo x; done' sh {} + 2>/dev/null | wc -l)
+  # links: only those whose whole way stays inside (the names are handed over as they are, whatever is in them)
+  # shellcheck disable=SC2016  # the text in single quotes is a small program of its own
+  _ti_b=$(find "$_ti_root" -type l -exec sh -c '
+    root=$1; shift
+    for link do
+      to=$(realpath -m -- "$link" 2>/dev/null) || to=
+      case $to in
+        "$root"/*) ;;
+        *) rm -f -- "$link" && echo x ;;
+      esac
+    done' sh "$_ti_root" {} + 2>/dev/null | wc -l)
+  # and of the links that are left, those that lead nowhere now (to a link that was just taken away, say)
+  # shellcheck disable=SC2016
+  _ti_c=$(find "$_ti_root" -type l -exec sh -c 'for link do [ -e "$link" ] || { rm -f -- "$link" && echo x; }; done' sh {} + 2>/dev/null | wc -l)
+  DROPPED=$((_ti_a + _ti_b + _ti_c))
+  # the person can read and change everything in it, nobody else can change it, and nothing runs as somebody else
+  find "$_ti_root" ! -type l -exec chmod u+rwX,go-w,ug-s,a-t -- {} + 2>/dev/null
+  return 0
+}
+
+PLAN=0
+case ${1-} in
+  -h|--help) usage; exit 0 ;;
+  --kinds)
+    [ $# -eq 1 ] || { say "--kinds takes nothing after it"; exit 2; }
+    printf 'packed folders: %s %s\n' "$ONCE" "$TWICE"
+    exit 0 ;;
+  --plan) PLAN=1; shift ;;
+esac
+case ${1-} in
+  --) shift ;;
+  -*) say "unknown option: $1"; usage; exit 2 ;;
+esac
+if [ $# -ne 1 ] || [ -z "$1" ]; then
+  say "give one file"
+  usage
+  exit 2
+fi
+
+FILE=$1
+NAME=${FILE##*/}
+if [ ! -f "$FILE" ] || [ ! -r "$FILE" ]; then
+  tell "That file cannot be opened" "$NAME is not there, or it cannot be read."
+  exit 3
+fi
+# the whole path, with the real place of its folder (a link to a folder is followed, the name of the file is kept)
+case $FILE in
+  */*) _dir=${FILE%/*}; [ -n "$_dir" ] || _dir=/ ;;
+  *) _dir=. ;;
+esac
+HERE=$(cd "$_dir" 2>/dev/null && pwd -P) || HERE=
+if [ -z "$HERE" ]; then
+  tell "That file cannot be opened" "The folder of $NAME cannot be opened."
+  exit 3
+fi
+ABS=${HERE%/}/$NAME
+
+if ! command -v "$UNPACKER" >/dev/null 2>&1; then
+  tell "This cannot be unpacked" "$NAME cannot be unpacked: the program that does it (bsdtar) is not on this computer."
+  exit 7
+fi
+
+END=$(ending "$NAME")
+KIND=${END:-other}
+FOLDER=$(folder_name "$NAME" "$END")
+
+# a place for what the unpacker says, the person's own
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/personal-os-unpack.XXXXXX") || { say "no temporary folder could be made"; exit 5; }
+TEMP=
+BUSYPID=
+cleanup() {
+  if [ -n "$BUSYPID" ]; then kill "$BUSYPID" 2>/dev/null || true; fi
+  if [ -n "$TEMP" ] && [ -d "$TEMP" ]; then chmod -R u+rwX -- "$TEMP" 2>/dev/null; rm -rf -- "$TEMP"; fi
+  rm -rf -- "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# ---- what is in it ---------------------------------------------------------------------------------------------
+# (the names are read as UTF-8, whatever the language of the session is: a name in another script must not stop it)
+quiet env LC_ALL=C.UTF-8 "$UNPACKER" -tvf "$ABS" > "$WORK/list" 2> "$WORK/list.err"
+_rc=$?
+if [ "$_rc" -ne 0 ]; then
+  if locked "$WORK/list.err"; then
+    tell "This is locked with a password" "$NAME is locked with a password. A packed folder that is locked cannot be opened here yet."
+  else
+    tell "This cannot be unpacked" "$NAME cannot be unpacked: it is damaged, or it is not a packed folder of a kind that is known here (zip, rar, 7z, cab, tar)."
+  fi
+  exit 4
+fi
+COUNT=$(wc -l < "$WORK/list" | tr -d ' ')
+if [ "$COUNT" -eq 0 ]; then
+  tell "This cannot be unpacked" "$NAME has nothing in it."
+  exit 4
+fi
+# what its files say they need, in KB (the fifth word of a line is the size of that file)
+NEED_KB=$(awk '$5 ~ /^[0-9]+$/ { s += $5 } END { printf "%.0f\n", int((s + 1023) / 1024) }' "$WORK/list")
+case $NEED_KB in ''|*[!0-9]*) NEED_KB=0 ;; esac
+
+# ---- where it goes ---------------------------------------------------------------------------------------------
+DEST=$HERE
+if [ ! -w "$DEST" ] || [ ! -x "$DEST" ]; then
+  DEST=
+  for _d in "${HOME:-}/Downloads" "${HOME:-}"; do
+    if [ -n "$_d" ] && [ "$_d" != /Downloads ] && [ -d "$_d" ] && [ -w "$_d" ] && [ -x "$_d" ]; then
+      DEST=$(cd "$_d" && pwd -P)
+      break
+    fi
+  done
+  if [ -z "$DEST" ]; then
+    tell "This cannot be unpacked" "$NAME cannot be unpacked: neither its own folder nor Downloads can be written to."
+    exit 5
+  fi
+fi
+TARGET=${DEST%/}/$FOLDER
+_n=2
+while [ -e "$TARGET" ] || [ -L "$TARGET" ]; do
+  if [ "$_n" -gt 999 ]; then
+    tell "This cannot be unpacked" "$NAME cannot be unpacked: there are too many folders named $FOLDER already."
+    exit 5
+  fi
+  TARGET="${DEST%/}/$FOLDER ($_n)"
+  _n=$((_n + 1))
+done
+
+HAVE_KB=$(free_kb "$DEST")
+case $HAVE_KB in ''|*[!0-9]*) HAVE_KB= ;; esac
+if [ -n "$HAVE_KB" ] && [ $((NEED_KB + SPARE_KB)) -gt "$HAVE_KB" ]; then
+  tell "Not enough room" "$NAME needs about $(mb "$NEED_KB") MB when it is unpacked, and the disk of $DEST has $(mb "$HAVE_KB") MB free. Make room, or move the file to a disk that has more, and open it again."
+  exit 5
+fi
+
+if [ "$PLAN" = 1 ]; then
+  printf '%s\n' "$KIND" "$TARGET"
+  exit 0
+fi
+
+# ---- unpack ----------------------------------------------------------------------------------------------------
+TEMP=$(mktemp -d "${DEST%/}/.personal-os-unpacking.XXXXXX" 2>/dev/null) || TEMP=
+if [ -z "$TEMP" ]; then
+  tell "This cannot be unpacked" "$NAME cannot be unpacked: no folder could be made in $DEST."
+  exit 5
+fi
+if [ "$NEED_KB" -gt "$BIG_KB" ] || [ "$COUNT" -gt "$BIG_COUNT" ]; then
+  if has_screen && command -v "$SETTINGS" >/dev/null 2>&1; then
+    "$SETTINGS" busy --title "Unpacking" --text "$NAME is being unpacked into the folder ${TARGET##*/} (about $(mb "$NEED_KB") MB). The folder opens when it is done." --seconds 86400 >/dev/null 2>&1 &
+    BUSYPID=$!
+  fi
+fi
+# no -P: names that lead out of the folder are refused, and nothing is written through a link; no -p: no rights of
+# somebody else; --no-same-owner: everything belongs to the person
+( cd "$TEMP" && quiet env LC_ALL=C.UTF-8 "$UNPACKER" -x --no-same-owner -f "$ABS" ) > /dev/null 2> "$WORK/unpack.err"
+_rc=$?
+if [ -n "$BUSYPID" ]; then kill "$BUSYPID" 2>/dev/null || true; BUSYPID=; fi
+if [ "$_rc" -ne 0 ]; then
+  # TEMP goes with the trap: nothing half unpacked is left
+  if locked "$WORK/unpack.err"; then
+    tell "This is locked with a password" "$NAME is locked with a password. A packed folder that is locked cannot be opened here yet."
+  else
+    _why=$(grep -v 'Error exit delayed' "$WORK/unpack.err" 2>/dev/null | tail -n 1 | LC_ALL=C tr -c "A-Za-z0-9 .,:()/_'\\n-" '?' | cut -c 1-160)
+    tell "This cannot be unpacked" "$NAME could not be unpacked to the end: it is damaged, locked with a password, has something in it that leads out of its own folder, or the disk became full. Nothing of it was kept.${_why:+ What the unpacking program said: $_why}"
+  fi
+  exit 4
+fi
+
+# exactly one folder in it: that folder is the result
+_only=
+_first=1
+for _e in "$TEMP"/* "$TEMP"/.[!.]* "$TEMP"/..?*; do
+  if [ -e "$_e" ] || [ -L "$_e" ]; then
+    if [ "$_first" = 1 ]; then _only=$_e; _first=0; else _only=; break; fi
+  fi
+done
+if [ -n "$_only" ] && [ -d "$_only" ] && [ ! -L "$_only" ]; then
+  _from=$_only
+else
+  _from=$TEMP
+fi
+DROPPED=0
+tidy "$_from"
+if [ "$DROPPED" -gt 0 ]; then
+  say "$DROPPED thing(s) of $NAME were not kept: links that lead out of the folder or nowhere, or things that are neither a file nor a folder."
+fi
+if [ -z "$(find "$_from" -mindepth 1 -print 2>/dev/null | head -n 1)" ]; then
+  tell "This cannot be unpacked" "$NAME had nothing in it that could be kept."
+  exit 4
+fi
+if [ -e "$TARGET" ] || [ -L "$TARGET" ] || ! mv -- "$_from" "$TARGET" 2>/dev/null; then
+  tell "This cannot be unpacked" "$NAME was unpacked, but the folder ${TARGET##*/} could not be made in $DEST."
+  exit 5
+fi
+# the rights of a folder that the person made by hand (the hidden one was the person's alone)
+chmod "$(printf '%o' $((0777 & ~$(umask))))" -- "$TARGET" 2>/dev/null || true
+if [ "$_from" != "$TEMP" ]; then rmdir -- "$TEMP" 2>/dev/null || true; fi
+TEMP=
+
+printf '%s\n' "$TARGET"
+if [ "$DEST" != "$HERE" ]; then
+  tell "Unpacked into Downloads" "The folder of $NAME cannot be written to, so it was unpacked into $TARGET."
+fi
+
+# ---- show it ---------------------------------------------------------------------------------------------------
+if has_screen && command -v "$FILES" >/dev/null 2>&1; then
+  trap - EXIT
+  rm -rf -- "$WORK"
+  if [ -n "$RUNNER" ] && command -v "$RUNNER" >/dev/null 2>&1; then
+    exec "$RUNNER" "$FILES" "$TARGET"
+  fi
+  exec "$FILES" "$TARGET"
+fi
+exit 0

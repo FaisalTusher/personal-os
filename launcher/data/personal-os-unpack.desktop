@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Unpack
+GenericName=Unpacks packed folders (zip, rar, 7z and the like)
+Comment=Unpacks a packed folder into a new folder next to it and shows that folder
+Exec=personal-os-unpack %f
+Icon=personal-os-files
+Terminal=false
+NoDisplay=true
+MimeType=application/zip;application/vnd.rar;application/x-7z-compressed;application/vnd.ms-cab-compressed;application/x-tar;application/x-compressed-tar;application/x-bzip2-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;
+StartupNotify=false
