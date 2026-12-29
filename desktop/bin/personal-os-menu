@@ -12,6 +12,8 @@
 # keyboard stays where it was; for that click the desktop's own mouse settings (~/.config/labwc/rc.xml, the part for the
 # empty desktop) run this program with --close.
 #
+# Before the Start menu opens, the programs that were installed since it was last opened are put at its top (see below).
+#
 # Only the Start menu of the person who runs this is closed (never another person's), and nothing else is started or ended.
 set -u
 
@@ -45,5 +47,11 @@ fi
 if ! command -v fuzzel >/dev/null 2>&1; then
   echo "$PROG: the launcher (fuzzel) is not installed" >&2
   exit 1
+fi
+# A program that was installed since the Start menu was last opened is put right below "Power off", where it is seen (the list shows
+# six programs, and the others only when their name is typed): personal-os-start-order, which only looks at the names of the entries.
+# Whatever it says or however it ends, the Start menu opens.
+if command -v personal-os-start-order >/dev/null 2>&1; then
+  personal-os-start-order >/dev/null 2>&1 </dev/null || true
 fi
 exec fuzzel

@@ -2790,8 +2790,130 @@ check start-order-help-exit 0 "$?"
 check_has start-order-help-says-what-it-does "$(cat "$T/order/help.log")" 'Power off'
 sh "$ORDER" bogus >"$T/order/bogus.log" 2>&1
 check start-order-unknown-word-exit 2 "$?"
+# ---- a program that was just installed is put right below "Power off" (the Start menu shows six programs at a time, so a new one
+# that is listed by its name was out of sight, and a person who had installed it did not find it). The entries are made-up files in
+# folders of the test's own. That the real launcher lists by these counts is what layout-check.sh looks at in the cloud for "Power off".
+neworder() { # HOME-FOLDER: the program with the test's own folders of entries (the person's, and two of the system)
+  _h=$1; shift
+  env -i HOME="$_h" PATH=/usr/bin:/bin XDG_DATA_DIRS="$T/order/sys1:relative/sys:$T/order/sys2:$T/order/not-there" "$@" sh "$ORDER"
+}
+knownfile() { printf '%s/.local/state/personal-os/start-menu.known' "$1"; }
+entry() { mkdir -p "$(dirname "$1")"; printf '[Desktop Entry]\nType=Application\nName=x\nExec=true\n' > "$1"; }
+NH=$T/order/fresh
+mkdir -p "$NH" "$T/order/sys1/applications" "$T/order/sys2/applications"
+entry "$T/order/sys1/applications/org.example.files.desktop"
+entry "$T/order/sys2/applications/org.example.web.desktop"
+entry "$T/order/sys2/applications/personal-os-power.desktop"
+# the first time: what is there is written down, and nothing is new
+neworder "$NH" >"$T/order/fresh.log" 2>&1
+check start-order-first-look-exit 0 "$?"
+check start-order-first-look-says-nothing "" "$(cat "$T/order/fresh.log")"
+check start-order-first-look-puts-nothing-up "personal-os-power.desktop|100000" "$(cat "$(orderfile "$NH")")"
+check start-order-first-look-writes-the-list "org.example.files.desktop|org.example.web.desktop|personal-os-power.desktop" "$(tr '\n' '|' < "$(knownfile "$NH")" | sed 's/|$//')"
+check start-order-list-is-the-persons-alone "-rw------- drwx------" "$(stat -c %A "$(knownfile "$NH")") $(stat -c %A "$NH/.local/state/personal-os")"
+# a program is installed (a package of the system, one of the person's own, one in a folder below): each is put above the others,
+# below "Power off"; a name that the launcher's file cannot hold is left out
+entry "$T/order/sys1/applications/vlc.desktop"
+entry "$NH/.local/share/applications/personal-os-pc-0123456789ab.desktop"
+entry "$T/order/sys2/applications/kde/okular.desktop"
+entry "$T/order/sys2/applications/with space.desktop"
+entry "$T/order/sys2/applications/bar|name.desktop"
+entry "$T/order/sys2/applications/too/deep/below.desktop"
+: > "$T/order/sys2/applications/not-an-entry.txt"
+neworder "$NH" >"$T/order/fresh.log" 2>&1
+check start-order-new-programs-exit 0 "$?"
+check start-order-new-programs-says-nothing "" "$(cat "$T/order/fresh.log")"
+check start-order-new-programs-are-put-below-power-off "personal-os-power.desktop|100000|kde-okular.desktop|3|personal-os-pc-0123456789ab.desktop|2|vlc.desktop|1" "$(tr '\n' '|' < "$(orderfile "$NH")" | sed 's/|$//')"
+check start-order-new-programs-are-in-the-list "kde-okular.desktop|org.example.files.desktop|org.example.web.desktop|personal-os-pc-0123456789ab.desktop|personal-os-power.desktop|vlc.desktop" "$(tr '\n' '|' < "$(knownfile "$NH")" | sed 's/|$//')"
+# again: nothing is new, neither file is written again
+_inode="$(stat -c %i "$(orderfile "$NH")") $(stat -c %i "$(knownfile "$NH")")"
+neworder "$NH"
+check start-order-new-programs-again-changes-nothing "$_inode" "$(stat -c %i "$(orderfile "$NH")") $(stat -c %i "$(knownfile "$NH")")"
+# programs were opened meanwhile (the launcher counts); the next new program is above the one that was opened most
+printf 'personal-os-power.desktop|100003\norg.example.files.desktop|41\nvlc.desktop|1\nnot a line of the launcher\nkde-okular.desktop|3\n' > "$(orderfile "$NH")"
+entry "$T/order/sys1/applications/audacity.desktop"
+neworder "$NH"
+check start-order-newest-is-above-the-most-opened "personal-os-power.desktop|100003|audacity.desktop|42|org.example.files.desktop|41|vlc.desktop|1|not a line of the launcher|kde-okular.desktop|3" "$(tr '\n' '|' < "$(orderfile "$NH")" | sed 's/|$//')"
+# a program that is taken away leaves the list, and is new when it is installed again: one line, with the highest count
+rm "$T/order/sys1/applications/vlc.desktop"
+neworder "$NH"
+check start-order-removed-program-leaves-the-list 0 "$(grep -c '^vlc\.desktop$' "$(knownfile "$NH")")"
+check start-order-removed-program-keeps-its-line 1 "$(grep -c '^vlc\.desktop|1$' "$(orderfile "$NH")")"
+entry "$T/order/sys1/applications/vlc.desktop"
+neworder "$NH"
+check start-order-installed-again-is-new-again "vlc.desktop|43" "$(grep '^vlc\.desktop|' "$(orderfile "$NH")" | tr '\n' ' ' | sed 's/ $//')"
+# never as much as "Power off", whatever the launcher's file says of another program
+printf 'personal-os-power.desktop|100000\norg.example.files.desktop|99999\norg.example.web.desktop|123456\n' > "$(orderfile "$NH")"
+entry "$T/order/sys1/applications/one.desktop"; entry "$T/order/sys1/applications/two.desktop"
+neworder "$NH"
+check start-order-new-program-stays-below-power-off "personal-os-power.desktop|100000|one.desktop|99999|two.desktop|99999|org.example.files.desktop|99999|org.example.web.desktop|123456" "$(tr '\n' '|' < "$(orderfile "$NH")" | sed 's/|$//')"
+# "Power off" itself is never one of the new programs (a list from which it is missing)
+grep -v '^personal-os-power' "$(knownfile "$NH")" > "$T/order/known.tmp"; cat "$T/order/known.tmp" > "$(knownfile "$NH")"
+neworder "$NH"
+check start-order-power-off-is-never-new 1 "$(grep -c '^personal-os-power\.desktop|' "$(orderfile "$NH")")"
+# the first look of a person who has PC programs already (the update to this version): the ones that were never opened from the
+# Start menu are put up, the one that was opened keeps its count, and so does every other program
+PH=$T/order/pc
+mkdir -p "$PH/.cache"
+entry "$PH/.local/share/applications/personal-os-pc-aaaaaaaaaaaa.desktop"
+entry "$PH/.local/share/applications/personal-os-pc-bbbbbbbbbbbb.desktop"
+entry "$PH/.local/share/applications/personal-os-pc-cccccccccccc.desktop"
+entry "$PH/.local/share/applications/the-persons-own.desktop"
+printf 'personal-os-power.desktop|100000\npersonal-os-pc-bbbbbbbbbbbb.desktop|5\norg.example.web.desktop|2\n' > "$(orderfile "$PH")"
+neworder "$PH"
+check start-order-first-look-puts-up-the-pc-programs-never-opened "personal-os-power.desktop|100000|personal-os-pc-aaaaaaaaaaaa.desktop|7|personal-os-pc-cccccccccccc.desktop|6|personal-os-pc-bbbbbbbbbbbb.desktop|5|org.example.web.desktop|2" "$(tr '\n' '|' < "$(orderfile "$PH")" | sed 's/|$//')"
+check start-order-first-look-lists-the-persons-own-too 1 "$(grep -c '^the-persons-own\.desktop$' "$(knownfile "$PH")")"
+# the same with no file of the launcher yet
+PH2=$T/order/pc2
+entry "$PH2/.local/share/applications/personal-os-pc-dddddddddddd.desktop"
+neworder "$PH2"
+check start-order-first-look-with-no-counts "personal-os-power.desktop|100000|personal-os-pc-dddddddddddd.desktop|1" "$(tr '\n' '|' < "$(orderfile "$PH2")" | sed 's/|$//')"
+# the folders that the person names are used (full paths only)
+XH=$T/order/named
+mkdir -p "$XH"
+entry "$T/order/named-data/applications/personal-os-pc-eeeeeeeeeeee.desktop"
+neworder "$XH" XDG_DATA_HOME="$T/order/named-data" XDG_STATE_HOME="$T/order/named-state"
+check start-order-named-folders-are-used "personal-os-pc-eeeeeeeeeeee.desktop|1 yes no" "$(sed -n 2p "$(orderfile "$XH")") $([ -f "$T/order/named-state/personal-os/start-menu.known" ] && echo yes || echo no) $([ -e "$XH/.local" ] && echo yes || echo no)"
+# a list that is a link is the person's business: it is not written through, and nothing counts as new
+LH=$T/order/listlink
+mkdir -p "$LH/.local/state/personal-os"
+echo "the person's own" > "$T/order/listlink-target"
+ln -s "$T/order/listlink-target" "$(knownfile "$LH")"
+entry "$LH/.local/share/applications/personal-os-pc-ffffffffffff.desktop"
+neworder "$LH" >"$T/order/listlink.log" 2>&1
+check start-order-list-link-exit 0 "$?"
+check start-order-list-link-target-is-not-written "the person's own" "$(cat "$T/order/listlink-target")"
+check start-order-list-link-puts-nothing-up "personal-os-power.desktop|100000" "$(cat "$(orderfile "$LH")")"
+# a list that cannot be written is said in a line (exit status 1), after the launcher's file was written: new the next time too
+if [ "$(id -u)" != 0 ]; then
+  BH=$T/order/listblocked
+  entry "$BH/.local/share/applications/personal-os-pc-999999999999.desktop"
+  mkdir -p "$BH/.local/state"; : > "$BH/.local/state/personal-os"
+  neworder "$BH" >"$T/order/listblocked.log" 2>&1
+  check start-order-list-blocked-exit 1 "$?"
+  check_has start-order-list-blocked-says-so "$(cat "$T/order/listblocked.log")" 'could not be made'
+  check start-order-list-blocked-put-the-program-up 1 "$(grep -c '^personal-os-pc-999999999999\.desktop|1$' "$(orderfile "$BH")")"
+fi
+# only the names of the entries are read: the program opens no entry file (it has no word that reads one)
+check start-order-reads-no-entry-file 0 "$(grep -Ec '(cat|sed|awk|grep|head|read)[^|]*\.desktop"' "$ORDER")"
+# the Start menu program asks for it each time before the launcher starts, and opens the Start menu whatever it answers
+check start-menu-asks-for-the-new-programs-first yes "$(awk '/personal-os-start-order >\/dev\/null 2>&1 <\/dev\/null \|\| true/ { seen = NR } /^exec fuzzel$/ { if (seen && seen < NR) print "yes"; else print "no" }' "$BIN/personal-os-menu")"
+mkdir -p "$T/order/menu-bin" "$T/order/menu-home"
+printf '#!/bin/sh\nexit 1\n' > "$T/order/menu-bin/pkill"
+printf '#!/bin/sh\necho order >> "$MENU_LOG"\nexit 1\n' > "$T/order/menu-bin/personal-os-start-order"
+printf '#!/bin/sh\necho "fuzzel $*" >> "$MENU_LOG"\n' > "$T/order/menu-bin/fuzzel"
+chmod +x "$T/order/menu-bin/pkill" "$T/order/menu-bin/personal-os-start-order" "$T/order/menu-bin/fuzzel"
+env -i HOME="$T/order/menu-home" PATH="$T/order/menu-bin:/usr/bin:/bin" MENU_LOG="$T/order/menu.log" sh "$BIN/personal-os-menu" >/dev/null 2>&1
+check start-menu-open-exit 0 "$?"
+check start-menu-open-order "order|fuzzel " "$(tr '\n' '|' < "$T/order/menu.log" | sed 's/|$//')"
+: > "$T/order/menu.log"
+env -i HOME="$T/order/menu-home" PATH="$T/order/menu-bin:/usr/bin:/bin" MENU_LOG="$T/order/menu.log" sh "$BIN/personal-os-menu" --close >/dev/null 2>&1
+check start-menu-close-starts-nothing "" "$(cat "$T/order/menu.log")"
+rm "$T/order/menu-bin/personal-os-start-order"; : > "$T/order/menu.log"
+env -i HOME="$T/order/menu-home" PATH="$T/order/menu-bin:/usr/bin:/bin" MENU_LOG="$T/order/menu.log" sh "$BIN/personal-os-menu" >/dev/null 2>&1
+check start-menu-opens-without-the-order-program "fuzzel " "$(tr '\n' '|' < "$T/order/menu.log" | sed 's/|$//')"
 # no half-made file is left behind anywhere
-check start-order-leaves-no-temporary-file 0 "$(find "$T/order" -name '.fuzzel.*' | wc -l | tr -d ' ')"
+check start-order-leaves-no-temporary-file 0 "$(find "$T/order" \( -name '.fuzzel.*' -o -name '.start-menu.*' \) | wc -l | tr -d ' ')"
 
 # ---- 8j. the menu of a right click in a terminal window: personal-os-terminal-menu ---------------------------------
 # A person said that the right mouse button shows nothing in a terminal and that nothing can be copied or pasted there. The terminal

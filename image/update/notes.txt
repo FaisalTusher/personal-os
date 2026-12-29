@@ -1,3 +1,13 @@
+- Fixed: a program that was just installed is found in the Start menu.
+  The Start menu shows six programs at a time and lists the rest by name,
+  so a new program was there but out of sight until its name was typed.
+  Now every program that was installed since the Start menu was last
+  opened is right below "Power off", the newest first: a PC program from
+  an installer, a program switched on in Settings, Apps, and any other.
+  It stays there until other programs are opened more often. After this
+  update the PC programs that you installed before and never opened from
+  the Start menu are put there once. Typing a part of a name still finds
+  every program.
 - New: packed folders open by a double click. A .zip, .rar, .7z, .cab or
   .tar file is unpacked into a new folder next to it, with the name of
   the file, and the file manager shows that folder. Much of what comes
