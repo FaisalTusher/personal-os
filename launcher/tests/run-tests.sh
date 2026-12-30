@@ -2617,6 +2617,20 @@ if command -v python3 >/dev/null 2>&1; then
     printf 'FAIL pc-check\n%s\n' "$pccheck_bad"
   fi
   check pc-check-ran-all-its-checks yes "$([ "$(printf '%s\n' "$pccheck_out" | grep -c '^ok ')" -ge 160 ] && echo yes || echo no)"
+  # reading the files of PC programs ahead after a session has started (a made-up /proc, made-up folders of the system and a drive)
+  pcwarm_out=$(timeout 300 python3 "$HERE/pc-warm-test.py" "$HERE/../bin/personal-os-pc-warm" 2>&1)
+  PASS=$((PASS + $(printf '%s\n' "$pcwarm_out" | grep -c '^ok ')))
+  pcwarm_bad=$(printf '%s\n' "$pcwarm_out" | grep -v '^ok ' | head -n 40)
+  if [ -n "$pcwarm_bad" ]; then
+    FAIL=$((FAIL + 1))
+    printf 'FAIL pc-warm\n%s\n' "$pcwarm_bad"
+  fi
+  check pc-warm-ran-all-its-checks yes "$([ "$(printf '%s\n' "$pcwarm_out" | grep -c '^ok ')" -ge 38 ] && echo yes || echo no)"
+  # open-app writes down what a PC program uses once, a few seconds after it started, and only where the program is there
+  check pc-warm-open-app-notes-once 1 "$(grep -c '^        personal-os-pc-warm note$' "$OA")"
+  check pc-warm-open-app-asks-whether-it-is-there 1 "$(grep -c 'PERSONAL_OS_WARM_SECONDS:-6}" \] && command -v personal-os-pc-warm >/dev/null 2>&1; then$' "$OA")"
+  # it starts nothing, asks for no rights and uses no network
+  check pc-warm-starts-nothing "" "$(grep -n -E 'subprocess|os\.system|os\.exec|os\.spawn|socket|urllib|sudo|pkexec' "$HERE/../bin/personal-os-pc-warm" | head -n 3)"
 else
   echo "the programs that start a PC program next to a running one were not tried: python3 is not installed"
 fi

@@ -1,0 +1,492 @@
+#!/usr/bin/python3
+"""personal-os-pc-warm - the first PC program after the computer was switched on opens sooner.
+
+Usage: personal-os-pc-warm note            write down which files the PC programs that are running now have open as parts of
+                                           themselves (open-app does this a few seconds after a PC program was started)
+       personal-os-pc-warm warm [--later]  read those files into the memory again, slowly and behind everything else (the desktop
+                                           does this once when a session starts; --later waits 20 seconds first)
+       personal-os-pc-warm list            print the files that are written down, and their size in all; change nothing
+
+A PC program (.exe) runs through an engine that is made of many files (about 150 MB are read before the first window of the
+first program shows: measured on 30 December 2026). Once read they stay in the computer's memory, and the next program starts
+in a fraction of the time. After the computer was switched on nothing is in the memory, so the first PC program waits for the
+disk: with a disk made as slow as one that turns (120 reads a second) the first window took 34 seconds, the second 2. This
+program moves that wait to a moment when nobody is waiting: it remembers which files were in use, and reads them once, in the
+background, after a session has started.
+
+What "note" looks at: the person's own programs that are running and belong to the engine (one of their parts lies in a folder
+named "wine"), and for each of them the system's own list of the files that it has taken into its memory (/proc/PID/maps: the
+engine's libraries, what it draws and sounds through, the program itself). Of those it keeps the files of the system (/usr, the
+same for everybody), the files of the folder "windows" of the person's .exe drive (the drive's own copy of the engine's parts)
+and the drive's three settings files, with the parts of each that are in use, in pieces of 64 KB; and the typeface files of the
+system, which the engine looks into at every start (150 MB of them at most). Never a program that was installed in the drive,
+never a document. Nothing is read from the disk for it. What was written down before stays in the list
+behind what is in use now, so that the list knows the 64-bit and the 32-bit programs after each was run once. The list is the
+person's own (~/.local/state/personal-os/pc-warm.list), 6000 files and 400 MB at most.
+
+What "warm" does: it reads the parts that the list names, one file after the other, with the lowest priority for the processor and for the disk
+(what a person does comes first). A name of the list is taken only when it is a full path below one of the folders above, when no
+part of it is a link and when it is an ordinary file; so a list that somebody changed can make this program read files of
+those folders, which the person may read anyway, and nothing else. Nothing is read when PC programs are not set up, when the list is not there, when less memory is free
+than three times the list (and 600 MB), or for the administrator. The memory that it fills is the kind that the system gives
+back at once when a program needs it.
+
+The places can be changed for tests: PERSONAL_OS_WARM_ROOTS (the system's folders, with colons between them), PERSONAL_OS_WARM_PROC (the folder /proc), PERSONAL_OS_PC_DRIVE
+(the .exe drive), PERSONAL_OS_WARM_LIST (the list), PERSONAL_OS_WARM_MEMINFO (the file that says how much memory is free),
+PERSONAL_OS_WARM_WAIT (the seconds of --later).
+
+Exit codes: 0 done, or nothing was to be done; 2 bad usage; 6 refused to work for the administrator.
+"""
+import os
+import stat
+import sys
+import time
+
+PROG = "personal-os-pc-warm"
+USAGE = """Usage: personal-os-pc-warm note            write down which files of the engine for PC programs are in the memory now
+       personal-os-pc-warm warm [--later]  read those files into the memory again, slowly and behind everything else
+       personal-os-pc-warm list            print the files that are written down, and their size in all"""
+ROOTS = ("/usr",)                              # the system's programs, libraries and data: the same for everybody
+DRIVE_FOLDER = ("drive_c", "windows")         # the drive's own copy of the engine's parts
+# The engine looks into every typeface file of the system each time it starts (298 files, 44 MB of them read: seen on 30 December
+# 2026) and lets go of them again, so no running program shows them. They are taken by their folders.
+FONT_FOLDERS = (("share", "fonts"), ("share", "wine", "fonts"))       # below the system's folder (/usr)
+FONT_ENDS = (".ttf", ".otf", ".ttc", ".otc", ".pfb", ".fon")
+MAX_FONTS = 1500                      # typeface files in the list
+MAX_FONT_BYTES = 150 * 1024 * 1024    # their size in all (the list's limit holds too)
+MAX_SEEN = 20000                      # directory entries looked at for them
+DRIVE_FILES = ("system.reg", "user.reg", "userdef.reg")
+MAX_FILES = 6000                      # files in the list
+MAX_BYTES = 400 * 1024 * 1024         # their size in all
+MAX_FILE = 256 * 1024 * 1024          # a bigger file is not looked at
+MAX_PROCESSES = 400                   # programs of the person that are looked at
+MAX_MAPS = 4 * 1024 * 1024            # bytes of one program's list of files that are read
+MAX_DEPTH = 12                        # folders below a root
+MAX_LIST = 4 * 1024 * 1024            # bytes of the list that are read
+MIN_FREE = 600 * 1024 * 1024          # nothing is read into the memory when less than this is free
+BLOCK = 64 * 1024                     # the list names the parts of a file in pieces of this size
+MAX_RANGES = 64                       # parts of one file; a file in more parts is read from its first to its last
+CHUNK = 1024 * 1024
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+def say(text):
+    print("%s: %s" % (PROG, text), file=sys.stderr)
+
+
+def current_uid():
+    try:
+        return int(os.environ.get("PERSONAL_OS_TEST_UID") or os.getuid())
+    except ValueError:
+        return os.getuid()
+
+
+def data_home():
+    return os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+
+
+def drive_folder():
+    return os.environ.get("PERSONAL_OS_PC_DRIVE") or os.path.join(data_home(), "personal-os", "wine", "default")
+
+
+def list_file():
+    named = os.environ.get("PERSONAL_OS_WARM_LIST")
+    if named:
+        return named
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(state, "personal-os", "pc-warm.list")
+
+
+def roots():
+    """-> the folders of the engine, as full paths without a slash at the end"""
+    named = os.environ.get("PERSONAL_OS_WARM_ROOTS")
+    found = named.split(":") if named else list(ROOTS)
+    return [os.path.normpath(root) for root in found if root.startswith("/") and os.path.normpath(root) != "/"]
+
+
+def open_below(root, parts):
+    """-> a file number for the ordinary file that PARTS name below the folder ROOT, opened one step at a time without ever following
+    a link, or None"""
+    try:
+        fd = os.open(root, DIR_FLAGS)
+    except OSError:
+        return None
+    try:
+        for part in parts[:-1]:
+            try:
+                step = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except OSError:
+                return None
+            os.close(fd)
+            fd = step
+        try:
+            file_fd = os.open(parts[-1], FILE_FLAGS, dir_fd=fd)
+        except OSError:
+            return None
+    finally:
+        os.close(fd)
+    try:
+        info = os.fstat(file_fd)
+    except OSError:
+        os.close(file_fd)
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE:
+        os.close(file_fd)
+        return None
+    return file_fd
+
+
+def allowed(path):
+    """-> (root, parts) when PATH is a full, plain path of a file below a folder of the engine or one of the drive's settings files,
+    else None"""
+    if not path.startswith("/") or "\0" in path or len(path) > 4096 or os.path.normpath(path) != path:
+        return None
+    drive = os.path.normpath(os.path.abspath(drive_folder()))
+    if os.path.dirname(path) == drive and os.path.basename(path) in DRIVE_FILES:
+        return drive, [os.path.basename(path)]
+    inside = os.path.join(drive, *DRIVE_FOLDER)
+    if path.startswith(inside + "/"):
+        parts = path[len(drive) + 1:].split("/")
+        if all(part not in ("", ".", "..") for part in parts) and len(parts) <= MAX_DEPTH + len(DRIVE_FOLDER) + 1:
+            return drive, parts
+    for root in sorted(roots(), key=len, reverse=True):
+        if path.startswith(root + "/"):
+            parts = path[len(root) + 1:].split("/")
+            if parts and all(part not in ("", ".", "..") for part in parts) and len(parts) <= MAX_DEPTH + 1:
+                return root, parts
+    return None
+
+
+def proc_folder():
+    return os.environ.get("PERSONAL_OS_WARM_PROC") or "/proc"
+
+
+def merged(pieces):
+    """-> the sorted pieces (numbers) as [(first, last)], one part at most when there would be more than MAX_RANGES"""
+    out = []
+    for piece in sorted(set(pieces)):
+        if out and out[-1][1] >= piece - 1:
+            out[-1] = (out[-1][0], piece)
+        else:
+            out.append((piece, piece))
+    if len(out) > MAX_RANGES:
+        out = [(out[0][0], out[-1][1])]
+    return out
+
+
+def in_use():
+    """-> [(path, [(first piece, last piece)])]: the files that the engine's programs of this person have taken into their memory,
+    with the parts of each, in the order in which they were found. A program belongs to the engine when one of its files lies in
+    a folder named "wine"."""
+    me = os.getuid()
+    order, pieces = [], {}
+    try:
+        names = [name for name in os.listdir(proc_folder()) if name.isdigit()]
+    except OSError:
+        return []
+    looked = 0
+    for name in sorted(names, key=int):
+        folder = os.path.join(proc_folder(), name)
+        try:
+            if os.lstat(folder).st_uid != me:
+                continue
+            looked += 1
+            if looked > MAX_PROCESSES:
+                break
+            with open(os.path.join(folder, "maps"), "rb") as handle:
+                data = handle.read(MAX_MAPS)
+        except OSError:
+            continue
+        rows = []
+        for line in data.decode("utf-8", "surrogateescape").split("\n"):
+            fields = line.split(None, 5)
+            if len(fields) < 6 or not fields[5].startswith("/") or fields[4] == "0":
+                continue
+            try:
+                start, end = (int(word, 16) for word in fields[0].split("-", 1))
+                offset = int(fields[2], 16)
+            except ValueError:
+                continue
+            if end <= start or end - start > MAX_FILE:
+                continue
+            rows.append((fields[5], offset, end - start))
+        if not any("/wine/" in path for path, _offset, _size in rows):
+            continue
+        for path, offset, size in rows:
+            if path not in pieces:
+                if len(order) >= MAX_FILES:
+                    continue
+                pieces[path] = set()
+                order.append(path)
+            pieces[path].update(range(offset // BLOCK, (offset + size - 1) // BLOCK + 1))
+    return [(path, merged(pieces[path])) for path in order]
+
+
+def write_list(paths):
+    target = list_file()
+    folder = os.path.dirname(target)
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        if os.path.islink(target) or (os.path.exists(target) and not os.path.isfile(target)):
+            return False
+        temporary = "%s.new-%d" % (target, os.getpid())
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as handle:
+                handle.write("".join("%s\t%s\n" % (path, ",".join("%d-%d" % part for part in parts)) for path, parts in paths))
+            os.replace(temporary, target)
+        except OSError:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+    except OSError as why:
+        say("cannot write the list %s: %s" % (target, why.strerror or why))
+        return False
+    return True
+
+
+def read_list():
+    """-> [(path, [(first piece, last piece)])] of the list: the paths that may be read (see allowed), in the order of the list, without
+    doubles, each with parts that are written as they should be"""
+    target = list_file()
+    try:
+        fd = os.open(target, FILE_FLAGS)
+    except OSError:
+        return []
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return []
+        data = os.read(fd, MAX_LIST)
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+    out, seen = [], set()
+    for line in data.decode("utf-8", "surrogateescape").split("\n"):
+        path, tab, text = line.partition("\t")
+        if not tab or path in seen or allowed(path) is None:
+            continue
+        parts = []
+        for word in text.split(",")[:MAX_RANGES]:
+            first, dash, last = word.partition("-")
+            if not (dash and first.isdigit() and last.isdigit() and len(first) <= 6 and len(last) <= 6) or int(last) < int(first):
+                parts = []
+                break
+            parts.append((int(first), int(last)))
+        if not parts:
+            continue
+        seen.add(path)
+        out.append((path, parts))
+        if len(out) >= MAX_FILES:
+            break
+    return out
+
+
+def length(parts, size):
+    """-> the bytes that PARTS name of a file of SIZE bytes"""
+    return sum(max(0, min((last + 1) * BLOCK, size) - first * BLOCK) for first, last in parts)
+
+
+def refuse_root():
+    if current_uid() == 0:
+        say("refusing to work for the administrator: PC programs are each person's own. Log in as a normal user.")
+        sys.exit(6)
+
+
+def set_up():
+    """-> True when this person has a .exe drive (PC programs were set up and used)"""
+    return os.path.isdir(os.path.join(drive_folder(), "drive_c"))
+
+
+def typefaces():
+    """-> [(path, [(0, last piece)])] of the typeface files of the system, whole, up to the limits (no link is followed)"""
+    out, total, seen = [], 0, 0
+    for top in [os.path.join(root, *below) for root in roots() for below in FONT_FOLDERS]:
+        stack = [(top, 0)]
+        while stack:
+            folder, depth = stack.pop()
+            try:
+                entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
+            except OSError:
+                continue
+            for entry in entries:
+                seen += 1
+                if seen > MAX_SEEN or len(out) >= MAX_FONTS:
+                    return out
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth < MAX_DEPTH - 4:
+                            stack.append((entry.path, depth + 1))
+                    elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(FONT_ENDS):
+                        size = entry.stat(follow_symlinks=False).st_size
+                        if 0 < size <= MAX_FILE and total + size <= MAX_FONT_BYTES and "\n" not in entry.path and "\t" not in entry.path:
+                            out.append((entry.path, [(0, (size - 1) // BLOCK)]))
+                            total += size
+                except OSError:
+                    continue
+    return out
+
+
+def cmd_note(_args):
+    refuse_root()
+    if not set_up():
+        return 0
+    before = read_list()
+    found, total, taken = [], 0, set()
+    # what is in use now, then what the list held before (so that it is still there when the limit is reached), then the typefaces
+    using = in_use()
+    if not using:
+        return 0                        # no PC program runs: there is nothing to learn, and the list stays as it is
+    for path, parts in using + before + typefaces():
+        if path in taken or len(found) >= MAX_FILES:
+            continue
+        where = allowed(path)
+        if where is None:
+            continue
+        fd = open_below(*where)
+        if fd is None:
+            continue
+        try:
+            amount = length(parts, os.fstat(fd).st_size)
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+        if amount <= 0 or total + amount > MAX_BYTES:
+            continue
+        taken.add(path)
+        found.append((path, parts))
+        total += amount
+    if found and found != before:
+        write_list(found)
+    return 0
+
+
+def free_memory():
+    """-> the bytes of memory that programs can still have, or None when that cannot be told"""
+    try:
+        with open(os.environ.get("PERSONAL_OS_WARM_MEMINFO") or "/proc/meminfo", "r", encoding="ascii", errors="replace") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def sized(entries):
+    """-> [(path, root, names, parts, bytes)] of the entries of the list whose file is there, up to the limit, and the bytes in all"""
+    out, total = [], 0
+    for path, parts in entries:
+        root, names = allowed(path)
+        fd = open_below(root, names)
+        if fd is None:
+            continue
+        try:
+            amount = length(parts, os.fstat(fd).st_size)
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+        if amount <= 0:
+            continue
+        if total + amount > MAX_BYTES:
+            break
+        out.append((path, root, names, parts, amount))
+        total += amount
+    return out, total
+
+
+def behind_everything():
+    """the lowest priority for the processor and for the disk, where the system has them"""
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
+            handle.write("500")
+    except OSError:
+        pass
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        numbers = {"x86_64": 251, "i686": 289, "i386": 289, "aarch64": 30}
+        number = numbers.get(os.uname().machine)
+        if number is not None:
+            libc.syscall(number, 1, 0, (3 << 13) | 0)      # ioprio_set: this process, the class "only when nothing else wants the disk"
+    except (OSError, AttributeError, ImportError):
+        pass
+
+
+def cmd_warm(args):
+    refuse_root()
+    if [word for word in args if word != "--later"]:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if "--later" in args:
+        try:
+            time.sleep(max(0.0, min(float(os.environ.get("PERSONAL_OS_WARM_WAIT", "20")), 600.0)))
+        except ValueError:
+            time.sleep(20)
+    if not set_up():
+        return 0
+    files, total = sized(read_list())
+    if not files:
+        return 0
+    free = free_memory()
+    if free is None or free < max(MIN_FREE, 3 * total):
+        return 0
+    behind_everything()
+    done = 0
+    for _path, root, names, parts, _amount in files:
+        fd = open_below(root, names)
+        if fd is None:
+            continue
+        try:
+            for first, last in parts:
+                offset, end = first * BLOCK, (last + 1) * BLOCK
+                while offset < end and done <= MAX_BYTES:
+                    block = os.pread(fd, min(CHUNK, end - offset), offset)
+                    if not block:
+                        break
+                    offset += len(block)
+                    done += len(block)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+        if done > MAX_BYTES:
+            break
+    return 0
+
+
+def cmd_list(_args):
+    files, total = sized(read_list())
+    for path, _root, _names, _parts, amount in files:
+        print("%d %s" % (amount, path))
+    print("%d file(s), %d MB" % (len(files), (total + 512 * 1024) // (1024 * 1024)))
+    return 0
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    commands = {"note": cmd_note, "warm": cmd_warm, "list": cmd_list}
+    if len(argv) < 2 or argv[1] not in commands or (argv[1] != "warm" and len(argv) > 2):
+        print(USAGE, file=sys.stderr)
+        return 2
+    return commands[argv[1]](argv[2:])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except KeyboardInterrupt:
+        sys.exit(130)

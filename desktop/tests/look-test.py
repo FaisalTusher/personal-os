@@ -681,9 +681,28 @@ def show_tests():
     eq("show-icons", ICONS, shows["icons"])
     eq("show-custom-folder", cfg(home, "personal-os", "custom"), shows["custom_folder"])
     eq("show-transition", "160", shows["transition"])
+    # what is new on the screen fades in (what is in a window that opens, a menu, the button of a new window in the taskbar): the
+    # programs do it themselves, because the window manager has no animation. A little longer than the fade under the pointer.
+    setup(home, "apply", "--force")
+    gtk_css, rail_css = read(cfg(home, "gtk-3.0", "gtk.css")), read(cfg(home, "waybar", "style.css"))
+    appear = "@keyframes pos-appear { from { opacity: 0; } to { opacity: 1; } }"
+    eq("appear-keyframes-for-the-programs", 1, gtk_css.count(appear))
+    eq("appear-keyframes-for-the-taskbar", 1, rail_css.count(appear))
+    eq("appear-windows-menus-and-tips", 1,
+       gtk_css.count("window.background > *, menu, .menu, .context-menu, tooltip > * { animation: pos-appear 200ms ease-out; }"))
+    eq("appear-button-of-a-new-window", 1, len(re.findall(r"(?m)^#taskbar button \{[^}]* animation: pos-appear 200ms ease-out; \}$", rail_css)))
+    eq("appear-nothing-left-to-fill-in", [], re.findall(r"@_appear@|@_transition@", gtk_css + rail_css))
+    eq("fade-rows-tabs-and-switches-too", 1, len(re.findall(
+        r"(?m)^button, .*, row, modelbutton, notebook > header tab, switch, switch slider, scale slider, .* \{ transition: all 160ms ease; \}$", gtk_css)))
     setup(home, "set", "ui.transition", "0")
     eq("show-transition-none", "0", dict(l.split("=", 1) for l in run(home, "show")[1].splitlines())["transition"])
+    gtk_css, rail_css = read(cfg(home, "gtk-3.0", "gtk.css")), read(cfg(home, "waybar", "style.css"))
+    eq("appear-none-when-the-fade-is-off", [1, 1, 0], [gtk_css.count("tooltip > * { animation: none; }"),
+       len(re.findall(r"(?m)^#taskbar button \{[^}]* transition: none; animation: none; \}$", rail_css)), (gtk_css + rail_css).count("ms ease")])
+    setup(home, "set", "ui.transition", "600")
+    eq("appear-follows-the-fade", 1, read(cfg(home, "gtk-3.0", "gtk.css")).count("animation: pos-appear 640ms ease-out;"))
     setup(home, "reset", "ui.transition")
+    eq("appear-back-with-the-fade", 1, read(cfg(home, "gtk-3.0", "gtk.css")).count("animation: pos-appear 200ms ease-out;"))
     eq("show-first-lines-stay-the-same", ["wallpaper", "accent", "rail"], [l.split("=")[0] for l in out.splitlines()[:3]])
     rc, out, err = run(home, "list", "--json")
     eq("list-json-exit", 0, rc)
@@ -1934,10 +1953,14 @@ def start_tests():
     os.makedirs(menubin, exist_ok=True)
     write(os.path.join(menubin, "personal-os-pc-menu"), '#!/bin/sh\necho "personal-os-pc-menu $*" >> "%s"\nexit 0\n' % CALLS)
     os.chmod(os.path.join(menubin, "personal-os-pc-menu"), 0o755)
+    write(os.path.join(menubin, "personal-os-pc-warm"), '#!/bin/sh\necho "personal-os-pc-warm $*" >> "%s"\nexit 0\n' % CALLS)
+    os.chmod(os.path.join(menubin, "personal-os-pc-warm"), 0o755)
     with_menu = {"PATH": menubin + ":" + BIN + ":/usr/bin:/bin"}
     clear_calls()
     run(home, "start", session=True, extra=with_menu)
     ok("start-makes-the-pc-programs-menu-in-a-session", wait_for_call(r"^personal-os-pc-menu update$"), calls())
+    # and the files that PC programs use are read ahead, later and behind everything else (personal-os-pc-warm)
+    ok("start-reads-the-pc-programs-files-ahead-in-a-session", wait_for_call(r"^personal-os-pc-warm warm --later$"), calls())
     clear_calls()
     run(home, "start", extra=with_menu)
     time.sleep(0.3)

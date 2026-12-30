@@ -1272,9 +1272,16 @@ pc_menu_watch_start() {
   _pm_me=$$
   (
     _pm_n=0
+    _pm_all=0
     while kill -0 "$_pm_me" 2>/dev/null; do
       sleep 1
       _pm_n=$((_pm_n + 1))
+      _pm_all=$((_pm_all + 1))
+      # once, when the program has had time to show its window: which files it and the engine use is written down, so that they
+      # can be read ahead after the computer was switched on the next time (personal-os-pc-warm; it reads nothing from the disk)
+      if [ "$_pm_all" -eq "${PERSONAL_OS_WARM_SECONDS:-6}" ] && command -v personal-os-pc-warm >/dev/null 2>&1; then
+        personal-os-pc-warm note
+      fi
       if [ "$_pm_n" -ge "${PERSONAL_OS_MENU_SECONDS:-15}" ]; then
         _pm_n=0
         personal-os-pc-menu update --notify

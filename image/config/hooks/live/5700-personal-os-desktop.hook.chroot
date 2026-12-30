@@ -14,7 +14,7 @@ for f in personal-os-desktop personal-os-settings personal-os-look personal-os-m
          personal-os-view personal-os-notepad \
          personal-os-terminal-menu \
          personal-os-unpack \
-         personal-os-pc-menu personal-os-rail-poke personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
+         personal-os-pc-menu personal-os-rail-poke personal-os-pc-warm personal-os-pc-drive personal-os-pc-serve personal-os-pc-check; do
   [ -x "/usr/local/bin/$f" ] || stop "/usr/local/bin/$f is missing or cannot run."
 done
 # the menu of a right click in a terminal (Copy, Paste): the terminal's settings start it, the program that presses the
@@ -84,6 +84,7 @@ python3 /usr/local/bin/personal-os-rail-poke --help >/dev/null || stop "the prog
 python3 /usr/local/bin/personal-os-pc-drive --help >/dev/null || stop "the program that stops the PC programs in the .exe drive does not run."
 python3 /usr/local/bin/personal-os-pc-serve --help >/dev/null || stop "the program that starts the next PC program next to the one that runs does not run."
 python3 /usr/local/bin/personal-os-pc-check --help >/dev/null || stop "the program that says why a PC program does not start does not run."
+python3 /usr/local/bin/personal-os-pc-warm --help >/dev/null || stop "the program that reads the files of PC programs ahead does not run."
 # ... and the picture that its entries show.
 for size in 48x48 64x64 128x128; do
   [ -s "/usr/share/icons/hicolor/$size/apps/personal-os-pc-program.png" ] || stop "the picture personal-os-pc-program.png ($size) is not in the image."
