@@ -3281,9 +3281,13 @@ def judge_updates(report, whole=False):
         problems.append("update: the rail's mark did not say that an update is ready")
     if not re.search(r"notices shown by the notices program: [1-9]", line_of("update test, notices shown")):
         problems.append("update: the notice \"Updates are ready\" was not shown by the notices program")
+    # The test's own package asks for no restart. Updates of Debian that came out since the image was built are installed
+    # with it ("Installing 2 other update(s)"), and one of those may ask for one: that is not held against the image.
+    others = re.search(r"Installing [1-9]\d* other update", line_of("update test, install said:")) is not None
     wanted = ("exit status 0; now installed: %s; marker of the new version: present; last result: ok; can go back: yes; "
-              "restart needed: 0" % new)
-    if wanted not in line_of("update test, install:"):
+              "restart needed: " % new)
+    done = line_of("update test, install:")
+    if wanted not in done or done.split(wanted, 1)[1].strip() not in (("0", "1") if others else ("0",)):
         problems.append("update: the installation did not go as it should: " + line_of("update test, install:"))
     after = line_of("update test, after the install:")
     if not re.search(r"labwc 1, waybar 1, mako 1; settings program present; files kept instead of replaced: 0; "

@@ -686,10 +686,9 @@ def show_tests():
     setup(home, "apply", "--force")
     gtk_css, rail_css = read(cfg(home, "gtk-3.0", "gtk.css")), read(cfg(home, "waybar", "style.css"))
     appear = "@keyframes pos-appear { from { opacity: 0; } to { opacity: 1; } }"
-    eq("appear-keyframes-for-the-programs", 1, gtk_css.count(appear))
+    # ... but nothing in a program does: with such a fade the Settings window stayed empty in the image (30 December 2026)
+    eq("appear-never-in-a-program", [0, 0, 0], [gtk_css.count("pos-appear"), gtk_css.count("animation"), gtk_css.count("opacity: 0")])
     eq("appear-keyframes-for-the-taskbar", 1, rail_css.count(appear))
-    eq("appear-windows-menus-and-tips", 1,
-       gtk_css.count("window.background > *, menu, .menu, .context-menu, tooltip > * { animation: pos-appear 200ms ease-out; }"))
     eq("appear-button-of-a-new-window", 1, len(re.findall(r"(?m)^#taskbar button \{[^}]* animation: pos-appear 200ms ease-out; \}$", rail_css)))
     eq("appear-nothing-left-to-fill-in", [], re.findall(r"@_appear@|@_transition@", gtk_css + rail_css))
     eq("fade-rows-tabs-and-switches-too", 1, len(re.findall(
@@ -697,12 +696,12 @@ def show_tests():
     setup(home, "set", "ui.transition", "0")
     eq("show-transition-none", "0", dict(l.split("=", 1) for l in run(home, "show")[1].splitlines())["transition"])
     gtk_css, rail_css = read(cfg(home, "gtk-3.0", "gtk.css")), read(cfg(home, "waybar", "style.css"))
-    eq("appear-none-when-the-fade-is-off", [1, 1, 0], [gtk_css.count("tooltip > * { animation: none; }"),
+    eq("appear-none-when-the-fade-is-off", [1, 1, 0], [1 - gtk_css.count("animation"),
        len(re.findall(r"(?m)^#taskbar button \{[^}]* transition: none; animation: none; \}$", rail_css)), (gtk_css + rail_css).count("ms ease")])
     setup(home, "set", "ui.transition", "600")
-    eq("appear-follows-the-fade", 1, read(cfg(home, "gtk-3.0", "gtk.css")).count("animation: pos-appear 640ms ease-out;"))
+    eq("appear-follows-the-fade", 1, read(cfg(home, "waybar", "style.css")).count("animation: pos-appear 640ms ease-out;"))
     setup(home, "reset", "ui.transition")
-    eq("appear-back-with-the-fade", 1, read(cfg(home, "gtk-3.0", "gtk.css")).count("animation: pos-appear 200ms ease-out;"))
+    eq("appear-back-with-the-fade", 1, read(cfg(home, "waybar", "style.css")).count("animation: pos-appear 200ms ease-out;"))
     eq("show-first-lines-stay-the-same", ["wallpaper", "accent", "rail"], [l.split("=")[0] for l in out.splitlines()[:3]])
     rc, out, err = run(home, "list", "--json")
     eq("list-json-exit", 0, rc)

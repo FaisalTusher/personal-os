@@ -37,7 +37,7 @@ window#waybar { @_window_style@ }
 #custom-files:hover, #custom-web:hover, #custom-terminal:hover, #custom-power:hover, #custom-settings:hover,
 #network:hover, #pulseaudio:hover, #custom-battery:hover, #memory:hover, #custom-updates:hover { background-color: @rail.hover@; }
 #taskbar { @_taskbar_edge@ }
-/* the button of a window that was just opened comes softly, like what is in the window itself (see gtk.css) */
+/* the button of a window that was just opened comes softly (nothing in a program does: see gtk.css) */
 @keyframes pos-appear { from { opacity: 0; } to { opacity: 1; } }
 #taskbar button { min-width: @rail.button:px@; min-height: @rail.button:px@; margin: @_button_margin@; padding: 0; border-radius: @_button_radius@px; background: transparent; box-shadow: none; transition: @_transition@; animation: @_appear@; }
 #taskbar button:hover { background: @rail.hover@; }
