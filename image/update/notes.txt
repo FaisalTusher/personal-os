@@ -1,3 +1,10 @@
+- New: what appears on the screen comes softly. What is in a window that
+  opens, a menu, the small text under the pointer and the button of a new
+  window in the taskbar fade in (a fifth of a second), and rows, tabs and
+  switches change softly under the pointer, as buttons did. The window
+  itself still appears and goes at once: the window manager of this
+  system has no animation for windows. Settings, Look, "Fade under the
+  pointer" sets the time; at 0 nothing fades.
 - Fixed: a program that was just installed is found in the Start menu.
   The Start menu shows six programs at a time and lists the rest by name,
   so a new program was there but out of sight until its name was typed.

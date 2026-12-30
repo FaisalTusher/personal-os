@@ -212,7 +212,7 @@ typeface("font.mono", "monospace", "Typeface of the terminal")
 number("shape.radius", 10, 0, 30, "Corners of buttons and fields (px)")
 number("shape.radius.card", 12, 0, 40, "Corners of menus and cards in programs (px)")
 number("gtk.scrollbar", 9, 3, 30, "Width of scroll bars (px)")
-number("ui.transition", 160, 0, 600, "Fade when the pointer moves over things (ms, 0 is none)", theme=False)
+number("ui.transition", 160, 0, 600, "Fade under the pointer, and of windows and menus that appear (ms, 0 is none)", theme=False)
 
 group("desktop", "Wallpaper", "The picture behind your windows.", theme=False)
 add("wallpaper", "file", "", "Picture (JPEG or PNG)")
@@ -1146,6 +1146,9 @@ def derive(v, title, icons):
                                                 "top": "inset 0 %dpx 0 %s", "bottom": "inset 0 -%dpx 0 %s"}[pos] % (ms, colour_)
     ms_ = n("ui.transition")
     d["_transition"] = "all %dms ease" % ms_ if ms_ else "none"
+    # what is new on the screen (what is in a window that opens, a menu, the button of a new window) fades in a little longer than
+    # the fade under the pointer, and not at all when that is 0
+    d["_appear"] = "pos-appear %dms ease-out" % (ms_ + 40) if ms_ else "none"
     d["_radius_small"] = max(int(round(n("shape.radius") * 0.8)), 0)
     # the clock: the hour above the minutes (stacked), the time in one line, the hour and the minutes on two cards,
     # or a round watch (a picture that personal-os-clockface draws, see rail_json)

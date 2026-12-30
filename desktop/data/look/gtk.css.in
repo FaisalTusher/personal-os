@@ -64,4 +64,9 @@ switch:checked { background-color: @pos_sun; }
 notebook > header { background-color: @pos_ink2; border-color: @pos_line; }
 notebook > header tab:checked { box-shadow: inset 0 -3px @pos_sun; }
 link, *:link { color: @pos_sun; }
-button, menu menuitem, .menu menuitem, menubar > menuitem, scrollbar slider, entry, check, radio { transition: @_transition@; }
+button, menu menuitem, .menu menuitem, menubar > menuitem, scrollbar slider, entry, check, radio, row, modelbutton, notebook > header tab, switch, switch slider, scale slider, expander title, spinbutton button, .sidebar row { transition: @_transition@; }
+/* What is new on the screen comes softly: what is in a window that opens, a menu, the small text under the pointer. The window
+   manager shows a window at once (it has no animation of its own), so the programs fade in what they show. The time follows the
+   fade under the pointer (Settings, Look), and with that at 0 nothing fades. */
+@keyframes pos-appear { from { opacity: 0; } to { opacity: 1; } }
+window.background > *, menu, .menu, .context-menu, tooltip > * { animation: @_appear@; }
