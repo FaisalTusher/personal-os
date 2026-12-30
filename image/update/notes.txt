@@ -1,3 +1,11 @@
+- Faster: the first PC program (.exe) after the computer was switched on.
+  The engine for PC programs is made of many files, and the first
+  program had to wait until the disk had given all of them (with a slow
+  disk: half a minute; every later program: two seconds). Now the system
+  remembers which files PC programs used and reads them once, quietly,
+  20 seconds after you have signed in. It learns them the first time a
+  PC program runs after this update, so the gain shows from the next
+  time the computer is switched on. Nothing is read when memory is short.
 - New: what appears on the screen comes softly. What is in a window that
   opens, a menu, the small text under the pointer and the button of a new
   window in the taskbar fade in (a fifth of a second), and rows, tabs and

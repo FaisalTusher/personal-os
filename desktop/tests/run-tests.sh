@@ -1018,6 +1018,8 @@ check pc-menu-names-no-other-system 0 "$(grep -Ec '(^|[^A-Za-z0-9_])(Debian|Ubun
 check pc-menu-hook-checks-the-program yes "$(grep -q 'personal-os-pc-menu' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" &&
   grep -q 'personal-os-pc-program.png' "$REPO/image/config/hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 check pc-menu-start-of-a-session-asks-for-it 1 "$(grep -c 'quiet(\["personal-os-pc-menu", "update"\], wait=False)' "$BIN/personal-os-look")"
+check pc-warm-start-of-a-session-asks-for-it 1 "$(grep -c 'quiet(\["personal-os-pc-warm", "warm", "--later"\], wait=False)' "$BIN/personal-os-look")"
+check pc-warm-hook-checks-the-program yes "$(grep -q 'personal-os-rail-poke personal-os-pc-warm personal-os-pc-drive' "$INC/../hooks/live/5700-personal-os-desktop.hook.chroot" && grep -q 'personal-os-pc-warm --help' "$INC/../hooks/live/5700-personal-os-desktop.hook.chroot" && echo yes || echo no)"
 # what keeps the .exe drive busy, and stopping it (personal-os-pc-drive; its checks of what it does are in launcher/tests/pc-drive-test.py):
 # the program, that it is copied with the others and that the image's own check runs it
 PCDRIVE=$REPO/launcher/bin/personal-os-pc-drive

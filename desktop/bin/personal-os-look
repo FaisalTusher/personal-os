@@ -1532,6 +1532,16 @@ def start_pc_menu():
     quiet(["personal-os-pc-menu", "update"], wait=False)
 
 
+def start_pc_warm():
+    """The first PC program after the computer was switched on opens sooner (personal-os-pc-warm warm --later): the files that
+    PC programs were seen to use are read into the memory once, 20 seconds after the session started, behind everything else.
+    In the background, only in a desktop, and nothing happens where the program is not there, where no PC program was ever
+    run, or where memory is short."""
+    if not in_session() or not shutil.which("personal-os-pc-warm"):
+        return
+    quiet(["personal-os-pc-warm", "warm", "--later"], wait=False)
+
+
 def start_menu_order():
     """"Power off" stays the first entry of the Start menu (personal-os-start-order): the launcher lists the programs that were
     opened most often first, and the program gives the entry a count that no other program reaches, in the launcher's own file
@@ -2058,6 +2068,7 @@ def cmd_start(_args):
     start_battery_watch()
     start_bluetooth()
     start_pc_menu()
+    start_pc_warm()
     start_browser_offer()
     return 0
 
