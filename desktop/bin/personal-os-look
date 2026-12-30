@@ -212,7 +212,7 @@ typeface("font.mono", "monospace", "Typeface of the terminal")
 number("shape.radius", 10, 0, 30, "Corners of buttons and fields (px)")
 number("shape.radius.card", 12, 0, 40, "Corners of menus and cards in programs (px)")
 number("gtk.scrollbar", 9, 3, 30, "Width of scroll bars (px)")
-number("ui.transition", 160, 0, 600, "Fade under the pointer, and of windows and menus that appear (ms, 0 is none)", theme=False)
+number("ui.transition", 160, 0, 600, "Fade under the pointer, and of a new window's button in the taskbar (ms, 0 is none)", theme=False)
 
 group("desktop", "Wallpaper", "The picture behind your windows.", theme=False)
 add("wallpaper", "file", "", "Picture (JPEG or PNG)")
